@@ -79,14 +79,14 @@
 - DXR 1.1 且 SM 6.5 优先内联，`TracePrimary`、`ShadeSolid`、`ShadeOptical`、`ShadeOcean`、`ShadeResampled` 使用 cs_6_5。低一级能力或特定内联 PSO 不支持时走 lib_6_3，RayGen、Miss、MachiTriangles 在 SBT 的字节偏移为 0、64、128。命中组含 ClosestHit 和 AnyHit，最大递归深度 1，负载 20 字节、属性 8 字节。多次反弹由着色器循环负责。
 - `Rendering/ShaderCatalog.cs` 收录图形、双追踪路径及 cs_6_0 的 Resolve、ResolveRaw、ResolveScale 等入口。`WinExSpectrumTest.csproj` 引入 `Rendering/ShaderAssets.targets`，`Build/ShaderPrecompiler/ShaderPrecompiler.csproj` 与运行时共用 `ShaderCompiler`、拼接源码和嵌入资源。新增入口须同步目录及两边资源，若改根签名、资源布局或固定状态，要更新相应 `GpuPipelineCache` 版本键。复用材质 8 无需新增入口。
 
-## 霓虹潮闸的实现边界
+## 夜班街口的实现边界
 
-- [Blender 建模与导出脚本](../Build/FoliaMachi/cyberpunk.py)写出 365,070 个静态三角形，以及叶轮、列车和字形三个连续区间，共 388,698 个三角形。[打包与复现步骤](../External/Folia/Machi/README.md)使用 `pack-cyberpunk`。运行时只读取嵌入的 MCH4 压缩资源，无需安装 Blender 或 MCP。
-- `FoliaMachi.Cyberpunk.cs` 定义取景、列车时序、雨檐和蒸汽。`FoliaMachi.Actors.cs` 更新叶轮、列车和字带的实例变换。两条字带共用一个允许透明测试的 BLAS。进退场由播放时钟控制 TLAS 实例，词级回弹与扫色写入同帧字图，不重建 BLAS。跳播直接取目标姿态，暂停时冻结歌词动画。
+- [Blender 建模与导出脚本](../Build/FoliaMachi/cyberpunk.py)写出 501,588 个静态三角形，以及排风扇、列车和字形三个连续区间，共 542,181 个三角形。[打包与复现步骤](../External/Folia/Machi/README.md)使用 `pack-cyberpunk`。运行时只读取嵌入的 MCH4 压缩资源，无需安装 Blender 或 MCP。
+- `FoliaMachi.Cyberpunk.cs` 定义取景、列车时序、雨檐和蒸汽。`FoliaMachi.Actors.cs` 更新排风扇、列车和字带的实例变换。两条字带共用一个允许透明测试的 BLAS。进退场由播放时钟控制 TLAS 实例，词级回弹与扫色写入同帧字图，不重建 BLAS。跳播直接取目标姿态，暂停时冻结歌词动画。
 - `Plan.WritePanel` 只写主区和译文区，前奏使用主区显示曲名和艺人。切歌时清空旧字，同一歌曲的视口改变时沿用现有排版直至新计划就绪。主区与译文共用材质 8，由辅助坐标 `UvY.Z = 6` 区分本景。字隙在主射线、遮挡和反射中都可穿透。此景不启用主板平面补光。
-- `MachiTrace.hlsl` 中材质 22 走湿面反射，材质 23 读取现有频谱的 19 个频带。`BoardLighting.w` 仅供镜头限制近景模糊。根签名、描述符、SBT 和最大递归深度保持原配置。
+- `MachiTrace.hlsl` 中材质 22 使用 SurfaceAtlas 的沥青纹理，车辙与路缘汇水后走湿面反射，材质 23 读取现有频谱的 19 个频带。`BoardLighting.w` 供镜头控制本景的景深半径和焦内笔画保护。根签名、描述符、SBT 和最大递归深度保持原配置。
 
-### 四景的音乐映射与潮闸接入
+### 四景的音乐映射与街口接入
 
 基线取自 `FoliaMachi.SpectrumDisplay.cs`、`MachiSpectrumMotion.cs`、`MachiNeonMotion.cs` 和 `MachiTrace.hlsl`。四景都用空间位置表示频率、亮起的范围表示幅度，附加通道各有区别。
 
@@ -97,7 +97,7 @@
 | 九龙 | 女儿墙，同一材质，粉至青 | 材质 21 的七扇窗按 19 带幅值平方之和做对数映射，依次亮起 |
 | 邮轮 | 舷侧 19 列、五层舱窗，从底层向上点亮 | 首尾各四列取分组最大高度。另有低、中、高及地标四路瞬态色移 |
 
-潮闸初版的 `Arc` 与 `Fin` 已分别绑定 19 带，但 `TidegateLightEmission` 只调整单片亮度，慢波在静音时仍会移动。改进时保留轮弧和百叶的方向感，在常用取景内设置能辨认起点与顶端的分段灯列。让灯列沿建筑构件生长，避开主字和译文。静态霓虹、文字和相机不受全局音量驱动。
+夜班街口将 19 列五层主表、两侧四列峰值和七格总电平排在轻轨桥的外侧检修槽上。夜宵铺与换电柜的檐灯分别绑定 19 带，使用低频与高频瞬态。内部保留原有的 Tidegate 接口名和场景 ID。静态霓虹、文字和相机不受全局音量驱动。
 
 - **列高**　`RayscapeGpuEffect` 每帧复用同一份特征和发布序号。`MachiSpectrumMotion.Update` 将 `CruiseSpectrumStart` 起的 19 带乘以 `FoliaMachiNeonStrength` 后对数压缩、平滑为 0–5。第 i 列使用 `Spectrum[i / 4][i % 4]`，连续填充时除以 5，分层时与该层起点比较。`Spectrum[4].w` 是整组活动度，仅调制音乐增量。
 - **分组峰值与响度**　次级灯组可复用 `CruiseEndSpectrum` 的四个最大列高，依次覆盖 [0,4)、[4,9)、[9,14)、[14,19)。独立的连续灯段用 `KowloonWindowLoudness` 的 0–1 总能量读数。两者分别表达频段峰值和全带功率，不能互换。
@@ -110,7 +110,7 @@
 
 1. 强度为 1，依次仅激励第 0、9、18 带，比较幅值 .002 和 .065。主灯列的响应位置应分离，强输入点亮范围更长。检查运镜两端与中段，确保频率顺序可辨且高亮不遮字。
 2. 用 3/4、8/9、13/14 跨组单带验证四组峰值边界。保持单带最大值 .01，从一带扩展到同组四带，组峰值应不变，总功率表应上升。保持列高输入不变，分别注入低、中、高瞬态，核对指定灯组颜色的变化与回落。
-3. 静音、停止发布至少 .25 秒、强度归零和切景分别验证。超时后柱高与活动度逐渐衰减，色移复位。强度为零时音乐贡献立即归零，基础照明保留。固定相位比较灯面及水中倒影，排除慢波和镜头移动造成的误判。
+3. 静音、停止发布至少 .25 秒、强度归零和切景分别验证。超时后柱高与活动度逐渐衰减，色移复位。强度为零时音乐贡献立即归零，基础照明保留。固定相位比较灯面及路面积水中的倒影，排除慢波和镜头移动造成的误判。
 
 ## 切换、释放和验证
 

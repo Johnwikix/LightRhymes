@@ -419,7 +419,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaMachiBloom.Header" xml:space="preserve"><value>Свечение</value></data>
   <data name="FoliaMachiBloom.Description" xml:space="preserve"><value>Блур и горизонтальные следы света.</value></data>
   <data name="FoliaMachiNeonStrength.Header" xml:space="preserve"><value>Чувствительность спектра</value></data>
-  <data name="FoliaMachiNeonStrength.Description" xml:space="preserve"><value>Настраивает реакцию городских экранов, индикатора уровня в Коулуне, окон и огней лайнера на музыку. В Neon Tidegate также влияет на арку спектра, пиковые уровни групп частот, общий уровень и подсветку колёс и башен. Значение 0 отключает реакцию.</value></data>
+  <data name="FoliaMachiNeonStrength.Description" xml:space="preserve"><value>Настраивает реакцию городских экранов, индикатора уровня в Коулуне, окон и огней лайнера на музыку. В Night Shift также влияет на спектр, пиковые уровни групп частот и общий уровень на железнодорожной эстакаде, а также на подсветку козырьков магазинов. Значение 0 отключает реакцию.</value></data>
   <data name="MachiRawActive" xml:space="preserve"><value>Аппаратная трассировка путей без шумоподавления включена.</value></data>
   <data name="MachiRawSuperResolutionActive" xml:space="preserve"><value>Аппаратная трассировка путей с {0} без шумоподавления.</value></data>
   <data name="MachiRawFallback" xml:space="preserve"><value>Выбранный режим восстановления недоступен. Используется FXAA без удаления шумов.</value></data>
@@ -440,13 +440,13 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="MachiSceneStation.Content" xml:space="preserve"><value>АЗС</value></data>
   <data name="MachiSceneKowloon.Content" xml:space="preserve"><value>Бар Коулун</value></data>
   <data name="MachiSceneCruise.Content" xml:space="preserve"><value>Пассажирский корабль</value></data>
-  <data name="MachiSceneCyberpunk.Content" xml:space="preserve"><value>Neon Tidegate</value></data>
+  <data name="MachiSceneCyberpunk.Content" xml:space="preserve"><value>Night Shift</value></data>
   <data name="MachiSceneName_auto" xml:space="preserve"><value>Выбор по песне</value></data>
   <data name="MachiSceneName_konbini" xml:space="preserve"><value>Коммерческий магазин</value></data>
   <data name="MachiSceneName_station" xml:space="preserve"><value>АЗС</value></data>
   <data name="MachiSceneName_kowloon" xml:space="preserve"><value>Бар Коулун</value></data>
   <data name="MachiSceneName_cruise" xml:space="preserve"><value>Пассажирский корабль</value></data>
-  <data name="MachiSceneName_cyberpunk" xml:space="preserve"><value>Neon Tidegate</value></data>
+  <data name="MachiSceneName_cyberpunk" xml:space="preserve"><value>Night Shift</value></data>
   <data name="MachiCapabilityPending" xml:space="preserve"><value>Rayscape требует видеокарты с поддержкой DXR.</value></data>
   <data name="MachiRequiresDxr" xml:space="preserve"><value>Эта видеокарта не поддерживает DXR, поэтому этап Rayscape недоступен. Вы все еще можете включить подключенные подголовки в Общих настройках.</value></data>
   <data name="MachiDxrAvailable" xml:space="preserve"><value>Аппаратная трассировка лучей доступна.</value></data>

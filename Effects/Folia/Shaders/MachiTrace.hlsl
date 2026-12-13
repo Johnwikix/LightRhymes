@@ -267,7 +267,9 @@ void AnyHit(inout Hit hit, BuiltInTriangleIntersectionAttributes attrs)
 
 uint TriangleOffset(Hit hit) { return Instances[hit.instance].firstIndex + hit.primitive * 3; }
 
-bool GroundMaterial(uint material) { return material == 4 || material == 9; }
+static const uint StreetAsphaltMaterial = 22, TidegateLightMaterial = 23;
+
+bool GroundMaterial(uint material) { return material == 4 || material == 9 || material == StreetAsphaltMaterial; }
 
 float4 TileMip(float2 uv, uint tile, uint level, float2 dimensions)
 {
@@ -288,7 +290,7 @@ void SurfaceTexture(inout Surface s, float3 incident)
     uint width, height;
     Sign.GetDimensions(width, height);
     if (width != 2048 || height < 258) return;
-    uint tile = s.material == 4 ? 0 : s.material == 9 ? 1 : s.material - 12;
+    uint tile = (s.material == 4 || s.material == StreetAsphaltMaterial) ? 0 : s.material == 9 ? 1 : s.material - 12;
     float3 a = abs(s.face);
     float3 u = a.x > max(a.y, a.z) ? float3(0,0,1) : float3(1,0,0);
     float3 v = a.y >= max(a.x, a.z) ? float3(0,0,1) : float3(0,1,0);
@@ -401,7 +403,8 @@ float2 RainRipple(float2 position, float scale, float time, float salt)
 }
 void WetGround(inout Surface s, float exposed)
 {
-    if (exposed <= 0 || max(SkyWetness.w, Puddles.w) <= 0 || s.face.y <= .5) return;
+    bool asphalt = s.material == StreetAsphaltMaterial;
+    if (exposed <= 0 || s.face.y <= .5 || (!asphalt && max(SkyWetness.w, Puddles.w) <= 0)) return;
     float2 p = s.p.xz;
     float shelter = 0;
     [unroll] for (uint i = 0; i < 4; i++)
@@ -409,12 +412,30 @@ void WetGround(inout Surface s, float exposed)
         float2 inset = min(p - RainShelters[i].xy, RainShelters[i].zw - p);
         shelter = max(shelter, smoothstep(.05, .95, min(inset.x, inset.y)));
     }
-    float fill = Puddles.w * (1 - .94 * shelter);
+    // Residual water collects in ruts and against the kerb. The crown and
+    // aggregate break up the reflection even at peak rainfall.
+    float fill = Puddles.w;
+    float low = 0;
+    if (asphalt)
+    {
+        float x = abs(p.x);
+        float rut = min(abs(x - 1.14), abs(x - 2.63));
+        low = 1 - smoothstep(.21, .83, min(rut, abs(x - 4.08)));
+        fill = saturate(lerp(.59, .90, fill) + .21 * low);
+    }
+    fill *= 1 - .94 * shelter;
     float film = max(SkyWetness.w, fill) * (1 - .82 * shelter);
     float basin = .61 * PuddleNoise(p * .34 + Puddles.xy) + .29 * PuddleNoise(p * .89 - Puddles.xy)
         + .10 * PuddleNoise(p * 2.7 + Puddles.xy);
     float bank = lerp(.82, .40, fill) + .06 * (.5 - Puddles.z) + (s.material == 9 ? .07 : 0);
     // Gravel crests interrupt the shallow margin. Higher water joins the same fixed depressions.
+    if (asphalt)
+    {
+        float grain = PuddleNoise(p * float2(9.7, 5.3));
+        basin = .48 + .44 * (basin - .5) + .24 * (grain - .5) + .15 * low;
+        basin += .17 * (PuddleNoise(p * float2(3.4, 2.8)) - .5);
+        s.base *= (.42 + .68 * grain) * (1 - .56 * film);
+    }
     float depth = basin - bank - .10 * length(s.n.xz);
     float footprint = WorldPixelWidth(s.p);
     float edgeWidth = clamp(.24 * footprint, .004, .022);
@@ -422,14 +443,14 @@ void WetGround(inout Surface s, float exposed)
     float dampBank = smoothstep(-.14, -.015, depth) * film;
     s.base *= 1 - .17 * dampBank;
     s.wetCoverage = lerp(film * (.26 + .23 * basin + .17 * dampBank), 1, pool) * exposed;
-    s.waterRoughness = lerp(.30 - .07 * dampBank, .045, pool);
+    s.waterRoughness = lerp((asphalt ? .19 : .30) - .07 * dampBank, .045, pool);
     float2 wobble = float2(PuddleNoise(p * 2.7 + 3.1), PuddleNoise(p * 2.7 - 11.4)) - .5;
     float2 slope = wobble * lerp(.009, .003, pool);
     if (HemiSkyRain.w > 0 && pool > 0 && shelter < 1)
     {
         float time = SkyBottom.w;
         float2 ripple = RainRipple(p, 2.3, time, 0) + .7 * RainRipple(p, 3.9, time * 1.13, 19);
-        slope += ripple * (.018 * pool * (1 - shelter));
+        slope += ripple * ((asphalt ? .009 : .018) * pool * (1 - shelter));
     }
     float3 up = float3(0, 1, 0);
     float3 rippleNormal = float3(slope.x, 0, slope.y) * (film * exposed);
@@ -474,28 +495,6 @@ static const float CruiseBuoyLampFixture = -1.25;
 static const uint CruiseWindowMaterial = 19;
 static const uint SpectrumDisplayMaterial = 20;
 static const uint KowloonWindowMaterial = 21;
-static const uint TidegateWaterMaterial = 22, TidegateLightMaterial = 23;
-
-void TidegateWater(inout Surface s)
-{
-    // Flow towards +Z. The geometry stays flat so the same slope belongs
-    // to both normals for reprojection, even as the highlights move.
-    float bank = smoothstep(1.35, 3.20, abs(s.p.x));
-    float2 phase = float2(dot(s.p.xz, float2(.47, 1.31)), dot(s.p.xz, float2(-.83, 2.07)))
-        - HemiGroundTime.w * (2 * Pi) / float2(12, 8);
-    float2 waves = sin(phase);
-    float2 slope = (float2(.35, .94) * waves.x + float2(-.37, .93) * waves.y)
-        * lerp(.0005, .002, bank);
-    if (HemiSkyRain.w > 0)
-        slope += RainRipple(s.p.xz, 3.1, SkyBottom.w, 37) * (HemiSkyRain.w * lerp(.004, .012, bank));
-    float3 perturbation = float3(slope.x, 0, slope.y);
-    s.n = normalize(s.n + perturbation);
-    s.previousNormal = normalize(s.previousNormal + perturbation);
-    s.base = float3(.008, .016, .025);
-    s.metal = 0;
-    s.wetCoverage = 1;
-    s.waterRoughness = .045;
-}
 
 float3 TidegateLightEmission(Vertex lamp, out float core)
 {
@@ -537,7 +536,7 @@ float3 TidegateLightEmission(Vertex lamp, out float core)
     float level = fill * Spectrum[4].w;
     if (NeonPeakEnabled != 0)
         core = level * (blade ? .38 : .76) * smoothstep(.35, .85, Lighting.z);
-    // The wheel and tower retain their silhouette. Unlit meter cells only
+    // The shop fascia stays lit between beats. Unlit meter cells only
     // show the dim housing, including while the audio publisher is idle.
     float baseGain = blade ? .55 : .018;
     float musicGain = blade ? .85 : 1.20;
@@ -730,11 +729,6 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups)
         s.roughness = s.waterRoughness;
         s.wetCoverage = 1;
         s.metal = 0;
-        return s;
-    }
-    if (s.material == TidegateWaterMaterial)
-    {
-        TidegateWater(s);
         return s;
     }
     if (s.material == TidegateLightMaterial)

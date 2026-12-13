@@ -238,7 +238,10 @@ float2 BlurRadii(float2 uv) {
     float depth=sign(offset)*smoothstep(3.4,10.9,abs(offset));
     float tilt=.3*smoothstep(.2,.55,abs(uv.y-.5));
     float nearBlur=max(-depth,0);
-    if (BoardLighting.w>0) nearBlur=min(nearBlur,.2);
+    // Keep the bridge lights resolved at street scale while letting more
+    // distant buildings and the near kerb fall away from the lyrics.
+    if (BoardLighting.w>0)
+        return min(float2(max(depth,0),nearBlur),float2(.23,.17))*(.006*Screen.y);
     return float2(max(depth,tilt*(1-saturate(-depth))),nearBlur)*(.006*Screen.y);
 }
 float3 BoardRadiance(float2 uv) {

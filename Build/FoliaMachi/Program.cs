@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using FoliaMachiAssets;
 
 try
@@ -7,8 +8,19 @@ try
         case ["pack-cyberpunk", string source, .. var destination] when destination.Length <= 1:
             string packed = destination.Length == 1 ? destination[0] :
                 Path.Combine(FindRepository(), "External", "Folia", "Machi", "cyberpunk.machi.br");
-            MachiFile.Write(packed, File.ReadAllBytes(source));
-            Console.WriteLine($"Packed Neon Tidegate to {packed} ({new FileInfo(packed).Length:N0} bytes).");
+            byte[] scene = File.ReadAllBytes(source);
+            var layout = MachiFile.Layout.Parse(scene);
+            if (layout.Width != 1 || layout.Height != 1)
+                throw new InvalidDataException("Expected the Blender export with its placeholder texture.");
+            // Reuse the towns' filtered aggregate, tile and masonry surfaces.
+            var atlas = new PixelAtlas(2048, SurfaceAtlas.Rows);
+            SurfaceAtlas.Bake(atlas);
+            Array.Resize(ref scene, layout.AtlasOffset + atlas.Pixels.Length);
+            BinaryPrimitives.WriteInt32LittleEndian(scene.AsSpan(12), atlas.Width);
+            BinaryPrimitives.WriteInt32LittleEndian(scene.AsSpan(16), atlas.Height);
+            atlas.Pixels.CopyTo(scene, layout.AtlasOffset);
+            MachiFile.Write(packed, scene);
+            Console.WriteLine($"Packed Night Shift to {packed} ({new FileInfo(packed).Length:N0} bytes).");
             return 0;
         case ["pack-cruise", .. var paths] when paths.Length <= 2:
             string input = paths.Length > 0 ? paths[0] : Path.Combine(FindRepository(), ".tools", "cruise-build", "cruise-raw");

@@ -419,7 +419,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaMachiBloom.Header" xml:space="preserve"><value>Halo lumineux</value></data>
   <data name="FoliaMachiBloom.Description" xml:space="preserve"><value>Bloom et traces lumineuses horizontales.</value></data>
   <data name="FoliaMachiNeonStrength.Header" xml:space="preserve"><value>Intensité de la réaction du spectre</value></data>
-  <data name="FoliaMachiNeonStrength.Description" xml:space="preserve"><value>Règle la réaction à la musique des écrans urbains, du vumètre de Kowloon, des hublots et des lumières du paquebot. Dans Neon Tidegate, ce réglage agit sur l’arche du spectre, les crêtes par groupe, le niveau global et les lumières des roues et des tours. Réglez sur 0 pour désactiver la réaction.</value></data>
+  <data name="FoliaMachiNeonStrength.Description" xml:space="preserve"><value>Règle la réaction à la musique des écrans urbains, du vumètre de Kowloon, des hublots et des lumières du paquebot. Dans Night Shift, ce réglage agit sur le spectre, les crêtes par groupe et le niveau global affichés sur le viaduc, ainsi que sur les lumières des auvents. Réglez sur 0 pour désactiver la réaction.</value></data>
   <data name="MachiRawActive" xml:space="preserve"><value>Tracé de chemins matériel actif sans débruitage.</value></data>
   <data name="MachiRawSuperResolutionActive" xml:space="preserve"><value>Tracé de chemins matériel avec {0}, sans débruitage.</value></data>
   <data name="MachiRawFallback" xml:space="preserve"><value>Le mode de reconstruction sélectionné n'est pas disponible. Utilisation de FXAA sans débruitage.</value></data>
@@ -440,13 +440,13 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="MachiSceneStation.Content" xml:space="preserve"><value>Station d'essence</value></data>
   <data name="MachiSceneKowloon.Content" xml:space="preserve"><value>Bar de Kowloon</value></data>
   <data name="MachiSceneCruise.Content" xml:space="preserve"><value>Cruise en mer</value></data>
-  <data name="MachiSceneCyberpunk.Content" xml:space="preserve"><value>Neon Tidegate</value></data>
+  <data name="MachiSceneCyberpunk.Content" xml:space="preserve"><value>Night Shift</value></data>
   <data name="MachiSceneName_auto" xml:space="preserve"><value>Choisir par chanson</value></data>
   <data name="MachiSceneName_konbini" xml:space="preserve"><value>Magasin de convenance</value></data>
   <data name="MachiSceneName_station" xml:space="preserve"><value>Station d'essence</value></data>
   <data name="MachiSceneName_kowloon" xml:space="preserve"><value>Bar de Kowloon</value></data>
   <data name="MachiSceneName_cruise" xml:space="preserve"><value>Cruise en mer</value></data>
-  <data name="MachiSceneName_cyberpunk" xml:space="preserve"><value>Neon Tidegate</value></data>
+  <data name="MachiSceneName_cyberpunk" xml:space="preserve"><value>Night Shift</value></data>
   <data name="MachiCapabilityPending" xml:space="preserve"><value>Rayscape nécessite un GPU avec DXR.</value></data>
   <data name="MachiRequiresDxr" xml:space="preserve"><value>Ce GPU ne supporte pas DXR, donc la scène Rayscape n'est pas disponible. Vous pouvez tout de même activer les sous-titres en bas dans Général.</value></data>
   <data name="MachiDxrAvailable" xml:space="preserve"><value>Le tracage en path en hardware est disponible.</value></data>

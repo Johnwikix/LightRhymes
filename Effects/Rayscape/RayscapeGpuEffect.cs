@@ -1046,7 +1046,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         int pipelineVersion = ps switch
         {
             "AtmospherePS" => 24,
-            "LensPS" => 21,
+            "LensPS" => 22,
             "MachiPanelPS" => 14,
             "CopyPS" or "SpritePS" => 12,
             _ => file == "Machi" ? 17 : 10

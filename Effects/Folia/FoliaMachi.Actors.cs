@@ -31,7 +31,7 @@ internal sealed partial class FoliaMachi
             {
                 1 => Matrix4x4.CreateTranslation(-.86f * door, 0, 0),
                 2 => Matrix4x4.CreateTranslation(.86f * door, 0, 0),
-                3 when SceneId == CyberpunkSceneId => RotateAt(actor.Pivot, actor.Axis, (float)(-Math.Tau * (ambientTime % 36) / 36)),
+                3 when SceneId == CyberpunkSceneId => RotateAt(actor.Pivot, actor.Axis, (float)(-Math.Tau * (ambientTime % 2) / 2)),
                 3 => RotateAt(actor.Pivot, actor.Axis, (float)(-ambientTime * (plan.FanSpeed + fan++ * .37) * (Math.PI * 2) % (Math.PI * 2))) * swell,
                 4 => RotateAt(actor.Pivot, Vector3.UnitY, (isCruise ? .06f : .12f) * Wave(ambientTime, 1.7, flag++ * 1.9)) * swell,
                 TrafficActorKind => TrafficPose(ambientTime),

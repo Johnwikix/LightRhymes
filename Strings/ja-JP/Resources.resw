@@ -419,7 +419,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaMachiBloom.Header" xml:space="preserve"><value>ブルーム</value></data>
   <data name="FoliaMachiBloom.Description" xml:space="preserve"><value>ブloom および水平光のストレック。</value></data>
   <data name="FoliaMachiNeonStrength.Header" xml:space="preserve"><value>スペクトルの反応強度</value></data>
-  <data name="FoliaMachiNeonStrength.Description" xml:space="preserve"><value>街のスペクトル表示、九龍のレベルメーター、客船の窓や照明が音楽に反応する強さを調整します。Neon Tidegate では、アーチのスペクトル、帯域グループごとのピーク、全体のレベル、車輪と塔の照明にも反映されます。0 で反応を無効にします。</value></data>
+  <data name="FoliaMachiNeonStrength.Description" xml:space="preserve"><value>街のスペクトル表示、九龍のレベルメーター、客船の窓や照明が音楽に反応する強さを調整します。Night Shift では、高架橋のスペクトル、帯域グループごとのピーク、全体のレベル、店舗の軒先の照明にも反映されます。0 で反応を無効にします。</value></data>
   <data name="MachiRawActive" xml:space="preserve"><value>ハードウェアパストレーシングが有効です（ノイズ除去なし）。</value></data>
   <data name="MachiRawSuperResolutionActive" xml:space="preserve"><value>ハードウェアパストレーシングで {0} を使用中です（ノイズ除去なし）。</value></data>
   <data name="MachiRawFallback" xml:space="preserve"><value>選択した再構築モードは利用できません。FXAAを使用してデノイズなしで実行します。</value></data>
@@ -440,13 +440,13 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="MachiSceneStation.Content" xml:space="preserve"><value>ガソリンスターション</value></data>
   <data name="MachiSceneKowloon.Content" xml:space="preserve"><value>九龍バー</value></data>
   <data name="MachiSceneCruise.Content" xml:space="preserve"><value>海洋クルーズ</value></data>
-  <data name="MachiSceneCyberpunk.Content" xml:space="preserve"><value>Neon Tidegate</value></data>
+  <data name="MachiSceneCyberpunk.Content" xml:space="preserve"><value>Night Shift</value></data>
   <data name="MachiSceneName_auto" xml:space="preserve"><value>曲ごとに選ぶ</value></data>
   <data name="MachiSceneName_konbini" xml:space="preserve"><value>コンビニ</value></data>
   <data name="MachiSceneName_station" xml:space="preserve"><value>ガソリンスターション</value></data>
   <data name="MachiSceneName_kowloon" xml:space="preserve"><value>九龍バー</value></data>
   <data name="MachiSceneName_cruise" xml:space="preserve"><value>海洋クルーズ</value></data>
-  <data name="MachiSceneName_cyberpunk" xml:space="preserve"><value>Neon Tidegate</value></data>
+  <data name="MachiSceneName_cyberpunk" xml:space="preserve"><value>Night Shift</value></data>
   <data name="MachiCapabilityPending" xml:space="preserve"><value>RayscapeはDXRをサポートするGPUが必要です。</value></data>
   <data name="MachiRequiresDxr" xml:space="preserve"><value>このGPUはDXRをサポートしていませんので、Rayscapeステージは利用できません。一般設定で下部サブタイトルを有効にできます。</value></data>
   <data name="MachiDxrAvailable" xml:space="preserve"><value>ハードウェアレイトレースが利用可能です。</value></data>

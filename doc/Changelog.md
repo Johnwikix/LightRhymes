@@ -2,6 +2,13 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-13 光迹万象重制赛博朋克场景「夜班街口」
+
+- Build/FoliaMachi、External/Folia/Machi：重建夜宵铺、换电柜、街边车辆、旧楼、换乘连廊和高架列车。整景含动态物体与歌词共 542,181 个三角形。
+- FoliaMachi.Cyberpunk.cs、FoliaMachi.Actors.cs、MachiTrace.hlsl：采用行人视角和路面局部积水反射，桥侧频谱及两店檐灯沿用音乐映射，保留逐字悬空歌词。
+- Machi.hlsl、RayscapeGpuEffect.cs：收窄本景景深模糊半径，保留车窗、灯格和前景路面细节。
+- Strings、README：同步八种语言的设置与托盘名称，保留原场景 ID 和存档选择。
+
 ## 2026-12-13 补全全局快捷键、调整设置页与辞曲默认模式，新增六种界面语言
 
 - Model/ShortcutSettings.cs：Ctrl+Alt+Shift 搭配 E、S、左右方向键分别切换节能、打开设置和切换效果。保留已保存的绑定和清空记录。
