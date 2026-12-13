@@ -128,6 +128,18 @@ float3 CruiseSkyAtmosphere(float3 eye, float3 direction) {
     sky = lerp(sky,mist,haze * lerp(1,.50,smoothstep(0,.30,direction.y)));
     return sky + float3(.58,.69,1) * Scene.z * (.18 + 1.1 * cloud);
 }
+// Color has already been reconstructed, but depth is still at trace resolution.
+// Reserve a one-texel margin around in-focus silhouettes before the lens gather.
+bool TidegateInFocus(float2 uv) {
+    float2 p=uv+DepthUvOffset;
+    float4 a=BackgroundHistoryTexture.GatherRed(LinearClamp,p,int2(-1,-1));
+    float4 b=BackgroundHistoryTexture.GatherRed(LinearClamp,p,int2(1,-1));
+    float4 c=BackgroundHistoryTexture.GatherRed(LinearClamp,p,int2(-1,1));
+    float4 d=BackgroundHistoryTexture.GatherRed(LinearClamp,p,int2(1,1));
+    float4 nearest=min(min(a,b),min(c,d));
+    float depth=min(min(nearest.x,nearest.y),min(nearest.z,nearest.w));
+    return abs(ViewDistance(depth)-FocusDistance)<3.4;
+}
 float4 AtmospherePS(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
     float depth=SampleDeviceDepth(uv);
     float3 eye=RayBasis[3].xyz, ray=CameraRay(uv);
@@ -208,6 +220,10 @@ float4 AtmospherePS(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
         else if (NativeLyric.y>0 && lighting.y>0)
             layerAlpha+=transmittance*(1+.18*Scene.z);
     }
+    // Tidegate has no deferred board light. Use its unused alpha range for
+    // the focus mask, retaining values below one for HDR neon peaks.
+    [branch] if (BoardLighting.w>0 && DepthOfFieldEnabled>.5 && layerAlpha==1)
+        layerAlpha+=TidegateInFocus(uv) ? 1 : 0;
     return float4(rgb,layerAlpha);
 }
 // Keep the foreground and backdrop apertures continuous as tilt crosses the focus plane.
@@ -257,7 +273,8 @@ float4 LensPS(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
     float4 atmosphere=LayerTexture.SampleLevel(LinearClamp,uv,0);
     float3 color=atmosphere.rgb;
     float neonPeak=saturate(1-atmosphere.a);
-    float boardVisibility=max(0,atmosphere.a-1);
+    bool tidegate=BoardLighting.w>0;
+    float boardVisibility=tidegate ? 0 : max(0,atmosphere.a-1);
     [branch] if (ChromaticAberrationEnabled>.5) {
         float2 shift=centered*dot(centered,centered)*.003;
         color.r=LayerTexture.SampleLevel(LinearClamp,uv+shift,0).r;
@@ -266,6 +283,7 @@ float4 LensPS(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
     [branch] if (DepthOfFieldEnabled>.5) {
         float radius=.006*Screen.y;
         float2 mid=BlurRadii(uv);
+        if (tidegate && atmosphere.a>1) mid.x=0;
         float coreFocus=1-.65*saturate(max(mid.x,mid.y));
         neonPeak*=coreFocus;
         boardVisibility*=coreFocus;
@@ -280,17 +298,19 @@ float4 LensPS(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
             float2 delta=dir*r/Screen.xy;
             dir=float2(-.73736888*dir.x-.67549029*dir.y,.67549029*dir.x-.73736888*dir.y);
             float2 plus=BlurRadii(uv+delta),minus=BlurRadii(uv-delta);
-            float4 a=float4(LayerTexture.SampleLevel(LinearClamp,uv+delta,0).rgb,1);
-            float4 b=float4(LayerTexture.SampleLevel(LinearClamp,uv-delta,0).rgb,1);
+            float4 a=LayerTexture.SampleLevel(LinearClamp,uv+delta,0);
+            float4 b=LayerTexture.SampleLevel(LinearClamp,uv-delta,0);
             float farRadius=min(mid.x,min(plus.x,minus.x));
-            farSum+=(a+b)*(area*saturate((farRadius-r+1.2)/1.2));
+            float farWeight=area*saturate((farRadius-r+1.2)/1.2);
+            if (tidegate && max(a.a,b.a)>1) farWeight=0;
+            farSum+=float4(a.rgb+b.rgb,2)*farWeight;
             float2 nearRadius=float2(plus.y,minus.y);
             float2 weight=saturate((nearRadius-r+1.2)/1.2)*smoothstep(0,1,nearRadius);
             // Within a foreground surface preserve its centroid. At a silhouette
             // the near tap alone can still spread over the background.
             float inside=smoothstep(0,1,min(mid.y,min(plus.y,minus.y)));
             weight=lerp(weight,min(weight.x,weight.y),inside);
-            nearSum+=area*(a*weight.x+b*weight.y);
+            nearSum+=area*float4(a.rgb*weight.x+b.rgb*weight.y,weight.x+weight.y);
         }
         color=lerp(color,farSum.rgb/farSum.a,saturate(mid.x));
         color=lerp(color,nearSum.rgb/max(nearSum.a,.0001),saturate(nearSum.a*3.14159/16));

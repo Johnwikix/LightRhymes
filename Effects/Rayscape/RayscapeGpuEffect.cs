@@ -1045,8 +1045,8 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         string shader = FoliaShaderLibrary.Background(file);
         int pipelineVersion = ps switch
         {
-            "AtmospherePS" => 23,
-            "LensPS" => 20,
+            "AtmospherePS" => 24,
+            "LensPS" => 21,
             "MachiPanelPS" => 14,
             "CopyPS" or "SpritePS" => 12,
             _ => file == "Machi" ? 17 : 10
