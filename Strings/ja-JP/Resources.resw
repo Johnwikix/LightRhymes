@@ -1,0 +1,896 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <xsd:schema id="root" xmlns="" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:msdata="urn:schemas-microsoft-com:xml-msdata">
+    <xsd:import namespace="http://www.w3.org/XML/1998/namespace" />
+    <xsd:element name="root" msdata:IsDataSet="true">
+      <xsd:complexType>
+        <xsd:choice maxOccurs="unbounded">
+          <xsd:element name="metadata">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" />
+              </xsd:sequence>
+              <xsd:attribute name="name" use="required" type="xsd:string" />
+              <xsd:attribute name="type" type="xsd:string" />
+              <xsd:attribute name="mimetype" type="xsd:string" />
+              <xsd:attribute ref="xml:space" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="assembly">
+            <xsd:complexType>
+              <xsd:attribute name="alias" type="xsd:string" />
+              <xsd:attribute name="name" type="xsd:string" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="data">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" />
+                <xsd:element name="comment" type="xsd:string" minOccurs="0" msdata:Ordinal="2" />
+              </xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" use="required" msdata:Ordinal="1" />
+              <xsd:attribute name="type" type="xsd:string" msdata:Ordinal="3" />
+              <xsd:attribute name="mimetype" type="xsd:string" msdata:Ordinal="4" />
+              <xsd:attribute ref="xml:space" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="resheader">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" />
+              </xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" use="required" />
+            </xsd:complexType>
+          </xsd:element>
+        </xsd:choice>
+      </xsd:complexType>
+    </xsd:element>
+  </xsd:schema>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="AmplitudeCoe.Header" xml:space="preserve">
+    <value>振幅の累乗根の係数</value>
+  </data>
+  <data name="AppMainTitle" xml:space="preserve">
+    <value>LightRhymes</value>
+  </data>
+  <data name="AppTitleHeader.Header" xml:space="preserve">
+    <value>LightRhymes</value>
+  </data>
+  <data name="BarCount.Header" xml:space="preserve">
+    <value>スペクトラムバー数</value>
+  </data>
+  <data name="Exit.Text" xml:space="preserve">
+    <value>終了</value>
+  </data>
+  <data name="LoopBackSampleRate.Header" xml:space="preserve">
+    <value>オーディオデバイスのサンプルレート (Hz)</value>
+  </data>
+  <data name="MainWindowMaterial.Header" xml:space="preserve">
+    <value>メインウィンドウ素材</value>
+  </data>
+  <data name="MusicPlayer.Text" xml:space="preserve">
+    <value>ミュージックプレイヤー</value>
+  </data>
+  <data name="OriginalSound.Header" xml:space="preserve">
+    <value>Sincerus — ハイファイミュージックプレイヤー</value>
+  </data>
+  <data name="PictureOpacity.Header" xml:space="preserve">
+    <value>画像不透明度</value>
+  </data>
+  <data name="RefreshRate.Header" xml:space="preserve">
+    <value>リフレッシュレート</value>
+  </data>
+  <data name="RotationSpeed.Header" xml:space="preserve">
+    <value>回転速度</value>
+  </data>
+  <data name="Settings.Text" xml:space="preserve">
+    <value>設定</value>
+  </data>
+  <data name="SettingsNavigationTitle" xml:space="preserve"><value>設定</value></data>
+  <data name="SettingsNavigationManageWindows.Content" xml:space="preserve"><value>ウィンドウの管理</value></data>
+  <data name="SettingsNavigationAbout.Content" xml:space="preserve"><value>アプリについて</value></data>
+  <data name="SettingsNavigationWindowGroup.Content" xml:space="preserve"><value>ビジュアライザ</value></data>
+  <data name="SettingsAbout.Text" xml:space="preserve">
+    <value>アプリについて</value>
+  </data>
+  <data name="SpectrumAmplitude.Header" xml:space="preserve">
+    <value>スペクトラム振幅</value>
+  </data>
+  <data name="SpectrumBarOpacity.Header" xml:space="preserve">
+    <value>スペクトラムバー不透明度</value>
+  </data>
+  <data name="SpectrumSmoothness.Header" xml:space="preserve">
+    <value>スペクトラム滑らかさ</value>
+  </data>
+  <data name="SpectrumType.Header" xml:space="preserve">
+    <value>スペクトラムタイプ</value>
+  </data>
+  <data name="TextShadow.Header" xml:space="preserve">
+    <value>テキストシャドウ</value>
+  </data>
+  <data name="TextOpacity.Header" xml:space="preserve">
+    <value>テキスト不透明度</value>
+  </data>
+  <data name="SceneSwitcher.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>シーンを切り替え</value></data>
+  <data name="SceneSwitcher.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>名前から効果や Folia のスタイルを選択します。Ctrl+←/→ で効果を切り替えます。</value></data>
+  <data name="LockButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>ウィンドウのロックを切り替え</value></data>
+  <data name="LockButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>ウィンドウのロックを切り替え (L)</value></data>
+  <data name="SettingsButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>設定</value></data>
+  <data name="SettingsButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>設定を開く</value></data>
+  <data name="FullScreenButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>フルスクリーンを切り替える</value></data>
+  <data name="FullScreenButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>フルスクリーンを切り替える (F)</value></data>
+  <data name="MinimizeButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>最小化</value></data>
+  <data name="MinimizeButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>ウィンドウを最小化</value></data>
+  <data name="MaximizeButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>最大化または復元</value></data>
+  <data name="MaximizeButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>ウィンドウを最大化または復元</value></data>
+  <data name="CloseButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>ウィンドウを閉じる</value></data>
+  <data name="CloseButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>ウィンドウを閉じる</value></data>
+  <data name="EffectPage.Header" xml:space="preserve">
+    <value>効果ページ</value>
+  </data>
+  <data name="EffectPageSelect.Header" xml:space="preserve">
+    <value>現在の効果</value>
+  </data>
+  <data name="SonicTheme.Header" xml:space="preserve">
+    <value>カラーテーマ</value>
+  </data>
+  <data name="SonicAudioIntensity.Header" xml:space="preserve">
+    <value>音声強度</value>
+  </data>
+  <data name="SonicResponseRange.Header" xml:space="preserve">
+    <value>応答範囲</value>
+  </data>
+  <data name="SonicGridSize.Header" xml:space="preserve">
+    <value>地形グリッド</value>
+  </data>
+  <data name="SonicFx.Header" xml:space="preserve">
+    <value>効果オプション</value>
+  </data>
+  <data name="SonicIdleWave.Header" xml:space="preserve">
+    <value>アイドルウェーブ</value>
+  </data>
+  <data name="SonicRipple.Header" xml:space="preserve">
+    <value>ビートリップル</value>
+  </data>
+  <data name="SonicMeteor.Header" xml:space="preserve">
+    <value>流星効果</value>
+  </data>
+  <data name="SonicPeakColor.Header" xml:space="preserve">
+    <value>ピークカラー</value>
+  </data>
+  <data name="SonicPeakIntensity.Header" xml:space="preserve">
+    <value>ピークカラー強度</value>
+  </data>
+  <data name="SonicAutoRotate.Header" xml:space="preserve">
+    <value>自動回転</value>
+  </data>
+  <data name="SonicRotateSpeed.Header" xml:space="preserve">
+    <value>回転速度</value>
+  </data>
+  <data name="SettingsSectionGeneral.Text" xml:space="preserve">
+    <value>一般</value>
+  </data>
+  <data name="SettingsSectionAurora.Text" xml:space="preserve">
+    <value>Aurora Ring</value>
+  </data>
+  <data name="SettingsSectionSonic.Text" xml:space="preserve">
+    <value>Sonic Topography</value>
+  </data>
+  <data name="GeneralEffectSection.Text" xml:space="preserve"><value>効果</value></data>
+  <data name="WindowDisplayAutomatic" xml:space="preserve"><value>自動</value></data>
+  <data name="WindowDisplayNumber" xml:space="preserve"><value>表示 {0}</value></data>
+  <data name="WindowDisplayWithIdentifier" xml:space="preserve"><value>{0} ({1})</value></data>
+  <data name="WindowDisplayPrimary" xml:space="preserve"><value>{0}（主要）</value></data>
+  <data name="WindowDisplayDisconnected" xml:space="preserve"><value>接続不能の表示</value></data>
+  <data name="WindowDefaultLabel" xml:space="preserve"><value>ウィンドウ {0}</value></data>
+  <data name="WindowDuplicateLabel" xml:space="preserve"><value>{0}（ウィンドウ {1})</value></data>
+  <data name="WindowSaveError" xml:space="preserve"><value>このウィンドウの設定を保存できませんでした。</value></data>
+  <data name="WindowMoveError" xml:space="preserve"><value>このウィンドウを選択されたディスプレイに移動できませんでした。</value></data>
+  <data name="WindowCreateError" xml:space="preserve"><value>ビジュアライザウィンドウを作成できませんでした。</value></data>
+  <data name="WindowCloseError" xml:space="preserve"><value>このビジュアライザウィンドウを閉じることができませんでした。</value></data>
+  <data name="WindowCloseDialogTitle" xml:space="preserve"><value>スタートアップからウィンドウを削除しますか？</value></data>
+  <data name="WindowCloseDialogConfirm" xml:space="preserve"><value>ウィンドウの削除</value></data>
+  <data name="TrayCreateWindowItem.Text" xml:space="preserve"><value>新しいウィンドウ</value></data>
+  <data name="TrayCreateWindow" xml:space="preserve"><value>新しいウィンドウ</value></data>
+  <data name="TrayShowWindow" xml:space="preserve"><value>ウィンドウの表示</value></data>
+  <data name="TraySettingsItem.Text" xml:space="preserve"><value>設定</value></data>
+  <data name="TrayUnlockWindow" xml:space="preserve"><value>ウィンドウのロックを解除</value></data>
+  <data name="GeneralQualitySection.Text" xml:space="preserve"><value>グラフィックとレンダリング</value></data>
+  <data name="GeneralAudioSection.Text" xml:space="preserve"><value>音声</value></data>
+  <data name="GeneralAppearanceSection.Text" xml:space="preserve"><value>外観</value></data>
+  <data name="GeneralAdvancedSection.Text" xml:space="preserve"><value>高度</value></data>
+  <data name="AuroraRotationSection.Text" xml:space="preserve"><value>回転とカバー</value></data>
+  <data name="AuroraSpectrumSection.Text" xml:space="preserve"><value>スペクトル</value></data>
+  <data name="AuroraTextSection.Text" xml:space="preserve"><value>テキスト</value></data>
+  <data name="SonicTerrainSection.Text" xml:space="preserve"><value>テーマと地形</value></data>
+  <data name="FoliaStageSection.Text" xml:space="preserve"><value>ステージ</value></data>
+  <data name="FoliaLyricModeSection.Text" xml:space="preserve"><value>歌詞モードの設定</value></data>
+  <data name="FoliaAdvancedModeSettings.Header" xml:space="preserve"><value>微調整</value></data>
+  <data name="FoliaAudioResponse.Header" xml:space="preserve"><value>音響反応</value></data>
+  <data name="FoliaAudioResponse.Description" xml:space="preserve"><value>ステージと背景がリアルタイム音声にどのように反応するかを調整します。カスタムを選択すると、サポートされているモードと背景を個別に調整できます。</value></data>
+  <data name="FoliaAudioResponseOff.Content" xml:space="preserve"><value>オフ</value></data>
+  <data name="FoliaAudioResponseSoft.Content" xml:space="preserve"><value>ソフト</value></data>
+  <data name="FoliaAudioResponseStandard.Content" xml:space="preserve"><value>標準</value></data>
+  <data name="FoliaAudioResponseStrong.Content" xml:space="preserve"><value>強</value></data>
+  <data name="FoliaCameraMotion.Header" xml:space="preserve"><value>カメラの動き</value></data>
+  <data name="FoliaCameraMotion.Description" xml:space="preserve"><value>Tempera、Sonnet、Overprint のカメラの動きと場面転換を調整します。</value></data>
+  <data name="FoliaCameraMotionFull.Content" xml:space="preserve"><value>フル</value></data>
+  <data name="FoliaCameraMotionReduced.Content" xml:space="preserve"><value>縮小</value></data>
+  <data name="FoliaPresetCustom.Content" xml:space="preserve"><value>カスタム</value></data>
+  <data name="FoliaBackgroundSection.Text" xml:space="preserve"><value>背景モード設定</value></data>
+  <data name="FoliaFontSection.Text" xml:space="preserve"><value>歌詞のフォント</value></data>
+  <data name="FoliaSourceSection.Text" xml:space="preserve"><value>歌詞の取得元</value></data>
+  <data name="WallpaperErrorTitle" xml:space="preserve">
+    <value>壁紙モードを使用できません</value>
+  </data>
+  <data name="WallpaperErrorMessage" xml:space="preserve">
+    <value>デスクトップに接続できませんでした。ディスプレイを確認してくださいまたは、ウィンドウを管理する際に再試行してください。</value>
+  </data>
+  <data name="AuroraEffectName" xml:space="preserve"><value>Aurora Ring</value></data>
+  <data name="SonicEffectName" xml:space="preserve"><value>Sonic Topography</value></data>
+  <data name="AuroraEffectOption.Content" xml:space="preserve"><value>Aurora Ring</value></data>
+  <data name="SonicEffectOption.Content" xml:space="preserve"><value>Sonic Topography</value></data>
+  <data name="HdrSettings.Header" xml:space="preserve"><value>HDR</value></data>
+  <data name="HdrSettings.Description" xml:space="preserve"><value>GPU効果に対応しています。Sonic Topographyを含めます。HDRは現在のディスプレイで有効になっている必要があります。Aurora RingはSDRです。</value></data>
+  <data name="HdrToggle.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>サポートされる効果のためにHDRを有効にします</value></data>
+  <data name="HdrOutputStatus.Header" xml:space="preserve"><value>現在の出力</value></data>
+  <data name="HdrWhite.Header" xml:space="preserve"><value>白色点の輝度</value></data>
+  <data name="HdrWhite.Description" xml:space="preserve"><value>拡散白の基準輝度です。メディアカードなどの UI は Windows が SDR の輝度で合成します。</value></data>
+  <data name="HdrPeak.Header" xml:space="preserve"><value>最大輝度</value></data>
+  <data name="HdrPeak.Description" xml:space="preserve"><value>HDR ハイライトの上限です。白色点の輝度以上で、ディスプレイのピーク輝度に合わせて設定してください。</value></data>
+  <data name="HdrWhiteSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>白点明るさ（ニット）</value></data>
+  <data name="HdrPeakSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>最大明るさ（ニット）</value></data>
+  <data name="HdrStatusUnsupported" xml:space="preserve"><value>現在の効果はSDRです。</value></data>
+  <data name="HdrStatusStarting" xml:space="preserve"><value>GPUレンダラーを初期化しています…</value></data>
+  <data name="HdrStatusDisabled" xml:space="preserve"><value>SDR（HDRはオフ）</value></data>
+  <data name="HdrStatusActive" xml:space="preserve"><value>HDR10はアクティブです</value></data>
+  <data name="HdrStatusUnavailable" xml:space="preserve"><value>現在のディスプレイではHDRが利用できませんまたは無効です。SDRを使用しています。</value></data>
+  <data name="HdrStatusFailed" xml:space="preserve"><value>レンダラーが利用できません。回復を試しています。</value></data>
+  <data name="GpuAntiAliasing.Header" xml:space="preserve"><value>アンチエイリアス</value></data>
+  <data name="GpuAntiAliasingCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>アンチエイリアス</value></data>
+  <data name="GpuAntiAliasingOff.Content" xml:space="preserve"><value>オフ</value></data>
+  <data name="GpuRenderScale.Header" xml:space="preserve"><value>レンダリングスケール</value></data>
+  <data name="GpuRenderScaleSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>レンダリングスケールパーセント</value></data>
+  <data name="GpuRenderScale.Description" xml:space="preserve"><value>出力の幅と高さをスケーリングしてレンダリングします。すべてのアンチエイリアスモードに適用されます。</value></data>
+  <data name="GpuDlssPreset.Header" xml:space="preserve"><value>DLSSモデルプリセット</value></data>
+  <data name="GpuDlssPreset.Description" xml:space="preserve"><value>J、K、L、Mのいずれかを明示的に選択してください。DLSSが選択されている場合にのみ使用されます。レンダリングスケールとは独立しており、ドライバーの上書きが適用される可能性があります。</value></data>
+  <data name="GpuDlssPresetCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>DLSSモデルプリセット</value></data>
+  <data name="GpuReconstructionScaleUnsupported" xml:space="preserve"><value>選択されたアルゴリズムはこの入力サイズをサポートしていません。サポートされるレンダリングスケールが選択されるまでFXAAを使用します。</value></data>
+  <data name="RefreshRateCombo.AutomationProperties.Name" xml:space="preserve"><value>フレームレート制限</value></data>
+  <data name="RefreshRateUnlimited" xml:space="preserve"><value>無制限</value></data>
+  <data name="RefreshRate.Description" xml:space="preserve"><value>無制限はアプリケーションのペーシングを解除します。プレゼンテーションは依然としてGPUとディスプレイシステムに依存します。</value></data>
+  <data name="VerticalSync.Header" xml:space="preserve"><value>垂直同期</value></data>
+  <data name="VerticalSync.Description" xml:space="preserve"><value>D3D12のビジュアルをディスプレイのリフレッシュと同期させます。この設定がオフの場合、コンポーザーが依然としてプレゼンテーションを制限する可能性があります。Aurora Ringは常に垂直同期を使用します。</value></data>
+  <data name="VerticalSyncSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>垂直同期</value></data>
+  <data name="GpuReconstructionPending" xml:space="preserve"><value>GPU能力がまだ検出されていません</value></data>
+  <data name="GpuReconstructionFallback" xml:space="preserve"><value>選択されたアルゴリズムが利用できません；FXAAが有効です</value></data>
+  <data name="GpuReconstructionReady" xml:space="preserve"><value>選択されたアルゴリズムが有効です</value></data>
+  <data name="GraphicsAttribution.Text" xml:space="preserve"><value>グラフィックコンポーネントにはSMAA、Intel XeSS、AMD FidelityFX FSR、NVIDIA DLSS / NGX（NVIDIA RTX™）、Folia、Paper Shaders、EarcutおよびLyricifyが含まれます。第三パーティライセンスはアプリケーションと共に配布されます。</value></data>
+  <data name="ShowDebugOverlay.Header" xml:space="preserve"><value>デバッグオーバーレイ</value></data>
+  <data name="ShowDebugOverlay.Description" xml:space="preserve"><value>レンダリングとサブミット速度、CPU/GPU利用率、クロック、電力、温度、VRAM/RAM使用量、および出力状態を表示します。FXAA時間は出力エンコードを含みます。</value></data>
+  <data name="ShowDebugOverlaySwitch.AutomationProperties.Name" xml:space="preserve"><value>デバッグオーバーレイを表示</value></data>
+  <data name="UsePreciseLocation.Header" xml:space="preserve"><value>正確な位置を使用</value></data>
+  <data name="PreciseLocationDescription" xml:space="preserve"><value>Windowsの位置を使用して、Rayscapeの動的時間モードでの太陽と月の位置を設定します。オフの場合、システムタイムゾーンから位置を推定します。</value></data>
+  <data name="PreciseLocationCurrent" xml:space="preserve"><value>現在の位置: 緯度 {0:F4}°、経度 {1:F4}°。</value></data>
+  <data name="PreciseLocationPending" xml:space="preserve"><value>Windowsの位置がまだ利用できません。システムタイムゾーンを使用して推定します。</value></data>
+  <data name="UsePreciseLocationToggle.AutomationProperties.Name" xml:space="preserve"><value>正確な位置を使用</value></data>
+  <data name="RenderDebugWaiting" xml:space="preserve"><value>レンダリングサンプルを待機中…</value></data>
+  <data name="RenderDebugGpu" xml:space="preserve"><value>RENDER {0:F1} FPS  SUBMIT {1:F1} FPS  DROPPED {2}
+CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
+{6}×{7} → {8}×{9} | {10} | {11}
+{14} {15}
+{12} | {13}</value></data>
+  <data name="RenderDebugWin2D" xml:space="preserve"><value>Win2D DRAW {0:F1} FPS | CPU DRAW {1:F2} ms
+{2} | {3} | Win2Dとコンポーザーによってスケジュールされています</value></data>
+  <data name="RenderDebugVSync" xml:space="preserve"><value>VSyncが要求されています</value></data>
+  <data name="RenderDebugTearing" xml:space="preserve"><value>VSyncをオフにし、テクスチャリングを許可</value></data>
+  <data name="RenderDebugComposed" xml:space="preserve"><value>VSyncをオフにし、コンポーザーのペッキングが適用される可能性があります</value></data>
+  <data name="ResetSettings.Header" xml:space="preserve"><value>ウィンドウの設定をリセット</value></data>
+  <data name="ResetSettings.Description" xml:space="preserve"><value>このウィンドウのビジュアライザの設定を復元し、その壁紙モードをオフにします。</value></data>
+  <data name="ResetSettingsButton.Content" xml:space="preserve"><value>リセット</value></data>
+  <data name="ResetSettingsDialogTitle" xml:space="preserve"><value>{0}の設定をリセットしますか？</value></data>
+  <data name="ResetSettingsDialogMessage" xml:space="preserve"><value>このウィンドウの設定を初期化し、壁紙モードを終了します。名前、位置、優先ディスプレイ、オンライン検索の設定、曲ごとの補正は保持されます。</value></data>
+  <data name="ResetSettingsDialogConfirm" xml:space="preserve"><value>リセット</value></data>
+  <data name="ResetSettingsDialogCancel" xml:space="preserve"><value>キャンセル</value></data>
+  <data name="GpuSettingsScope.Text" xml:space="preserve"><value>GPUの品質は、スワップチェーンに直接描画される効果に適用されます。これにはSonic Topography、Folia、Rayscapeが含まれます。Rayscapeはアンチエイリアス、DLSSモデルのプリセット、およびレンダリングスケールを独自の設定で上書きできます。</value></data>
+  <data name="GpuAntiAliasing.Description" xml:space="preserve"><value>FXAA / SMAAでエッジを滑らかにします。XeSS / FSR / DLSSは時系列再構築を使用し、効果の深さと運動ベクターを必要とします。サポートされていないモードはFXAAにフォールバックします。</value></data>
+  <data name="GpuReconstructionStatus.Header" xml:space="preserve"><value>現在のGPUレンダリングステータス</value></data>
+  <data name="GpuReconstructionWin2D" xml:space="preserve"><value>Win2Dの効果がアクティブです。GPU効果に切り替えるときに保存されたGPU品質設定が適用されます。</value></data>
+  <data name="WallpaperButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>壁紙モードを切り替え</value></data>
+  <data name="WallpaperButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>このウィンドウの壁紙モードを切り替えます。タスクトレイから元に戻せます。</value></data>
+  <data name="RenderDebugAa" xml:space="preserve"><value>AA / 再構築GPU</value></data>
+  <data name="RenderDebugAaOutput" xml:space="preserve"><value>AA + 出力GPU</value></data>
+  <data name="RenderDebugHardwareCpu" xml:space="preserve"><value>CPU {0} (アプリ {1}) | クロック {2} | パッケージ電力 {3}</value></data>
+  <data name="RenderDebugHardwareGpu" xml:space="preserve"><value>GPU {0} (アプリ {1}) | クロック {2} | 電力 {3} | 温度 {4}</value></data>
+  <data name="RenderDebugHardwareMemory" xml:space="preserve"><value>VRAM {0} (アプリ {1}) | RAM {2} | GC {3} (G0/1/2: {4}/{5}/{6})</value></data>
+  <data name="FoliaEffectName" xml:space="preserve"><value>Folia</value></data>
+  <data name="FoliaEffectOption.Content" xml:space="preserve"><value>Folia</value></data>
+  <data name="SettingsSectionFolia.Text" xml:space="preserve"><value>Folia</value></data>
+  <data name="FoliaIntroduction.Text" xml:space="preserve"><value>GPUレンダリングされたアニメーション背景と歌詞。HDR、アンチエイリアス、DLSSプリセットおよびレンダリングスケールは一般的な設定に従います。</value></data>
+  <data name="FoliaLyricsMode.Header" xml:space="preserve"><value>歌詞モード</value></data>
+  <data name="FoliaLyricsMode.Description" xml:space="preserve"><value>歌詞のフォント、動き、照明を選択。</value></data>
+  <data name="FoliaBackgroundMode.Header" xml:space="preserve"><value>動画背景</value></data>
+  <data name="FoliaBackgroundMode.Description" xml:space="preserve"><value>Common、Latent、Monet、Nomand、Sora から選択します。</value></data>
+  <data name="FoliaImageMode.Header" xml:space="preserve"><value>カバーフィルター</value></data>
+  <data name="FoliaFontScale.Header" xml:space="preserve"><value>歌詞のサイズ</value></data>
+  <data name="FoliaFontScale.Description" xml:space="preserve"><value>オリジナルレイアウトのパーセント（50–200%）。</value></data>
+  <data name="FoliaFontFamily.Header" xml:space="preserve"><value>歌詞のフォント</value></data>
+  <data name="FoliaFontFamily.Description" xml:space="preserve"><value>インストールされたフォントを使用します。欠損文字はシステムフォントにフォールバックします。</value></data>
+  <data name="FoliaFontWeight.Header" xml:space="preserve"><value>フォントの太さ</value></data>
+  <data name="FoliaFontWeight.Description" xml:space="preserve"><value>100は細い；900は黒い。</value></data>
+  <data name="FoliaLyricsSource.Header" xml:space="preserve"><value>歌詞</value></data>
+  <data name="FoliaLyricsSource.Description" xml:space="preserve"><value>インポートされた歌詞およびSincerusからの歌詞が優先されます。他のソースは以下のオプションを使用します。</value></data>
+  <data name="FoliaRetry.Content" xml:space="preserve"><value>再一致</value></data>
+  <data name="FoliaStatuswaiting" xml:space="preserve"><value>音楽が読み込まれています。プレイヤーでシステムメディア情報の有効化を確認してください。</value></data>
+  <data name="FoliaStatusloading" xml:space="preserve"><value>歌詞の一致を探しています…</value></data>
+  <data name="FoliaStatusReadyOriginalSound" xml:space="preserve"><value>歌詞準備完了 · Sincerus</value></data>
+  <data name="FoliaStatusReadyCache" xml:space="preserve"><value>歌詞準備完了 · LightRhymesのキャッシュ</value></data>
+  <data name="FoliaStatusReadyOnline" xml:space="preserve"><value>歌詞準備完了 · オンライン一致</value></data>
+  <data name="FoliaStatusReadyPreview" xml:space="preserve"><value>プレビュー用の歌詞を読み込みました。</value></data>
+  <data name="FoliaStatusmissing" xml:space="preserve"><value>一致する歌詞が見つかりませんでした。曲情報を表示しています。</value></data>
+  <data name="FoliaStatusfailed" xml:space="preserve"><value>歌詞が読み込めませんでした。再一致を試してください。</value></data>
+  <data name="FoliaOption_classic.Content" xml:space="preserve"><value>Luminous</value></data>
+  <data name="FoliaOption_cadenza.Content" xml:space="preserve"><value>Mindscape</value></data>
+  <data name="FoliaOption_partita.Content" xml:space="preserve"><value>Partita</value></data>
+  <data name="FoliaOption_fume.Content" xml:space="preserve"><value>Fume</value></data>
+  <data name="FoliaOption_cappella.Content" xml:space="preserve"><value>Cappella</value></data>
+  <data name="FoliaOption_tilt.Content" xml:space="preserve"><value>Tilt</value></data>
+  <data name="FoliaOption_claddagh.Content" xml:space="preserve"><value>Claddagh</value></data>
+  <data name="FoliaOption_monet.Content" xml:space="preserve"><value>Monet</value></data>
+  <data name="FoliaOption_diorama.Content" xml:space="preserve"><value>Diorama</value></data>
+  <data name="FoliaOption_pendolo.Content" xml:space="preserve"><value>Pendolo</value></data>
+  <data name="FoliaOption_sonnet.Content" xml:space="preserve"><value>Sonnet</value></data>
+  <data name="FoliaOption_tempera.Content" xml:space="preserve"><value>Tempera</value></data>
+  <data name="FoliaOption_lumiere.Content" xml:space="preserve"><value>Lumiere</value></data>
+  <data name="FoliaModeName_classic" xml:space="preserve"><value>Luminous</value></data>
+  <data name="FoliaModeName_cadenza" xml:space="preserve"><value>Mindscape</value></data>
+  <data name="FoliaModeName_partita" xml:space="preserve"><value>Partita</value></data>
+  <data name="FoliaModeName_fume" xml:space="preserve"><value>Fume</value></data>
+  <data name="FoliaModeName_cappella" xml:space="preserve"><value>Cappella</value></data>
+  <data name="FoliaModeName_tilt" xml:space="preserve"><value>Tilt</value></data>
+  <data name="FoliaModeName_claddagh" xml:space="preserve"><value>Claddagh</value></data>
+  <data name="FoliaModeName_monet" xml:space="preserve"><value>Monet</value></data>
+  <data name="FoliaModeName_diorama" xml:space="preserve"><value>Diorama</value></data>
+  <data name="FoliaModeName_pendolo" xml:space="preserve"><value>Pendolo</value></data>
+  <data name="FoliaModeName_sonnet" xml:space="preserve"><value>Sonnet</value></data>
+  <data name="FoliaModeName_tempera" xml:space="preserve"><value>Tempera</value></data>
+  <data name="FoliaModeName_lumiere" xml:space="preserve"><value>Lumiere</value></data>
+  <data name="FoliaModeName_hanabi" xml:space="preserve"><value>Hanabi</value></data>
+  <data name="FoliaModeName_metaphor" xml:space="preserve"><value>Metaphor</value></data>
+  <data name="FoliaModeName_nebbia" xml:space="preserve"><value>Nebbia</value></data>
+  <data name="FoliaModeName_wenflash" xml:space="preserve"><value>Wenflash</value></data>
+  <data name="FoliaOption_wenflash.Content" xml:space="preserve"><value>Wenflash</value></data>
+  <data name="FoliaModeName_overprint" xml:space="preserve"><value>Overprint</value></data>
+  <data name="FoliaOption_overprint.Content" xml:space="preserve"><value>Overprint</value></data>
+  <data name="FoliaOption_hanabi.Content" xml:space="preserve"><value>Hanabi</value></data>
+  <data name="FoliaOption_metaphor.Content" xml:space="preserve"><value>Metaphor</value></data>
+  <data name="FoliaOption_nebbia.Content" xml:space="preserve"><value>Nebbia</value></data>
+  <data name="RayscapeEffectName" xml:space="preserve"><value>Rayscape</value></data>
+  <data name="RayscapeEffectOption.Content" xml:space="preserve"><value>Rayscape</value></data>
+  <data name="SettingsSectionRayscape.Text" xml:space="preserve"><value>Rayscape</value></data>
+  <data name="RayscapeIntroduction.Text" xml:space="preserve"><value>ハードウェアレイトレーシング（DXR）とパストレーシングによって駆動されるリアルタイム3Dシーン。動的な天気、歌詞の表示、浮かび上がる歌詞、音声反応の照明を特徴として、HDRと字幕のタイプグラフィックは一般的設定に従います。</value></data>
+  <data name="RayscapeStatusCard.Header" xml:space="preserve"><value>レイトレーシングの状態</value></data>
+  <data name="RayscapeSceneSection.Text" xml:space="preserve"><value>シーンと環境</value></data>
+  <data name="RayscapeBoardLyrics.Header" xml:space="preserve"><value>シーン内の歌詞</value></data>
+  <data name="RayscapeBoardLyrics.Description" xml:space="preserve"><value>このウィンドウ内のビジュアルと浮遊文字のスタイルを調整します。</value></data>
+  <data name="RayscapeBoardFontFamily.Header" xml:space="preserve"><value>フォント</value></data>
+  <data name="RayscapeBoardFontFamily.Description" xml:space="preserve"><value>インストールされたフォントから選ぶことができます。欠損文字はシステムフォントフォールバックを使用します。</value></data>
+  <data name="RayscapeBoardFontPicker.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>シーン内の歌詞のフォント</value></data>
+  <data name="RayscapeBoardFontWeight.Header" xml:space="preserve"><value>フォントの太さ</value></data>
+  <data name="RayscapeBoardFontWeight.Description" xml:space="preserve"><value>100は細い、400は普通、900は太いです。</value></data>
+  <data name="RayscapeCameraSection.Text" xml:space="preserve"><value>カメラと大気</value></data>
+  <data name="RayscapeQualitySection.Text" xml:space="preserve"><value>レイトレーシングと品質</value></data>
+  <data name="FoliaMachiTimeOfDay.Header" xml:space="preserve"><value>時間帯</value></data>
+  <data name="FoliaMachiTimeOfDay_auto.Content" xml:space="preserve"><value>自動</value></data>
+  <data name="FoliaMachiTimeOfDay_cycle.Content" xml:space="preserve"><value>昼夜サイクル（4分）</value></data>
+  <data name="FoliaMachiTimeOfDay_day.Content" xml:space="preserve"><value>昼</value></data>
+  <data name="FoliaMachiTimeOfDay_dusk.Content" xml:space="preserve"><value>暮色</value></data>
+  <data name="FoliaMachiTimeOfDay_night.Content" xml:space="preserve"><value>夜</value></data>
+  <data name="FoliaMachiWeather.Header" xml:space="preserve"><value>天気</value></data>
+  <data name="FoliaMachiWeather_auto.Content" xml:space="preserve"><value>自動</value></data>
+  <data name="FoliaMachiWeather_clear.Content" xml:space="preserve"><value>晴れ</value></data>
+  <data name="FoliaMachiWeather_rain.Content" xml:space="preserve"><value>雨</value></data>
+  <data name="FoliaMachiWeather_snow.Content" xml:space="preserve"><value>雪</value></data>
+  <data name="FoliaMachiWeather_fog.Content" xml:space="preserve"><value>霧</value></data>
+  <data name="FoliaMachiScene.Header" xml:space="preserve"><value>シーン</value></data>
+  <data name="FoliaMachiMotion.Header" xml:space="preserve"><value>カメラの移動</value></data>
+  <data name="FoliaMachiFocalLength.Header" xml:space="preserve"><value>焦点距離（mm）</value></data>
+  <data name="FoliaMachiFocalLength.Description" xml:space="preserve"><value>24mmの高さに基づく35mmフルフレーム相当です。焦点距離が長いほど視界は狭くなります。</value></data>
+  <data name="FoliaMachiSamplesPerPixel.Header" xml:space="preserve"><value>ピクセルあたりのサンプル数 (SPP)</value></data>
+  <data name="FoliaMachiSamplesPerPixel.Description" xml:space="preserve"><value>レンダリングされる每个ピクセルあたりの照明サンプル数。値が高くなるほどノイズが減少します。</value></data>
+  <data name="FoliaMachiMaxBounces.Header" xml:space="preserve"><value>最大反射回数</value></data>
+  <data name="FoliaMachiMaxBounces.Description" xml:space="preserve"><value>光の経路あたりに許可される反射または屈折の数。値が高くなるほど間接照明が正確に捕獲されます。</value></data>
+  <data name="FoliaMachiDenoiser.Header" xml:space="preserve"><value>パストレーシングのノイズ除去</value></data>
+  <data name="FoliaMachiDenoiserAuto.Content" xml:space="preserve"><value>自動 (DLSS RRを優先)</value></data>
+  <data name="FoliaMachiDenoiserNone.Content" xml:space="preserve"><value>ノイズ除去なし</value></data>
+  <data name="FoliaMachiChromaticAberration.Header" xml:space="preserve"><value>色相異常</value></data>
+  <data name="FoliaMachiDepthOfField.Header" xml:space="preserve"><value>景深 blur</value></data>
+  <data name="FoliaMachiBloom.Header" xml:space="preserve"><value>ブルーム</value></data>
+  <data name="FoliaMachiBloom.Description" xml:space="preserve"><value>ブloom および水平光のストレック。</value></data>
+  <data name="FoliaMachiNeonStrength.Header" xml:space="preserve"><value>スペクトルの反応強度</value></data>
+  <data name="FoliaMachiNeonStrength.Description" xml:space="preserve"><value>街のスペクトル表示、九龍のレベルメーター、客船の窓や照明が音楽に反応する強さを調整します。Neon Tidegate では、アーチのスペクトル、帯域グループごとのピーク、全体のレベル、車輪と塔の照明にも反映されます。0 で反応を無効にします。</value></data>
+  <data name="MachiRawActive" xml:space="preserve"><value>ハードウェアパストレーシングが有効です（ノイズ除去なし）。</value></data>
+  <data name="MachiRawSuperResolutionActive" xml:space="preserve"><value>ハードウェアパストレーシングで {0} を使用中です（ノイズ除去なし）。</value></data>
+  <data name="MachiRawFallback" xml:space="preserve"><value>選択した再構築モードは利用できません。FXAAを使用してデノイズなしで実行します。</value></data>
+  <data name="MachiRawScaleUnsupported" xml:space="preserve"><value>選択した再構築モードはこの入力サイズをサポートしていません。FXAAを使用してデノイズなしで実行します。</value></data>
+  <data name="FoliaMachiGpuQualityOverride.Header" xml:space="preserve"><value>オーバライド GPU品質</value></data>
+  <data name="FoliaMachiGpuQualityOverride.Description" xml:space="preserve"><value>Rayscapeのアンチエイリアス、DLSSモデルプリセット、レンダリングスケールを設定します。オフの場合、一般的なGPU品質設定をフォロします。</value></data>
+  <data name="FoliaMachiGpuQualityToggle.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>RayscapeのGPU品質をオーバライド</value></data>
+  <data name="FoliaMachiDlssPreset.Header" xml:space="preserve"><value>DLSSモデルプリセット</value></data>
+  <data name="FoliaMachiDlssPreset.Description" xml:space="preserve"><value>DLSS スーパーリゾリューションに適用されます。レイレコンストラクションは独自のモデルを使用します。</value></data>
+  <data name="FoliaMachiDlssPresetInherit.Content" xml:space="preserve"><value>一般的な設定をフォロします</value></data>
+  <data name="FoliaMachiAntiAliasing.Header" xml:space="preserve"><value>アンチエイリアス</value></data>
+  <data name="FoliaMachiAntiAliasing.Description" xml:space="preserve"><value>NRDまたはノイズ除去が適用されています。GPUのサポートしているアップスケーラーが自動的に選ばれます。アップスケーリングが利用できない場合、FXAAが使用されます。</value></data>
+  <data name="FoliaMachiAntiAliasingAuto.Content" xml:space="preserve"><value>自動（GPUアップスケーリング）</value></data>
+  <data name="MachiNrdSuperResolutionActive" xml:space="preserve"><value>NRD と {0} を使用したハードウェアパストレーシングが有効です。</value></data>
+  <data name="MachiRrFallbackSuperResolution" xml:space="preserve"><value>DLSSレイレイレコンストラクションは利用できません。NRDと{0}が有効です。</value></data>
+  <data name="MachiSceneAuto.Content" xml:space="preserve"><value>曲ごとに選ぶ</value></data>
+  <data name="MachiSceneKonbini.Content" xml:space="preserve"><value>コンビニ</value></data>
+  <data name="MachiSceneStation.Content" xml:space="preserve"><value>ガソリンスターション</value></data>
+  <data name="MachiSceneKowloon.Content" xml:space="preserve"><value>九龍バー</value></data>
+  <data name="MachiSceneCruise.Content" xml:space="preserve"><value>海洋クルーズ</value></data>
+  <data name="MachiSceneCyberpunk.Content" xml:space="preserve"><value>Neon Tidegate</value></data>
+  <data name="MachiSceneName_auto" xml:space="preserve"><value>曲ごとに選ぶ</value></data>
+  <data name="MachiSceneName_konbini" xml:space="preserve"><value>コンビニ</value></data>
+  <data name="MachiSceneName_station" xml:space="preserve"><value>ガソリンスターション</value></data>
+  <data name="MachiSceneName_kowloon" xml:space="preserve"><value>九龍バー</value></data>
+  <data name="MachiSceneName_cruise" xml:space="preserve"><value>海洋クルーズ</value></data>
+  <data name="MachiSceneName_cyberpunk" xml:space="preserve"><value>Neon Tidegate</value></data>
+  <data name="MachiCapabilityPending" xml:space="preserve"><value>RayscapeはDXRをサポートするGPUが必要です。</value></data>
+  <data name="MachiRequiresDxr" xml:space="preserve"><value>このGPUはDXRをサポートしていませんので、Rayscapeステージは利用できません。一般設定で下部サブタイトルを有効にできます。</value></data>
+  <data name="MachiDxrAvailable" xml:space="preserve"><value>ハードウェアレイトレースが利用可能です。</value></data>
+  <data name="MachiNrdActive" xml:space="preserve"><value>NRDによるハードウェアパストレースが有効です。</value></data>
+  <data name="MachiRrActive" xml:space="preserve"><value>DLSSレイレイレコンストラクションによるハードウェアパストレースが有効です。</value></data>
+  <data name="MachiRrFallback" xml:space="preserve"><value>DLSSレイレイレコンストラクションは利用できません。NRDが有効です。</value></data>
+  <data name="MachiStageFailed" xml:space="preserve"><value>Rayscapeステージを開始できませんでした。シーンまたは効果を切り替えて再試行してください。一般設定で下部サブタイトルを有効にできます。</value></data>
+  <data name="MachiFrameLoading" xml:space="preserve"><value>Rayscapeのシーンをレンダリング中…</value></data>
+  <data name="MachiFrameFailed" xml:space="preserve"><value>Rayscapeがレンダリングできません。シーンまたは効果を切り替えて再試行してください。</value></data>
+  <data name="FoliaMetaphorSettings.Header" xml:space="preserve"><value>メタファー設定</value></data>
+  <data name="FoliaMetaphorNegative.Header" xml:space="preserve"><value>暗い紙に明るいインク</value></data>
+  <data name="FoliaNebbiaSettings.Header" xml:space="preserve"><value>霧書き</value></data>
+  <data name="FoliaWenflashSettings.Header" xml:space="preserve"><value>Wenflash設定</value></data>
+  <data name="FoliaWenflashMonochrome.Header" xml:space="preserve"><value>黒と白</value></data>
+  <data name="FoliaWenflashMonochrome.Description" xml:space="preserve"><value>特定の単語や歌詞の行で、黒地に白文字と白地に黒文字を切り替えます。</value></data>
+  <data name="FoliaWenflashLetterbox.Header" xml:space="preserve"><value>上下の黒帯をアニメーション表示</value></data>
+  <data name="FoliaWenflashLetterbox.Description" xml:space="preserve"><value>歌词カメラと一緒に回転し厚みを変化させるエッジマットを表示する</value></data>
+  <data name="FoliaNebbiaBehind.Header" xml:space="preserve"><value>ウィンドウビュー</value></data>
+  <data name="FoliaNebbiaBehind_night.Content" xml:space="preserve"><value>夜の通り道</value></data>
+  <data name="FoliaNebbiaBehind_aquarium.Content" xml:space="preserve"><value>水槽</value></data>
+  <data name="FoliaNebbiaBehind_backdrop.Content" xml:space="preserve"><value>共有背景</value></data>
+  <data name="FoliaNebbiaGlass.Header" xml:space="preserve"><value>ガラス表面</value></data>
+  <data name="FoliaNebbiaGlass_rain.Content" xml:space="preserve"><value>雨</value></data>
+  <data name="FoliaNebbiaGlass_dew.Content" xml:space="preserve"><value>凝縮</value></data>
+  <data name="FoliaNebbiaGlass_snow.Content" xml:space="preserve"><value>雪</value></data>
+  <data name="FoliaOption_common.Content" xml:space="preserve"><value>Common</value></data>
+  <data name="FoliaOption_latent.Content" xml:space="preserve"><value>Latent</value></data>
+  <data name="FoliaOption_nomand.Content" xml:space="preserve"><value>Nomand</value></data>
+  <data name="FoliaOption_sora.Content" xml:space="preserve"><value>Sora</value></data>
+  <data name="FoliaOption_dithering.Content" xml:space="preserve"><value>ドットパターン</value></data>
+  <data name="FoliaOption_fluted-glass.Content" xml:space="preserve"><value>フルーテッドガラス</value></data>
+  <data name="FoliaOption_paper-texture.Content" xml:space="preserve"><value>紙のテクスチャ</value></data>
+  <data name="FoliaOption_halftone-dots.Content" xml:space="preserve"><value>半調点</value></data>
+  <data name="FoliaOption_lens-distortion.Content" xml:space="preserve"><value>レンズ歪曲</value></data>
+<data name="FoliaCoverBackground.Header" xml:space="preserve"><value>カバー色オーバーレイ</value></data>
+<data name="FoliaCoverBackground.Description" xml:space="preserve"><value>blur されたカバーを Fluid バックグラウンドに_blend する。オフの場合、テーマカラーと幾何学的形状を使用する</value></data>
+  <data name="ShaderManagement.Header" xml:space="preserve"><value>シェーダー管理</value></data>
+  <data name="ShaderManagement.Description" xml:space="preserve"><value>キャッシュはアプリケーション alongside に保存されます。ソースまたはコンパイラオプションの変更はバイトコードを無効化し、GPU、ドライバーまたはOSの変更はドライバーパイプラインを無効化します。</value></data>
+  <data name="ShaderCacheRebuildButton.Content" xml:space="preserve"><value>クリアして再構築</value></data>
+  <data name="ShaderCacheStatusReady" xml:space="preserve"><value>シェーダーとドライバーパイプラインのキャッシュをクリアし、インストール済みシェーダーを再コンパイルします。</value></data>
+  <data name="ShaderCacheStatusRunning" xml:space="preserve"><value>シェーダーキャッシュのクリアと再構築…</value></data>
+  <data name="ShaderCacheStatusComplete" xml:space="preserve"><value>{0} シェーダーエントリポイントが再構築されました。GPU効果は自動的に再読み込みされます。</value></data>
+  <data name="ShaderCacheStatusFailed" xml:space="preserve"><value>キャッシュ再構築に失敗しました: {0}</value></data>
+  <data name="LyricsCacheTitle.Text" xml:space="preserve"><value>歌詞キャッシュ</value></data>
+  <data name="LyricsCacheEnabled.Header" xml:space="preserve"><value>オンラインの歌詞をキャッシュ</value></data>
+  <data name="LyricsCacheEnabled.Description" xml:space="preserve"><value>タイトル、アーティスト、アルバムに基づいて成功した検索結果を保存します。Sincerusの歌詞と設定へのアクセスは読み込み専用です。</value></data>
+  <data name="LyricsCacheToggle.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>オンラインの歌詞をキャッシュ</value></data>
+  <data name="LyricsCacheFolder.Header" xml:space="preserve"><value>キャッシュフォルダ</value></data>
+  <data name="LyricsCacheFolder.Description" xml:space="preserve"><value>空欄にするとLightRhymesのアプリケーションデータフォルダを使用します。フォルダを変更しても既存のファイルは保持されます。</value></data>
+  <data name="LyricsCacheFolderInput.PlaceholderText" xml:space="preserve"><value>デフォルトのアプリケーションデータフォルダ</value></data>
+  <data name="LyricsCacheFolderInput.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>歌詞キャッシュフォルダ（絶対パス）</value></data>
+  <data name="LyricsCacheFolderInvalid" xml:space="preserve"><value>有効な絶対パスを入力してください。このパスではキャッシュが利用できません。</value></data>
+  <data name="FoliaFontPicker.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>歌詞のフォント</value></data>
+  <data name="LyricsCacheBrowse.Content" xml:space="preserve"><value>ブラウズ…</value></data>
+  <data name="LyricsCachePickerFailed" xml:space="preserve"><value>歌詞キャッシュフォルダを選ぶことができません</value></data>
+  <data name="LyricsCachePickerClose" xml:space="preserve"><value>閉じる</value></data>
+  <data name="FoliaSonnetSettings.Header" xml:space="preserve"><value>Sonnet設定</value></data>
+  <data name="FoliaSonnetBackgroundMg.Header" xml:space="preserve"><value>幾何学とHUD</value></data>
+  <data name="FoliaSonnetFixedGeometry.Header" xml:space="preserve"><value>固定幾何学</value></data>
+  <data name="FoliaSonnetDecorations.Header" xml:space="preserve"><value>浮遊する装飾</value></data>
+  <data name="FoliaSonnetGuides.Header" xml:space="preserve"><value>テキストガイド</value></data>
+  <data name="FoliaSonnetFrame.Header" xml:space="preserve"><value>ビューフレーム</value></data>
+  <data name="FoliaSonnetTransitions.Header" xml:space="preserve"><value>ソネットカメラとセクショントランジション</value></data>
+  <data name="FoliaSonnetPostProcess.Header" xml:space="preserve"><value>フィルムとレンズのポストプロセシング</value></data>
+  <data name="FoliaRealtimeMotion.Header" xml:space="preserve"><value>強化された音声運動</value></data>
+  <data name="FoliaSonnetMotionStrength.Header" xml:space="preserve"><value>レンズのパンチとテア強度</value></data>
+  <data name="FoliaDioramaSettings.Header" xml:space="preserve"><value>ディオラマ設定</value></data>
+  <data name="FoliaDioramaMotionStrength.Header" xml:space="preserve"><value>リップルと語彙ジャンプ強度</value></data>
+  <data name="FoliaPendoloSettings.Header" xml:space="preserve"><value>ペンドロ設定</value></data>
+  <data name="FoliaPendoloSettings.Description" xml:space="preserve"><value>強化された音声運動を有効にすると、ペンドロが音声に反応してアニメーションされます。</value></data>
+  <data name="FoliaPendoloMotionStrength.Header" xml:space="preserve"><value>ドラムヘッド運動と光強度</value></data>
+  <data name="FoliaRealtimeMotion.Description" xml:space="preserve"><value>共通背景でのスペクトル駆動スケーリングを向上させ、ソネット、ディオラマおよびペンドロなどのモードで音声トランジエント効果を有効にします。</value></data>
+  <data name="FoliaFumeSettings.Header" xml:space="preserve"><value>フム設定</value></data>
+  <data name="FoliaFumeGeometry.Header" xml:space="preserve"><value>幾何学的背景</value></data>
+  <data name="FoliaFumeGeometryOpacity.Header" xml:space="preserve"><value>幾何学の不透明度</value></data>
+  <data name="FoliaFumeGlow.Header" xml:space="preserve"><value>光の強度</value></data>
+  <data name="FoliaDioramaSoul.Header" xml:space="preserve"><value>ソウルドリフト</value></data>
+  <data name="FoliaDioramaSoulActive.Header" xml:space="preserve"><value>歌唱中のドリフト</value></data>
+  <data name="FoliaDioramaSoulStrength.Header" xml:space="preserve"><value>ソウル強度</value></data>
+  <data name="FoliaDioramaGlow.Header" xml:space="preserve"><value>歌唱の光</value></data>
+  <data name="FoliaDioramaGlowStrength.Header" xml:space="preserve"><value>光の強度</value></data>
+  <data name="FoliaDioramaGradient.Header" xml:space="preserve"><value>進行中のリヤリカラー</value></data>
+  <data name="FoliaDioramaParticleScale.Header" xml:space="preserve"><value>粒子サイズ</value></data>
+  <data name="FoliaDioramaParticleGlow.Header" xml:space="preserve"><value>粒子光</value></data>
+  <data name="FoliaTemperaSettings.Header" xml:space="preserve"><value>テンペラ設定</value></data>
+  <data name="FoliaTemperaTransitions.Header" xml:space="preserve"><value>テンペラカメラトランジション</value></data>
+  <data name="FoliaTemperaBlocks.Header" xml:space="preserve"><value>構成ブロック</value></data>
+  <data name="FoliaTemperaDecor.Header" xml:space="preserve"><value>装飾</value></data>
+  <data name="FoliaTemperaInversion.Header" xml:space="preserve"><value>テキスト反転</value></data>
+  <data name="FoliaTemperaPostProcess.Header" xml:space="preserve"><value>ポストプロセシング</value></data>
+  <data name="FoliaTemperaGrain.Header" xml:space="preserve"><value>グライン</value></data>
+  <data name="FoliaTemperaContrast.Header" xml:space="preserve"><value>コントラスト</value></data>
+  <data name="FoliaTemperaRgbShift.Header" xml:space="preserve"><value>RGBシフト</value></data>
+  <data name="FoliaTemperaVignette.Header" xml:space="preserve"><value>ヴィネット</value></data>
+  <data name="FoliaTemperaLens.Header" xml:space="preserve"><value>レンズ曲率</value></data>
+  <data name="FoliaLumiereSettings.Header" xml:space="preserve"><value>ルミエ設定</value></data>
+  <data name="FoliaLumiereLight.Header" xml:space="preserve"><value>光強度</value></data>
+  <data name="FoliaLumiereAudio.Header" xml:space="preserve"><value>音響反応強度</value></data>
+  <data name="FoliaLumiereFog.Header" xml:space="preserve"><value>霧密度</value></data>
+  <data name="FoliaLumiereDarkField.Header" xml:space="preserve"><value>暗場</value></data>
+  <data name="FoliaLumiereBloom.Header" xml:space="preserve"><value>グラフィックブルーム</value></data>
+  <data name="FoliaLumiereTextBloom.Header" xml:space="preserve"><value>テキストブルーム</value></data>
+  <data name="FoliaLumiereUnlitOpacity.Header" xml:space="preserve"><value>未照明テキスト不透明度</value></data>
+  <data name="FoliaLumiereMotes.Header" xml:space="preserve"><value>モテ量</value></data>
+  <data name="FoliaLumiereEcho.Header" xml:space="preserve"><value>背景歌詞エコーズ</value></data>
+  <data name="FoliaLumiereDecay.Header" xml:space="preserve"><value>トレールデカイ</value></data>
+  <data name="FoliaLumiereLineArt.Header" xml:space="preserve"><value>ラインアート</value></data>
+  <data name="FoliaLumiereFrontBokeh.Header" xml:space="preserve"><value>フォアグラウンドボケ</value></data>
+  <data name="FoliaLumiereTrails.Header" xml:space="preserve"><value>テキストトレール</value></data>
+  <data name="FoliaLumiereFrame.Header" xml:space="preserve"><value>オーバーレイフレーム</value></data>
+  <data name="FoliaLumiereTextOnly.Header" xml:space="preserve"><value>テキストのみ</value></data>
+  <data name="FoliaLumiereThemeMix.Header" xml:space="preserve"><value>テーマカラーミックス</value></data>
+  <data name="FoliaLatentSettings.Header" xml:space="preserve"><value>Latent 背景の設定</value></data>
+  <data name="FoliaLatentSettings.Description" xml:space="preserve"><value>オーディオレスポンスをカスタムに設定して、ビートレスポンスとオーディオドリブンなスピードを調整できます。</value></data>
+  <data name="FoliaLatentMesh.Header" xml:space="preserve"><value>メッシュグレデーションレイヤー</value></data>
+  <data name="FoliaLatentDither.Header" xml:space="preserve"><value>ディテリングレイヤー</value></data>
+  <data name="FoliaLatentBeat.Header" xml:space="preserve"><value>強化されたビートレスポンス</value></data>
+  <data name="FoliaLatentMeshSpeed.Header" xml:space="preserve"><value>メッシュベーススピード</value></data>
+  <data name="FoliaLatentMeshAudioSpeed.Header" xml:space="preserve"><value>メッシュオーディオスピード</value></data>
+  <data name="FoliaLatentDitherSpeed.Header" xml:space="preserve"><value>ディテリングベーススピード</value></data>
+  <data name="FoliaLatentDitherAudioSpeed.Header" xml:space="preserve"><value>ディテリングオーディオスピード</value></data>
+  <data name="FoliaLatentSize.Header" xml:space="preserve"><value>ディテリングサイズ</value></data>
+  <data name="FoliaLatentOpacity.Header" xml:space="preserve"><value>ディテリング不透明度</value></data>
+  <data name="FoliaLatentDistortion.Header" xml:space="preserve"><value>メッシュディストーション</value></data>
+  <data name="FoliaLatentSwirl.Header" xml:space="preserve"><value>メッシュスワール</value></data>
+  <data name="FoliaNomandSettings.Header" xml:space="preserve"><value>画像背景設定</value></data>
+  <data name="FoliaNomandSize.Header" xml:space="preserve"><value>ディテリングサイズ</value></data>
+  <data name="FoliaNomandSteps.Header" xml:space="preserve"><value>カラーステップ</value></data>
+  <data name="FoliaNomandOriginal.Header" xml:space="preserve"><value>元の色</value></data>
+  <data name="FoliaNomandInverted.Header" xml:space="preserve"><value>逆色</value></data>
+  <data name="FoliaNomandGlassSize.Header" xml:space="preserve"><value>フルーテッドガラスのサイズ</value></data>
+  <data name="FoliaNomandGlassDistortion.Header" xml:space="preserve"><value>フルーテッドガラスの歪み</value></data>
+  <data name="FoliaNomandGlassBlur.Header" xml:space="preserve"><value>フルーテッドガラスの blur</value></data>
+  <data name="FoliaNomandPaperContrast.Header" xml:space="preserve"><value>紙のコントラスト</value></data>
+  <data name="FoliaNomandPaperRoughness.Header" xml:space="preserve"><value>紙の粗さ</value></data>
+  <data name="FoliaNomandPaperFiber.Header" xml:space="preserve"><value>紙の纤维</value></data>
+  <data name="FoliaNomandDotSize.Header" xml:space="preserve"><value>ハーフトーンのサイズ</value></data>
+  <data name="FoliaNomandDotRadius.Header" xml:space="preserve"><value>ハーフトーンの半径</value></data>
+  <data name="FoliaNomandDotContrast.Header" xml:space="preserve"><value>ハーフトーンのコントラスト</value></data>
+  <data name="FoliaNomandDotOriginal.Header" xml:space="preserve"><value>ハーフトーンの元の色</value></data>
+  <data name="FoliaNomandDotInverted.Header" xml:space="preserve"><value>ハーフトーンの逆色</value></data>
+  <data name="FoliaNomandLensSpread.Header" xml:space="preserve"><value>レンズの広がり</value></data>
+  <data name="FoliaNomandLensBulge.Header" xml:space="preserve"><value>レンズの隆起</value></data>
+  <data name="FoliaNomandLensDispersion.Header" xml:space="preserve"><value>レンズの分散</value></data>
+  <data name="FoliaNomandOverlay.Header" xml:space="preserve"><value>背景オーバーレイ</value></data>
+  <data name="FoliaNomandOverlayOpacity.Header" xml:space="preserve"><value>オーバーレイの不透明度</value></data>
+  <data name="FoliaThemeSettings.Header" xml:space="preserve"><value>テーマと歌詞の色</value></data>
+  <data name="FoliaThemeSettings.Description" xml:space="preserve"><value>テーマの色を自動生成し、長音を強調します。</value></data>
+  <data name="FoliaThemeSource.Header" xml:space="preserve"><value>テーマのソース</value></data>
+  <data name="FoliaThemeVariant.Header" xml:space="preserve"><value>テーマの変種</value></data>
+  <data name="FoliaThemeOption_cover.Content" xml:space="preserve"><value>カバーの色</value></data>
+  <data name="FoliaThemeOption_preset.Content" xml:space="preserve"><value>オリジナルプリセット</value></data>
+  <data name="FoliaThemeOption_dark.Content" xml:space="preserve"><value>ダーク / ミッドナイト</value></data>
+  <data name="FoliaThemeOption_light.Content" xml:space="preserve"><value>ライト / デイタイム</value></data>
+  <data name="FoliaThemeRegenerate.Header" xml:space="preserve"><value>カバーパレット再生成</value></data>
+  <data name="FoliaThemeRegenerate.Description" xml:space="preserve"><value>元の色調アルゴリズムを使用します；サイズ変更やエフェクトの切り替えは生成されたパレットを保持します。</value></data>
+  <data name="FoliaThemeRegenerateButton.Content" xml:space="preserve"><value>再生成</value></data>
+  <data name="FoliaKeywordColors.Header" xml:space="preserve"><value>延長された音節の色</value></data>
+  <data name="FoliaThemeOption_system.Content" xml:space="preserve"><value>システムに従う</value></data>
+  <data name="FoliaKeywordColors.Description" xml:space="preserve"><value>音節の長さに基づいて延長された音節を選択し、対応するテーマカラーを生成します。ラインタイムの歌詞は推測されません。</value></data>
+  <data name="RunInBackground.Header" xml:space="preserve"><value>バックグラウンドで実行</value></data>
+  <data name="RunInBackground.Description" xml:space="preserve"><value>閉じたウィンドウはタスクトレイから開けます。壁紙の動作は続きます。</value></data>
+  <data name="RunInBackgroundToggle.AutomationProperties.Name" xml:space="preserve"><value>バックグラウンドで実行</value></data>
+  <data name="DiagnosticLogs.Header" xml:space="preserve"><value>診断ログ</value></data>
+  <data name="DiagnosticLogs.Description" xml:space="preserve"><value>起動時や壁紙の設定時の情報と例外の詳細を記録します。問題を再現した後、開発者にファイルを共有してください。</value></data>
+  <data name="OpenLogDirectory.Content" xml:space="preserve"><value>ログフォルダを開く</value></data>
+  <data name="GeneralSubtitleSection.Text" xml:space="preserve"><value>歌詞字幕</value></data>
+  <data name="BottomSubtitle.Header" xml:space="preserve"><value>下部字幕</value></data>
+  <data name="BottomSubtitle.Description" xml:space="preserve"><value>このウィンドウの下部に同期された歌詞と翻訳を表示します。</value></data>
+  <data name="BottomSubtitleToggle.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>下部字幕</value></data>
+  <data name="SubtitleFontFamily.Header" xml:space="preserve"><value>字幕フォント</value></data>
+  <data name="SubtitleFontFamily.Description" xml:space="preserve"><value>Aurora Ring、Sonic Topography、Folia、Rayscapeに独立して適用され、Foliaのステージフォントを変更しないです。</value></data>
+  <data name="SubtitleFontPicker.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>字幕フォント</value></data>
+  <data name="SubtitleFontSize.Header" xml:space="preserve"><value>字幕フォントサイズ</value></data>
+  <data name="SubtitleFontSize.Description" xml:space="preserve"><value>下部歌詞字幕のベースフォントサイズ（12–48px）。長い行とコンパクトなウィンドウでも自動的にスケーリングされます。</value></data>
+  <data name="SubtitleFontSizeSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>ピクセル単位のサブタイトルフォントサイズ</value></data>
+  <data name="WindowManagementHeading.Text" xml:space="preserve"><value>ウィンドウ管理</value></data>
+  <data name="WindowManagementCreateButton.Content" xml:space="preserve"><value>新しいウィンドウ</value></data>
+  <data name="WindowManagementList.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>ビジュアライザウィンドウ</value></data>
+  <data name="WindowManagementEmpty.Text" xml:space="preserve"><value>ビジュアライザを開始するためにウィンドウを作成します。</value></data>
+  <data name="WindowManagementDetails.Header" xml:space="preserve"><value>ウィンドウ設定</value></data>
+  <data name="WindowManagementOpenSettingsButton.Content" xml:space="preserve"><value>設定を開く</value></data>
+  <data name="WindowManagementName.Header" xml:space="preserve"><value>ウィンドウ名</value></data>
+  <data name="WindowManagementNameInput.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>ウィンドウ名</value></data>
+  <data name="WindowManagementRenameButton.Content" xml:space="preserve"><value>保存名</value></data>
+  <data name="WindowManagementDisplay.Header" xml:space="preserve"><value>推奨表示</value></data>
+  <data name="WindowManagementDisplay.Description" xml:space="preserve"><value>ウィジェットと壁紙に適用されます。</value></data>
+  <data name="WindowManagementDisplayInput.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>推奨表示</value></data>
+  <data name="WindowManagementMode.Header" xml:space="preserve"><value>ウィンドウモード</value></data>
+  <data name="WindowManagementVisibility.Header" xml:space="preserve"><value>ウィジェットの表示</value></data>
+  <data name="WindowManagementLockState.Header" xml:space="preserve"><value>ウィジェットのロック</value></data>
+  <data name="WindowManagementBackground.Header" xml:space="preserve"><value>バックグラウンドで実行</value></data>
+  <data name="WindowManagementBackground.Description" xml:space="preserve"><value>ウィンドウの閉じるボタンが押されたときにトライアを隠します。</value></data>
+  <data name="WindowManagementBackgroundToggle.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>バックグラウンドで実行</value></data>
+  <data name="WindowManagementClose.Header" xml:space="preserve"><value>ウィンドウの削除</value></data>
+  <data name="WindowManagementClose.Description" xml:space="preserve"><value>少なくとも2つのビジュアライザウィンドウが開いているときに有効です。</value></data>
+  <data name="WindowManagementCloseButton.Content" xml:space="preserve"><value>ウィンドウの削除</value></data>
+  <data name="WindowManagementCloseConfirm" xml:space="preserve"><value>「{0}」は閉じられ、スタートアップから削除されます。Manage Windowsで復元できます。</value></data>
+  <data name="WindowManagementShow" xml:space="preserve"><value>ウィンドウを表示</value></data>
+  <data name="WindowManagementHide" xml:space="preserve"><value>ウィンドウを隠す</value></data>
+  <data name="WindowManagementUseWidget" xml:space="preserve"><value>ウィジェットに切り替え</value></data>
+  <data name="WindowManagementUseWallpaper" xml:space="preserve"><value>壁紙に切り替え</value></data>
+  <data name="WindowManagementLock" xml:space="preserve"><value>ウィジェットをロック</value></data>
+  <data name="WindowManagementUnlock" xml:space="preserve"><value>ウィジェットのロックを解除</value></data>
+  <data name="WindowManagementWallpaperOnDisplay" xml:space="preserve"><value>{0} の壁紙</value></data>
+  <data name="WindowManagementWallpaperPending" xml:space="preserve"><value>{0} · 壁紙の表示先を待機中</value></data>
+  <data name="WindowManagementWidgetVisible" xml:space="preserve"><value>ウィジェットが表示中</value></data>
+  <data name="WindowManagementWidgetHidden" xml:space="preserve"><value>ウィジェットをタスクトレイに格納中</value></data>
+  <data name="WindowManagementWidgetMinimized" xml:space="preserve"><value>ウィジェットが最小化されています</value></data>
+  <data name="WindowManagementWidgetLocked" xml:space="preserve"><value>{0} · ロックされています</value></data>
+  <data name="WindowManagementVisibilityError" xml:space="preserve"><value>ウィジェットの表示を変更できませんでした。</value></data>
+  <data name="WindowManagementWallpaperError" xml:space="preserve"><value>壁紙モードを変更できませんでした。</value></data>
+  <data name="WindowManagementLockError" xml:space="preserve"><value>ウィジェットのロックを変更できませんでした。</value></data>
+  <data name="AboutSupport.Header" xml:space="preserve"><value>LightRhymes を支援</value></data>
+  <data name="AboutSupport.Description" xml:space="preserve"><value>無料トライアルはすべての機能を含みます。購入は開発への支援になります。品質、機能、アップデートは同じです。</value></data>
+  <data name="BuyApp.Content" xml:space="preserve"><value>購入して支援</value></data>
+  <data name="CheckLicense.Content" xml:space="preserve"><value>ライセンスを再読み込む</value></data>
+  <data name="LicenseChecking" xml:space="preserve"><value>Microsoft Storeのライセンスを確認しています…</value></data>
+  <data name="LicenseOwned" xml:space="preserve"><value>フルライセンスが有効です。あなたのサポートに感謝します！</value></data>
+  <data name="LicenseTrial" xml:space="preserve"><value>すべての機能を無料で使用できます。</value></data>
+  <data name="LicenseUnknown" xml:space="preserve"><value>Storeのライセンスが利用できません。すべての機能は依然として利用可能です。すでに購入した場合は、ライセンスを再読み込みます。</value></data>
+  <data name="PurchaseComplete" xml:space="preserve"><value>Storeが所有権を確認しました。ライセンスの同期には少し時間がかかります。</value></data>
+  <data name="PurchaseCancelled" xml:space="preserve"><value>購入が完了していません。アプリは無料で使用できます。</value></data>
+  <data name="PurchaseFailed" xml:space="preserve"><value>購入に失敗しました。Storeのサインインと接続を確認し、再度試してください。</value></data>
+  <data name="AboutHome.Header" xml:space="preserve"><value>LightRhymesサイト</value></data>
+  <data name="AboutGuide.Header" xml:space="preserve"><value>ユーザーガイド</value></data>
+  <data name="AboutFaq.Header" xml:space="preserve"><value>よくある質問</value></data>
+  <data name="AboutFeedback.Header" xml:space="preserve"><value>GitHubに問題を報告</value></data>
+  <data name="VisitLink.Content" xml:space="preserve"><value>開く ↗</value></data>
+  <data name="AboutDiagnostics.Header" xml:space="preserve"><value>診断概要</value></data>
+  <data name="AboutDiagnostics.Description" xml:space="preserve"><value>バージョン、エフェクト、レンダリングおよびキャプチャの状態をコピー。トラック、パス、座標は含めません。</value></data>
+  <data name="CopyDiagnostics.Content" xml:space="preserve"><value>概要をコピー</value></data>
+  <data name="DiagnosticsCopied" xml:space="preserve"><value>診断結果がコピーされました。</value></data>
+  <data name="DiagnosticsFailed" xml:space="preserve"><value>コピーできませんでした。再度試してください。</value></data>
+  <data name="AboutPrivacy.Header" xml:space="preserve"><value>プライバシー</value></data>
+  <data name="AboutPrivacy.Description" xml:space="preserve"><value>音声は端末上で解析します。オンライン検索では曲名やアーティスト名などを歌詞提供サービスに送信します。検索、キャッシュ、正確な位置情報はウィンドウごとに「一般」で設定できます。</value></data>
+  <data name="CustomMint.Content" xml:space="preserve"><value>新鮮なミント</value></data>
+  <data name="CustomCopper.Content" xml:space="preserve"><value>銅の鍛冶屋</value></data>
+  <data name="CustomCherry.Content" xml:space="preserve"><value>桜の花</value></data>
+  <data name="CustomLavender.Content" xml:space="preserve"><value>ラベンダーの夢</value></data>
+  <data name="CustomTeal.Content" xml:space="preserve"><value>テールの深さ</value></data>
+  <data name="CustomMono.Content" xml:space="preserve"><value>モノクローム</value></data>
+  <data name="CustomNeon.Content" xml:space="preserve"><value>ネオン東京</value></data>
+  <data name="CustomCoral.Content" xml:space="preserve"><value>コロナの幻影</value></data>
+  <data name="CustomCrimson.Content" xml:space="preserve"><value>Crimson Sunset</value></data>
+  <data name="CustomEmber.Content" xml:space="preserve"><value>ember fire</value></data>
+  <data name="CustomGolden.Content" xml:space="preserve"><value>ゴールデンアワー</value></data>
+  <data name="CustomForest.Content" xml:space="preserve"><value>サイバーフォレスト</value></data>
+  <data name="CustomArctic.Content" xml:space="preserve"><value>アーティック極光</value></data>
+  <data name="CustomOcean.Content" xml:space="preserve"><value>深海</value></data>
+  <data name="CustomNocturnal.Content" xml:space="preserve"><value>夜行性</value></data>
+  <data name="CustomZoom.Content" xml:space="preserve"><value>ズーム</value></data>
+  <data name="CustomFlip.Content" xml:space="preserve"><value>フリップ</value></data>
+  <data name="CustomMotionBlur.Content" xml:space="preserve"><value>動きの blur</value></data>
+  <data name="CustomElastic.Content" xml:space="preserve"><value>バウンド</value></data>
+  <data name="CustomBlur.Content" xml:space="preserve"><value>ブラウズ</value></data>
+  <data name="CustomWipe.Content" xml:space="preserve"><value>ワイプ</value></data>
+  <data name="CustomCharacterFade.Content" xml:space="preserve"><value>キャラクターのフェード</value></data>
+  <data name="CustomCharacterScale.Content" xml:space="preserve"><value>キャラクターのスケーリング</value></data>
+  <data name="CustomFade.Content" xml:space="preserve"><value>デフォルトのフェード</value></data>
+  <data name="CustomTrackAnimationPicker.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>トラックテキストアニメーション</value></data>
+  <data name="CustomTrackAnimation.Header" xml:space="preserve"><value>トラックテキストアニメーション</value></data>
+  <data name="CustomTrackAnimation.Description" xml:space="preserve"><value>タイトルとアーティストの変更をアニメーションしながら、テキストのシャドウを保持します。</value></data>
+  <data name="CustomCircle.Header" xml:space="preserve"><value>円形のスペクトラムとトラック情報</value></data>
+  <data name="CustomStraight.Header" xml:space="preserve"><value>線形スペクトラム</value></data>
+  <data name="CustomCoverPulseToggle.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>カバーを音楽に合わせてパルスさせる</value></data>
+  <data name="CustomCoverPulse.Header" xml:space="preserve"><value>カバーを音楽に合わせてパルスさせる</value></data>
+  <data name="CustomOpacity.Text" xml:space="preserve"><value>不透明度</value></data>
+  <data name="CustomCustomAcrylic.Content" xml:space="preserve"><value>カスタムアクリル</value></data>
+  <data name="CustomClearAcrylic.Content" xml:space="preserve"><value>透明アクリル</value></data>
+  <data name="CustomAcrylic.Content" xml:space="preserve"><value>アクリル</value></data>
+  <data name="CustomMica.Content" xml:space="preserve"><value>ミカ</value></data>
+  <data name="CustomTransparent.Content" xml:space="preserve"><value>透明</value></data>
+  <data name="MoreButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>他のウィンドウ動作</value></data>
+  <data name="CompactWallpaper.Text" xml:space="preserve"><value>壁紙として使用</value></data>
+  <data name="CompactFull.Text" xml:space="preserve"><value>フルスクリーンを切り替える</value></data>
+  <data name="CompactMin.Text" xml:space="preserve"><value>最小化</value></data>
+  <data name="CompactMax.Text" xml:space="preserve"><value>最大化または復元</value></data>
+  <data name="ReplaceWallpaperTitle" xml:space="preserve"><value>壁紙を置き換えますか？</value></data>
+  <data name="ReplaceWallpaperText" xml:space="preserve"><value>{0}は「{1}」を使用しています。その壁紙を置き換えると、その壁紙がデスクトップウィジェットとして復元されます。また、キャンセルして別の表示を選択することも可能です。ウィンドウを管理するには「ウィンドウを管理」をクリックしてください。</value></data>
+  <data name="ReplaceWallpaper" xml:space="preserve"><value>壁紙を置き換え</value></data>
+  <data name="WallpaperHint" xml:space="preserve"><value>壁紙を有効にしました。タスクトレイのアイコンをクリックすると設定が開き、右クリックでウィジェットに戻せます。</value></data>
+  <data name="HiddenHint" xml:space="preserve"><value>ウィンドウを非表示にしました。タスクトレイのアイコンをクリックすると元に戻ります。右クリックでウィンドウの管理や終了ができます。</value></data>
+  <data name="TrayPauseAll" xml:space="preserve"><value>すべて一時停止</value></data>
+  <data name="TrayResumeAll" xml:space="preserve"><value>すべて再開</value></data>
+  <data name="TrayEnableEco" xml:space="preserve"><value>省エネモードをオン（最大 30 FPS）</value></data>
+  <data name="TrayDisableEco" xml:space="preserve"><value>省エネモードをオフ</value></data>
+  <data name="TrayLockWindow" xml:space="preserve"><value>ウィンドウをロック</value></data>
+  <data name="GlobalKeys.Text" xml:space="preserve"><value>グローバルショートカット…</value></data>
+  <data name="SettingsNavigationShortcuts.Content" xml:space="preserve"><value>グローバルショートカット</value></data>
+  <data name="ShortcutsTitle.Text" xml:space="preserve"><value>グローバルショートカット</value></data>
+  <data name="ShortcutsMaster.Header" xml:space="preserve"><value>グローバルショートカットを有効にする</value></data>
+  <data name="ShortcutsMaster.Description" xml:space="preserve"><value>ショートカットはバックグラウンドでも動作します。壁紙や効果の変更は最後にアクティブなビジュアライザウィンドウに適用されます。</value></data>
+  <data name="ShortcutsToggle.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>グローバルショートカットを有効にする</value></data>
+  <data name="ShortcutsHelp.Text" xml:space="preserve"><value>ショートカットを選び、新しいキー組み合わせを押してください。Escを押すとキャンセルし、Deleteを押すとクリアします。</value></data>
+  <data name="ShortcutsReset.Content" xml:space="preserve"><value>デフォルトに戻す</value></data>
+  <data name="ShortcutsResetConfirm.Text" xml:space="preserve"><value>すべてのショートカットをリセット</value></data>
+  <data name="ShortcutsRetry.Content" xml:space="preserve"><value>再試行</value></data>
+  <data name="ShortcutClear.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>ショートカットをクリア</value></data>
+  <data name="ShortcutClear.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>ショートカットをクリア</value></data>
+  <data name="ShortcutPauseAll" xml:space="preserve"><value>すべてのウィンドウを一時停止または再開</value></data>
+  <data name="ShortcutWallpaper" xml:space="preserve"><value>壁紙モードを切り替え</value></data>
+  <data name="ShortcutEcoMode" xml:space="preserve"><value>省エネモードを切り替え</value></data>
+  <data name="ShortcutSettings" xml:space="preserve"><value>設定を開く</value></data>
+  <data name="ShortcutPreviousEffect" xml:space="preserve"><value>前の効果</value></data>
+  <data name="ShortcutNextEffect" xml:space="preserve"><value>次の効果</value></data>
+  <data name="ShortcutUnassigned" xml:space="preserve"><value>未割り当て</value></data>
+  <data name="ShortcutRecording" xml:space="preserve"><value>ショートカットを押してください…</value></data>
+  <data name="ShortcutCancelHint" xml:space="preserve"><value>Escキーを押すか、Deleteキーを押してキャンセルしてください。</value></data>
+  <data name="ShortcutInvalid" xml:space="preserve"><value>Ctrl、Alt、Shift、Winキーのいずれかを押しながら、文字、数字、矢印キー、機能キーを押してください。F12は予約されています。</value></data>
+  <data name="ShortcutPlayerConflict" xml:space="preserve"><value>Sincerus の既定のショートカットです。別の組み合わせを選択してください。</value></data>
+  <data name="ShortcutDuplicate" xml:space="preserve"><value>すでに「{0}」に割り当てられています。別の組み合わせを選んでください。</value></data>
+  <data name="ShortcutUnavailable" xml:space="preserve"><value>この組み合わせは使用中または利用できません。別のものを選んでください。</value></data>
+  <data name="ShortcutConflict" xml:space="preserve"><value>いくつかのショートカットが有効にできません。マークされた組み合わせを変更してくださいまたはそれらを解放してから再試してください。</value></data>
+  <data name="ShortcutSaveFailed" xml:space="preserve"><value>ショートカットを保存できませんでした。再起動後に変更が失われる可能性があります。再度試してください。</value></data>
+  <data name="ManualReady" xml:space="preserve"><value>歌詞準備完了 · 手動選択</value></data>
+  <data name="DxrRestored" xml:space="preserve"><value>DXRが利用できません。別の効果を使用してください。あなたのRayscape設定は保持されます。</value></data>
+  <data name="CapturePaused" xml:space="preserve"><value>ウィンドウが一時停止中</value></data>
+  <data name="CaptureUnused" xml:space="preserve"><value>この効果のためにオーディオ応答がオフです</value></data>
+  <data name="CaptureRetrying" xml:space="preserve"><value>デバイスが利用できません。再接続中…</value></data>
+  <data name="CaptureStarting" xml:space="preserve"><value>オーディオデバイスに接続中…</value></data>
+  <data name="CaptureQuiet" xml:space="preserve"><value>接続済み。オーディオ待機中</value></data>
+  <data name="CaptureActive" xml:space="preserve"><value>キャプチャ中</value></data>
+  <data name="NoMedia" xml:space="preserve"><value>プレイヤーメタデータを待機中</value></data>
+  <data name="StartupOn" xml:space="preserve"><value>有効</value></data>
+  <data name="StartupOff" xml:space="preserve"><value>無効</value></data>
+  <data name="StartupManaged" xml:space="preserve"><value>Windowsのスタートアップ設定により管理されます</value></data>
+  <data name="StartupUnavailable" xml:space="preserve"><value>インストールされたアプリパッケージが必要です</value></data>
+  <data name="CaptureHeading.Text" xml:space="preserve"><value>音声状態</value></data>
+  <data name="ChooseOutput.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>すべてのウィンドウが出力デバイスを共有します。再起動後にシステムのデフォルトが使用されます。</value></data>
+  <data name="ChooseOutput.Content" xml:space="preserve"><value>出力デバイス</value></data>
+  <data name="Reconnect.Content" xml:space="preserve"><value>再接続</value></data>
+  <data name="MediaChoice.Header" xml:space="preserve"><value>メディアソース</value></data>
+  <data name="MediaChoice.Description" xml:space="preserve"><value>アプリを再起動するまで、すべてのウィンドウで特定のプレーヤーを固定または無視します。</value></data>
+  <data name="PickSource.Content" xml:space="preserve"><value>ソースを選択</value></data>
+  <data name="OnlineLyricsEnabled.Header" xml:space="preserve"><value>オンラインで歌詞を検索</value></data>
+  <data name="OnlineLyricsEnabled.Description" xml:space="preserve"><value>曲名やアーティスト名などを QQ Music、Kugou、NetEase、LRCLIB に送信します。このウィンドウでローカルの歌詞のみを使用する場合はオフにしてください。</value></data>
+  <data name="ShowLyricsTranslation.Header" xml:space="preserve"><value>翻訳を表示</value></data>
+  <data name="OffsetCard.Header" xml:space="preserve"><value>このトラックのタイミング（秒）</value></data>
+  <data name="OffsetCard.Description" xml:space="preserve"><value>正の遅延は歌詞を後ろに押し、負の遅延は先に押し込みます。トラックとウィンドウごとに保存されます。</value></data>
+  <data name="MatchCard.Header" xml:space="preserve"><value>このトラックの歌詞</value></data>
+  <data name="MatchCard.Description" xml:space="preserve"><value>ソースを選択またはテキスト歌詞（LRC、QRC、TTML、KRC）をインポートしてください。この選択はこのトラックとこのウィンドウにのみ適用されます。</value></data>
+  <data name="PickLyrics.Content" xml:space="preserve"><value>候補から選択</value></data>
+  <data name="ImportLyrics.Content" xml:space="preserve"><value>インポート</value></data>
+  <data name="AutomaticLyrics.Content" xml:space="preserve"><value>自動選択に戻す</value></data>
+  <data name="CacheActions.Header" xml:space="preserve"><value>歌詞のキャッシュを管理</value></data>
+  <data name="OpenCache.Content" xml:space="preserve"><value>フォルダを開く</value></data>
+  <data name="ClearCache.Content" xml:space="preserve"><value>キャッシュをクリア</value></data>
+  <data name="QualityPreset.Header" xml:space="preserve"><value>品質テンプレート</value></data>
+  <data name="QualityPreset.Description" xml:space="preserve"><value>フレーム制限、スケーラー、レイトレacingサンプルを設定します。カスタムは現在の値を保持して調整します。</value></data>
+  <data name="QualityEco.Content" xml:space="preserve"><value>パワーセーバー</value></data>
+  <data name="QualityBalanced.Content" xml:space="preserve"><value>バランス</value></data>
+  <data name="QualityHigh.Content" xml:space="preserve"><value>高品質</value></data>
+  <data name="QualityCustom.Content" xml:space="preserve"><value>カスタム</value></data>
+  <data name="ReduceWhenSilent.Header" xml:space="preserve"><value>15秒の静音後、30fpsに制限</value></data>
+  <data name="ReduceOnBattery.Header" xml:space="preserve"><value>バッテリー使用時、30fpsに制限</value></data>
+  <data name="PauseWhenCovered.Header" xml:space="preserve"><value>他のアプリがスクリーンを埋めるとき、ウィジェットを一時停止</value></data>
+  <data name="AdvancedRendering.Header" xml:space="preserve"><value>高度なレンダリング</value></data>
+  <data name="StartupCard.Header" xml:space="preserve"><value>サインイン時にLightRhymesを開始</value></data>
+  <data name="ChangeStartup.Content" xml:space="preserve"><value>スタートアップを切り替える</value></data>
+  <data name="AppliedEffect.Header" xml:space="preserve"><value>現在の効果</value></data>
+  <data name="ApplyEffect.Content" xml:space="preserve"><value>この効果を使用する</value></data>
+  <data name="UsingEffect.Text" xml:space="preserve"><value>✓ アクティブ</value></data>
+  <data name="FindSetting.PlaceholderText" xml:space="preserve"><value>設定、歌詞、画質を検索…</value></data>
+  <data name="FindSetting.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>設定を検索</value></data>
+  <data name="SearchEffects" xml:space="preserve"><value>シーン · ビジュアル効果</value></data>
+  <data name="SearchAudio" xml:space="preserve"><value>音声 · 音量 · プレイヤー</value></data>
+  <data name="SearchSubtitle" xml:space="preserve"><value>字幕 · フォント · サイズ</value></data>
+  <data name="SearchLyrics" xml:space="preserve"><value>歌詞 · 偏移 · キャッシュ · マッチ</value></data>
+  <data name="SearchAppearance" xml:space="preserve"><value>外観 · 材料 · 不透明度 · ブラシ</value></data>
+  <data name="SearchQuality" xml:space="preserve"><value>品質 · フレームレート · VSync · パワー</value></data>
+  <data name="SearchHdr" xml:space="preserve"><value>HDR · 白色点 · 輝度</value></data>
+  <data name="SearchAdvanced" xml:space="preserve"><value>高度 · 起動 · ログ · シェーダー · リセット</value></data>
+  <data name="ApplyChoice" xml:space="preserve"><value>確認</value></data>
+  <data name="ActionFailed" xml:space="preserve"><value>操作に失敗しました</value></data>
+  <data name="ActionRetry" xml:space="preserve"><value>デバイスまたはファイルを確認し、再度試してください。</value></data>
+  <data name="SystemDefault" xml:space="preserve"><value>システムのデフォルトを使用</value></data>
+  <data name="OutputTitle" xml:space="preserve"><value>オーディオ出力の選択</value></data>
+  <data name="SourceTitle" xml:space="preserve"><value>プレーヤーを選択</value></data>
+  <data name="SourceAuto" xml:space="preserve"><value>自動</value></data>
+  <data name="PinSource" xml:space="preserve"><value>固定 · </value></data>
+  <data name="IgnoreSource" xml:space="preserve"><value>無視 · </value></data>
+  <data name="MatchTitle" xml:space="preserve"><value>この曲の歌詞を選択</value></data>
+  <data name="NoMatches" xml:space="preserve"><value>結果がありません。ネットワーク、トラックの詳細情報、プレイヤーの設定を確認してください。</value></data>
+  <data name="ResetTrack" xml:space="preserve"><value>このウィンドウのこのトラックの手動選択を削除し、自動マッチングを使用しますか？</value></data>
+  <data name="ClearTitle" xml:space="preserve"><value>歌詞キャッシュを消去</value></data>
+  <data name="ClearText" xml:space="preserve"><value>このフォルダーに LightRhymes がダウンロードした歌詞を削除しますか？ 同じフォルダーを使う他のウィンドウにも影響します。</value></data>
+  <data name="ClearedCount" xml:space="preserve"><value>{0}件が削除されました。</value></data>
+  <data name="WindowActions.Content" xml:space="preserve"><value>もっと</value></data>
+  <data name="DuplicateWindow.Text" xml:space="preserve"><value>選択したウィンドウをワイドジットとして複製</value></data>
+  <data name="RestoreWindow.Text" xml:space="preserve"><value>以前に削除されたウィンドウをワイドジットとして復元</value></data>
+  <data name="WindowRestoreError" xml:space="preserve"><value>削除されたウィンドウがありませんまたは設定が復元できません。</value></data>
+  <data name="WelcomeDialog.Title" xml:space="preserve"><value>最初のシーンを選んでください</value></data>
+  <data name="WelcomeDialog.PrimaryButtonText" xml:space="preserve"><value>ウィジェットを使用</value></data>
+  <data name="WelcomeDialog.SecondaryButtonText" xml:space="preserve"><value>壁紙に設定</value></data>
+  <data name="WelcomeDialog.CloseButtonText" xml:space="preserve"><value>スキップ</value></data>
+  <data name="WelcomeAurora.Text" xml:space="preserve"><value>Aurora Ring · スペクトル</value></data>
+  <data name="WelcomeSonic.Text" xml:space="preserve"><value>Sonic · 音の地形</value></data>
+  <data name="WelcomeFolia.Text" xml:space="preserve"><value>Folia · 同期歌詞</value></data>
+  <data name="WelcomeRayscape.Text" xml:space="preserve"><value>Rayscape · DXR が必要</value></data>
+  <data name="WelcomeTips.Text" xml:space="preserve"><value>音楽を再生するとシーンが動きます。上端にマウスを合わせるか Ctrl+, で設定を開きます。Ctrl+←/→ で効果を切り替え、F で全画面にし、Esc で解除します。タスクトレイから壁紙モードの解除やグローバルショートカットの設定ができます。</value></data>
+  <data name="WelcomeGuide.Content" xml:space="preserve"><value>ユーザーガイドを開く</value></data>
+  <data name="SearchPresets" xml:space="preserve"><value>プリセット・お気に入り・インポート・エクスポート・コピー</value></data>
+  <data name="ScenePresets.Header" xml:space="preserve"><value>シーンプリセット</value></data>
+  <data name="ScenePresets.Description" xml:space="preserve"><value>選択した効果の設定のみ変更されます。必要に応じて現在の設定を先に保存してください。</value></data>
+  <data name="BrowseScenes.Content" xml:space="preserve"><value>プリセットをブラウズ</value></data>
+  <data name="MyScenes.Header" xml:space="preserve"><value>私のプリセット</value></data>
+  <data name="SaveScene.Content" xml:space="preserve"><value>現在のものを保存</value></data>
+  <data name="Favorites.Content" xml:space="preserve"><value>お気に入り</value></data>
+  <data name="ShareScene.Header" xml:space="preserve"><value>プリセットファイル</value></data>
+  <data name="ExportScene.Content" xml:space="preserve"><value>エクスポート</value></data>
+  <data name="ImportScene.Content" xml:space="preserve"><value>インポート</value></data>
+  <data name="CopyScene.Header" xml:space="preserve"><value>別のウィンドウに現在の効果を適用</value></data>
+  <data name="ApplyToWindow.Content" xml:space="preserve"><value>ウィンドウを選択</value></data>
+  <data name="ResetScene.Header" xml:space="preserve"><value>現在の効果だけをリセット</value></data>
+  <data name="ResetSceneButton.Content" xml:space="preserve"><value>リセット</value></data>
+  <data name="ResetSceneTitle" xml:space="preserve"><value>この効果をデフォルトに戻しますか？</value></data>
+  <data name="WindowChoice" xml:space="preserve"><value>更新する窓を選んでください</value></data>
+  <data name="NoOtherWindow" xml:space="preserve"><value>ウィンドウマネージャーやトレイから別のウィンドウを作成してください。</value></data>
+  <data name="SceneTitle" xml:space="preserve"><value>シーンプリセットを適用</value></data>
+  <data name="NameScene" xml:space="preserve"><value>このプリセットに名前をつけてください</value></data>
+  <data name="FavoriteTitle" xml:space="preserve"><value>お気に入り</value></data>
+  <data name="NoFavorites" xml:space="preserve"><value>まだお気に入りがありません。「現在のものを保存してこのプリセットを追加してください」</value></data>
+  <data name="RemoveScene" xml:space="preserve"><value>お気に入りを削除</value></data>
+  <data name="BuiltInScene0" xml:space="preserve"><value>夜のラジオ · Aurora Ring</value></data>
+  <data name="BuiltInScene1" xml:space="preserve"><value>ミニマリストなデスクトップ · Sonic</value></data>
+  <data name="BuiltInScene2" xml:space="preserve"><value>没入型ステージ · Folia</value></data>
+  <data name="BuiltInScene3" xml:space="preserve"><value>モノクロームなシネマ · Folia</value></data>
+  <data name="BuiltInScene4" xml:space="preserve"><value>雨のネオン · Rayscape (DXR)</value></data>
+  <data name="BuiltInScene5" xml:space="preserve"><value>海辺の夕焼け · Rayscape (DXR)</value></data>
+  <data name="WelcomeOnline.Text" xml:space="preserve"><value>歌詞の検索のため、曲名、アーティスト名、アルバム名を歌詞提供サービスに送信します。「一般」で変更できます。</value></data>
+  <data name="NoSpectrum.Message" xml:space="preserve"><value>どちらのスペクトラムスタイルもオフです。アートワークとトラックの詳細情報も隠されています。</value></data>
+  <data name="RestoreSpectrum.Content" xml:space="preserve"><value>リングを表示</value></data>
+  <data name="SearchCache" xml:space="preserve"><value>歌詞キャッシュ · フォルダー · 消去</value></data>
+  <data name="SearchLocation" xml:space="preserve"><value>プライバシー · 精密な位置</value></data>
+  <data name="SearchTray" xml:space="preserve"><value>背景 · トレイ · ウィンドウを閉じる</value></data>
+  <data name="SearchSpectrum" xml:space="preserve"><value>Aurora Ring · 線形と円形のスペクトラム</value></data>
+  <data name="SearchRotation" xml:space="preserve"><value>Aurora Ring · 回転 · ジャケットの脈動</value></data>
+  <data name="SearchSonic" xml:space="preserve"><value>Sonic · テーマ · グリッド · 波紋 · 流星</value></data>
+  <data name="SearchFoliaTheme" xml:space="preserve"><value>Folia · カラー · テーマ</value></data>
+  <data name="SearchEnvironment" xml:space="preserve"><value>Rayscape · シーン · 時間帯 · 天気</value></data>
+  <data name="SearchBoard" xml:space="preserve"><value>Rayscape · シーンの歌詞 · フォント</value></data>
+  <data name="SearchCamera" xml:space="preserve"><value>Rayscape · カメラ · 焦点 · 被写界深度 · ネオン</value></data>
+  <data name="SearchDxr" xml:space="preserve"><value>レイトレーシング · DXR · ノイズ除去 · サンプリング · 反射回数</value></data>
+  <data name="SearchRendering" xml:space="preserve"><value>アンチエイリアス · レンダリングスケール · DLSS · FSR · XeSS</value></data>
+  <data name="SearchFoliaMotion" xml:space="preserve"><value>Folia · 音響反応 · カメラ運動</value></data>
+</root>

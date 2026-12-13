@@ -1,0 +1,896 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <xsd:schema id="root" xmlns="" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:msdata="urn:schemas-microsoft-com:xml-msdata">
+    <xsd:import namespace="http://www.w3.org/XML/1998/namespace" />
+    <xsd:element name="root" msdata:IsDataSet="true">
+      <xsd:complexType>
+        <xsd:choice maxOccurs="unbounded">
+          <xsd:element name="metadata">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" />
+              </xsd:sequence>
+              <xsd:attribute name="name" use="required" type="xsd:string" />
+              <xsd:attribute name="type" type="xsd:string" />
+              <xsd:attribute name="mimetype" type="xsd:string" />
+              <xsd:attribute ref="xml:space" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="assembly">
+            <xsd:complexType>
+              <xsd:attribute name="alias" type="xsd:string" />
+              <xsd:attribute name="name" type="xsd:string" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="data">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" />
+                <xsd:element name="comment" type="xsd:string" minOccurs="0" msdata:Ordinal="2" />
+              </xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" use="required" msdata:Ordinal="1" />
+              <xsd:attribute name="type" type="xsd:string" msdata:Ordinal="3" />
+              <xsd:attribute name="mimetype" type="xsd:string" msdata:Ordinal="4" />
+              <xsd:attribute ref="xml:space" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="resheader">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" />
+              </xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" use="required" />
+            </xsd:complexType>
+          </xsd:element>
+        </xsd:choice>
+      </xsd:complexType>
+    </xsd:element>
+  </xsd:schema>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="AmplitudeCoe.Header" xml:space="preserve">
+    <value>Коэффициент корня амплитуды</value>
+  </data>
+  <data name="AppMainTitle" xml:space="preserve">
+    <value>LightRhymes</value>
+  </data>
+  <data name="AppTitleHeader.Header" xml:space="preserve">
+    <value>LightRhymes</value>
+  </data>
+  <data name="BarCount.Header" xml:space="preserve">
+    <value>Количество полос спектра</value>
+  </data>
+  <data name="Exit.Text" xml:space="preserve">
+    <value>Выход</value>
+  </data>
+  <data name="LoopBackSampleRate.Header" xml:space="preserve">
+    <value>Частота дискретизации аудиоустройства (Гц)</value>
+  </data>
+  <data name="MainWindowMaterial.Header" xml:space="preserve">
+    <value>Материал главного окна</value>
+  </data>
+  <data name="MusicPlayer.Text" xml:space="preserve">
+    <value>Плеер музыки</value>
+  </data>
+  <data name="OriginalSound.Header" xml:space="preserve">
+    <value>Sincerus — Высококачествный плеер музыки</value>
+  </data>
+  <data name="PictureOpacity.Header" xml:space="preserve">
+    <value>Насыщенность изображения</value>
+  </data>
+  <data name="RefreshRate.Header" xml:space="preserve">
+    <value>Частота обновления</value>
+  </data>
+  <data name="RotationSpeed.Header" xml:space="preserve">
+    <value>Скорость вращения</value>
+  </data>
+  <data name="Settings.Text" xml:space="preserve">
+    <value>Настройки</value>
+  </data>
+  <data name="SettingsNavigationTitle" xml:space="preserve"><value>Настройки</value></data>
+  <data name="SettingsNavigationManageWindows.Content" xml:space="preserve"><value>Управление окнами</value></data>
+  <data name="SettingsNavigationAbout.Content" xml:space="preserve"><value>О программе</value></data>
+  <data name="SettingsNavigationWindowGroup.Content" xml:space="preserve"><value>Визуализаторы</value></data>
+  <data name="SettingsAbout.Text" xml:space="preserve">
+    <value>О программе</value>
+  </data>
+  <data name="SpectrumAmplitude.Header" xml:space="preserve">
+    <value>Амплитуда спектра</value>
+  </data>
+  <data name="SpectrumBarOpacity.Header" xml:space="preserve">
+    <value>Насыщенность полосы спектра</value>
+  </data>
+  <data name="SpectrumSmoothness.Header" xml:space="preserve">
+    <value>Гладкость спектра</value>
+  </data>
+  <data name="SpectrumType.Header" xml:space="preserve">
+    <value>Тип спектра</value>
+  </data>
+  <data name="TextShadow.Header" xml:space="preserve">
+    <value>Тень текста</value>
+  </data>
+  <data name="TextOpacity.Header" xml:space="preserve">
+    <value>Насыщенность текста</value>
+  </data>
+  <data name="SceneSwitcher.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Сменить сцену</value></data>
+  <data name="SceneSwitcher.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Выберите эффект или стиль Folia по названию. Ctrl+←/→ переключает эффекты.</value></data>
+  <data name="LockButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Заблокировать или разблокировать окно</value></data>
+  <data name="LockButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Заблокировать или разблокировать окно (L)</value></data>
+  <data name="SettingsButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Настройки</value></data>
+  <data name="SettingsButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Открыть настройки</value></data>
+  <data name="FullScreenButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Переключить полноэкранный режим</value></data>
+  <data name="FullScreenButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Переключить полноэкранный режим (F)</value></data>
+  <data name="MinimizeButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Свернуть</value></data>
+  <data name="MinimizeButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Свернуть окно</value></data>
+  <data name="MaximizeButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Увеличить или восстановить</value></data>
+  <data name="MaximizeButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Увеличить или восстановить окно</value></data>
+  <data name="CloseButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Закрыть окно</value></data>
+  <data name="CloseButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Закрыть окно</value></data>
+  <data name="EffectPage.Header" xml:space="preserve">
+    <value>Страницы эффектов</value>
+  </data>
+  <data name="EffectPageSelect.Header" xml:space="preserve">
+    <value>Текущий эффект</value>
+  </data>
+  <data name="SonicTheme.Header" xml:space="preserve">
+    <value>Тема цветов</value>
+  </data>
+  <data name="SonicAudioIntensity.Header" xml:space="preserve">
+    <value>Интенсивность аудио</value>
+  </data>
+  <data name="SonicResponseRange.Header" xml:space="preserve">
+    <value>Диапазон реакции</value>
+  </data>
+  <data name="SonicGridSize.Header" xml:space="preserve">
+    <value>Сетка местности</value>
+  </data>
+  <data name="SonicFx.Header" xml:space="preserve">
+    <value>Опции эффектов</value>
+  </data>
+  <data name="SonicIdleWave.Header" xml:space="preserve">
+    <value>Покоящаяся волна</value>
+  </data>
+  <data name="SonicRipple.Header" xml:space="preserve">
+    <value>Волны в ритме</value>
+  </data>
+  <data name="SonicMeteor.Header" xml:space="preserve">
+    <value>Эффект метеоров</value>
+  </data>
+  <data name="SonicPeakColor.Header" xml:space="preserve">
+    <value>Цвет пика</value>
+  </data>
+  <data name="SonicPeakIntensity.Header" xml:space="preserve">
+    <value>Интенсивность цвета пика</value>
+  </data>
+  <data name="SonicAutoRotate.Header" xml:space="preserve">
+    <value>Автоматическое вращение</value>
+  </data>
+  <data name="SonicRotateSpeed.Header" xml:space="preserve">
+    <value>Скорость вращения</value>
+  </data>
+  <data name="SettingsSectionGeneral.Text" xml:space="preserve">
+    <value>Общие</value>
+  </data>
+  <data name="SettingsSectionAurora.Text" xml:space="preserve">
+    <value>Aurora Ring</value>
+  </data>
+  <data name="SettingsSectionSonic.Text" xml:space="preserve">
+    <value>Sonic Topography</value>
+  </data>
+  <data name="GeneralEffectSection.Text" xml:space="preserve"><value>Эффект</value></data>
+  <data name="WindowDisplayAutomatic" xml:space="preserve"><value>Автоматический</value></data>
+  <data name="WindowDisplayNumber" xml:space="preserve"><value>Отображение {0}</value></data>
+  <data name="WindowDisplayWithIdentifier" xml:space="preserve"><value>{0} ({1})</value></data>
+  <data name="WindowDisplayPrimary" xml:space="preserve"><value>{0} (основной)</value></data>
+  <data name="WindowDisplayDisconnected" xml:space="preserve"><value>Не подключено к отображению</value></data>
+  <data name="WindowDefaultLabel" xml:space="preserve"><value>Окно {0}</value></data>
+  <data name="WindowDuplicateLabel" xml:space="preserve"><value>{0} (окно {1})</value></data>
+  <data name="WindowSaveError" xml:space="preserve"><value>Не удалось сохранить настройки этого окна.</value></data>
+  <data name="WindowMoveError" xml:space="preserve"><value>Это окно не может быть перемещено на выбранный экран.</value></data>
+  <data name="WindowCreateError" xml:space="preserve"><value>Не удалось создать окно визуализатора.</value></data>
+  <data name="WindowCloseError" xml:space="preserve"><value>Не удалось закрыть это окно визуализатора.</value></data>
+  <data name="WindowCloseDialogTitle" xml:space="preserve"><value>Удалить окно из запуска?</value></data>
+  <data name="WindowCloseDialogConfirm" xml:space="preserve"><value>Удалить окно</value></data>
+  <data name="TrayCreateWindowItem.Text" xml:space="preserve"><value>Новое окно</value></data>
+  <data name="TrayCreateWindow" xml:space="preserve"><value>Новое окно</value></data>
+  <data name="TrayShowWindow" xml:space="preserve"><value>Показать окно</value></data>
+  <data name="TraySettingsItem.Text" xml:space="preserve"><value>Настройки</value></data>
+  <data name="TrayUnlockWindow" xml:space="preserve"><value>Разблокировать окно</value></data>
+  <data name="GeneralQualitySection.Text" xml:space="preserve"><value>Графика и рендеринг</value></data>
+  <data name="GeneralAudioSection.Text" xml:space="preserve"><value>Аудио</value></data>
+  <data name="GeneralAppearanceSection.Text" xml:space="preserve"><value>Внешний вид</value></data>
+  <data name="GeneralAdvancedSection.Text" xml:space="preserve"><value>Расширенный</value></data>
+  <data name="AuroraRotationSection.Text" xml:space="preserve"><value>Вращение и обложка</value></data>
+  <data name="AuroraSpectrumSection.Text" xml:space="preserve"><value>Спектр</value></data>
+  <data name="AuroraTextSection.Text" xml:space="preserve"><value>Текст</value></data>
+  <data name="SonicTerrainSection.Text" xml:space="preserve"><value>Тема и рельеф</value></data>
+  <data name="FoliaStageSection.Text" xml:space="preserve"><value>Платформа</value></data>
+  <data name="FoliaLyricModeSection.Text" xml:space="preserve"><value>Настройки режима текста песни</value></data>
+  <data name="FoliaAdvancedModeSettings.Header" xml:space="preserve"><value>Тонкая настройка</value></data>
+  <data name="FoliaAudioResponse.Header" xml:space="preserve"><value>Аудиореакция</value></data>
+  <data name="FoliaAudioResponse.Description" xml:space="preserve"><value>Настройка степени реакции платформы и фонов на живой аудио. Выберите «Пользовательский», чтобы настраивать поддерживаемые режимы и фоны индивидуально.</value></data>
+  <data name="FoliaAudioResponseOff.Content" xml:space="preserve"><value>Включено</value></data>
+  <data name="FoliaAudioResponseSoft.Content" xml:space="preserve"><value>Мягкий</value></data>
+  <data name="FoliaAudioResponseStandard.Content" xml:space="preserve"><value>Стандартный</value></data>
+  <data name="FoliaAudioResponseStrong.Content" xml:space="preserve"><value>Сильный</value></data>
+  <data name="FoliaCameraMotion.Header" xml:space="preserve"><value>Движение камеры</value></data>
+  <data name="FoliaCameraMotion.Description" xml:space="preserve"><value>Настройка движения камеры и переходов в Tempera, Sonnet и Overprint.</value></data>
+  <data name="FoliaCameraMotionFull.Content" xml:space="preserve"><value>Полный</value></data>
+  <data name="FoliaCameraMotionReduced.Content" xml:space="preserve"><value>Уменьшенный</value></data>
+  <data name="FoliaPresetCustom.Content" xml:space="preserve"><value>Свой</value></data>
+  <data name="FoliaBackgroundSection.Text" xml:space="preserve"><value>Настройки режима фона</value></data>
+  <data name="FoliaFontSection.Text" xml:space="preserve"><value>Шрифт текста песни</value></data>
+  <data name="FoliaSourceSection.Text" xml:space="preserve"><value>Источник текстов песен</value></data>
+  <data name="WallpaperErrorTitle" xml:space="preserve">
+    <value>Режим обоев недоступен</value>
+  </data>
+  <data name="WallpaperErrorMessage" xml:space="preserve">
+    <value>Не удалось подключиться к десктопу. Проверьте дисплей или повторите в Manage windows.</value>
+  </data>
+  <data name="AuroraEffectName" xml:space="preserve"><value>Aurora Ring</value></data>
+  <data name="SonicEffectName" xml:space="preserve"><value>Sonic Topography</value></data>
+  <data name="AuroraEffectOption.Content" xml:space="preserve"><value>Aurora Ring</value></data>
+  <data name="SonicEffectOption.Content" xml:space="preserve"><value>Sonic Topography</value></data>
+  <data name="HdrSettings.Header" xml:space="preserve"><value>HDR</value></data>
+  <data name="HdrSettings.Description" xml:space="preserve"><value>Доступно для эффектов GPU, включая Sonic Topography. HDR должен быть включен для текущего дисплея в Windows; Aurora Ring остается SDR.</value></data>
+  <data name="HdrToggle.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Включите HDR для поддерживаемых эффектов</value></data>
+  <data name="HdrOutputStatus.Header" xml:space="preserve"><value>Текущий выход</value></data>
+  <data name="HdrWhite.Header" xml:space="preserve"><value>Яркость белого точки</value></data>
+  <data name="HdrWhite.Description" xml:space="preserve"><value>Ссылка яркость для рассеянного белого в эффекте. Windows объединяет карту медиа и другие элементы интерфейса при яркости SDR.</value></data>
+  <data name="HdrPeak.Header" xml:space="preserve"><value>Максимальная яркость</value></data>
+  <data name="HdrPeak.Description" xml:space="preserve"><value>Верхняя яркость для HDR акцентов. Установите её на уровне или выше белого точки, чтобы соответствовать реальной пиковой яркости вашего дисплея.</value></data>
+  <data name="HdrWhiteSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Яркость белого точки в нитах</value></data>
+  <data name="HdrPeakSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Максимальная яркость в нитах</value></data>
+  <data name="HdrStatusUnsupported" xml:space="preserve"><value>Текущий эффект использует SDR.</value></data>
+  <data name="HdrStatusStarting" xml:space="preserve"><value>Инициализация GPU-рендерера…</value></data>
+  <data name="HdrStatusDisabled" xml:space="preserve"><value>SDR (HDR выключен)</value></data>
+  <data name="HdrStatusActive" xml:space="preserve"><value>HDR10 активен</value></data>
+  <data name="HdrStatusUnavailable" xml:space="preserve"><value>HDR недоступен или отключен на текущем дисплее. Использование SDR.</value></data>
+  <data name="HdrStatusFailed" xml:space="preserve"><value>Рендерер недоступен. Пытается восстановить.</value></data>
+  <data name="GpuAntiAliasing.Header" xml:space="preserve"><value>Анти-алиасинг</value></data>
+  <data name="GpuAntiAliasingCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Анти-алиасинг</value></data>
+  <data name="GpuAntiAliasingOff.Content" xml:space="preserve"><value>Включено</value></data>
+  <data name="GpuRenderScale.Header" xml:space="preserve"><value>Масштаб рендеринга</value></data>
+  <data name="GpuRenderScaleSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Масштаб рендеринга в процентах</value></data>
+  <data name="GpuRenderScale.Description" xml:space="preserve"><value>Измените ширину и высоту вывода для рендеринга. Применяется ко всем режимам анти-алиасинга.</value></data>
+  <data name="GpuDlssPreset.Header" xml:space="preserve"><value>Пreset модели DLSS</value></data>
+  <data name="GpuDlssPreset.Description" xml:space="preserve"><value>Выберите J, K, L или M явно; K является по умолчанию. Используется только при выборе DLSS. Независимо от масштаба рендеринга; могут применяться изменения драйвера.</value></data>
+  <data name="GpuDlssPresetCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Пreset модели DLSS</value></data>
+  <data name="GpuReconstructionScaleUnsupported" xml:space="preserve"><value>Выбранная алгоритм не поддерживает этот размер входа. Используется FXAA, пока не будет выбран поддерживаемый масштаб рендеринга.</value></data>
+  <data name="RefreshRateCombo.AutomationProperties.Name" xml:space="preserve"><value>Ограничение частоты кадров</value></data>
+  <data name="RefreshRateUnlimited" xml:space="preserve"><value>Без ограничений</value></data>
+  <data name="RefreshRate.Description" xml:space="preserve"><value>Без ограничений отключает пакетную обработку приложения. Представление все равно зависит от видеокарты и системы отображения.</value></data>
+  <data name="VerticalSync.Header" xml:space="preserve"><value>Вертикальное синхронизация</value></data>
+  <data name="VerticalSync.Description" xml:space="preserve"><value>Синхронизировать визуализацию D3D12 с частотой обновления экрана. Композитор может все еще ограничивать представление, когда это отключено. Aurora Ring всегда использует вертикальную синхронизацию.</value></data>
+  <data name="VerticalSyncSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Вертикальное синхронизация</value></data>
+  <data name="GpuReconstructionPending" xml:space="preserve"><value>Графические возможности не были обнаружены</value></data>
+  <data name="GpuReconstructionFallback" xml:space="preserve"><value>Выбранная алгоритм недоступна; FXAA активен</value></data>
+  <data name="GpuReconstructionReady" xml:space="preserve"><value>Выбранная алгоритм активна</value></data>
+  <data name="GraphicsAttribution.Text" xml:space="preserve"><value>Графические компоненты включают SMAA, Intel XeSS, AMD FidelityFX FSR, NVIDIA DLSS / NGX (NVIDIA RTX™), Folia, Paper Shaders, Earcut и Lyricify. Лицензии сторонних разработчиков распространяются вместе с приложением.</value></data>
+  <data name="ShowDebugOverlay.Header" xml:space="preserve"><value>Дебаговый слой</value></data>
+  <data name="ShowDebugOverlay.Description" xml:space="preserve"><value>Показать скорости рендеринга и отправки, использование CPU/GPU, часы, мощность, температура, использование VRAM/RAM и статус вывода. Время FXAA включает кодирование выхода.</value></data>
+  <data name="ShowDebugOverlaySwitch.AutomationProperties.Name" xml:space="preserve"><value>Показать дебаговый слой</value></data>
+  <data name="UsePreciseLocation.Header" xml:space="preserve"><value>Использовать точное расположение</value></data>
+  <data name="PreciseLocationDescription" xml:space="preserve"><value>Использовать расположение Windows для позиционирования солнца и луны в режимах динамического времени в Rayscape. При отключении позиционирование оценивается по системному часовому поясу.</value></data>
+  <data name="PreciseLocationCurrent" xml:space="preserve"><value>Текущее расположение: широта {0:F4}°, долгота {1:F4}°.</value></data>
+  <data name="PreciseLocationPending" xml:space="preserve"><value>Расположение Windows еще не доступно. Используется системный часовой пояс для оценки.</value></data>
+  <data name="UsePreciseLocationToggle.AutomationProperties.Name" xml:space="preserve"><value>Использовать точное расположение</value></data>
+  <data name="RenderDebugWaiting" xml:space="preserve"><value>Ожидание образцов рендеринга…</value></data>
+  <data name="RenderDebugGpu" xml:space="preserve"><value>RENDER {0:F1} FPS  SUBMIT {1:F1} FPS  DROPPED {2}
+CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
+{6}×{7} → {8}×{9} | {10} | {11}
+{14} {15}
+{12} | {13}</value></data>
+  <data name="RenderDebugWin2D" xml:space="preserve"><value>Win2D DRAW {0:F1} FPS | CPU DRAW {1:F2} ms
+{2} | {3} | Организовано Win2D и композитором</value></data>
+  <data name="RenderDebugVSync" xml:space="preserve"><value>Запрос вертикальной синхронизации</value></data>
+  <data name="RenderDebugTearing" xml:space="preserve"><value>VSync выключен, разрешено размытие</value></data>
+  <data name="RenderDebugComposed" xml:space="preserve"><value>VSync выключен, возможно, применяется синхронизация композитора</value></data>
+  <data name="ResetSettings.Header" xml:space="preserve"><value>Сброс настроек окна</value></data>
+  <data name="ResetSettings.Description" xml:space="preserve"><value>Восстановить настройки визуализатора для этого окна и отключить режим обоев.</value></data>
+  <data name="ResetSettingsButton.Content" xml:space="preserve"><value>Сброс</value></data>
+  <data name="ResetSettingsDialogTitle" xml:space="preserve"><value>Сброс настроек для {0}?</value></data>
+  <data name="ResetSettingsDialogMessage" xml:space="preserve"><value>Сбросить настройки окна и выйти из режима обоев. Сохранятся имя, положение, выбранный монитор, настройка поиска в сети и поправки для отдельных треков.</value></data>
+  <data name="ResetSettingsDialogConfirm" xml:space="preserve"><value>Сброс</value></data>
+  <data name="ResetSettingsDialogCancel" xml:space="preserve"><value>Отмена</value></data>
+  <data name="GpuSettingsScope.Text" xml:space="preserve"><value>Качество GPU применяется к эффектам, рисуемым напрямую в обменную цепочку, включая Sonic Topography, Folia и Rayscape. Rayscape может переопределить антиалиасинг, настройки модели DLSS и масштаб рендеринга в своих настройках.</value></data>
+  <data name="GpuAntiAliasing.Description" xml:space="preserve"><value>FXAA / SMAA гладкие края. XeSS / FSR / DLSS используют временные восстановления и требуют глубины эффекта и векторов движения. Не поддерживаемые режимы возвращаются к FXAA.</value></data>
+  <data name="GpuReconstructionStatus.Header" xml:space="preserve"><value>Текущее состояние рендеринга GPU</value></data>
+  <data name="GpuReconstructionWin2D" xml:space="preserve"><value>Активен эффект Win2D. Сохраненные настройки качества GPU применяются при переходе к эффекту GPU.</value></data>
+  <data name="WallpaperButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Переключить режим обоев</value></data>
+  <data name="WallpaperButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Переключает режим обоев для этого окна. Восстановить окно можно из области уведомлений.</value></data>
+  <data name="RenderDebugAa" xml:space="preserve"><value>AA / реконструкция GPU</value></data>
+  <data name="RenderDebugAaOutput" xml:space="preserve"><value>AA + выходной GPU</value></data>
+  <data name="RenderDebugHardwareCpu" xml:space="preserve"><value>CPU {0} (Программа {1}) | Частота {2} | Мощность пакета {3}</value></data>
+  <data name="RenderDebugHardwareGpu" xml:space="preserve"><value>GPU {0} (Программа {1}) | Частота {2} | Мощность {3} | Температура {4}</value></data>
+  <data name="RenderDebugHardwareMemory" xml:space="preserve"><value>VRAM {0} (Программа {1}) | ОЗУЛ {2} | Гарbage Collection {3} (G0/1/2: {4}/{5}/{6})</value></data>
+  <data name="FoliaEffectName" xml:space="preserve"><value>Folia</value></data>
+  <data name="FoliaEffectOption.Content" xml:space="preserve"><value>Folia</value></data>
+  <data name="SettingsSectionFolia.Text" xml:space="preserve"><value>Folia</value></data>
+  <data name="FoliaIntroduction.Text" xml:space="preserve"><value>Графические эффекты, рендеренные GPU, с анимированными фонами и текстурами. HDR, антиалиасинг, настройки DLSS и масштаб рендеринга следуют общим настройкам.</value></data>
+  <data name="FoliaLyricsMode.Header" xml:space="preserve"><value>Режим текста песни</value></data>
+  <data name="FoliaLyricsMode.Description" xml:space="preserve"><value>Выберите тип шрифта, движение и освещение.</value></data>
+  <data name="FoliaBackgroundMode.Header" xml:space="preserve"><value>Анимированный фон</value></data>
+  <data name="FoliaBackgroundMode.Description" xml:space="preserve"><value>Выберите Common, Latent, Monet, Nomand или Sora.</value></data>
+  <data name="FoliaImageMode.Header" xml:space="preserve"><value>Фильтр обложки</value></data>
+  <data name="FoliaFontScale.Header" xml:space="preserve"><value>Размер текста</value></data>
+  <data name="FoliaFontScale.Description" xml:space="preserve"><value>Процент оригинального размещения (50–200%).</value></data>
+  <data name="FoliaFontFamily.Header" xml:space="preserve"><value>Шрифт текста песни</value></data>
+  <data name="FoliaFontFamily.Description" xml:space="preserve"><value>Используйте установленный шрифт. Отсутствующие символы используют системный шрифт в качестве фалиBACK.</value></data>
+  <data name="FoliaFontWeight.Header" xml:space="preserve"><value>Толщина шрифта</value></data>
+  <data name="FoliaFontWeight.Description" xml:space="preserve"><value>100 — тонкий; 900 — чёрный.</value></data>
+  <data name="FoliaLyricsSource.Header" xml:space="preserve"><value>Слова песни</value></data>
+  <data name="FoliaLyricsSource.Description" xml:space="preserve"><value>Импортированные тексты и тексты из Sincerus имеют приоритет. Другие источники используют опции ниже.</value></data>
+  <data name="FoliaRetry.Content" xml:space="preserve"><value>Повторно искать</value></data>
+  <data name="FoliaStatuswaiting" xml:space="preserve"><value>Ожидание песни. Включите информацию о системном медиа в вашем воспроизведении.</value></data>
+  <data name="FoliaStatusloading" xml:space="preserve"><value>Поиск совпадений…</value></data>
+  <data name="FoliaStatusReadyOriginalSound" xml:space="preserve"><value>Тексты готовы · Sincerus</value></data>
+  <data name="FoliaStatusReadyCache" xml:space="preserve"><value>Тексты готовы · Кэш LightRhymes</value></data>
+  <data name="FoliaStatusReadyOnline" xml:space="preserve"><value>Тексты готовы · Онлайн-поиск</value></data>
+  <data name="FoliaStatusReadyPreview" xml:space="preserve"><value>Предварительный просмотр текстов готов.</value></data>
+  <data name="FoliaStatusmissing" xml:space="preserve"><value>Нет совпадающих текстов. Показывается информация о песне.</value></data>
+  <data name="FoliaStatusfailed" xml:space="preserve"><value>Тексты не могут быть загружены. Попробуйте снова искать.</value></data>
+  <data name="FoliaOption_classic.Content" xml:space="preserve"><value>Luminous</value></data>
+  <data name="FoliaOption_cadenza.Content" xml:space="preserve"><value>Mindscape</value></data>
+  <data name="FoliaOption_partita.Content" xml:space="preserve"><value>Partita</value></data>
+  <data name="FoliaOption_fume.Content" xml:space="preserve"><value>Fume</value></data>
+  <data name="FoliaOption_cappella.Content" xml:space="preserve"><value>Cappella</value></data>
+  <data name="FoliaOption_tilt.Content" xml:space="preserve"><value>Tilt</value></data>
+  <data name="FoliaOption_claddagh.Content" xml:space="preserve"><value>Claddagh</value></data>
+  <data name="FoliaOption_monet.Content" xml:space="preserve"><value>Monet</value></data>
+  <data name="FoliaOption_diorama.Content" xml:space="preserve"><value>Diorama</value></data>
+  <data name="FoliaOption_pendolo.Content" xml:space="preserve"><value>Pendolo</value></data>
+  <data name="FoliaOption_sonnet.Content" xml:space="preserve"><value>Sonnet</value></data>
+  <data name="FoliaOption_tempera.Content" xml:space="preserve"><value>Tempera</value></data>
+  <data name="FoliaOption_lumiere.Content" xml:space="preserve"><value>Lumiere</value></data>
+  <data name="FoliaModeName_classic" xml:space="preserve"><value>Luminous</value></data>
+  <data name="FoliaModeName_cadenza" xml:space="preserve"><value>Mindscape</value></data>
+  <data name="FoliaModeName_partita" xml:space="preserve"><value>Partita</value></data>
+  <data name="FoliaModeName_fume" xml:space="preserve"><value>Fume</value></data>
+  <data name="FoliaModeName_cappella" xml:space="preserve"><value>Cappella</value></data>
+  <data name="FoliaModeName_tilt" xml:space="preserve"><value>Tilt</value></data>
+  <data name="FoliaModeName_claddagh" xml:space="preserve"><value>Claddagh</value></data>
+  <data name="FoliaModeName_monet" xml:space="preserve"><value>Monet</value></data>
+  <data name="FoliaModeName_diorama" xml:space="preserve"><value>Diorama</value></data>
+  <data name="FoliaModeName_pendolo" xml:space="preserve"><value>Pendolo</value></data>
+  <data name="FoliaModeName_sonnet" xml:space="preserve"><value>Sonnet</value></data>
+  <data name="FoliaModeName_tempera" xml:space="preserve"><value>Tempera</value></data>
+  <data name="FoliaModeName_lumiere" xml:space="preserve"><value>Lumiere</value></data>
+  <data name="FoliaModeName_hanabi" xml:space="preserve"><value>Hanabi</value></data>
+  <data name="FoliaModeName_metaphor" xml:space="preserve"><value>Metaphor</value></data>
+  <data name="FoliaModeName_nebbia" xml:space="preserve"><value>Nebbia</value></data>
+  <data name="FoliaModeName_wenflash" xml:space="preserve"><value>Wenflash</value></data>
+  <data name="FoliaOption_wenflash.Content" xml:space="preserve"><value>Wenflash</value></data>
+  <data name="FoliaModeName_overprint" xml:space="preserve"><value>Overprint</value></data>
+  <data name="FoliaOption_overprint.Content" xml:space="preserve"><value>Overprint</value></data>
+  <data name="FoliaOption_hanabi.Content" xml:space="preserve"><value>Hanabi</value></data>
+  <data name="FoliaOption_metaphor.Content" xml:space="preserve"><value>Metaphor</value></data>
+  <data name="FoliaOption_nebbia.Content" xml:space="preserve"><value>Nebbia</value></data>
+  <data name="RayscapeEffectName" xml:space="preserve"><value>Rayscape</value></data>
+  <data name="RayscapeEffectOption.Content" xml:space="preserve"><value>Rayscape</value></data>
+  <data name="SettingsSectionRayscape.Text" xml:space="preserve"><value>Rayscape</value></data>
+  <data name="RayscapeIntroduction.Text" xml:space="preserve"><value>Реальное время 3D-сцены, обеспеченные аппаратным ray tracing (DXR) и path tracing, включая динамическую погоду, текстуры текста, плавающие тексты и аудиореактивное освещение. HDR и типография подключенных субтитров следуют общим настройкам.</value></data>
+  <data name="RayscapeStatusCard.Header" xml:space="preserve"><value>Статус ray tracing</value></data>
+  <data name="RayscapeSceneSection.Text" xml:space="preserve"><value>Сцена и среда</value></data>
+  <data name="RayscapeBoardLyrics.Header" xml:space="preserve"><value>Текст песни в сцене</value></data>
+  <data name="RayscapeBoardLyrics.Description" xml:space="preserve"><value>Настройте стиль бейджей и плавающего текста в этом окне.</value></data>
+  <data name="RayscapeBoardFontFamily.Header" xml:space="preserve"><value>Шрифт</value></data>
+  <data name="RayscapeBoardFontFamily.Description" xml:space="preserve"><value>Выберите установленный шрифт. Отсутствующие символы используют системный шрифт как фоллбек.</value></data>
+  <data name="RayscapeBoardFontPicker.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Шрифт текста песни в сцене</value></data>
+  <data name="RayscapeBoardFontWeight.Header" xml:space="preserve"><value>Толщина шрифта</value></data>
+  <data name="RayscapeBoardFontWeight.Description" xml:space="preserve"><value>100 — тонкий, 400 — обычный, 900 — черный.</value></data>
+  <data name="RayscapeCameraSection.Text" xml:space="preserve"><value>Камера и атмосфера</value></data>
+  <data name="RayscapeQualitySection.Text" xml:space="preserve"><value>Рендеринг лучей и качество</value></data>
+  <data name="FoliaMachiTimeOfDay.Header" xml:space="preserve"><value>Время суток</value></data>
+  <data name="FoliaMachiTimeOfDay_auto.Content" xml:space="preserve"><value>Автоматический</value></data>
+  <data name="FoliaMachiTimeOfDay_cycle.Content" xml:space="preserve"><value>Дневной цикл (4 минуты)</value></data>
+  <data name="FoliaMachiTimeOfDay_day.Content" xml:space="preserve"><value>День</value></data>
+  <data name="FoliaMachiTimeOfDay_dusk.Content" xml:space="preserve"><value>Закат</value></data>
+  <data name="FoliaMachiTimeOfDay_night.Content" xml:space="preserve"><value>Ночь</value></data>
+  <data name="FoliaMachiWeather.Header" xml:space="preserve"><value>Погода</value></data>
+  <data name="FoliaMachiWeather_auto.Content" xml:space="preserve"><value>Автоматический</value></data>
+  <data name="FoliaMachiWeather_clear.Content" xml:space="preserve"><value>Ясно</value></data>
+  <data name="FoliaMachiWeather_rain.Content" xml:space="preserve"><value>Дождь</value></data>
+  <data name="FoliaMachiWeather_snow.Content" xml:space="preserve"><value>Снег</value></data>
+  <data name="FoliaMachiWeather_fog.Content" xml:space="preserve"><value>Туман</value></data>
+  <data name="FoliaMachiScene.Header" xml:space="preserve"><value>Сцена</value></data>
+  <data name="FoliaMachiMotion.Header" xml:space="preserve"><value>Смещение камеры</value></data>
+  <data name="FoliaMachiFocalLength.Header" xml:space="preserve"><value>Фокусное расстояние (мм)</value></data>
+  <data name="FoliaMachiFocalLength.Description" xml:space="preserve"><value>35 мм эквивалент full-frame на основе высоты кадра 24 мм. Большие фокусные расстояния дают более узкий вид.</value></data>
+  <data name="FoliaMachiSamplesPerPixel.Header" xml:space="preserve"><value>Количество образцов на пиксель (SPP)</value></data>
+  <data name="FoliaMachiSamplesPerPixel.Description" xml:space="preserve"><value>Количество образцов освещения на пиксель за кадр. Высшие значения снижают шум.</value></data>
+  <data name="FoliaMachiMaxBounces.Header" xml:space="preserve"><value>Максимальное количество отражений</value></data>
+  <data name="FoliaMachiMaxBounces.Description" xml:space="preserve"><value>Количество отражений или преломлений, разрешенных на пути света. Высшие значения захватывают больше рассеянного света.</value></data>
+  <data name="FoliaMachiDenoiser.Header" xml:space="preserve"><value>Шумоподавление при трассировке путей</value></data>
+  <data name="FoliaMachiDenoiserAuto.Content" xml:space="preserve"><value>Авто (предпочтительно DLSS RR)</value></data>
+  <data name="FoliaMachiDenoiserNone.Content" xml:space="preserve"><value>Без шумоподавления</value></data>
+  <data name="FoliaMachiChromaticAberration.Header" xml:space="preserve"><value>Цветовое смещение</value></data>
+  <data name="FoliaMachiDepthOfField.Header" xml:space="preserve"><value>Расфокусировка глубины</value></data>
+  <data name="FoliaMachiBloom.Header" xml:space="preserve"><value>Свечение</value></data>
+  <data name="FoliaMachiBloom.Description" xml:space="preserve"><value>Блур и горизонтальные следы света.</value></data>
+  <data name="FoliaMachiNeonStrength.Header" xml:space="preserve"><value>Чувствительность спектра</value></data>
+  <data name="FoliaMachiNeonStrength.Description" xml:space="preserve"><value>Настраивает реакцию городских экранов, индикатора уровня в Коулуне, окон и огней лайнера на музыку. В Neon Tidegate также влияет на арку спектра, пиковые уровни групп частот, общий уровень и подсветку колёс и башен. Значение 0 отключает реакцию.</value></data>
+  <data name="MachiRawActive" xml:space="preserve"><value>Аппаратная трассировка путей без шумоподавления включена.</value></data>
+  <data name="MachiRawSuperResolutionActive" xml:space="preserve"><value>Аппаратная трассировка путей с {0} без шумоподавления.</value></data>
+  <data name="MachiRawFallback" xml:space="preserve"><value>Выбранный режим восстановления недоступен. Используется FXAA без удаления шумов.</value></data>
+  <data name="MachiRawScaleUnsupported" xml:space="preserve"><value>Выбранный режим восстановления не поддерживает этот размер входа. Используется FXAA без удаления шумов.</value></data>
+  <data name="FoliaMachiGpuQualityOverride.Header" xml:space="preserve"><value>Переопределить качество GPU</value></data>
+  <data name="FoliaMachiGpuQualityOverride.Description" xml:space="preserve"><value>Установить сглаживание, предустановку модели DLSS и масштаб отрисовки для Rayscape. При отключении следует следовать общим настройкам качества GPU.</value></data>
+  <data name="FoliaMachiGpuQualityToggle.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Переопределить качество GPU для Rayscape</value></data>
+  <data name="FoliaMachiDlssPreset.Header" xml:space="preserve"><value>Пreset модели DLSS</value></data>
+  <data name="FoliaMachiDlssPreset.Description" xml:space="preserve"><value>Применяется к DLSS Super Resolution. Ray Reconstruction использует свою модель.</value></data>
+  <data name="FoliaMachiDlssPresetInherit.Content" xml:space="preserve"><value>Следовать общим настройкам</value></data>
+  <data name="FoliaMachiAntiAliasing.Header" xml:space="preserve"><value>Анти-алиасинг</value></data>
+  <data name="FoliaMachiAntiAliasing.Description" xml:space="preserve"><value>Применяется с NRD или без дезавуторинга. Автоматически выбирается поддерживаемый upscale для вашего GPU. Если upscale недоступен, используется FXAA.</value></data>
+  <data name="FoliaMachiAntiAliasingAuto.Content" xml:space="preserve"><value>Автоматически (ускорение GPU)</value></data>
+  <data name="MachiNrdSuperResolutionActive" xml:space="preserve"><value>Включена аппаратная трассировка путей с NRD и {0}.</value></data>
+  <data name="MachiRrFallbackSuperResolution" xml:space="preserve"><value>DLSS Ray Reconstruction недоступен. NRD и {0} активны.</value></data>
+  <data name="MachiSceneAuto.Content" xml:space="preserve"><value>Выбор по песне</value></data>
+  <data name="MachiSceneKonbini.Content" xml:space="preserve"><value>Коммерческий магазин</value></data>
+  <data name="MachiSceneStation.Content" xml:space="preserve"><value>АЗС</value></data>
+  <data name="MachiSceneKowloon.Content" xml:space="preserve"><value>Бар Коулун</value></data>
+  <data name="MachiSceneCruise.Content" xml:space="preserve"><value>Пассажирский корабль</value></data>
+  <data name="MachiSceneCyberpunk.Content" xml:space="preserve"><value>Neon Tidegate</value></data>
+  <data name="MachiSceneName_auto" xml:space="preserve"><value>Выбор по песне</value></data>
+  <data name="MachiSceneName_konbini" xml:space="preserve"><value>Коммерческий магазин</value></data>
+  <data name="MachiSceneName_station" xml:space="preserve"><value>АЗС</value></data>
+  <data name="MachiSceneName_kowloon" xml:space="preserve"><value>Бар Коулун</value></data>
+  <data name="MachiSceneName_cruise" xml:space="preserve"><value>Пассажирский корабль</value></data>
+  <data name="MachiSceneName_cyberpunk" xml:space="preserve"><value>Neon Tidegate</value></data>
+  <data name="MachiCapabilityPending" xml:space="preserve"><value>Rayscape требует видеокарты с поддержкой DXR.</value></data>
+  <data name="MachiRequiresDxr" xml:space="preserve"><value>Эта видеокарта не поддерживает DXR, поэтому этап Rayscape недоступен. Вы все еще можете включить подключенные подголовки в Общих настройках.</value></data>
+  <data name="MachiDxrAvailable" xml:space="preserve"><value>Аппаратная трассировка лучей доступна.</value></data>
+  <data name="MachiNrdActive" xml:space="preserve"><value>Аппаратная трассировка пути с NRD активна.</value></data>
+  <data name="MachiRrActive" xml:space="preserve"><value>Аппаратная трассировка пути с DLSS Ray Reconstruction активна.</value></data>
+  <data name="MachiRrFallback" xml:space="preserve"><value>DLSS Ray Reconstruction недоступен. NRD активен.</value></data>
+  <data name="MachiStageFailed" xml:space="preserve"><value>Этап Rayscape не может начаться. Переключите сцену или эффект, чтобы повторить. Вы все еще можете включить подключенные подголовки в Общих настройках.</value></data>
+  <data name="MachiFrameLoading" xml:space="preserve"><value>Рендер сцены Rayscape…</value></data>
+  <data name="MachiFrameFailed" xml:space="preserve"><value>Rayscape не может отрендерить. Переключите сцену или эффект, чтобы повторить.</value></data>
+  <data name="FoliaMetaphorSettings.Header" xml:space="preserve"><value>Настройки Metaphor</value></data>
+  <data name="FoliaMetaphorNegative.Header" xml:space="preserve"><value>Световая вода на темной бумаге</value></data>
+  <data name="FoliaNebbiaSettings.Header" xml:space="preserve"><value>Туманная письменность</value></data>
+  <data name="FoliaWenflashSettings.Header" xml:space="preserve"><value>Настройки Wenflash</value></data>
+  <data name="FoliaWenflashMonochrome.Header" xml:space="preserve"><value>Черно-белый</value></data>
+  <data name="FoliaWenflashMonochrome.Description" xml:space="preserve"><value>Переключение между белым текстом на черном и черным текстом на белом на выбранных словах или строках лирики.</value></data>
+  <data name="FoliaWenflashLetterbox.Header" xml:space="preserve"><value>Анимированные чёрные полосы</value></data>
+  <data name="FoliaWenflashLetterbox.Description" xml:space="preserve"><value>Показывать краевые маты, которые вращаются и меняют толщину с камерой лирики.</value></data>
+  <data name="FoliaNebbiaBehind.Header" xml:space="preserve"><value>Вид окна</value></data>
+  <data name="FoliaNebbiaBehind_night.Content" xml:space="preserve"><value>Ночная улица</value></data>
+  <data name="FoliaNebbiaBehind_aquarium.Content" xml:space="preserve"><value>Аквариум</value></data>
+  <data name="FoliaNebbiaBehind_backdrop.Content" xml:space="preserve"><value>Общий фон</value></data>
+  <data name="FoliaNebbiaGlass.Header" xml:space="preserve"><value>Стеклянная поверхность</value></data>
+  <data name="FoliaNebbiaGlass_rain.Content" xml:space="preserve"><value>Дождь</value></data>
+  <data name="FoliaNebbiaGlass_dew.Content" xml:space="preserve"><value>Кondensation</value></data>
+  <data name="FoliaNebbiaGlass_snow.Content" xml:space="preserve"><value>Снег</value></data>
+  <data name="FoliaOption_common.Content" xml:space="preserve"><value>Common</value></data>
+  <data name="FoliaOption_latent.Content" xml:space="preserve"><value>Latent</value></data>
+  <data name="FoliaOption_nomand.Content" xml:space="preserve"><value>Nomand</value></data>
+  <data name="FoliaOption_sora.Content" xml:space="preserve"><value>Sora</value></data>
+  <data name="FoliaOption_dithering.Content" xml:space="preserve"><value>Дирижер</value></data>
+  <data name="FoliaOption_fluted-glass.Content" xml:space="preserve"><value>Флюорированный стекло</value></data>
+  <data name="FoliaOption_paper-texture.Content" xml:space="preserve"><value>Текстура бумаги</value></data>
+  <data name="FoliaOption_halftone-dots.Content" xml:space="preserve"><value>Половинчатые точки</value></data>
+  <data name="FoliaOption_lens-distortion.Content" xml:space="preserve"><value>Искажение объектива</value></data>
+<data name="FoliaCoverBackground.Header" xml:space="preserve"><value>Цветовое покрытие обложки</value></data>
+<data name="FoliaCoverBackground.Description" xml:space="preserve"><value>Смешивайте размытую обложку в фон Fluid. При выключении используйте цвет темы и геометрические формы.</value></data>
+  <data name="ShaderManagement.Header" xml:space="preserve"><value>Управление шейдерами</value></data>
+  <data name="ShaderManagement.Description" xml:space="preserve"><value>Кэши хранятся рядом с приложением. Изменения опций компилятора или источника недействительны для байткода; изменения GPU, драйвера или ОС недействительны для драйверских потоков.</value></data>
+  <data name="ShaderCacheRebuildButton.Content" xml:space="preserve"><value>Очистить и пересобрать</value></data>
+  <data name="ShaderCacheStatusReady" xml:space="preserve"><value>Очистить кэш шейдеров и драйверов, затем пересобрать встроенные шейдеры.</value></data>
+  <data name="ShaderCacheStatusRunning" xml:space="preserve"><value>Очистка и пересборка кэша шейдеров…</value></data>
+  <data name="ShaderCacheStatusComplete" xml:space="preserve"><value>Пересобрано {0} точек входа шейдера. Графические эффекты будут перезагружаться автоматически.</value></data>
+  <data name="ShaderCacheStatusFailed" xml:space="preserve"><value>Ошибка пересборки кэша: {0}</value></data>
+  <data name="LyricsCacheTitle.Text" xml:space="preserve"><value>Кэш текстов</value></data>
+  <data name="LyricsCacheEnabled.Header" xml:space="preserve"><value>Кэшировать тексты песен из сети</value></data>
+  <data name="LyricsCacheEnabled.Description" xml:space="preserve"><value>Хранить успешные запросы по названию, исполнителю и альбому. Доступ к текстам песен Sincerus и настройкам только для чтения.</value></data>
+  <data name="LyricsCacheToggle.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Кэшировать тексты песен из сети</value></data>
+  <data name="LyricsCacheFolder.Header" xml:space="preserve"><value>Папка кэса</value></data>
+  <data name="LyricsCacheFolder.Description" xml:space="preserve"><value>Оставьте пустым, чтобы использовать папку данных приложения LightRhymes. Изменение папки не удаляет существующие файлы.</value></data>
+  <data name="LyricsCacheFolderInput.PlaceholderText" xml:space="preserve"><value>Папка данных приложения по умолчанию</value></data>
+  <data name="LyricsCacheFolderInput.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Папка кэса текстов (абсолютный путь)</value></data>
+  <data name="LyricsCacheFolderInvalid" xml:space="preserve"><value>Введите действительный абсолютный путь папки. Кэширование недоступно для этого пути.</value></data>
+  <data name="FoliaFontPicker.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Шрифт текста песни</value></data>
+  <data name="LyricsCacheBrowse.Content" xml:space="preserve"><value>Просмотреть…</value></data>
+  <data name="LyricsCachePickerFailed" xml:space="preserve"><value>Не удалось выбрать папку кэса текстов</value></data>
+  <data name="LyricsCachePickerClose" xml:space="preserve"><value>Закрыть</value></data>
+  <data name="FoliaSonnetSettings.Header" xml:space="preserve"><value>Настройки Sonnet</value></data>
+  <data name="FoliaSonnetBackgroundMg.Header" xml:space="preserve"><value>Геометрия и HUD</value></data>
+  <data name="FoliaSonnetFixedGeometry.Header" xml:space="preserve"><value>Фиксированная геометрия</value></data>
+  <data name="FoliaSonnetDecorations.Header" xml:space="preserve"><value>Плавающие элементы декораций</value></data>
+  <data name="FoliaSonnetGuides.Header" xml:space="preserve"><value>Гайды текста</value></data>
+  <data name="FoliaSonnetFrame.Header" xml:space="preserve"><value>рама viewport</value></data>
+  <data name="FoliaSonnetTransitions.Header" xml:space="preserve"><value>камера и переходы между сценами Sonnet</value></data>
+  <data name="FoliaSonnetPostProcess.Header" xml:space="preserve"><value>постобработка фильма и объектива</value></data>
+  <data name="FoliaRealtimeMotion.Header" xml:space="preserve"><value>усиленная аудиомотация</value></data>
+  <data name="FoliaSonnetMotionStrength.Header" xml:space="preserve"><value>силы резки и разрыва объектива</value></data>
+  <data name="FoliaDioramaSettings.Header" xml:space="preserve"><value>настройки диорамы</value></data>
+  <data name="FoliaDioramaMotionStrength.Header" xml:space="preserve"><value>сила рябей и прыжка слов</value></data>
+  <data name="FoliaPendoloSettings.Header" xml:space="preserve"><value>настройки пендоло</value></data>
+  <data name="FoliaPendoloSettings.Description" xml:space="preserve"><value>Включите усиленную аудиомотацию, чтобы анимировать пендоло в ответ на аудио.</value></data>
+  <data name="FoliaPendoloMotionStrength.Header" xml:space="preserve"><value>движение друмхеда и сила света</value></data>
+  <data name="FoliaRealtimeMotion.Description" xml:space="preserve"><value>усиление масштабирования, управляемого спектром в общем фоне и включение эффектов аудио-импульсов в режимах, таких как Sonnet, Диорама и Пендоло.</value></data>
+  <data name="FoliaFumeSettings.Header" xml:space="preserve"><value>настройки фумы</value></data>
+  <data name="FoliaFumeGeometry.Header" xml:space="preserve"><value>геометрический фон</value></data>
+  <data name="FoliaFumeGeometryOpacity.Header" xml:space="preserve"><value>прозрачность геометрии</value></data>
+  <data name="FoliaFumeGlow.Header" xml:space="preserve"><value>интенсивность свечения</value></data>
+  <data name="FoliaDioramaSoul.Header" xml:space="preserve"><value>душа drift</value></data>
+  <data name="FoliaDioramaSoulActive.Header" xml:space="preserve"><value>drift при пении</value></data>
+  <data name="FoliaDioramaSoulStrength.Header" xml:space="preserve"><value>сила души</value></data>
+  <data name="FoliaDioramaGlow.Header" xml:space="preserve"><value>свечение при пении</value></data>
+  <data name="FoliaDioramaGlowStrength.Header" xml:space="preserve"><value>сила свечения</value></data>
+  <data name="FoliaDioramaGradient.Header" xml:space="preserve"><value>постепенное цветовое свечение лекарств</value></data>
+  <data name="FoliaDioramaParticleScale.Header" xml:space="preserve"><value>размер частиц</value></data>
+  <data name="FoliaDioramaParticleGlow.Header" xml:space="preserve"><value>Пыльная глянцевка</value></data>
+  <data name="FoliaTemperaSettings.Header" xml:space="preserve"><value>Настройки Темпера</value></data>
+  <data name="FoliaTemperaTransitions.Header" xml:space="preserve"><value>Переходы камеры Темпера</value></data>
+  <data name="FoliaTemperaBlocks.Header" xml:space="preserve"><value>Блоки композиции</value></data>
+  <data name="FoliaTemperaDecor.Header" xml:space="preserve"><value>Декорации</value></data>
+  <data name="FoliaTemperaInversion.Header" xml:space="preserve"><value>Инверсия текста</value></data>
+  <data name="FoliaTemperaPostProcess.Header" xml:space="preserve"><value>Постобработка</value></data>
+  <data name="FoliaTemperaGrain.Header" xml:space="preserve"><value>Шум</value></data>
+  <data name="FoliaTemperaContrast.Header" xml:space="preserve"><value>Контраст</value></data>
+  <data name="FoliaTemperaRgbShift.Header" xml:space="preserve"><value>Сдвиг RGB</value></data>
+  <data name="FoliaTemperaVignette.Header" xml:space="preserve"><value>Зумбат</value></data>
+  <data name="FoliaTemperaLens.Header" xml:space="preserve"><value>Кривизна объектива</value></data>
+  <data name="FoliaLumiereSettings.Header" xml:space="preserve"><value>Настройки Лумière</value></data>
+  <data name="FoliaLumiereLight.Header" xml:space="preserve"><value>Яркость света</value></data>
+  <data name="FoliaLumiereAudio.Header" xml:space="preserve"><value>Сила ответа аудио</value></data>
+  <data name="FoliaLumiereFog.Header" xml:space="preserve"><value>Толщина тумана</value></data>
+  <data name="FoliaLumiereDarkField.Header" xml:space="preserve"><value>Темная область</value></data>
+  <data name="FoliaLumiereBloom.Header" xml:space="preserve"><value>Блеск графики</value></data>
+  <data name="FoliaLumiereTextBloom.Header" xml:space="preserve"><value>Блеск текста</value></data>
+  <data name="FoliaLumiereUnlitOpacity.Header" xml:space="preserve"><value>Прозрачность ненакрашенного текста</value></data>
+  <data name="FoliaLumiereMotes.Header" xml:space="preserve"><value>Количество пыли</value></data>
+  <data name="FoliaLumiereEcho.Header" xml:space="preserve"><value>Эхо текста в фоне</value></data>
+  <data name="FoliaLumiereDecay.Header" xml:space="preserve"><value>Падение следов</value></data>
+  <data name="FoliaLumiereLineArt.Header" xml:space="preserve"><value>Контурный рисунок</value></data>
+  <data name="FoliaLumiereFrontBokeh.Header" xml:space="preserve"><value>Боке на переднем плане</value></data>
+  <data name="FoliaLumiereTrails.Header" xml:space="preserve"><value>Шлейф текста</value></data>
+  <data name="FoliaLumiereFrame.Header" xml:space="preserve"><value>Рамка поверх изображения</value></data>
+  <data name="FoliaLumiereTextOnly.Header" xml:space="preserve"><value>Только текст</value></data>
+  <data name="FoliaLumiereThemeMix.Header" xml:space="preserve"><value>Смешивание цветов темы</value></data>
+  <data name="FoliaLatentSettings.Header" xml:space="preserve"><value>Настройки фона Latent</value></data>
+  <data name="FoliaLatentSettings.Description" xml:space="preserve"><value>Выберите «Свой» в настройках реакции на звук, чтобы изменить реакцию на ритм и скорость движения под музыку.</value></data>
+  <data name="FoliaLatentMesh.Header" xml:space="preserve"><value>Слой сетчатого градиента</value></data>
+  <data name="FoliaLatentDither.Header" xml:space="preserve"><value>Слой дизеринга</value></data>
+  <data name="FoliaLatentBeat.Header" xml:space="preserve"><value>Усиленная реакция на ритм</value></data>
+  <data name="FoliaLatentMeshSpeed.Header" xml:space="preserve"><value>Базовая скорость сетки</value></data>
+  <data name="FoliaLatentMeshAudioSpeed.Header" xml:space="preserve"><value>Скорость сетки под музыку</value></data>
+  <data name="FoliaLatentDitherSpeed.Header" xml:space="preserve"><value>Базовая скорость дизеринга</value></data>
+  <data name="FoliaLatentDitherAudioSpeed.Header" xml:space="preserve"><value>Скорость дизеринга под музыку</value></data>
+  <data name="FoliaLatentSize.Header" xml:space="preserve"><value>Размер зерна дизеринга</value></data>
+  <data name="FoliaLatentOpacity.Header" xml:space="preserve"><value>Непрозрачность дизеринга</value></data>
+  <data name="FoliaLatentDistortion.Header" xml:space="preserve"><value>Искажение сетки</value></data>
+  <data name="FoliaLatentSwirl.Header" xml:space="preserve"><value>Закручивание сетки</value></data>
+  <data name="FoliaNomandSettings.Header" xml:space="preserve"><value>Настройки фонового изображения</value></data>
+  <data name="FoliaNomandSize.Header" xml:space="preserve"><value>Размер зерна дизеринга</value></data>
+  <data name="FoliaNomandSteps.Header" xml:space="preserve"><value>Градации цвета</value></data>
+  <data name="FoliaNomandOriginal.Header" xml:space="preserve"><value>Оригинальные цвета</value></data>
+  <data name="FoliaNomandInverted.Header" xml:space="preserve"><value>Инвертированные</value></data>
+  <data name="FoliaNomandGlassSize.Header" xml:space="preserve"><value>Размер стеклянной резьбы</value></data>
+  <data name="FoliaNomandGlassDistortion.Header" xml:space="preserve"><value>Искажение стеклянной резьбы</value></data>
+  <data name="FoliaNomandGlassBlur.Header" xml:space="preserve"><value>Расплыв стеклянной резьбы</value></data>
+  <data name="FoliaNomandPaperContrast.Header" xml:space="preserve"><value>Контраст бумаги</value></data>
+  <data name="FoliaNomandPaperRoughness.Header" xml:space="preserve"><value>Шероховатость бумаги</value></data>
+  <data name="FoliaNomandPaperFiber.Header" xml:space="preserve"><value>Волокна бумаги</value></data>
+  <data name="FoliaNomandDotSize.Header" xml:space="preserve"><value>Размер шахматной решетки</value></data>
+  <data name="FoliaNomandDotRadius.Header" xml:space="preserve"><value>Радиус шахматной решетки</value></data>
+  <data name="FoliaNomandDotContrast.Header" xml:space="preserve"><value>Контраст шахматной решетки</value></data>
+  <data name="FoliaNomandDotOriginal.Header" xml:space="preserve"><value>Шахматная решетка оригинальных цветов</value></data>
+  <data name="FoliaNomandDotInverted.Header" xml:space="preserve"><value>Инвертированная шахматная решетка</value></data>
+  <data name="FoliaNomandLensSpread.Header" xml:space="preserve"><value>Распространение линзы</value></data>
+  <data name="FoliaNomandLensBulge.Header" xml:space="preserve"><value>Выпуклость линзы</value></data>
+  <data name="FoliaNomandLensDispersion.Header" xml:space="preserve"><value>Распространение линзы</value></data>
+  <data name="FoliaNomandOverlay.Header" xml:space="preserve"><value>Надписи на заднем плане</value></data>
+  <data name="FoliaNomandOverlayOpacity.Header" xml:space="preserve"><value>Прозрачность надписей</value></data>
+  <data name="FoliaThemeSettings.Header" xml:space="preserve"><value>Цвета темы и текста</value></data>
+  <data name="FoliaThemeSettings.Description" xml:space="preserve"><value>Автоматически генерировать цвета темы и подчеркивать долгие слоги.</value></data>
+  <data name="FoliaThemeSource.Header" xml:space="preserve"><value>Источник темы</value></data>
+  <data name="FoliaThemeVariant.Header" xml:space="preserve"><value>Вариант темы</value></data>
+  <data name="FoliaThemeOption_cover.Content" xml:space="preserve"><value>Цвета обложки</value></data>
+  <data name="FoliaThemeOption_preset.Content" xml:space="preserve"><value>Оригинальный профиль</value></data>
+  <data name="FoliaThemeOption_dark.Content" xml:space="preserve"><value>Темный / Ночь</value></data>
+  <data name="FoliaThemeOption_light.Content" xml:space="preserve"><value>Светлый / Дневной</value></data>
+  <data name="FoliaThemeRegenerate.Header" xml:space="preserve"><value>Перегенерировать палитру обложки</value></data>
+  <data name="FoliaThemeRegenerate.Description" xml:space="preserve"><value>Использует оригинальный алгоритм гармонии цветов; изменение размера или эффектов переключения сохраняет сгенерированную палитру.</value></data>
+  <data name="FoliaThemeRegenerateButton.Content" xml:space="preserve"><value>Перегенерировать</value></data>
+  <data name="FoliaKeywordColors.Header" xml:space="preserve"><value>Цвета долгих слогов</value></data>
+  <data name="FoliaThemeOption_system.Content" xml:space="preserve"><value>Следовать системе</value></data>
+  <data name="FoliaKeywordColors.Description" xml:space="preserve"><value>Выбирать долгие слоги по длительности и генерировать соответствующие тематические цвета. Текст, синхронизированный по строкам, не учитывается.</value></data>
+  <data name="RunInBackground.Header" xml:space="preserve"><value>Оставаться в фоновом режиме</value></data>
+  <data name="RunInBackground.Description" xml:space="preserve"><value>После закрытия окно остаётся доступным в области уведомлений. Обои продолжают работать.</value></data>
+  <data name="RunInBackgroundToggle.AutomationProperties.Name" xml:space="preserve"><value>Оставаться в фоновом режиме</value></data>
+  <data name="DiagnosticLogs.Header" xml:space="preserve"><value>Диагностические логи</value></data>
+  <data name="DiagnosticLogs.Description" xml:space="preserve"><value>Записывает сведения о запуске, подключении обоев и ошибках. Воспроизведите проблему и передайте файлы разработчику.</value></data>
+  <data name="OpenLogDirectory.Content" xml:space="preserve"><value>Открыть папку логов</value></data>
+  <data name="GeneralSubtitleSection.Text" xml:space="preserve"><value>Подписи для текста</value></data>
+  <data name="BottomSubtitle.Header" xml:space="preserve"><value>Нижние подписи</value></data>
+  <data name="BottomSubtitle.Description" xml:space="preserve"><value>Показывать синхронизированные тексты и переводы по нижней части этого окна.</value></data>
+  <data name="BottomSubtitleToggle.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Нижние подписи</value></data>
+  <data name="SubtitleFontFamily.Header" xml:space="preserve"><value>Шрифт для подписей</value></data>
+  <data name="SubtitleFontFamily.Description" xml:space="preserve"><value>Применяется независимо к нижним подписям текста в Aurora Ring, Sonic Topography, Folia и Rayscape без изменения типографики стадии Folia.</value></data>
+  <data name="SubtitleFontPicker.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Шрифт для подписей</value></data>
+  <data name="SubtitleFontSize.Header" xml:space="preserve"><value>Размер шрифта для подписей</value></data>
+  <data name="SubtitleFontSize.Description" xml:space="preserve"><value>Основной размер шрифта для нижних подписей текста (12–48 пикселей). Длинные строки и компактные окна все равно масштабируются автоматически.</value></data>
+  <data name="SubtitleFontSizeSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Размер шрифта подзаголовка в пикселях</value></data>
+  <data name="WindowManagementHeading.Text" xml:space="preserve"><value>Управление окнами</value></data>
+  <data name="WindowManagementCreateButton.Content" xml:space="preserve"><value>Новое окно</value></data>
+  <data name="WindowManagementList.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Окна визуализатора</value></data>
+  <data name="WindowManagementEmpty.Text" xml:space="preserve"><value>Создать окно для начала визуализации.</value></data>
+  <data name="WindowManagementDetails.Header" xml:space="preserve"><value>Настройки окна</value></data>
+  <data name="WindowManagementOpenSettingsButton.Content" xml:space="preserve"><value>Открыть настройки</value></data>
+  <data name="WindowManagementName.Header" xml:space="preserve"><value>Имя окна</value></data>
+  <data name="WindowManagementNameInput.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Имя окна</value></data>
+  <data name="WindowManagementRenameButton.Content" xml:space="preserve"><value>Имя для сохранения</value></data>
+  <data name="WindowManagementDisplay.Header" xml:space="preserve"><value>Предпочтительный режим отображения</value></data>
+  <data name="WindowManagementDisplay.Description" xml:space="preserve"><value>Применяется к виджету и обоям.</value></data>
+  <data name="WindowManagementDisplayInput.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Предпочтительный режим отображения</value></data>
+  <data name="WindowManagementMode.Header" xml:space="preserve"><value>Режим окна</value></data>
+  <data name="WindowManagementVisibility.Header" xml:space="preserve"><value>Видимость виджета</value></data>
+  <data name="WindowManagementLockState.Header" xml:space="preserve"><value>Блокировка виджета</value></data>
+  <data name="WindowManagementBackground.Header" xml:space="preserve"><value>Запуск в фоновом режиме</value></data>
+  <data name="WindowManagementBackground.Description" xml:space="preserve"><value>Скрыть виджет в области уведомлений, когда нажата кнопка закрытия.</value></data>
+  <data name="WindowManagementBackgroundToggle.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Запуск в фоновом режиме</value></data>
+  <data name="WindowManagementClose.Header" xml:space="preserve"><value>Удалить окно</value></data>
+  <data name="WindowManagementClose.Description" xml:space="preserve"><value>Доступно, когда открыто как минимум два окна визуализатора.</value></data>
+  <data name="WindowManagementCloseButton.Content" xml:space="preserve"><value>Удалить окно</value></data>
+  <data name="WindowManagementCloseConfirm" xml:space="preserve"><value>«{0}» закроется и будет удален из запуска. Вы можете восстановить его в Manage windows.</value></data>
+  <data name="WindowManagementShow" xml:space="preserve"><value>Показать виджет</value></data>
+  <data name="WindowManagementHide" xml:space="preserve"><value>Скрыть виджет</value></data>
+  <data name="WindowManagementUseWidget" xml:space="preserve"><value>Переключить на виджет</value></data>
+  <data name="WindowManagementUseWallpaper" xml:space="preserve"><value>Переключить на обои</value></data>
+  <data name="WindowManagementLock" xml:space="preserve"><value>Заблокировать виджет</value></data>
+  <data name="WindowManagementUnlock" xml:space="preserve"><value>Разблокировать виджет</value></data>
+  <data name="WindowManagementWallpaperOnDisplay" xml:space="preserve"><value>Обои на {0}</value></data>
+  <data name="WindowManagementWallpaperPending" xml:space="preserve"><value>{0} · Ожидание монитора для обоев</value></data>
+  <data name="WindowManagementWidgetVisible" xml:space="preserve"><value>Виджет виден</value></data>
+  <data name="WindowManagementWidgetHidden" xml:space="preserve"><value>Виджет скрыт в трее</value></data>
+  <data name="WindowManagementWidgetMinimized" xml:space="preserve"><value>Виджет минимизирован</value></data>
+  <data name="WindowManagementWidgetLocked" xml:space="preserve"><value>{0} · Заблокирован</value></data>
+  <data name="WindowManagementVisibilityError" xml:space="preserve"><value>Не удалось изменить видимость виджета.</value></data>
+  <data name="WindowManagementWallpaperError" xml:space="preserve"><value>Не удалось изменить режим обоев.</value></data>
+  <data name="WindowManagementLockError" xml:space="preserve"><value>Не удалось изменить блокировку виджета.</value></data>
+  <data name="AboutSupport.Header" xml:space="preserve"><value>Поддержать LightRhymes</value></data>
+  <data name="AboutSupport.Description" xml:space="preserve"><value>Бесплатный неограниченный пробный период включает все функции. Покупка поддерживает разработку. Качество, функции и обновления идентичны.</value></data>
+  <data name="BuyApp.Content" xml:space="preserve"><value>Поддержать покупкой</value></data>
+  <data name="CheckLicense.Content" xml:space="preserve"><value>Обновить лицензию</value></data>
+  <data name="LicenseChecking" xml:space="preserve"><value>Проверка лицензии Microsoft Store…</value></data>
+  <data name="LicenseOwned" xml:space="preserve"><value>Полная лицензия активна. Благодарим за вашу поддержку!</value></data>
+  <data name="LicenseTrial" xml:space="preserve"><value>Вы можете продолжать использовать все функции бесплатно.</value></data>
+  <data name="LicenseUnknown" xml:space="preserve"><value>Лицензия Store недоступна. Все функции остаются доступными. Если вы уже купили, обновите свою лицензию.</value></data>
+  <data name="PurchaseComplete" xml:space="preserve"><value>Store подтвердил владение. Синхронизация лицензии может занять немного времени.</value></data>
+  <data name="PurchaseCancelled" xml:space="preserve"><value>Покупка не завершена. Вы можете продолжать использовать приложение бесплатно.</value></data>
+  <data name="PurchaseFailed" xml:space="preserve"><value>Покупка не удалась. Проверьте вход в Store и соединение, затем повторите попытку.</value></data>
+  <data name="AboutHome.Header" xml:space="preserve"><value>Сайт LightRhymes</value></data>
+  <data name="AboutGuide.Header" xml:space="preserve"><value>Руководство пользователя</value></data>
+  <data name="AboutFaq.Header" xml:space="preserve"><value>Часто задаваемые вопросы</value></data>
+  <data name="AboutFeedback.Header" xml:space="preserve"><value>Жалоба на проблему на GitHub</value></data>
+  <data name="VisitLink.Content" xml:space="preserve"><value>Открыть ↗</value></data>
+  <data name="AboutDiagnostics.Header" xml:space="preserve"><value>Сводка диагностики</value></data>
+  <data name="AboutDiagnostics.Description" xml:space="preserve"><value>Копирует версии, эффекты, состояние рендеринга и захвата без названий треков, путей и координат.</value></data>
+  <data name="CopyDiagnostics.Content" xml:space="preserve"><value>Копировать сводку</value></data>
+  <data name="DiagnosticsCopied" xml:space="preserve"><value>Диагностика скопирована.</value></data>
+  <data name="DiagnosticsFailed" xml:space="preserve"><value>Не удалось скопировать. Повторите попытку.</value></data>
+  <data name="AboutPrivacy.Header" xml:space="preserve"><value>Конфиденциальность</value></data>
+  <data name="AboutPrivacy.Description" xml:space="preserve"><value>Аудио анализируется локально. При поиске в сети название песни, имя исполнителя и другие сведения передаются сервисам поиска текстов. Поиск, кэш и точное местоположение настраиваются для каждого окна в разделе «Общие».</value></data>
+  <data name="CustomMint.Content" xml:space="preserve"><value>Свежая мята</value></data>
+  <data name="CustomCopper.Content" xml:space="preserve"><value>Медная кузница</value></data>
+  <data name="CustomCherry.Content" xml:space="preserve"><value>Цветущая вишня</value></data>
+  <data name="CustomLavender.Content" xml:space="preserve"><value>Лавандовый сон</value></data>
+  <data name="CustomTeal.Content" xml:space="preserve"><value>Бирюзовые глубины</value></data>
+  <data name="CustomMono.Content" xml:space="preserve"><value>Черно-белое</value></data>
+  <data name="CustomNeon.Content" xml:space="preserve"><value>Неоновый Токио</value></data>
+  <data name="CustomCoral.Content" xml:space="preserve"><value>Коралловый мираж</value></data>
+  <data name="CustomCrimson.Content" xml:space="preserve"><value>Красный закат</value></data>
+  <data name="CustomEmber.Content" xml:space="preserve"><value>Тлеющие угли</value></data>
+  <data name="CustomGolden.Content" xml:space="preserve"><value>Золотой час</value></data>
+  <data name="CustomForest.Content" xml:space="preserve"><value>Цифровой лес</value></data>
+  <data name="CustomArctic.Content" xml:space="preserve"><value>Северное сияние</value></data>
+  <data name="CustomOcean.Content" xml:space="preserve"><value>Глубокий океан</value></data>
+  <data name="CustomNocturnal.Content" xml:space="preserve"><value>Ночная</value></data>
+  <data name="CustomZoom.Content" xml:space="preserve"><value>Приближение</value></data>
+  <data name="CustomFlip.Content" xml:space="preserve"><value>Переворот</value></data>
+  <data name="CustomMotionBlur.Content" xml:space="preserve"><value>Мotion blur</value></data>
+  <data name="CustomElastic.Content" xml:space="preserve"><value>Отскок</value></data>
+  <data name="CustomBlur.Content" xml:space="preserve"><value>Размытие</value></data>
+  <data name="CustomWipe.Content" xml:space="preserve"><value>Удаление</value></data>
+  <data name="CustomCharacterFade.Content" xml:space="preserve"><value>Постепенное исчезновение</value></data>
+  <data name="CustomCharacterScale.Content" xml:space="preserve"><value>Масштабирование</value></data>
+  <data name="CustomFade.Content" xml:space="preserve"><value>Постепенное исчезновение по умолчанию</value></data>
+  <data name="CustomTrackAnimationPicker.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Анимация текста трека</value></data>
+  <data name="CustomTrackAnimation.Header" xml:space="preserve"><value>Анимация текста трека</value></data>
+  <data name="CustomTrackAnimation.Description" xml:space="preserve"><value>Анимировать заголовок и исполнителя, сохранив тени текста.</value></data>
+  <data name="CustomCircle.Header" xml:space="preserve"><value>Круговая спектральная диаграмма и информация о треке</value></data>
+  <data name="CustomStraight.Header" xml:space="preserve"><value>Линейная спектральная диаграмма</value></data>
+  <data name="CustomCoverPulseToggle.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Пульсировать обложку в соответствии с музыкой</value></data>
+  <data name="CustomCoverPulse.Header" xml:space="preserve"><value>Пульсировать обложку в соответствии с музыкой</value></data>
+  <data name="CustomOpacity.Text" xml:space="preserve"><value>Прозрачность</value></data>
+  <data name="CustomCustomAcrylic.Content" xml:space="preserve"><value>Настраиваемый акриловый эффект</value></data>
+  <data name="CustomClearAcrylic.Content" xml:space="preserve"><value>Прозрачный акриловый эффект</value></data>
+  <data name="CustomAcrylic.Content" xml:space="preserve"><value>Акриловый эффект</value></data>
+  <data name="CustomMica.Content" xml:space="preserve"><value>Мика</value></data>
+  <data name="CustomTransparent.Content" xml:space="preserve"><value>Прозрачный</value></data>
+  <data name="MoreButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Другие действия окна</value></data>
+  <data name="CompactWallpaper.Text" xml:space="preserve"><value>Использовать как обои</value></data>
+  <data name="CompactFull.Text" xml:space="preserve"><value>Переключить полноэкранный режим</value></data>
+  <data name="CompactMin.Text" xml:space="preserve"><value>Свернуть</value></data>
+  <data name="CompactMax.Text" xml:space="preserve"><value>Увеличить или восстановить</value></data>
+  <data name="ReplaceWallpaperTitle" xml:space="preserve"><value>Заменить обои?</value></data>
+  <data name="ReplaceWallpaperText" xml:space="preserve"><value>{0} использует «{1}». Замена восстановит эти обои в виде всплывающего элемента. Также можно отменить и выбрать другой экран в настройках окон.</value></data>
+  <data name="ReplaceWallpaper" xml:space="preserve"><value>Заменить обои</value></data>
+  <data name="WallpaperHint" xml:space="preserve"><value>Обои включены. Нажмите значок в области уведомлений для настройки или щёлкните правой кнопкой, чтобы вернуть виджет.</value></data>
+  <data name="HiddenHint" xml:space="preserve"><value>Окно скрыто. Нажмите значок в области уведомлений, чтобы вернуть окно. Щёлкните правой кнопкой для управления окнами или выхода.</value></data>
+  <data name="TrayPauseAll" xml:space="preserve"><value>Приостановить все</value></data>
+  <data name="TrayResumeAll" xml:space="preserve"><value>Возобновить все</value></data>
+  <data name="TrayEnableEco" xml:space="preserve"><value>Включить энергосбережение (до 30 FPS)</value></data>
+  <data name="TrayDisableEco" xml:space="preserve"><value>Отключить энергосбережение</value></data>
+  <data name="TrayLockWindow" xml:space="preserve"><value>Заблокировать окно</value></data>
+  <data name="GlobalKeys.Text" xml:space="preserve"><value>Глобальные сочетания клавиш…</value></data>
+  <data name="SettingsNavigationShortcuts.Content" xml:space="preserve"><value>Глобальные сочетания клавиш</value></data>
+  <data name="ShortcutsTitle.Text" xml:space="preserve"><value>Глобальные сочетания клавиш</value></data>
+  <data name="ShortcutsMaster.Header" xml:space="preserve"><value>Включить глобальные сочетания клавиш</value></data>
+  <data name="ShortcutsMaster.Description" xml:space="preserve"><value>Сочетания клавиш также работают в фоновом режиме. Изменения обоев и эффектов применяются к последнему активному окну визуализатора.</value></data>
+  <data name="ShortcutsToggle.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Включить глобальные сочетания клавиш</value></data>
+  <data name="ShortcutsHelp.Text" xml:space="preserve"><value>Выберите комбинацию и нажмите новую клавишу. Нажмите Esc, чтобы отменить, или Delete, чтобы очистить.</value></data>
+  <data name="ShortcutsReset.Content" xml:space="preserve"><value>Восстановить значения по умолчанию</value></data>
+  <data name="ShortcutsResetConfirm.Text" xml:space="preserve"><value>Сбросить все горячие клавиши</value></data>
+  <data name="ShortcutsRetry.Content" xml:space="preserve"><value>Повторить</value></data>
+  <data name="ShortcutClear.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Очистить комбинацию</value></data>
+  <data name="ShortcutClear.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Очистить комбинацию</value></data>
+  <data name="ShortcutPauseAll" xml:space="preserve"><value>Приостановить или возобновить все окна</value></data>
+  <data name="ShortcutWallpaper" xml:space="preserve"><value>Переключить режим обоев</value></data>
+  <data name="ShortcutEcoMode" xml:space="preserve"><value>Переключить энергосбережение</value></data>
+  <data name="ShortcutSettings" xml:space="preserve"><value>Открыть настройки</value></data>
+  <data name="ShortcutPreviousEffect" xml:space="preserve"><value>Предыдущий эффект</value></data>
+  <data name="ShortcutNextEffect" xml:space="preserve"><value>Следующий эффект</value></data>
+  <data name="ShortcutUnassigned" xml:space="preserve"><value>Не привязан</value></data>
+  <data name="ShortcutRecording" xml:space="preserve"><value>Нажмите горячую клавишу…</value></data>
+  <data name="ShortcutCancelHint" xml:space="preserve"><value>Нажмите Esc, чтобы отменить, или Delete, чтобы очистить.</value></data>
+  <data name="ShortcutInvalid" xml:space="preserve"><value>Удерживайте Ctrl, Alt, Shift или Win и нажмите букву, цифру, стрелку или функциональную клавишу. F12 зарезервирован.</value></data>
+  <data name="ShortcutPlayerConflict" xml:space="preserve"><value>Это стандартное сочетание клавиш Sincerus. Выберите другое.</value></data>
+  <data name="ShortcutDuplicate" xml:space="preserve"><value>Уже привязан к «{0}». Выберите другую.</value></data>
+  <data name="ShortcutUnavailable" xml:space="preserve"><value>Эта комбинация занята или недоступна. Выберите другую.</value></data>
+  <data name="ShortcutConflict" xml:space="preserve"><value>Некоторые горячие клавиши не могут быть включены. Измените привязки или освободите их и повторите.</value></data>
+  <data name="ShortcutSaveFailed" xml:space="preserve"><value>Не удалось сохранить горячие клавиши. Изменения могут быть потеряны при перезагрузке. Повторите попытку.</value></data>
+  <data name="ManualReady" xml:space="preserve"><value>Лиrics готовы · Ручная привязка</value></data>
+  <data name="DxrRestored" xml:space="preserve"><value>DXR недоступен. Используйте другой эффект. Настройки Rayscape сохранены.</value></data>
+  <data name="CapturePaused" xml:space="preserve"><value>Окно приостановлено</value></data>
+  <data name="CaptureUnused" xml:space="preserve"><value>Аудиореакция отключена для этого эффекта</value></data>
+  <data name="CaptureRetrying" xml:space="preserve"><value>Устройство недоступно. Повторное подключение…</value></data>
+  <data name="CaptureStarting" xml:space="preserve"><value>Подключение к аудиоустройству…</value></data>
+  <data name="CaptureQuiet" xml:space="preserve"><value>Подключено. Ожидание аудио</value></data>
+  <data name="CaptureActive" xml:space="preserve"><value>Запись</value></data>
+  <data name="NoMedia" xml:space="preserve"><value>Ожидание метаданных плейера</value></data>
+  <data name="StartupOn" xml:space="preserve"><value>Включено</value></data>
+  <data name="StartupOff" xml:space="preserve"><value>Выключено</value></data>
+  <data name="StartupManaged" xml:space="preserve"><value>Управление Windows startup settings</value></data>
+  <data name="StartupUnavailable" xml:space="preserve"><value>Требуется установленная пакетная программа</value></data>
+  <data name="CaptureHeading.Text" xml:space="preserve"><value>Статус аудио</value></data>
+  <data name="ChooseOutput.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Все окна используют один выходной устройство. Системный дефолт будет использован после перезагрузки.</value></data>
+  <data name="ChooseOutput.Content" xml:space="preserve"><value>Выходной устройство</value></data>
+  <data name="Reconnect.Content" xml:space="preserve"><value>Повторное подключение</value></data>
+  <data name="MediaChoice.Header" xml:space="preserve"><value>Источник медиа</value></data>
+  <data name="MediaChoice.Description" xml:space="preserve"><value>Закрепите или исключите проигрыватель для всех окон до перезапуска приложения.</value></data>
+  <data name="PickSource.Content" xml:space="preserve"><value>Выбрать источник</value></data>
+  <data name="OnlineLyricsEnabled.Header" xml:space="preserve"><value>Искать тексты песен в сети</value></data>
+  <data name="OnlineLyricsEnabled.Description" xml:space="preserve"><value>Отправляет название песни, имя исполнителя и другие сведения в QQ Music, Kugou, NetEase или LRCLIB. Отключите, чтобы в этом окне использовать только локальные источники.</value></data>
+  <data name="ShowLyricsTranslation.Header" xml:space="preserve"><value>Показать переводы</value></data>
+  <data name="OffsetCard.Header" xml:space="preserve"><value>Время для этого трека (в секундах)</value></data>
+  <data name="OffsetCard.Description" xml:space="preserve"><value>Положительные задержки текста песни. Отрицательные сдвигают вперед. Сохраняются для трека и окна.</value></data>
+  <data name="MatchCard.Header" xml:space="preserve"><value>Текст песни для этого трека</value></data>
+  <data name="MatchCard.Description" xml:space="preserve"><value>Выберите источник или импортируйте текстовые lyrics (LRC, QRC, TTML, KRC). Выбор применяется только для этого трека в этом окне.</value></data>
+  <data name="PickLyrics.Content" xml:space="preserve"><value>Выбрать вариант</value></data>
+  <data name="ImportLyrics.Content" xml:space="preserve"><value>Импорт</value></data>
+  <data name="AutomaticLyrics.Content" xml:space="preserve"><value>Автоматический подбор</value></data>
+  <data name="CacheActions.Header" xml:space="preserve"><value>Управление кэем для текста песни</value></data>
+  <data name="OpenCache.Content" xml:space="preserve"><value>Открыть папку</value></data>
+  <data name="ClearCache.Content" xml:space="preserve"><value>Очистить кэш</value></data>
+  <data name="QualityPreset.Header" xml:space="preserve"><value>Качество профиля</value></data>
+  <data name="QualityPreset.Description" xml:space="preserve"><value>Устанавливает предел кадров, масштаб и образцы лучей. Настраиваемый сохраняет текущие значения для настройки.</value></data>
+  <data name="QualityEco.Content" xml:space="preserve"><value>Экономия энергии</value></data>
+  <data name="QualityBalanced.Content" xml:space="preserve"><value>Баланс</value></data>
+  <data name="QualityHigh.Content" xml:space="preserve"><value>Высокое качество</value></data>
+  <data name="QualityCustom.Content" xml:space="preserve"><value>Свой</value></data>
+  <data name="ReduceWhenSilent.Header" xml:space="preserve"><value>Ограничить до 30 кадров в секунду после 15 секунд без звука</value></data>
+  <data name="ReduceOnBattery.Header" xml:space="preserve"><value>Ограничить до 30 кадров в секунду при использовании батареи</value></data>
+  <data name="PauseWhenCovered.Header" xml:space="preserve"><value>Пауза виджета, когда другое приложение заполняет экран</value></data>
+  <data name="AdvancedRendering.Header" xml:space="preserve"><value>Продвинутая рендеринг</value></data>
+  <data name="StartupCard.Header" xml:space="preserve"><value>Запустить LightRhymes при входе</value></data>
+  <data name="ChangeStartup.Content" xml:space="preserve"><value>Включить запуск</value></data>
+  <data name="AppliedEffect.Header" xml:space="preserve"><value>Текущий эффект</value></data>
+  <data name="ApplyEffect.Content" xml:space="preserve"><value>Использовать этот эффект</value></data>
+  <data name="UsingEffect.Text" xml:space="preserve"><value>✓ Активно</value></data>
+  <data name="FindSetting.PlaceholderText" xml:space="preserve"><value>Настройки, тексты песен, качество…</value></data>
+  <data name="FindSetting.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Найти настройки</value></data>
+  <data name="SearchEffects" xml:space="preserve"><value>Сцена · Визуальный эффект</value></data>
+  <data name="SearchAudio" xml:space="preserve"><value>Аудио · Громкость · Плеер</value></data>
+  <data name="SearchSubtitle" xml:space="preserve"><value>Подписи · Шрифт · Размер</value></data>
+  <data name="SearchLyrics" xml:space="preserve"><value>Тексты песен · Смещение · Кэш · Поиск</value></data>
+  <data name="SearchAppearance" xml:space="preserve"><value>Внешний вид · Материал · Прозрачность · Размытие</value></data>
+  <data name="SearchQuality" xml:space="preserve"><value>Качество · Кадр/сек · VSync · Энергопотребление</value></data>
+  <data name="SearchHdr" xml:space="preserve"><value>HDR · Точка белого · Яркость</value></data>
+  <data name="SearchAdvanced" xml:space="preserve"><value>Продвинутый · Запуск · Логи · Шейдеры · Сброс</value></data>
+  <data name="ApplyChoice" xml:space="preserve"><value>Подтвердить</value></data>
+  <data name="ActionFailed" xml:space="preserve"><value>Операция не удалась</value></data>
+  <data name="ActionRetry" xml:space="preserve"><value>Проверьте устройство или файл и попробуйте снова.</value></data>
+  <data name="SystemDefault" xml:space="preserve"><value>Использовать системный стандарт</value></data>
+  <data name="OutputTitle" xml:space="preserve"><value>Выберите аудио выход</value></data>
+  <data name="SourceTitle" xml:space="preserve"><value>Выбрать проигрыватель</value></data>
+  <data name="SourceAuto" xml:space="preserve"><value>Автоматический</value></data>
+  <data name="PinSource" xml:space="preserve"><value>Закрепить · </value></data>
+  <data name="IgnoreSource" xml:space="preserve"><value>Игнорировать · </value></data>
+  <data name="MatchTitle" xml:space="preserve"><value>Выберите текст этой песни</value></data>
+  <data name="NoMatches" xml:space="preserve"><value>Нет результатов. Проверьте сеть, детали трека и настройки проигрывателя.</value></data>
+  <data name="ResetTrack" xml:space="preserve"><value>Удалить вручную выбор этого трека для этого окна и использовать автоматическое совпадение?</value></data>
+  <data name="ClearTitle" xml:space="preserve"><value>Очистить кэш текстов песен</value></data>
+  <data name="ClearText" xml:space="preserve"><value>Удалить загруженные из сети тексты песен LightRhymes в этой папке? Это затронет и другие окна, использующие её.</value></data>
+  <data name="ClearedCount" xml:space="preserve"><value>Очищено {0} записей.</value></data>
+  <data name="WindowActions.Content" xml:space="preserve"><value>Больше</value></data>
+  <data name="DuplicateWindow.Text" xml:space="preserve"><value>Дублировать выбранный окно как виджет</value></data>
+  <data name="RestoreWindow.Text" xml:space="preserve"><value>Восстановить последний удаленный окно как виджет</value></data>
+  <data name="WindowRestoreError" xml:space="preserve"><value>Нет удаленного окна или настройки не могут быть восстановлены.</value></data>
+  <data name="WelcomeDialog.Title" xml:space="preserve"><value>Выберите ваш первый сценарий</value></data>
+  <data name="WelcomeDialog.PrimaryButtonText" xml:space="preserve"><value>Использовать виджет</value></data>
+  <data name="WelcomeDialog.SecondaryButtonText" xml:space="preserve"><value>Установить обои</value></data>
+  <data name="WelcomeDialog.CloseButtonText" xml:space="preserve"><value>Пропустить</value></data>
+  <data name="WelcomeAurora.Text" xml:space="preserve"><value>Aurora Ring · Спектр</value></data>
+  <data name="WelcomeSonic.Text" xml:space="preserve"><value>Sonic · Звуковая местность</value></data>
+  <data name="WelcomeFolia.Text" xml:space="preserve"><value>Folia · Живые слова</value></data>
+  <data name="WelcomeRayscape.Text" xml:space="preserve"><value>Rayscape · Требует DXR</value></data>
+  <data name="WelcomeTips.Text" xml:space="preserve"><value>Включите музыку, чтобы оживить сцену. Наведите указатель на верхний край или нажмите Ctrl+, для доступа к настройкам. Ctrl+←/→ переключает эффекты. F открывает полноэкранный режим, Esc закрывает его. В области уведомлений можно отключить обои или настроить глобальные сочетания клавиш.</value></data>
+  <data name="WelcomeGuide.Content" xml:space="preserve"><value>Открыть пользовательскую инструкцию</value></data>
+  <data name="SearchPresets" xml:space="preserve"><value>Настройки · Избранные · Импорт · Экспорт · Копирование</value></data>
+  <data name="ScenePresets.Header" xml:space="preserve"><value>Настройки сцены</value></data>
+  <data name="ScenePresets.Description" xml:space="preserve"><value>Только настройки выбранного эффекта изменяются. Сохраните текущий вид сначала, если это необходимо.</value></data>
+  <data name="BrowseScenes.Content" xml:space="preserve"><value>Просмотреть настройки</value></data>
+  <data name="MyScenes.Header" xml:space="preserve"><value>Мои настройки</value></data>
+  <data name="SaveScene.Content" xml:space="preserve"><value>Сохранить текущий</value></data>
+  <data name="Favorites.Content" xml:space="preserve"><value>Избранные</value></data>
+  <data name="ShareScene.Header" xml:space="preserve"><value>Файл настройки</value></data>
+  <data name="ExportScene.Content" xml:space="preserve"><value>Экспортировать</value></data>
+  <data name="ImportScene.Content" xml:space="preserve"><value>Импорт</value></data>
+  <data name="CopyScene.Header" xml:space="preserve"><value>Применить текущий эффект к другому окну</value></data>
+  <data name="ApplyToWindow.Content" xml:space="preserve"><value>Выбрать окно</value></data>
+  <data name="ResetScene.Header" xml:space="preserve"><value>Сбросить только текущий эффект</value></data>
+  <data name="ResetSceneButton.Content" xml:space="preserve"><value>Сброс</value></data>
+  <data name="ResetSceneTitle" xml:space="preserve"><value>Сбросить этот эффект на заводские настройки?</value></data>
+  <data name="WindowChoice" xml:space="preserve"><value>Выберите окно для обновления</value></data>
+  <data name="NoOtherWindow" xml:space="preserve"><value>Создайте еще одно окно из управления окнами или трейка в первую очередь.</value></data>
+  <data name="SceneTitle" xml:space="preserve"><value>Применить настройку сцен</value></data>
+  <data name="NameScene" xml:space="preserve"><value>Название этой настройки</value></data>
+  <data name="FavoriteTitle" xml:space="preserve"><value>Избранные</value></data>
+  <data name="NoFavorites" xml:space="preserve"><value>Нет избранных. Выберите «Сохранить текущее», чтобы добавить первую настройку.</value></data>
+  <data name="RemoveScene" xml:space="preserve"><value>Удалить избранное</value></data>
+  <data name="BuiltInScene0" xml:space="preserve"><value>Радио поздно вечером · Aurora Ring</value></data>
+  <data name="BuiltInScene1" xml:space="preserve"><value>Минимальный стол компьютера · Sonic</value></data>
+  <data name="BuiltInScene2" xml:space="preserve"><value>Погруженная сцена · Folia</value></data>
+  <data name="BuiltInScene3" xml:space="preserve"><value>Монокроматическая кинематография · Folia</value></data>
+  <data name="BuiltInScene4" xml:space="preserve"><value>Нейонный дождь · Rayscape (DXR)</value></data>
+  <data name="BuiltInScene5" xml:space="preserve"><value>Закат на море · Rayscape (DXR)</value></data>
+  <data name="WelcomeOnline.Text" xml:space="preserve"><value>Отправлять название песни, имя исполнителя и альбом сервисам поиска текстов. Это можно изменить в разделе «Общие».</value></data>
+  <data name="NoSpectrum.Message" xml:space="preserve"><value>Оба стиля спектра отключены. Также скрыты обложка и детали трека.</value></data>
+  <data name="RestoreSpectrum.Content" xml:space="preserve"><value>Показать кольцо</value></data>
+  <data name="SearchCache" xml:space="preserve"><value>Кэш текста песен · Папка · Очистить</value></data>
+  <data name="SearchLocation" xml:space="preserve"><value>Приватность · Точное расположение</value></data>
+  <data name="SearchTray" xml:space="preserve"><value>Фон · Трей · Закрыть окно</value></data>
+  <data name="SearchSpectrum" xml:space="preserve"><value>Aurora Ring · Линейный и круговой спектр</value></data>
+  <data name="SearchRotation" xml:space="preserve"><value>Aurora Ring · Вращение · Пульс обложки</value></data>
+  <data name="SearchSonic" xml:space="preserve"><value>Sonic · Тема · Сетка · Волны · Метеоры</value></data>
+  <data name="SearchFoliaTheme" xml:space="preserve"><value>Folia · Цвета · Тема</value></data>
+  <data name="SearchEnvironment" xml:space="preserve"><value>Rayscape · Сцена · Время суток · Погода</value></data>
+  <data name="SearchBoard" xml:space="preserve"><value>Rayscape · Сцена · текст песни · Шрифт</value></data>
+  <data name="SearchCamera" xml:space="preserve"><value>Rayscape · Камера · Фокус · Глубина резкости · Неон</value></data>
+  <data name="SearchDxr" xml:space="preserve"><value>Трассировка лучей · DXR · Шумоподавление · Выборки · Отражения</value></data>
+  <data name="SearchRendering" xml:space="preserve"><value>Антиалиасинг · Масштаб рендеринга · DLSS · FSR · XeSS</value></data>
+  <data name="SearchFoliaMotion" xml:space="preserve"><value>Folia · Аудиореакция · Движение камеры</value></data>
+</root>

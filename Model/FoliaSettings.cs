@@ -21,6 +21,7 @@ public enum FoliaCameraMotion
 /// <summary>Persistent lyric mode identifiers are independent of display names.</summary>
 public static class FoliaSettings
 {
+    internal const string DefaultLyricMode = WenflashMode;
     internal const string WenflashMode = "wenflash";
     internal const string OverprintMode = "overprint";
     private static readonly string[] Modes = ["classic", "cadenza", "partita", "fume", "cappella", "tilt", "claddagh", "monet", "diorama", "pendolo", "sonnet", "tempera", "lumiere", "hanabi", "metaphor", "nebbia", WenflashMode, OverprintMode];
@@ -29,7 +30,7 @@ public static class FoliaSettings
     public static ReadOnlySpan<string> LyricModes => Modes;
     public static ReadOnlySpan<string> BackgroundModes => Backgrounds;
     public static ReadOnlySpan<string> ImageEffects => ImageModes;
-    public static string NormalizeLyricMode(string? value) => IndexOf(LyricModes, value) is int index && index >= 0 ? LyricModes[index] : "classic";
+    public static string NormalizeLyricMode(string? value) => IndexOf(LyricModes, value) is int index && index >= 0 ? LyricModes[index] : DefaultLyricMode;
     public static string NormalizeBackground(string? value) => IndexOf(BackgroundModes, value) is int index && index >= 0 ? BackgroundModes[index] : "common";
     public static string NormalizeImageEffect(string? value) => IndexOf(ImageEffects, value) is int index && index >= 0 ? ImageEffects[index] : "dithering";
     public static int IndexOf(ReadOnlySpan<string> values, string? value)

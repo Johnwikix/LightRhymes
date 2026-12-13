@@ -21,6 +21,10 @@ internal readonly record struct ShortcutChord(uint Modifiers, VirtualKey Key)
     {
         ShortcutAction.PauseAll => new(Control | Alt | Shift, VirtualKey.P),
         ShortcutAction.Wallpaper => new(Control | Alt | Shift, VirtualKey.W),
+        ShortcutAction.EcoMode => new(Control | Alt | Shift, VirtualKey.E),
+        ShortcutAction.Settings => new(Control | Alt | Shift, VirtualKey.S),
+        ShortcutAction.PreviousEffect => new(Control | Alt | Shift, VirtualKey.Left),
+        ShortcutAction.NextEffect => new(Control | Alt | Shift, VirtualKey.Right),
         _ => default
     };
 

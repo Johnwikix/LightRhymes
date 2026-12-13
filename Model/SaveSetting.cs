@@ -78,7 +78,7 @@ namespace WinExSpectrumTest.Model
         /// <summary>Gets or sets the live response strength, from zero to two.</summary>
         public float FoliaPendoloMotionStrength { get; set; } = 1;
 
-        public string FoliaLyricMode { get; set; } = "classic";
+        public string FoliaLyricMode { get; set; } = FoliaSettings.DefaultLyricMode;
         public FoliaAudioResponse FoliaAudioResponse { get; set; } = FoliaAudioResponse.Standard;
         public FoliaCameraMotion FoliaCameraMotion { get; set; } = FoliaCameraMotion.Full;
         public bool FoliaCoverBackground { get; set; }

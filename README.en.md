@@ -47,6 +47,7 @@
 - **Aurora Ring (default)** is a Win2D spectrum widget in SDR. Its palette comes from the album cover provided by SMTC. Beats send ripples through the ring, and the cover pulses with the bass.
 - **Sonic Topography** uses a dedicated D3D12 + ComputeSharp render thread for audio-driven terrain, beat ripples and meteor particles. It supports SDR and HDR10.
 - **Folia** is a D3D12 lyric stage with 18 lyric modes, 5 animated backgrounds and 5 cover filters. It offers cover-derived palettes, preset themes, keyword colors and separate controls for stage font, scale and weight. Fume's geometric background and Diorama's progressive lyric color are enabled by default.
+- **Wenflash** is the default lyric mode for new windows. Words appear in time with the vocals, with optional black-and-white inversion and animated letterboxing. Existing windows keep their selected mode.
 - **Overprint** wraps lyrics around a curve, flips them into view or sends them toward the camera. Colored outlines spread from an accented word as the camera moves in, then pulls back to frame the full line.
 - Folia shows settings for the selected lyric mode. Each window has its own audio response preset and camera motion setting for Tempera, Sonnet and Overprint. New windows enable Sonnet's film and lens post-processing and Diorama's active word drift by default.
 - **Rayscape** is a dedicated hardware path-tracing effect. The convenience store, gas station, Kowloon bar, ocean cruise and Neon Tidegate display synced lyrics in a widget or as wallpaper on the selected monitor.
@@ -85,17 +86,17 @@
 
 - Open **Settings** from the tray and use **Manage windows** to create, rename, show, hide or close visualizer windows. Each window saves its effect, quality, placement and appearance. You can also choose its display, switch between widget and wallpaper, or change its lock state.
 - Wallpaper renders behind the icons on the target display, with one wallpaper window per display. A window can fall back to widget mode if its display disconnects and resume wallpaper when it reconnects. Rendering pauses when a maximized or fullscreen window on the same display fully covers the wallpaper.
-- The tray menus offer per-window effect and wallpaper controls. Widgets support a hover title bar, fullscreen and click-through lock.
+- Each window’s tray menu lets you switch effects, enter or leave wallpaper mode, and lock or unlock the widget. Clicks pass through locked widgets.
 
 ### Settings and diagnostics
 
 - Choose your first scene and online lyrics preference at first launch. Use the tray to pause or resume all windows and toggle energy saver.
-- Open **Global shortcuts** from the tray or the Settings sidebar. Shortcuts are off by default. Once enabled, **Ctrl+Alt+Shift+P** pauses or resumes all windows and **Ctrl+Alt+Shift+W** toggles wallpaper mode for the last active window. You can change or clear these combinations and assign shortcuts for energy saver, opening Settings and switching effects.
+- Open **Global shortcuts** from the tray or the Settings sidebar. Shortcuts are off by default. Once enabled, hold **Ctrl+Alt+Shift** and press **P** to pause or resume all windows, **W** to toggle wallpaper mode, **E** to toggle energy saver, **S** to open Settings, or **← / →** for the previous or next effect. Wallpaper and effect changes apply to the last active visualizer. You can reassign or clear individual shortcuts and restore all defaults.
 - Hover at the top of a widget to reveal controls. Press **Ctrl+,** for settings, **Ctrl+←/→** to switch effects, **L** to lock, **F** to toggle full screen or **Esc** to exit full screen. Use the tray to unlock a widget or leave wallpaper mode.
 - **General → Scene presets** lets you save, import, export and apply a scene to another window. Under **Manage windows → More**, duplicate the selection or restore the last removed window as a widget.
 - **About** links to the [website](https://johnwikix.github.io/sincerus-lightrhymes/lightrhymes), [user guide](https://johnwikix.github.io/sincerus-lightrhymes/guide/lightrhymes) and [FAQ](https://johnwikix.github.io/sincerus-lightrhymes/faq/lightrhymes). Refresh your Store license here or buy the app to support development if you don’t already own it.
 
-- The settings sidebar switches between visualizer windows. Each window has General, Aurora Ring, Sonic Topography, Folia, and Rayscape tabs. About is available at the bottom of the sidebar. The interface is available in English and Chinese.
+- Select a window in the Settings sidebar and search beside its name. Tabs transition as a whole and keep your place in long lists. The interface supports Simplified Chinese, English, Spanish, French, German, Russian, Brazilian Portuguese and Japanese.
 - General manages HDR, render scale, AA, vertical sync, lyrics, subtitles and precise location. The default frame limit is 60, with presets up to 240 and an unlimited option.
 - The debug overlay reports render and submit rates, CPU and GPU timings, utilization, power, temperature, VRAM, render dimensions and the active reconstruction mode.
 

@@ -69,7 +69,7 @@ namespace WinExSpectrumTest.Model
             set => Set(ref _subtitleFontSize, Math.Clamp(value, SubtitleMinimumFontSize, SubtitleMaximumFontSize));
         }
 
-        private string _foliaLyricMode = "classic";
+        private string _foliaLyricMode = FoliaSettings.DefaultLyricMode;
         private FoliaAudioResponse _foliaAudioResponse = FoliaAudioResponse.Standard;
         public FoliaAudioResponse FoliaAudioResponse
         {

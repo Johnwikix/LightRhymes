@@ -35,26 +35,44 @@ namespace WinExSpectrumTest
         {
             UnhandledException += OnXamlUnhandledException;
             GCSettings.LatencyMode = GCLatencyMode.SustainedLowLatency;
+            try
+            {
+                // Replace the persisted en/zh override before XAML resolves any resources.
+                var languages = GlobalizationPreferences.Languages;
+                string language = SelectLanguage(languages);
+                IsChineseLanguage = languages.Count > 0 && languages[0].StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+                if (Windows.Globalization.ApplicationLanguages.PrimaryLanguageOverride != language)
+                    Windows.Globalization.ApplicationLanguages.PrimaryLanguageOverride = language;
+            }
+            catch (Exception error)
+            {
+                AppLog.Caught(error);
+            }
+
             InitializeComponent();
             // Keep the UI dispatcher alive through asynchronous shutdown after the last HWND closes.
             DispatcherShutdownMode = Microsoft.UI.Xaml.DispatcherShutdownMode.OnExplicitShutdown;
+        }
 
-            try
+        private static string SelectLanguage(System.Collections.Generic.IReadOnlyList<string> preferences)
+        {
+            foreach (string tag in preferences)
             {
-                var systemLanguages = GlobalizationPreferences.Languages;
-                IsChineseLanguage = systemLanguages.Count > 0 && systemLanguages[0].StartsWith("zh", StringComparison.OrdinalIgnoreCase);
-                if (IsChineseLanguage)
+                string? language = tag.Split('-', 2)[0].ToLowerInvariant() switch
                 {
-                    Windows.Globalization.ApplicationLanguages.PrimaryLanguageOverride = "zh";
-                }
-                else
-                {
-                    Windows.Globalization.ApplicationLanguages.PrimaryLanguageOverride = "en";
-                }
+                    "zh" => "zh-CN",
+                    "en" => "en-US",
+                    "es" => "es-ES",
+                    "fr" => "fr-FR",
+                    "de" => "de-DE",
+                    "ru" => "ru-RU",
+                    "pt" => "pt-BR",
+                    "ja" => "ja-JP",
+                    _ => null
+                };
+                if (language != null) return language;
             }
-            catch (global::System.Exception caughtException) {
-                AppLog.Caught(caughtException);
-            }
+            return "en-US";
         }
 
         private static void OnXamlUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)

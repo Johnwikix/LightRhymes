@@ -21,13 +21,26 @@
             </Style>
         </Grid.Resources>
         <StackPanel Margin="{StaticResource SettingsPageHeaderMargin}" Spacing="6">
-            <TextBlock
-                x:Name="WindowHeading"
-                AutomationProperties.HeadingLevel="Level1"
-                Style="{ThemeResource TitleTextBlockStyle}"
-                TextWrapping="Wrap" />
-            <AutoSuggestBox x:Name="FindSetting" x:Uid="FindSetting" QueryIcon="Find" MaxWidth="420" HorizontalAlignment="Left"
-                TextChanged="SearchChanged" QuerySubmitted="SearchSubmitted" />
+            <Grid ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" MaxWidth="420" />
+                </Grid.ColumnDefinitions>
+                <TextBlock
+                    x:Name="WindowHeading"
+                    VerticalAlignment="Center"
+                    AutomationProperties.HeadingLevel="Level1"
+                    Style="{ThemeResource TitleTextBlockStyle}"
+                    TextWrapping="Wrap" />
+                <AutoSuggestBox
+                    x:Name="FindSetting"
+                    x:Uid="FindSetting"
+                    Grid.Column="1"
+                    VerticalAlignment="Center"
+                    QueryIcon="Find"
+                    TextChanged="SearchChanged"
+                    QuerySubmitted="SearchSubmitted" />
+            </Grid>
             <!--  Offset the default SelectorBarItem padding so the first label aligns with the page heading.  -->
             <ScrollViewer
                 Margin="-12,0,0,0"
@@ -72,10 +85,6 @@
             <Grid x:Name="GeneralSection" x:Load="False" Visibility="Collapsed">
                 <ScrollView>
                     <StackPanel Margin="{StaticResource SettingsPageContentMargin}">
-                        <StackPanel.ChildrenTransitions>
-                            <EntranceThemeTransition FromVerticalOffset="100" IsStaggeringEnabled="True" />
-                            <RepositionThemeTransition IsStaggeringEnabled="False" />
-                        </StackPanel.ChildrenTransitions>
                         <InfoBar
                             Margin="0,8,0,0"
                             IsClosable="False"
@@ -643,10 +652,6 @@
             <Grid x:Name="AuroraSection" x:Load="False" Visibility="Collapsed">
                 <ScrollView>
                     <StackPanel Margin="{StaticResource SettingsPageContentMargin}">
-                        <StackPanel.ChildrenTransitions>
-                            <EntranceThemeTransition FromVerticalOffset="100" IsStaggeringEnabled="True" />
-                            <RepositionThemeTransition IsStaggeringEnabled="False" />
-                        </StackPanel.ChildrenTransitions>
                         <controls:SettingsCard x:Uid="AppliedEffect" Description="{x:Bind ViewModel.ActiveSceneName, Mode=OneWay}">
                             <Grid>
                                 <Button x:Uid="ApplyEffect" Style="{StaticResource AccentButtonStyle}"
@@ -758,10 +763,6 @@
             <Grid x:Name="SonicSection" x:Load="False" Visibility="Collapsed">
                 <ScrollView>
                     <StackPanel Margin="{StaticResource SettingsPageContentMargin}">
-                        <StackPanel.ChildrenTransitions>
-                            <EntranceThemeTransition FromVerticalOffset="100" IsStaggeringEnabled="True" />
-                            <RepositionThemeTransition IsStaggeringEnabled="False" />
-                        </StackPanel.ChildrenTransitions>
                         <controls:SettingsCard x:Uid="AppliedEffect" Description="{x:Bind ViewModel.ActiveSceneName, Mode=OneWay}">
                             <Grid>
                                 <Button x:Uid="ApplyEffect" Style="{StaticResource AccentButtonStyle}"
@@ -2368,10 +2369,6 @@
             <Grid x:Name="RayscapeSection" x:Load="False" Visibility="Collapsed">
                 <ScrollView>
                     <StackPanel Margin="{StaticResource SettingsPageContentMargin}" Spacing="4">
-                        <StackPanel.ChildrenTransitions>
-                            <EntranceThemeTransition FromVerticalOffset="100" IsStaggeringEnabled="True" />
-                            <RepositionThemeTransition IsStaggeringEnabled="False" />
-                        </StackPanel.ChildrenTransitions>
                         <controls:SettingsCard x:Uid="AppliedEffect" Description="{x:Bind ViewModel.ActiveSceneName, Mode=OneWay}">
                             <Grid>
                                 <Button x:Uid="ApplyEffect" IsEnabled="{x:Bind ViewModel.MachiAvailable, Mode=OneWay}" Style="{StaticResource AccentButtonStyle}"

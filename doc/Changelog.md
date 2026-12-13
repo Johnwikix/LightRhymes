@@ -2,6 +2,13 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-13 补全全局快捷键、调整设置页与辞曲默认模式，新增六种界面语言
+
+- Model/ShortcutSettings.cs：Ctrl+Alt+Shift 搭配 E、S、左右方向键分别切换节能、打开设置和切换效果。保留已保存的绑定和清空记录。
+- View/WindowSettingsPage.xaml：搜索框移到窗口名右侧，移除逐项入场动画，保留整页过渡和滚动位置。
+- Model/AppSettings.cs、SaveSetting.cs、FoliaSettings.cs：新建、重置或缺少有效歌词模式时默认使用文闪，已有有效选择不变。
+- App.xaml.cs、Strings、README.md、README.en.md：按系统语言偏好匹配界面，新增西班牙语、法语、德语、俄语、巴西葡萄牙语、日语，更新操作说明。
+
 ## 2026-12-13 托盘支持锁定窗口，菜单随模式更新
 
 - Control/NotifyIconControl、Converters/MenuModeConverter、Strings：暂停、节能、壁纸和锁定项显示下一步操作，托盘可分别锁定和解锁各小组件。
