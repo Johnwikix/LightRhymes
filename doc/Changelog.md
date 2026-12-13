@@ -2,6 +2,10 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-13 托盘支持锁定窗口，菜单随模式更新
+
+- Control/NotifyIconControl、Converters/MenuModeConverter、Strings：暂停、节能、壁纸和锁定项显示下一步操作，托盘可分别锁定和解锁各小组件。
+
 ## 2026-12-13 去除霓虹潮闸歌词边缘的细线
 
 - `Machi.hlsl`、`RayscapeGpuEffect.cs` 在景深采样时排除焦内笔画及其重建边缘，消除超分辨率下悬空歌词和译文周围的重复轮廓。

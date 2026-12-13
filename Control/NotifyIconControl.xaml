@@ -7,16 +7,8 @@
 
     <UserControl.ContextFlyout>
         <MenuFlyout x:Name="TrayMenu" ShouldConstrainToRootBounds="False">
-            <ToggleMenuFlyoutItem x:Name="PauseItem" x:Uid="PauseAll" Click="OnPause">
-                <ToggleMenuFlyoutItem.Icon>
-                    <SymbolIcon Symbol="Pause" />
-                </ToggleMenuFlyoutItem.Icon>
-            </ToggleMenuFlyoutItem>
-            <ToggleMenuFlyoutItem x:Name="EcoItem" x:Uid="EcoMode" Click="OnEco">
-                <ToggleMenuFlyoutItem.Icon>
-                    <FontIcon Glyph="&#xF432;" />
-                </ToggleMenuFlyoutItem.Icon>
-            </ToggleMenuFlyoutItem>
+            <MenuFlyoutItem x:Name="PauseItem" Click="OnPause" />
+            <MenuFlyoutItem x:Name="EcoItem" Click="OnEco" />
             <MenuFlyoutItem x:Uid="GlobalKeys" Click="OnKeys">
                 <MenuFlyoutItem.Icon>
                     <FontIcon Glyph="&#xE92E;" />

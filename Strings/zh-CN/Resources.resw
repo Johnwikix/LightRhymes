@@ -264,7 +264,6 @@
   <data name="TrayCreateWindow" xml:space="preserve"><value>新建窗口</value></data>
   <data name="TrayShowWindow" xml:space="preserve"><value>显示窗口</value></data>
   <data name="TraySettingsItem.Text" xml:space="preserve"><value>设置</value></data>
-  <data name="TrayWallpaperMode" xml:space="preserve"><value>壁纸模式</value></data>
   <data name="TrayUnlockWindow" xml:space="preserve"><value>解锁窗口</value></data>
   <data name="GeneralQualitySection.Text" xml:space="preserve"><value>画质与渲染</value></data>
   <data name="GeneralAudioSection.Text" xml:space="preserve"><value>音频</value></data>
@@ -790,8 +789,11 @@ CPU 工作 {3:F2} ms | Present {4:F2} ms | GPU 等待 {5:F2} ms
   <data name="ReplaceWallpaper" xml:space="preserve"><value>替换壁纸</value></data>
   <data name="WallpaperHint" xml:space="preserve"><value>壁纸已启用。单击托盘图标打开设置，右键可切换回小组件。</value></data>
   <data name="HiddenHint" xml:space="preserve"><value>窗口已隐藏。单击托盘图标恢复，右键可管理窗口或退出。</value></data>
-  <data name="PauseAll.Text" xml:space="preserve"><value>暂停全部</value></data>
-  <data name="EcoMode.Text" xml:space="preserve"><value>节能模式（最高 30 帧/秒）</value></data>
+  <data name="TrayPauseAll" xml:space="preserve"><value>暂停全部</value></data>
+  <data name="TrayResumeAll" xml:space="preserve"><value>恢复全部</value></data>
+  <data name="TrayEnableEco" xml:space="preserve"><value>开启节能模式（最高 30 帧/秒）</value></data>
+  <data name="TrayDisableEco" xml:space="preserve"><value>关闭节能模式</value></data>
+  <data name="TrayLockWindow" xml:space="preserve"><value>锁定窗口</value></data>
   <data name="GlobalKeys.Text" xml:space="preserve"><value>全局快捷键…</value></data>
   <data name="SettingsNavigationShortcuts.Content" xml:space="preserve"><value>全局快捷键</value></data>
   <data name="ShortcutsTitle.Text" xml:space="preserve"><value>全局快捷键</value></data>

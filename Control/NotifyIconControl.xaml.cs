@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.Windows.ApplicationModel.Resources;
+using WinExSpectrumTest.Converters;
 using WinExSpectrumTest.Effects.Folia;
 using WinExSpectrumTest.Effects.Rayscape;
 using WinExSpectrumTest.Extensions;
@@ -50,15 +51,24 @@ public sealed partial class NotifyIconControl : UserControl
 
     internal void RefreshPolicies()
     {
-        PauseItem.IsChecked = _windows.Paused;
-        EcoItem.IsChecked = _windows.EcoMode;
+        SetAction(PauseItem, MenuModeConverter.Pause(_windows.Paused));
+        SetAction(EcoItem, MenuModeConverter.Eco(_windows.EcoMode));
         PauseItem.KeyboardAcceleratorTextOverride = _windows.Shortcuts.ActiveGesture(ShortcutAction.PauseAll);
         EcoItem.KeyboardAcceleratorTextOverride = _windows.Shortcuts.ActiveGesture(ShortcutAction.EcoMode);
         SettingsItem.KeyboardAcceleratorTextOverride = _windows.Shortcuts.ActiveGesture(ShortcutAction.Settings);
     }
 
-    private void OnPause(object sender, RoutedEventArgs args) => _windows.SetPaused(PauseItem.IsChecked);
-    private void OnEco(object sender, RoutedEventArgs args) => _windows.SetEco(EcoItem.IsChecked);
+    private static void SetAction(MenuFlyoutItem item, (string Glyph, string Text) action)
+    {
+        item.Text = action.Text;
+        if (item.Icon is FontIcon icon)
+            icon.Glyph = action.Glyph;
+        else
+            item.Icon = new FontIcon { Glyph = action.Glyph };
+    }
+
+    private void OnPause(object sender, RoutedEventArgs args) => _windows.SetPaused(!_windows.Paused);
+    private void OnEco(object sender, RoutedEventArgs args) => _windows.SetEco(!_windows.EcoMode);
     private void OnKeys(object sender, RoutedEventArgs args) => _windows.ShowShortcuts();
 
     private void OnMenuOpening(object? sender, object args)
@@ -191,8 +201,8 @@ public sealed partial class NotifyIconControl : UserControl
         private readonly VisualizerWindowManager _windows;
         private readonly DispatcherQueue _dispatcher;
         private readonly MenuFlyoutItem _showWindow;
-        private readonly ToggleMenuFlyoutItem _wallpaper;
-        private readonly MenuFlyoutItem _unlock;
+        private readonly MenuFlyoutItem _wallpaper;
+        private readonly MenuFlyoutItem _lockItem;
         private readonly List<(MenuModel Model, MenuFlyoutItemBase Item)> _scenes = [];
         private bool _refreshQueued;
 
@@ -224,21 +234,11 @@ public sealed partial class NotifyIconControl : UserControl
             }
 
             Item.Items.Add(new MenuFlyoutSeparator());
-            _wallpaper = new ToggleMenuFlyoutItem
-            {
-                Text = resources.GetString("TrayWallpaperMode"),
-                Command = new RelayCommand(ToggleWallpaper),
-                Icon = new SymbolIcon(Symbol.Pictures)
-            };
+            _wallpaper = new MenuFlyoutItem { Command = new RelayCommand(ToggleWallpaper) };
             AutomationProperties.SetAutomationId(_wallpaper, "WallpaperMode");
             Item.Items.Add(_wallpaper);
-            _unlock = new MenuFlyoutItem
-            {
-                Text = resources.GetString("TrayUnlockWindow"),
-                Command = new RelayCommand(UnlockWindow),
-                Icon = new FontIcon { Glyph = "\uE785" }
-            };
-            Item.Items.Add(_unlock);
+            _lockItem = new MenuFlyoutItem { Command = new RelayCommand(ToggleLock) };
+            Item.Items.Add(_lockItem);
 
             Refresh();
             Item.Loaded += OnLoaded;
@@ -279,16 +279,14 @@ public sealed partial class NotifyIconControl : UserControl
             }
             finally
             {
-                // Restore the check from AppSettings if wallpaper attachment is denied.
+                // Refresh the action from AppSettings if wallpaper attachment is denied.
                 QueueRefresh();
             }
         }
 
-        private static bool CanUnlock(MainWindow window) => window.Settings.IsLocked && window.WallpaperDisplay is null;
-
-        private void UnlockWindow()
+        private void ToggleLock()
         {
-            if (Target is { } window && CanUnlock(window)) window.ExitLock();
+            if (Target is { WallpaperDisplay: null } window) window.ToggleLock();
         }
 
         private void OnSettingsChanged(string name)
@@ -340,10 +338,11 @@ public sealed partial class NotifyIconControl : UserControl
                 };
                 RefreshSceneItem(item, model, title);
             }
-            _wallpaper.IsChecked = viewModel.WallpaperEnabled;
+            SetAction(_wallpaper, MenuModeConverter.Wallpaper(viewModel.WallpaperEnabled));
             _wallpaper.KeyboardAcceleratorTextOverride = window == _windows.ActiveWindow
                 ? _windows.Shortcuts.ActiveGesture(ShortcutAction.Wallpaper) : "";
-            _unlock.IsEnabled = CanUnlock(window);
+            SetAction(_lockItem, MenuModeConverter.Lock(window.Settings.IsLocked));
+            _lockItem.IsEnabled = window.WallpaperDisplay is null;
         }
 
         private static void RefreshSceneItem(MenuFlyoutItemBase item, MenuModel model, string? title = null)
