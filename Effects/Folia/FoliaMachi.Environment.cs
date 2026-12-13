@@ -195,9 +195,14 @@ internal sealed partial class FoliaMachi
             "station" => (StationNightSky, StationNightHorizon, StationGlow * .13f),
             "kowloon" => (KowloonNightSky, KowloonNightHorizon, KowloonGlow * .22f),
             "cruise" => (CruiseNightSky, CruiseNightHorizon, CruiseGlow * .10f),
+            CyberpunkSceneId => (TidegateNightSky, TidegateNightHorizon, TidegateGlow * MathF.PI),
             _ => (NightSky, NightHorizon, Vector3.Zero)
         };
         Vector3 cityGlow = glow * ((1 - .75f * d) * (1 - .85f * d) / MathF.PI);
+        // Under the viaduct the night sky is almost fully occluded. Keep the
+        // blue city light on wet steel even when cloud cover hides the moon.
+        if (sceneId == CyberpunkSceneId)
+            hemisphere += .08f * night;
         float skyGain = 1 - night * (.55f + .24f * overcast);
         Vector3 sky = Vector3.Lerp(Vector3.Lerp(nightSky, DaySky, d), Vector3.Lerp(DuskSky, DawnSky, dawnWeight), .9f * twilight);
         Vector3 horizon = Vector3.Lerp(Vector3.Lerp(nightHorizon, DayHorizon, d), Vector3.Lerp(DuskHorizon, DawnHorizon, dawnWeight), twilight);

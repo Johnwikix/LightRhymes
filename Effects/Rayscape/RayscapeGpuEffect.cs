@@ -350,8 +350,13 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             UpdateMachiFrame(song, position, anchor, board, resetLyrics: motionReset, features);
             // A new snapshot can clear translations while its glyphs are still being prepared.
             bool showTranslation = ReferenceEquals(_activeRequest.Song.Lines, request.Song.Lines);
+            // Resizing can leave a new plan in flight. Keep the current text
+            // until its replacement arrives, but never reuse stale lyrics.
+            bool showContent = _lyricsVisible && (_machiPlan.SceneId != FoliaMachi.CyberpunkSceneId
+                || FoliaSceneRequest.SameText(_activeRequest.Song, request.Song)
+                    && (!request.Song.LyricsPending || board >= 0));
             _nativeForegroundCount = _machiPlan.WritePanel(instances, board, position, _animation, _activeRequest.Scale,
-                _lyricsVisible, showTranslation);
+                showContent, showTranslation);
             if (showBottomSubtitle && anchor >= 0)
             {
                 var subtitles = new FoliaPainter(instances[_nativeForegroundCount..], layoutWidth, layoutHeight, bottomInsetDip);
@@ -724,7 +729,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             _machiDoor = null;
             _machiSpectrumMotion.Reset(_analyzer.PublicationCount);
             _machiBuoys = default;
-            if (asset.SceneId != "cruise") _machiNeonMotion = default;
+            _machiNeonMotion = default;
             SetMachiWeatherLayout(asset);
             _installedMachiScene = _machiPlan!.SceneId;
             _machiEnvironment.SetPuddleScene(_installedMachiScene);
@@ -841,7 +846,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         bool isCruise = _machiPlan!.SceneId == "cruise";
         var sea = isCruise ? FoliaMachi.CruiseSea.At(_backgroundTime, environment.Haze, environment.Rain, environment.SnowCover) : default;
         var swell = isCruise ? sea.HullTransform() : Matrix4x4.Identity;
-        asset.WriteActorTransforms(_actorTransforms, _machiPlan, position, _backgroundTime, delta, ref _machiDoor, swell);
+        asset.WriteActorTransforms(_actorTransforms, _machiPlan, position, _backgroundTime, delta, ref _machiDoor, swell, board);
         if (isCruise)
             _machiBuoys.WriteTransforms(_actorTransforms.AsSpan()[^FoliaMachi.CruiseBuoys.Count..], camera, sea, _backgroundTime);
         *(Matrix4x4*)_lightData = camera.ViewProjection;
@@ -869,18 +874,24 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         _lightData[11] = new(environment.SkyTop, camera.FocusDistance);
         float spectrumStrength = _settings.FoliaMachiNeonStrength;
         long audioPublication = _analyzer.PublicationCount;
-        var cruiseNeonColorShift = isCruise
-            ? _machiNeonMotion.Update(features, _data[1].W, spectrumStrength, firstEnvironmentFrame, audioPublication)
+        bool isTidegate = asset.SceneId == FoliaMachi.CyberpunkSceneId;
+        bool groupPeaks = isCruise || isTidegate;
+        var peaks = _machiSpectrumMotion.Update(features, _data[1].W, spectrumStrength,
+            audioPublication, groupPeaks, isTidegate || asset.SceneId == "kowloon", out var spectrum, out float meterLevel);
+        // After installation, ignore the previous scene's last publication
+        // until the new spectrum starts responding to fresh samples.
+        bool resetColor = firstEnvironmentFrame || isTidegate && spectrum[MachiSpectrumLevels.Activity] == 0;
+        var neonColorShift = groupPeaks
+            ? _machiNeonMotion.Update(features, _data[1].W, spectrumStrength, resetColor, audioPublication)
             : Vector4.Zero;
-        var cruiseEndSpectrum = _machiSpectrumMotion.Update(features, _data[1].W, spectrumStrength,
-            audioPublication, isCruise, asset.SceneId == "kowloon", out var spectrum, out float kowloonWindowLoudness);
         bool neonPeakEnabled = _hdrOutput;
         bool outputChanged = neonPeakEnabled != _machiFrame.NeonPeakEnabled;
         bool steadyBoardText = _lyricsVisible && _machiPlan.HasSteadyBoardText(board);
         int boardFaces = steadyBoardText ? asset.WriteBoardFaces(new Span<Vector4>(_lightData + MachiBoardLighting + 1,
             FoliaMachi.BoardFaceConstantCount), _actorTransforms) : 0;
         float boardDiffuseLimit = steadyBoardText ? float.Lerp(.40f, .82f, environment.Daylight) : 0;
-        _lightData[MachiBoardLighting] = new(FoliaMachi.BoardWhiteRadiance * environment.Artificial, boardDiffuseLimit, boardFaces, 0);
+        _lightData[MachiBoardLighting] = new(FoliaMachi.BoardWhiteRadiance * environment.Artificial,
+            boardDiffuseLimit, boardFaces, asset.SceneId == FoliaMachi.CyberpunkSceneId ? 1 : 0);
         _data[38].Y = boardFaces > 0 ? 1 : 0;
         if (isCruise)
         {
@@ -907,12 +918,12 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             RainShelters = *(Matrix4x4*)(_lightData + 14),
             SkyBottom = environment.SkyBottom, Artificial = environment.Artificial,
             SnowCover = environment.SnowCover, Mist = environment.Mist, Haze = environment.Haze,
-            SpectrumEnabled = spectrumStrength > 0, NeonPeakEnabled = neonPeakEnabled, CruiseNeonColorShift = cruiseNeonColorShift,
+            SpectrumEnabled = spectrumStrength > 0, NeonPeakEnabled = neonPeakEnabled, CruiseNeonColorShift = neonColorShift,
             SteadyBoardDiffuseLimit = boardDiffuseLimit,
             Headlights = environment.Headlights,
             OceanParams = isCruise ? new Vector4(environment.Haze, sea.Strength, FoliaMachi.CruiseSea.ShipSpeed, (float)_backgroundTime) : Vector4.Zero,
-            Sea = sea, CruiseEndSpectrum = cruiseEndSpectrum, Spectrum = spectrum,
-            KowloonWindowLoudness = kowloonWindowLoudness
+            Sea = sea, CruiseEndSpectrum = peaks, Spectrum = spectrum,
+            KowloonWindowLoudness = meterLevel
         };
     }
 

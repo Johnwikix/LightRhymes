@@ -2,6 +2,20 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-13 霓虹潮闸增强运镜、频谱与悬空歌词
+
+- `cyberpunk.py`、`cyberpunk.machi.br`、`FoliaMachi.Cyberpunk.cs` 丰富城市建筑和霓虹细节，镜头沿水道推拉、横移，靠岸时降低视点。
+- `MachiSpectrumMotion.cs`、`RayscapeGpuEffect.cs`、`MachiTrace.hlsl`、中英文 `Resources.resw` 将 19 个频段映射到拱灯、闸轮和塔灯，另以四组峰值灯和七级总电平灯显示音乐起伏，沿用频谱响应强度设置。
+- `FoliaMachi.Plan.cs`、`FoliaMachi.TidegateLyrics.cs`、`FoliaMachi.Actors.cs` 从封面提取歌词配色并突出重音，参考文闪让词语错落升降，整句随播放进度在场景中前后移动。
+
+## 2026-12-13 光迹万象新增赛博朋克场景「霓虹潮闸」
+
+- `Build/FoliaMachi`、`External/Folia/Machi`、`FoliaMachi.*.cs` 新增潮闸几何、旋转叶轮、悬轨列车、运镜与昼夜天气。
+- `FoliaMachi.Plan.cs`、`RayscapeGpuEffect.cs`、`MachiDxrBackend.Geometry.cs`、`MachiTrace.hlsl`、`Machi.hlsl` 在曲面上只显示歌词与译文笔画，沿用 DXR 追踪水面倒影，闸轮与百叶灯随频谱变化。
+- `AppSettings.cs`、`SettingViewModel.*.cs`、`WindowSettingsPage.xaml`、中英文 `Resources.resw` 在设置与托盘追加手选项，沿用原存档字段，按歌曲自动选择仍限原四景。
+- `Effects/Folia/Shaders`、`SonicTerrainSource.cs`、`ColorOutputShaderSource.cs` 清理既有 HLSL 编译告警。
+- `Native/Reconstruction/Reconstruction.cpp` 在释放 DLSS 光线重建实例时回收旧分辨率占用的显存，保留设备共享的 NGX 会话。
+
 ## 2026-12-12 独立配置全局快捷键，精简托盘菜单
 
 - `SettingsWindow`、`ShortcutsPage`、`ShortcutsViewModel` 新增全局快捷键页，支持录制、清除、重置、冲突提示和重试。总开关默认关闭，暂停和壁纸预设为 Ctrl+Alt+Shift+P / W，避开 Sincerus 的 13 组默认键。

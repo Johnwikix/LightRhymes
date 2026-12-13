@@ -474,6 +474,75 @@ static const float CruiseBuoyLampFixture = -1.25;
 static const uint CruiseWindowMaterial = 19;
 static const uint SpectrumDisplayMaterial = 20;
 static const uint KowloonWindowMaterial = 21;
+static const uint TidegateWaterMaterial = 22, TidegateLightMaterial = 23;
+
+void TidegateWater(inout Surface s)
+{
+    // Flow towards +Z. The geometry stays flat so the same slope belongs
+    // to both normals for reprojection, even as the highlights move.
+    float bank = smoothstep(1.35, 3.20, abs(s.p.x));
+    float2 phase = float2(dot(s.p.xz, float2(.47, 1.31)), dot(s.p.xz, float2(-.83, 2.07)))
+        - HemiGroundTime.w * (2 * Pi) / float2(12, 8);
+    float2 waves = sin(phase);
+    float2 slope = (float2(.35, .94) * waves.x + float2(-.37, .93) * waves.y)
+        * lerp(.0005, .002, bank);
+    if (HemiSkyRain.w > 0)
+        slope += RainRipple(s.p.xz, 3.1, SkyBottom.w, 37) * (HemiSkyRain.w * lerp(.004, .012, bank));
+    float3 perturbation = float3(slope.x, 0, slope.y);
+    s.n = normalize(s.n + perturbation);
+    s.previousNormal = normalize(s.previousNormal + perturbation);
+    s.base = float3(.008, .016, .025);
+    s.metal = 0;
+    s.wetCoverage = 1;
+    s.waterRoughness = .045;
+}
+
+float3 TidegateLightEmission(Vertex lamp, out float core)
+{
+    // Meter and band are discrete per triangle. Unbound lamps use band -1.
+    uint meter = (uint)lamp.v.z;
+    float3 color = lamp.color.rgb;
+    float gain = lamp.color.w * Lighting.z;
+    core = 0;
+    if (meter == 0) return color * (.72 * gain);
+
+    float fill, shift;
+    bool blade = meter == 33 || meter == 34;
+    if (meter <= 5 || blade)
+    {
+        uint band = (uint)clamp(lamp.v.y, 0, 18);
+        float height = Spectrum[band / 4][band % 4];
+        fill = saturate(blade ? height * .2 : height - (meter - 1));
+        shift = meter == 33 ? CruiseNeonColorShift.x :
+            meter == 34 ? CruiseNeonColorShift.z : CruiseNeonColorShift.y;
+    }
+    else if (meter <= 25)
+    {
+        uint cell = meter - 6;
+        fill = saturate(CruiseEndSpectrum[cell / 5] - (cell % 5));
+        shift = CruiseNeonColorShift.w;
+    }
+    else
+    {
+        fill = saturate(7 * KowloonWindowLoudness - (meter - 26));
+        shift = 0;
+    }
+
+    // Cross between warm and cold at equal luminance so a transient
+    // changes hue without looking like a change of meter height.
+    float3 tint = color.g > color.r ? float3(1, .32, .72) : float3(.24, .78, 1);
+    const float3 luma = float3(.2126, .7152, .0722);
+    tint *= dot(color, luma) / dot(tint, luma);
+    float3 pulse = lerp(color, tint, saturate(shift * 1.6));
+    float level = fill * Spectrum[4].w;
+    if (NeonPeakEnabled != 0)
+        core = level * (blade ? .38 : .76) * smoothstep(.35, .85, Lighting.z);
+    // The wheel and tower retain their silhouette. Unlit meter cells only
+    // show the dim housing, including while the audio publisher is idle.
+    float baseGain = blade ? .55 : .018;
+    float musicGain = blade ? .85 : 1.20;
+    return gain * (color * baseGain + pulse * (musicGain * level));
+}
 static const uint CruiseWindowIdBits = 9;
 static const uint SpectrumColumns = 19;
 // Linear colors normalized to unit Rec.709 luminance.
@@ -663,6 +732,17 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups)
         s.metal = 0;
         return s;
     }
+    if (s.material == TidegateWaterMaterial)
+    {
+        TidegateWater(s);
+        return s;
+    }
+    if (s.material == TidegateLightMaterial)
+    {
+        s.emission = TidegateLightEmission(a, s.neonPeak);
+        s.base *= .08;
+        return s;
+    }
     if (s.material == 2)
     {
         if (frontFace)
@@ -745,7 +825,16 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups)
     if (s.material == 8)
     {
         float4 hologram = Lyrics.SampleLevel(LinearClamp, uv, 0);
-        s.emission = hologram.rgb * float3(.28, 1.05, 1.27) * 2.8;
+        if (a.v.z == 6)
+        {
+            // Light sampling can bypass AnyHit. Preserve its cutout threshold
+            // and the single coverage multiplication from MachiPanelPS.
+            float daylight = 1 - smoothstep(.55, 1.45, Lighting.z);
+            float gain = uv.y < 320.0 / 560.0 ? lerp(1.55, 2.05, daylight) : 1.15;
+            s.emission = hologram.a >= .04 ? hologram.rgb * gain : 0;
+        }
+        else
+            s.emission = hologram.rgb * float3(.28, 1.05, 1.27) * 2.8;
         s.base = 0;
     }
     bool ground = GroundMaterial(s.material);

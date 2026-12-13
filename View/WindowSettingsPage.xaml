@@ -2402,6 +2402,7 @@
                                 <ComboBoxItem x:Uid="MachiSceneStation" />
                                 <ComboBoxItem x:Uid="MachiSceneKowloon" />
                                 <ComboBoxItem x:Uid="MachiSceneCruise" />
+                                <ComboBoxItem x:Uid="MachiSceneCyberpunk" />
                             </ComboBox>
                         </controls:SettingsCard>
                         <controls:SettingsCard x:Uid="FoliaMachiTimeOfDay">

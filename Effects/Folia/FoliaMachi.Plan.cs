@@ -14,7 +14,7 @@ internal sealed partial class FoliaMachi
     private const float LineGap = 1.22f;
     private readonly record struct Row(int Start, int End, float Offset, float Width);
 
-    internal sealed class Plan
+    internal sealed partial class Plan
     {
         private readonly FoliaTextAtlas _atlas;
         private readonly Row[][] _rows;
@@ -67,6 +67,7 @@ internal sealed partial class FoliaMachi
                 "station" => 2.02f / 4.79f,
                 "kowloon" => 1.8f / 4.2f,
                 "cruise" => 2.15f / 5.40f,
+                CyberpunkSceneId => 1.85f / 8.40f,
                 _ => 2.18f / 5.46f
             });
             _translationWidth = TranslationUvHeight * (sceneId switch
@@ -74,11 +75,28 @@ internal sealed partial class FoliaMachi
                 "station" => 1.22f / .37f,
                 "kowloon" => 3f / 1.1f,
                 "cruise" => 5.20f / .34f,
+                CyberpunkSceneId => 7.40f / .50f,
                 _ => 5.20f / .44f
             });
             _titleSignBounds = sceneId is "konbini" or "kowloon"
                 ? FoliaTextBounds.Measure(atlas.Title)
                 : new(0, 0, atlas.TitleWidth, 0);
+            _rows = new Row[atlas.Lines.Length][];
+            _wordSweep = new Vector2[_rows.Length][];
+            _translationRows = new Row[_rows.Length][];
+            PrepareRows(token);
+            if (sceneId == CyberpunkSceneId)
+            {
+                _phrases = PrepareTidegatePhrases(atlas.Lines, token);
+                (_sungInk, _sweepInk, _sungAccent) = TidegateColors(song, token);
+                _steadyInk = EncodeInk(_sungInk);
+                _steadyAccent = EncodeInk(_sungAccent);
+                _cardArtistInk = EncodeInk(_sungAccent * .75f);
+                _pendingInk = new(.14f, .22f, .39f);
+                _pendingCueInk = new(.24f, .44f, .65f);
+                _translationInk = new(.41f, .59f, .76f);
+                return;
+            }
             var swatches = song.CoverColors ?? FoliaCoverPalette.Extract(song.CoverRgba, song.CoverWidth, song.CoverHeight, token);
             Vector3 ink, accent, artist, background;
             if (swatches.Length > 0)
@@ -133,31 +151,60 @@ internal sealed partial class FoliaMachi
             float span = Math.Max(opposite.X, Math.Max(opposite.Y, opposite.Z));
             Vector3 oppositeHue = Vector3.Lerp(new(.04f, .64f, 1), opposite / Math.Max(span, .001f), Math.Min(1, span * 2));
             _sweepInk = new Vector3(.005f) + oppositeHue * .048f;
-            _rows = new Row[atlas.Lines.Length][];
-            _wordSweep = new Vector2[_rows.Length][];
-            _translationRows = new Row[_rows.Length][];
+        }
+
+        private void PrepareRows(CancellationToken token)
+        {
             var translationSize = new Vector2(_translationWidth, TranslationUvHeight);
-            FoliaGlyph? space = atlas.CharacterGlyphs.TryGetValue(" ", out var blank) ? blank : null;
+            FoliaGlyph? space = _atlas.CharacterGlyphs.TryGetValue(" ", out var blank) ? blank : null;
             for (int i = 0; i < _rows.Length; i++)
             {
                 token.ThrowIfCancellationRequested();
-                FoliaPreparedLine line = atlas.Lines[i];
-                _rows[i] = LayoutRows(line.Glyphs, line.Width, new(PanelWidth, _boardHeight), 3, token);
+                FoliaPreparedLine line = _atlas.Lines[i];
+                _rows[i] = SceneId == CyberpunkSceneId
+                    ? LayoutMeasuredRows(line.Glyphs, line.Width, new(PanelWidth, _boardHeight), 3, token, space)
+                    : LayoutRows(line.Glyphs, line.Width, new(PanelWidth, _boardHeight), 3, token);
                 _wordSweep[i] = PrepareWordSweep(line);
                 _translationRows[i] = string.IsNullOrWhiteSpace(line.Source.Translation) ? []
-                    : LayoutTranslation(line.Translation, line.TranslationWidth, translationSize, token, space);
+                    : LayoutMeasuredRows(line.Translation, line.TranslationWidth, translationSize, 2, token, space);
             }
         }
 
         internal int LyricTarget(int activeLine) =>
             activeLine >= 0 && IsLyric(_atlas.Lines[activeLine].Source) ? activeLine : -1;
 
-        internal bool HasSteadyBoardText(int target) => target < 0 || !_atlas.Lines[target].Source.WordSynced;
+        internal bool HasSteadyBoardText(int target) =>
+            SceneId != CyberpunkSceneId && (target < 0 || !_atlas.Lines[target].Source.WordSynced);
 
         internal int WritePanel(Span<FoliaInstance> output, int target, double position, double ambientTime, float scale,
             bool showContent = true, bool showTranslation = true)
         {
             var painter = new FoliaPainter(output, PanelWidth, PanelHeight);
+            if (SceneId == CyberpunkSceneId)
+            {
+                if (!showContent) return 0;
+                if (target < 0)
+                    WriteCard(ref painter, Math.Min(scale, 1.24f));
+                else
+                    WriteLine(ref painter, output, target, position, scale);
+
+                float stretch = BoardHeight / _boardHeight;
+                foreach (ref FoliaInstance instance in output[..painter.Count])
+                {
+                    instance.Rect.Y *= stretch;
+                    instance.Rect.W *= stretch;
+                }
+                if (showTranslation && target >= 0)
+                {
+                    int first = painter.Count;
+                    WriteTranslation(ref painter, output, target, BoardHeight + TranslationHeight * .5f, scale);
+                    MarkBand(output, first, painter.Count, 1);
+                    float opacity = _phrases[target].Opacity(position);
+                    foreach (ref FoliaInstance glyph in output[first..painter.Count])
+                        glyph.Color.W *= opacity;
+                }
+                return painter.Count;
+            }
             painter.Shape(3, 0, 0, PanelWidth, BoardHeight, _boardBackground, 1);
             if (!showContent) return painter.Count;
             int firstGlyph = painter.Count;
@@ -240,8 +287,11 @@ internal sealed partial class FoliaMachi
             float widest = 0;
             foreach (ref readonly Row row in rows)
                 widest = Math.Max(widest, row.Width);
-            float fill = VerticalFill(rows.Length);
-            float font = Fit(widest, _boardHeight * fill * scale);
+            float fill = VerticalFill(rows.Length) * scale;
+            bool tidegate = SceneId == CyberpunkSceneId;
+            if (tidegate)
+                fill = Math.Min(fill, rows.Length == 1 ? .59f : .86f / (rows.Length * LineGap));
+            float font = Fit(widest, _boardHeight * fill);
             float rowHeight = font * LineGap;
             float y = (_boardHeight - rowHeight * rows.Length) * .5f + rowHeight * .5f;
             foreach (ref readonly Row row in rows)
@@ -251,11 +301,23 @@ internal sealed partial class FoliaMachi
                 {
                     ref readonly var glyph = ref line.Glyphs[i];
                     float at = x + (glyph.Offset - row.Offset) * font;
-                    float top = y - (glyph.Glyph.BearingY + glyph.Glyph.Height * .5f - glyph.Glyph.CanvasCenterY) * font;
                     bool accent = glyph.ActiveColor.HasValue;
+                    float size = font, center = y, alpha = 1, angle = 0;
+                    if (tidegate)
+                    {
+                        ref readonly TidegatePhrase phrase = ref _phrases[target];
+                        accent |= glyph.Word == phrase.FocusWord;
+                        var pose = phrase.Sample(line.Source, glyph, position, accent, rows.Length == 1);
+                        size = font * pose.Scale;
+                        at += (font - size) * glyph.Glyph.Advance * .5f + font * pose.X;
+                        center += font * pose.Y;
+                        alpha = pose.Opacity;
+                        angle = pose.Angle;
+                    }
+                    float top = center - (glyph.Glyph.BearingY + glyph.Glyph.Height * .5f - glyph.Glyph.CanvasCenterY) * size;
                     if (!wordSynced)
                     {
-                        painter.Glyph(glyph.Glyph, at, top, font, accent ? _steadyAccent : _steadyInk, 1);
+                        painter.Glyph(glyph.Glyph, at, top, size, accent ? _steadyAccent : _steadyInk, alpha, angle);
                         continue;
                     }
                     // All glyphs use the authored interval and the sweep coordinates prepared for this word.
@@ -263,10 +325,16 @@ internal sealed partial class FoliaMachi
                     float cue = Math.Clamp((float)((position - timing.WordEntrance(word.Start)) / timing.Lookahead), 0, 1);
                     Vector3 sung = accent ? _sungAccent : _sungInk;
                     Vector3 pending = Vector3.Lerp(_pendingInk, _pendingCueInk, cue);
+                    Vector3 sweepInk = _sweepInk;
+                    if (tidegate && accent)
+                    {
+                        pending = Vector3.Lerp(pending, sung, .38f + .22f * cue);
+                        sweepInk = Vector3.Lerp(sung, Vector3.One, .27f);
+                    }
                     float progress = position < word.Start ? -1 :
                         Math.Clamp((float)((position - word.Start) / Math.Max(.001, word.End - word.Start)), 0, 1);
                     int first = painter.Count;
-                    painter.Glyph(glyph.Glyph, at, top, font, sung, 1);
+                    painter.Glyph(glyph.Glyph, at, top, size, sung, alpha, angle);
                     if (painter.Count == first) continue;
                     // MachiPanelPS shades all three LED states under one MSDF coverage.
                     ref FoliaInstance instance = ref output[first];
@@ -276,7 +344,7 @@ internal sealed partial class FoliaMachi
                     instance.Transform.Y = sweep.X;
                     instance.Transform.Z = sweep.Y;
                     instance.Effect = new(progress, pending.X, pending.Y, pending.Z);
-                    instance.Shape = new(0, _sweepInk.X, _sweepInk.Y, _sweepInk.Z);
+                    instance.Shape = new(0, sweepInk.X, sweepInk.Y, sweepInk.Z);
                 }
                 y += rowHeight;
             }
@@ -332,7 +400,7 @@ internal sealed partial class FoliaMachi
 
         private static float EncodeInk(float value) => value <= .0031308f ? value * 12.92f : 1.055f * MathF.Pow(value, 1 / 2.4f) - .055f;
 
-        private void WriteTranslation(ref FoliaPainter painter, Span<FoliaInstance> output, int target, float center)
+        private void WriteTranslation(ref FoliaPainter painter, Span<FoliaInstance> output, int target, float center, float scale = 1)
         {
             if (target < 0) return;
             var rows = _translationRows[target].AsSpan();
@@ -341,7 +409,8 @@ internal sealed partial class FoliaMachi
             float widest = 0;
             foreach (ref readonly Row row in rows)
                 widest = Math.Max(widest, row.Width);
-            float font = Fit(widest, TranslationUvHeight * VerticalFill(rows.Length), _translationWidth);
+            float fill = Math.Min(VerticalFill(rows.Length) * scale, .94f / (rows.Length * LineGap));
+            float font = Fit(widest, TranslationUvHeight * fill, _translationWidth);
             float rowHeight = font * LineGap;
             float y = center - (rows.Length - 1) * rowHeight * .5f;
             int start = painter.Count;
@@ -431,10 +500,10 @@ internal sealed partial class FoliaMachi
 
         private static float VerticalFill(int rows) => rows == 1 ? .56f : .86f / (Math.Max(1, rows) * LineGap);
 
-        private static Row[] LayoutTranslation(ReadOnlySpan<FoliaPreparedGlyph> glyphs, float textWidth, Vector2 size,
-            CancellationToken token, FoliaGlyph? space)
+        private static Row[] LayoutMeasuredRows(ReadOnlySpan<FoliaPreparedGlyph> glyphs, float textWidth, Vector2 size,
+            int maxRows, CancellationToken token, FoliaGlyph? space)
         {
-            var rows = LayoutRows(glyphs, textWidth, size, 2, token, space);
+            var rows = LayoutRows(glyphs, textWidth, size, maxRows, token, space);
             for (int i = 0; i < rows.Length; i++)
             {
                 ref Row row = ref rows[i];

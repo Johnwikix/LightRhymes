@@ -25,12 +25,29 @@ int QuadraticRoots(float a,float b,float c,out float3 roots){
     float q=sqrt(max(discriminant,0));roots.xy=float2(-b+q,-b-q)/(2*a);return discriminant>0?2:1;
 }
 int CubicRoots(float a,float b,float c,float d,out float3 roots){
-    if(a==0||abs(b/a)>=1e6)return QuadraticRoots(b,c,d,roots);
-    float x=b/a,y=c/a,z=d/a,q=(x*x-3*y)/9,r=(x*(2*x*x-9*y)+27*z)/54;
-    float delta=r*r-q*q*q;x/=3;roots=0;
-    if(delta<0){float angle=acos(clamp(r/sqrt(q*q*q),-1,1));roots=-2*sqrt(q)*cos((angle+float3(0,6.283185307,-6.283185307))/3)-x;return 3;}
-    float u=-NonzeroSign(r)*pow(abs(r)+sqrt(max(delta,0)),1.0/3),v=u==0?0:q/u;
-    roots.x=u+v-x;if(abs(u-v)<1e-6*max(abs(u+v),1e-12)){roots.y=-.5*(u+v)-x;return 2;}return 1;
+    int count;
+    roots = 0;
+    if (a == 0 || abs(b/a) >= 1e6) {
+        count = QuadraticRoots(b,c,d,roots);
+    } else {
+        float x=b/a,y=c/a,z=d/a,q=(x*x-3*y)/9,r=(x*(2*x*x-9*y)+27*z)/54;
+        float delta=r*r-q*q*q;
+        x/=3;
+        if (delta<0) {
+            float angle=acos(clamp(r/sqrt(q*q*q),-1,1));
+            roots=-2*sqrt(q)*cos((angle+float3(0,6.283185307,-6.283185307))/3)-x;
+            count=3;
+        } else {
+            float u=-NonzeroSign(r)*pow(abs(r)+sqrt(max(delta,0)),1.0/3),v=u==0?0:q/u;
+            roots.x=u+v-x;
+            count=1;
+            if (abs(u-v)<1e-6*max(abs(u+v),1e-12)) {
+                roots.y=-.5*(u+v)-x;
+                count=2;
+            }
+        }
+    }
+    return count;
 }
 float2 EdgeEnd(Edge e){return e.meta.y<1.5?e.points.zw:e.meta.y<2.5?e.control.xy:e.control.zw;}
 void EdgeDistance(Edge e,float2 p,out float d,out float alignment,out float param){

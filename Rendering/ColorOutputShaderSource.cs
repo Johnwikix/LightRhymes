@@ -84,9 +84,10 @@ internal static class ColorOutputShaderSource
         }
         float4 ReadPeakSource(float2 uv) {
             // AA alpha holds edge luminance. The original scene carries core coverage and color.
+            float4 source = float4(0,0,0,1);
             [branch] if (highlightMode > 1.5)
-                return unfilteredScene.SampleLevel(sampleImage,uv,0);
-            return float4(0,0,0,1);
+                source = unfilteredScene.SampleLevel(sampleImage,uv,0);
+            return source;
         }
         float4 Encode(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
             float4 scene = image.SampleLevel(sampleImage,uv,0);

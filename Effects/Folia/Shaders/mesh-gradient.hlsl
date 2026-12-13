@@ -108,9 +108,9 @@ float4 Paper(float2 inputUV, float4 coordinate) {
 
   float radius = smoothstep(0., 1., length(uv - .5));
   float center = 1. - radius;
-  for (float i = 1.; i <= 2.; i++) {
-    uv.x += u_distortion * center / i * sin(t + i * .4 * smoothstep(.0, 1., uv.y)) * cos(.2 * t + i * 2.4 * smoothstep(.0, 1., uv.y));
-    uv.y += u_distortion * center / i * cos(t + i * 2. * smoothstep(.0, 1., uv.x));
+  for (float octave = 1.; octave <= 2.; octave++) {
+    uv.x += u_distortion * center / octave * sin(t + octave * .4 * smoothstep(.0, 1., uv.y)) * cos(.2 * t + octave * 2.4 * smoothstep(.0, 1., uv.y));
+    uv.y += u_distortion * center / octave * cos(t + octave * 2. * smoothstep(.0, 1., uv.x));
   }
 
   float2 uvRotated = uv;
@@ -144,7 +144,7 @@ float4 Paper(float2 inputUV, float4 coordinate) {
 
   float grainOverlay = valueNoise(rotate(grainUV, 1.) + vec2(3.));
   grainOverlay = mix(grainOverlay, valueNoise(rotate(grainUV, 2.) + vec2(-1.)), .5);
-  grainOverlay = pow(grainOverlay, 1.3);
+  grainOverlay = pow(max(grainOverlay, 0.), 1.3);
 
   float grainOverlayV = grainOverlay * 2. - 1.;
   float3 grainOverlayColor = vec3(step(0., grainOverlayV));

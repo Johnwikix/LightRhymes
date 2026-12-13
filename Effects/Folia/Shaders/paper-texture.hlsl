@@ -304,7 +304,7 @@ float4 Paper(float2 inputUV, float4 coordinate) {
   normalImage += .2 * fiber;
 
   float3 lightPos = vec3(1., 2., 1.);
-  float res = dot(normalize(vec3(normal, 9.5 - 9. * pow(u_contrast, .1))), normalize(lightPos));
+  float res = dot(normalize(vec3(normal, 9.5 - 9. * pow(max(u_contrast, 0.), .1))), normalize(lightPos));
 
   float3 fgColor = u_colorFront.rgb * u_colorFront.a;
   float fgOpacity = u_colorFront.a;
@@ -314,7 +314,7 @@ float4 Paper(float2 inputUV, float4 coordinate) {
   imageUV += .02 * normalImage;
   float frame = getUvFrame(imageUV);
   float4 image = u_image.SampleLevel(LinearClamp, imageUV,0);
-  image.rgb += .6 * pow(u_contrast, .4) * (res - .7);
+  image.rgb += .6 * pow(max(u_contrast, 0.), .4) * (res - .7);
 
   frame *= image.a;
 

@@ -445,6 +445,9 @@ API int ReconstructionCreateV3(ID3D12Device* device, ID3D12GraphicsCommandList* 
             NgxLock lock;
             if (!InitNgx(*ctx, true)) return -9;
             if (width < 32 || height < 32) return -30;
+            // The shared NGX session outlives each window size. Release the
+            // per-resolution DLSSD allocations when its feature is destroyed.
+            ctx->parameters->Set(NVSDK_NGX_Parameter_FreeMemOnReleaseFeature, 1u);
             for (auto key : { NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_DLAA,
                 NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Quality,
                 NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Balanced,

@@ -152,11 +152,11 @@ internal sealed partial class FoliaMachi
             CruiseBuoys.WriteMesh(Mesh.AsSpan(vertexCount), Indices.AsSpan(indexCount), Actors.AsSpan(actorCount),
                 (uint)vertexCount, (uint)indexCount);
         cancellationToken.ThrowIfCancellationRequested();
-        _boardFaces = BuildBoardFaces();
+        _boardFaces = sceneId == CyberpunkSceneId ? [] : BuildBoardFaces();
         SignPixels = new byte[checked(SignWidth * SignHeight * 4)];
         reader.BaseStream.ReadExactly(SignPixels);
         cancellationToken.ThrowIfCancellationRequested();
-        if (!isCruise)
+        if (!isCruise && sceneId != CyberpunkSceneId)
         {
             BuildVehicleHeadlights(sceneId, Lights, out var combinedLights, out var dynamicLights);
             Lights = combinedLights;
@@ -166,7 +166,7 @@ internal sealed partial class FoliaMachi
 
     internal static FoliaMachi Load(string sceneId, CancellationToken cancellationToken = default)
     {
-        sceneId = sceneId is "station" or "kowloon" or "cruise" ? sceneId : "konbini";
+        sceneId = sceneId is "station" or "kowloon" or "cruise" or CyberpunkSceneId ? sceneId : "konbini";
         cancellationToken.ThrowIfCancellationRequested();
         if (DecodedScenes.TryGetValue(sceneId, out var cached) && cached.TryGetTarget(out var decoded))
             return decoded;
@@ -179,6 +179,7 @@ internal sealed partial class FoliaMachi
             "station" => (StationWeather, Array.Empty<SteamEmitter>()),
             "kowloon" => (KowloonWeather, KowloonSteam),
             "cruise" => (CruiseWeather, CruiseSteam),
+            CyberpunkSceneId => (TidegateWeather, TidegateSteam),
             _ => (KonbiniWeather, KonbiniSteam)
         };
         var scene = new FoliaMachi(reader, cancellationToken, weather, steam, sceneId);
@@ -191,7 +192,7 @@ internal sealed partial class FoliaMachi
 
     internal static string ResolveSceneId(string requested, FoliaSong song)
     {
-        if (requested is "konbini" or "station" or "kowloon" or "cruise")
+        if (requested is "konbini" or "station" or "kowloon" or "cruise" or CyberpunkSceneId)
             return requested;
         return (Hash("machi-scene:", song.Title, song.Artist) % 4) switch
         {
@@ -220,6 +221,7 @@ internal sealed partial class FoliaMachi
         int focalLengthMm = AppSettings.MachiDefaultFocalLengthMm)
     {
         if (SceneId == "cruise") return CreateCruiseCamera(aspect, ambientTime, motionWeight, focalLengthMm);
+        if (SceneId == CyberpunkSceneId) return CreateTidegateCamera(aspect, ambientTime, motionWeight, focalLengthMm);
 
         const float Degrees = MathF.PI / 180;
         float portrait = 1 - FoliaPainter.Ease((aspect - FullPortraitAspect) / (1 - FullPortraitAspect));
@@ -530,6 +532,7 @@ internal sealed partial class FoliaMachi
         var result = new Vertex[count + extraVertices];
         bool isKowloon = sceneId == "kowloon";
         bool isKonbini = sceneId == "konbini";
+        bool isTidegate = sceneId == CyberpunkSceneId;
         boardMin = new(float.PositiveInfinity);
         boardMax = new(float.NegativeInfinity);
         Span<float> linear = stackalloc float[256];
@@ -563,8 +566,19 @@ internal sealed partial class FoliaMachi
                     float y = isKonbini && IsKonbiniTowerLogo(in source)
                         ? source.Y + (SpectrumDisplay.TowerTop - SpectrumDisplay.TowerBase) : source.Y;
                     bool fixture = source.Material is 11 or CruiseWindowMaterial;
+                    // MCH4 overlay UVs normally map to [-2, 2]. The tidegate lamps
+                    // store the integer band plus one (zero for grouped or fixed
+                    // lamps) and the raw meter cell or fixture type in OverlayV.
+                    float auxiliaryU = source.Material switch
+                    {
+                        TidegateLightMaterial when isTidegate => source.OverlayU - 1,
+                        _ when fixture => (float)BitConverter.UInt16BitsToHalf(source.OverlayU),
+                        _ => source.OverlayU / 16383.75f - 2
+                    };
                     float auxiliaryV = source.Material switch
                     {
+                        8 when isTidegate => 6,
+                        TidegateLightMaterial when isTidegate => source.OverlayV,
                         5 or 11 => FindNeonTag(sceneId, in source),
                         CruiseWindowMaterial => source.OverlayV,
                         _ => source.OverlayV / 16383.75f - 2
@@ -576,8 +590,7 @@ internal sealed partial class FoliaMachi
                             fixture ? (float)BitConverter.UInt16BitsToHalf(source.U) :
                                 source.Material == 12 ? source.U : source.U / 65535f),
                         new(fixture ? (float)BitConverter.UInt16BitsToHalf(source.V) : source.V / 65535f,
-                            fixture ? (float)BitConverter.UInt16BitsToHalf(source.OverlayU) : source.OverlayU / 16383.75f - 2,
-                            auxiliaryV, source.Surface));
+                            auxiliaryU, auxiliaryV, source.Surface));
                 }
             }
             return result;

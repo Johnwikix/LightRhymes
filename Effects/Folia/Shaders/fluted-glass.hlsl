@@ -125,8 +125,7 @@ float4 samplePremultiplied(Texture2D<float4> tex, float2 uv) {
   c.rgb *= c.a;
   return c;
 }
-float4 getBlur(Texture2D<float4> tex, float2 uv, float2 texelSize, float2 dir, float sigma) {
-  if (sigma <= .5) return tex.SampleLevel(LinearClamp, uv,0);
+float4 gaussianBlur(Texture2D<float4> tex, float2 uv, float2 texelSize, float2 dir, float sigma) {
   int radius = int(min(float(MAX_RADIUS), ceil(3.0 * sigma)));
 
   float twoSigma2 = 2.0 * sigma * sigma;
@@ -153,7 +152,15 @@ float4 getBlur(Texture2D<float4> tex, float2 uv, float2 texelSize, float2 dir, f
   if (result.a > 0.) {
     result.rgb /= result.a;
   }
+  return result;
+}
 
+float4 getBlur(Texture2D<float4> tex, float2 uv, float2 texelSize, float2 dir, float sigma) {
+  float4 result;
+  if (sigma <= .5)
+    result = tex.SampleLevel(LinearClamp, uv, 0);
+  else
+    result = gaussianBlur(tex, uv, texelSize, dir, sigma);
   return result;
 }
 
@@ -244,7 +251,7 @@ float4 Paper(float2 inputUV, float4 coordinate) {
   highlights = clamp(highlights, 0., 1.);
   highlights *= mask;
 
-  float shadows = pow(x, 1.3);
+  float shadows = pow(max(x, 0.), 1.3);
   float distortion = 0.;
   float fadeX = 1.;
   float frameFade = 0.;
@@ -376,7 +383,7 @@ float4 Paper(float2 inputUV, float4 coordinate) {
 
   float grainOverlay = valueNoise(rotate(grainUV, 1.) + vec2(3.));
   grainOverlay = mix(grainOverlay, valueNoise(rotate(grainUV, 2.) + vec2(-1.)), .5);
-  grainOverlay = pow(grainOverlay, 1.3);
+  grainOverlay = pow(max(grainOverlay, 0.), 1.3);
 
   float grainOverlayV = grainOverlay * 2. - 1.;
   float3 grainOverlayColor = vec3(step(0., grainOverlayV));

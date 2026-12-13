@@ -80,7 +80,7 @@ internal static class SonicTerrainSource
             float normalBlend = v.values.y*v.values.y, whiteBlend = v.values.z*v.values.z;
             currentGlow = lerp(currentGlow,d[10].xyz,normalBlend*.85);
             currentGlow = lerp(currentGlow,1,whiteBlend*.9);
-            float peakBlend = pow(v.values.w,.85)*d[7].w*d[8].w;
+            float peakBlend = pow(max(v.values.w, 0.),.85)*d[7].w*d[8].w;
             currentGlow = lerp(currentGlow,d[11].xyz,saturate(peakBlend)*.7);
             float3 bodyColor = lerp(d[4].xyz,d[5].xyz,relativeY*distFade);
             float3 color;

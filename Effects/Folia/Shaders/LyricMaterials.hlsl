@@ -320,13 +320,15 @@ float3 NebbiaNightScene(float2 q, float b) {
     }
   }
   float beam = spotBeam(q, b);
-  if (!sceneryOn(SCN_RAIN)) return col + uLa * beam;
-  float2 rd = normalize(vec2(sceneryOn(SCN_RAIN_SLANT) ? -WIND * uBus : 0.0, 1.0));
-  float2 r = vec2(dot(q, rd), dot(q, vec2(-rd.y, rd.x)));
-  float colId = floor(r.y / 0.007), hr = h1(colId);
-  float seg = fract(r.x * (1.5 + hr) - uTime * (2.5 + hr * 2.0) * (1.0 + 0.4 * uBus) + hr * 10.0);
-  float rainLine = smoothstep(0.0012 + b, 0.0, abs(fract(r.y / 0.007) - 0.5) * 0.007) * smoothstep(0.0, 0.1, seg) * smoothstep(0.3, 0.1, seg);
-  col += uLa * beam + mix(uLa, vec3(1.0), 0.5) * rainLine * beam * 1.6 * step(0.3, hr) * (1.0 - clamp(b * 40.0, 0.0, 1.0));
+  if (!sceneryOn(SCN_RAIN)) col += uLa * beam;
+  else {
+    float2 rd = normalize(vec2(sceneryOn(SCN_RAIN_SLANT) ? -WIND * uBus : 0.0, 1.0));
+    float2 r = vec2(dot(q, rd), dot(q, vec2(-rd.y, rd.x)));
+    float colId = floor(r.y / 0.007), hr = h1(colId);
+    float seg = fract(r.x * (1.5 + hr) - uTime * (2.5 + hr * 2.0) * (1.0 + 0.4 * uBus) + hr * 10.0);
+    float rainLine = smoothstep(0.0012 + b, 0.0, abs(fract(r.y / 0.007) - 0.5) * 0.007) * smoothstep(0.0, 0.1, seg) * smoothstep(0.3, 0.1, seg);
+    col += uLa * beam + mix(uLa, vec3(1.0), 0.5) * rainLine * beam * 1.6 * step(0.3, hr) * (1.0 - clamp(b * 40.0, 0.0, 1.0));
+  }
   return col;
 }
 
@@ -599,11 +601,14 @@ float3 NebbiaAquarium(float2 uv,float b) {
 }
 
 float3 NebbiaOutside(float2 uv,uint setting,float blur) {
-    if (setting==2)
-        return max(0,LayerTexture.SampleLevel(LinearClamp,uv,0).rgb);
-    [branch] if (setting==1)
-        return NebbiaAquarium(uv,blur);
-    return NebbiaNightScene(uv*float2(Screen.x/Screen.y,1),blur);
+    float3 outside;
+    [branch] if (setting==2)
+        outside = max(0,LayerTexture.SampleLevel(LinearClamp,uv,0).rgb);
+    else [branch] if (setting==1)
+        outside = NebbiaAquarium(uv,blur);
+    else
+        outside = NebbiaNightScene(uv*float2(Screen.x/Screen.y,1),blur);
+    return outside;
 }
 
 float4 NebbiaFogPS(float4 pixel:SV_Position,float2 uv:TEXCOORD0):SV_Target {

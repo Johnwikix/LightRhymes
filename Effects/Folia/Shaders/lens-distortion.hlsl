@@ -134,7 +134,7 @@ float boxOutradius() {
 }
 
 float spreadReach() {
-  return .7 * pow(u_spread, 1.3 + 2.7 * u_spread);
+  return .7 * pow(max(u_spread, 0.), 1.3 + 2.7 * u_spread);
 }
 
 float innerCircleMask(float radius, float inradius) {
@@ -271,7 +271,7 @@ float4 Paper(float2 inputUV, float4 coordinate) {
   float centerAmount = clamp(1. - u_dispersionShift, 0., 1.);
   float edgesAmount = clamp(1. + u_dispersionShift, 0., 1.);
   float dispersion = u_dispersion * mix(edgesAmount, centerAmount, innerCircleMask(radius, inradius));
-  float dispersionPower = pow(dispersion, .8);
+  float dispersionPower = pow(max(dispersion, 0.), .8);
 
   float warpedRadius = length(warpedFromCenter);
   float swirlAngle = u_swirl * .4 * PI * spreadStrength * u_spread * min(1., inradius / max(warpedRadius, 1e-4));
@@ -318,7 +318,7 @@ float4 Paper(float2 inputUV, float4 coordinate) {
   if (u_grainOverlay > 0.) {
     float grain = valueNoise(rotate(grainUV, 1.) + vec2(3.));
     grain = mix(grain, valueNoise(rotate(grainUV, 2.) + vec2(-1.)), .5);
-    grain = pow(grain, 1.3);
+    grain = pow(max(grain, 0.), 1.3);
     float grainV = grain * 2. - 1.;
     float grainStrength = pow(u_grainOverlay * abs(grainV), .8) * fragColor.a;
     fragColor.rgb = mix(fragColor.rgb, vec3(step(0., grainV)) * fragColor.a, .35 * grainStrength);

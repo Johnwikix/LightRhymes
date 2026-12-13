@@ -23,7 +23,7 @@ cbuffer MachiPost : register(b1) {
     float4 SteamSunDirection, SteamSunRadiance;
     row_major float4x4 HullToWorld;
     float4 SteamMoonDirection, SteamMoonRadiance;
-    float4 BoardLighting; // white radiance, diffuse limit, face count
+    float4 BoardLighting; // white radiance, diffuse limit, face count, tidegate
     BoardFace BoardFaces[3];
 };
 float Noise2(float2 p) {
@@ -221,7 +221,9 @@ float2 BlurRadii(float2 uv) {
     }
     float depth=sign(offset)*smoothstep(3.4,10.9,abs(offset));
     float tilt=.3*smoothstep(.2,.55,abs(uv.y-.5));
-    return float2(max(depth,tilt*(1-saturate(-depth))),max(-depth,0))*(.006*Screen.y);
+    float nearBlur=max(-depth,0);
+    if (BoardLighting.w>0) nearBlur=min(nearBlur,.2);
+    return float2(max(depth,tilt*(1-saturate(-depth))),nearBlur)*(.006*Screen.y);
 }
 float3 BoardRadiance(float2 uv) {
     float diffuser=PreviousStageTexture.SampleLevel(LinearClamp,uv+DepthUvOffset,0).y;

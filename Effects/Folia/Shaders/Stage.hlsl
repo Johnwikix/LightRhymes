@@ -223,17 +223,18 @@ float GlyphOpacity(Instance v, SpriteOutput input, int kind) {
     return opacity;
 }
 float3 GlyphBodyColor(Instance v, float2 backdropUV, int kind) {
+    float3 body = v.color.rgb;
     if(kind==0&&v.effect.w>1.5){
         float2 d=1.5/Screen.xy;float lum=InversionLuminance(backdropUV)*.4;
         lum+=(InversionLuminance(backdropUV+d)+InversionLuminance(backdropUV-d)+InversionLuminance(backdropUV+float2(d.x,-d.y))+InversionLuminance(backdropUV+float2(-d.x,d.y)))*.15;
         float ink=dot(Palette[4].rgb,float3(.2126,.7152,.0722)),paper=dot(Palette[5].rgb,float3(.2126,.7152,.0722));
-        return lerp(Palette[4].rgb,Palette[5].rgb,step(abs(lum-ink)+.015,abs(lum-paper)));
+        body = lerp(Palette[4].rgb,Palette[5].rgb,step(abs(lum-ink)+.015,abs(lum-paper)));
     }
-    if(kind==0&&v.effect.w>0) {
+    else if(kind==0&&v.effect.w>0) {
         float3 base=BackdropTexture.SampleLevel(LinearClamp,backdropUV,0).rgb;
-        return abs((FoliaHdr() ? FoliaDiffuse(base) : base)-v.color.rgb);
+        body = abs((FoliaHdr() ? FoliaDiffuse(base) : base)-v.color.rgb);
     }
-    return v.color.rgb;
+    return body;
 }
 
 SpriteOutput LyricCoverageVS(uint vertex : SV_VertexID, uint id : SV_InstanceID) {
@@ -259,7 +260,10 @@ float4 LyricCoveragePS(SpriteOutput input) : SV_Target {
     return float4(opacity * eligible * -v.glyphData.y, 0, 0, opacity);
 }
 
-float4 SpritePS(SpriteOutput input):SV_Target {
+// Initialize the out parameter before the early exits. FXC also inlines this
+// shader into the coverage passes and the traced lyric texture writer.
+void ShadeSprite(SpriteOutput input, out float4 result) {
+    result = 0;
     Instance v=ReadInstance(input.instance);float2 uv=input.uv;
     float alpha=v.color.a;float3 color=v.color.rgb;
     float2 local=(uv-.5)*v.rect.zw;
@@ -275,7 +279,8 @@ float4 SpritePS(SpriteOutput input):SV_Target {
             // Outlined subtitles retain contrast over the independently moving matte.
             float fill = saturate(signedDistance + .5);
             float outline = max(fill, saturate(trueDistance + 1.75));
-            return float4(fill.xxx, outline) * alpha;
+            result = float4(fill.xxx, outline) * alpha;
+            return;
         }
         float blur=kind==25?0:v.transform.z*Screen.x/Screen.z;
         float coverage=GlyphCoverage(v,signedDistance,trueDistance,blur);
@@ -297,7 +302,8 @@ float4 SpritePS(SpriteOutput input):SV_Target {
             float edgeLight=kind==0 ? v.glyphData.w*(1-smoothstep(.2,1.25,abs(signedDistance-.75)))*saturate(1-blur*.4) : 0;
             if(edgeLight>0) rgb+=coverage*(FoliaHighlight(color,edgeLight)-FoliaDiffuse(color));
         }
-        return float4(rgb*opacity,v.glyphData.y>.5?0:saturate(coverage+glow)*opacity);
+        result = float4(rgb*opacity,v.glyphData.y>.5?0:saturate(coverage+glow)*opacity);
+        return;
     } else if(kind==2||kind==20||kind==21) {
         float angle=atan2(local.y,local.x),r=min(v.rect.z,v.rect.w)*.5;
         float radius=r;
@@ -433,7 +439,13 @@ float4 SpritePS(SpriteOutput input):SV_Target {
         float core=v.glyphData.w*smoothstep(.35,.9,alpha/max(v.color.a,.001));
         color=core>0 ? FoliaHighlight(color,core) : FoliaDiffuse(color);
     }
-    return float4(color*alpha,alpha);
+    result = float4(color*alpha,alpha);
+}
+
+float4 SpritePS(SpriteOutput input):SV_Target {
+    float4 result;
+    ShadeSprite(input, result);
+    return result;
 }
 
 SpriteOutput LumiereSpriteCoverageVS(uint vertex : SV_VertexID, uint id : SV_InstanceID) {
@@ -545,19 +557,19 @@ float WenflashShapeAlpha(Instance ink, float2 uv) {
 
 float4 WenflashSprite(Instance ink, float2 uv) {
     float3 color = PostProcess.y > .5 ? 1 : ink.color.rgb;
-    if (ink.shape.x != 0) {
-        float alpha = WenflashShapeAlpha(ink, uv) * ink.color.a;
-        return float4(color * alpha, alpha);
-    }
-    float range = GlyphPixelRange(ink.uv.xy + uv * ink.uv.zw);
-    float stroke = ink.effect.z * Options.z * Screen.x / Screen.z;
     float alpha;
-    [branch] if (ink.transform.z <= .01) alpha = WenflashGlyphAlpha(ink, uv, range, stroke);
-    else alpha = WenflashBlurredGlyph(ink, uv, range, stroke, ink.transform.z);
-    float reveal = ink.effect.x >= 1 ? 1 : ink.effect.y > 0
-        ? 1 - smoothstep(ink.effect.x - ink.effect.y, ink.effect.x + ink.effect.y, uv.x)
-        : step(uv.x, ink.effect.x);
-    alpha *= ink.color.a * reveal;
+    if (ink.shape.x != 0)
+        alpha = WenflashShapeAlpha(ink, uv) * ink.color.a;
+    else {
+        float range = GlyphPixelRange(ink.uv.xy + uv * ink.uv.zw);
+        float stroke = ink.effect.z * Options.z * Screen.x / Screen.z;
+        [branch] if (ink.transform.z <= .01) alpha = WenflashGlyphAlpha(ink, uv, range, stroke);
+        else alpha = WenflashBlurredGlyph(ink, uv, range, stroke, ink.transform.z);
+        float reveal = ink.effect.x >= 1 ? 1 : ink.effect.y > 0
+            ? 1 - smoothstep(ink.effect.x - ink.effect.y, ink.effect.x + ink.effect.y, uv.x)
+            : step(uv.x, ink.effect.x);
+        alpha *= ink.color.a * reveal;
+    }
     return float4(color * alpha, alpha);
 }
 

@@ -4,6 +4,12 @@ try
 {
     switch (args)
     {
+        case ["pack-cyberpunk", string source, .. var destination] when destination.Length <= 1:
+            string packed = destination.Length == 1 ? destination[0] :
+                Path.Combine(FindRepository(), "External", "Folia", "Machi", "cyberpunk.machi.br");
+            MachiFile.Write(packed, File.ReadAllBytes(source));
+            Console.WriteLine($"Packed Neon Tidegate to {packed} ({new FileInfo(packed).Length:N0} bytes).");
+            return 0;
         case ["pack-cruise", .. var paths] when paths.Length <= 2:
             string input = paths.Length > 0 ? paths[0] : Path.Combine(FindRepository(), ".tools", "cruise-build", "cruise-raw");
             string output = paths.Length > 1 ? paths[1] : Path.Combine(FindRepository(), "External", "Folia", "Machi", "cruise.machi.br");
@@ -34,6 +40,7 @@ try
             return 0;
         default:
             Console.Error.WriteLine("Usage: FoliaMachiAssets pack-cruise [Blender raw directory] [output.machi.br]");
+            Console.Error.WriteLine("       FoliaMachiAssets pack-cyberpunk <Blender export.machi> [output.machi.br]");
             Console.Error.WriteLine("       FoliaMachiAssets sync-towns <folia-major checkout> <RainyCorner json> <Blender models> [Chromium executable] [--preserve-sign-atlas] [--output <directory>]");
             return 2;
     }

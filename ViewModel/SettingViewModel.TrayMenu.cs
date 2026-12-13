@@ -16,7 +16,6 @@ public partial class SettingViewModel
     private const string EffectGroup = "QuickSceneEffect";
     private const string FoliaLyricGroup = "QuickSceneFoliaLyricMode";
     private const string MachiSceneGroup = "QuickSceneMachiScene";
-    private static readonly string[] MachiScenes = ["auto", "konbini", "station", "kowloon", "cruise"];
 
     private ObservableCollection<MenuModel>? _sceneMenu;
     private MenuModel[]? _foliaSceneMenu;
@@ -172,10 +171,10 @@ public partial class SettingViewModel
     private MenuModel[] CreateMachiSceneMenu()
     {
         var resources = new ResourceLoader();
-        var items = new MenuModel[MachiScenes.Length];
+        var items = new MenuModel[FoliaMachiScenes.Length];
         for (int i = 0; i < items.Length; i++)
         {
-            string scene = MachiScenes[i];
+            string scene = FoliaMachiScenes[i];
             items[i] = new MenuModel
             {
                 Title = resources.GetString("MachiSceneName_" + scene),

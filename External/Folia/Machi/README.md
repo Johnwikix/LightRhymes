@@ -27,6 +27,11 @@ The donor extraction culls or decimates repeated hardware details in Blender. Cl
 | Gas station | 530,307 | 386,916 | 2048 × 1626 | 2 | 4 | 4,622,461 |
 | Kowloon | 496,395 | 334,222 | 2048 × 1022 | 5 | 1 | 3,954,208 |
 | Ocean cruise | 581,236 | 599,200 | 2048 × 510 | 0 | 5 | 5,164,603 |
+| Neon Tidegate | 537,188 | 388,698 | 1 × 1 | 4 | 3 | 3,219,732 |
+
+Neon Tidegate is an original Blender scene built by `Build/FoliaMachi/cyberpunk.py`. The static set has 365,070 triangles. The rotor, train and two curved text strips use 15,096, 8,404 and 128 triangles respectively. The loader adds no geometry. Material 8 uses the live lyric texture and a cutout hit test for both text bands. The loader sets the auxiliary V tag to 6 for these strips. Material 22 is the reflective canal.
+
+Material 23 stores phase in U and the spectrum band plus one in the packed overlay U field. Zero means no individual band is assigned. Overlay V selects fixed lights (0), the five rows of the spectrum arch (1–5), four five-row peak meters (6–25), the seven steps of the loudness meter (26–32), the wheel (33) and the tower (34). All three vertices of a triangle share the same band and tag.
 
 The cruise water uses 131,072 triangles. The central 128 × 128 cells measure 0.22 scene units per side. Beyond the central patch, 96 concentric square rings of 512 vertices extend to ±188 scene units. Ocean UV.x encodes the local sampling interval divided by 64 so the displacement shader can filter wavelengths at each vertex.
 
@@ -53,6 +58,18 @@ The Kowloon handcart keeps the original wooden body and handles. Its through axl
 Printed textures supply diffuse color with zero emission. The motel arrow bulbs use material 12. Its first UV slot at vertex byte offset 18 stores the integer phase 0–3, and the sRGB color bytes store the upstream street-light palette. Both ray hits and sampled lights use the same scene time to switch between the upstream levels 0.18 and 1.9. The emitter distribution uses their time average of 1.04.
 
 ## Regeneration
+
+Neon Tidegate requires Blender 5.2.4 LTS and .NET 10 or newer. The local Blender MCP tool runs the same script and exports the evaluated triangle counts alongside an editable scene. To reproduce the asset from the repository root with Blender in background mode, use the following commands.
+
+```powershell
+New-Item -ItemType Directory -Force .tools/tidegate
+& <blender.exe> --background --factory-startup --disable-autoexec --python-exit-code 1 --python Build/FoliaMachi/cyberpunk.py -- .tools/tidegate/cyberpunk.machi .tools/tidegate/NeonTidegate.blend
+dotnet run --project Build/FoliaMachi/FoliaMachiAssets.csproj -c Release -- pack-cyberpunk .tools/tidegate/cyberpunk.machi
+```
+
+Both the Blender exporter and the MCH4 packer check the 600,000-triangle limit. Only the Brotli asset is loaded at runtime.
+
+### Towns and ocean cruise
 
 Use the pinned Folia Major checkout with its dependencies installed, Blender 5.2.4 LTS, .NET 10 or newer and a Chromium executable. The town exporter uses Node.js 26 and the upstream Vite installation to load the upstream TypeScript scene factories. Run these commands from the Spectrum repository root.
 

@@ -214,6 +214,21 @@ internal sealed unsafe partial class MachiDxrBackend
         return new(firstIndex, kind, blas, scratch, inputs);
     }
 
+    private static float TidegateMeanGain(int meter)
+    {
+        // Fixed sampling weights for TidegateLightEmission. Estimate fill from
+        // the row centre and keep even the highest cells in the alias table.
+        if (meter == 0) return .72f;
+        if (meter is 33 or 34) return .55f + .85f * .35f;
+        float fill = meter switch
+        {
+            <= 5 => (5.5f - meter) / 5,
+            <= 25 => (4.5f - (meter - 6) % 5) / 5,
+            _ => (32.5f - meter) / 7
+        };
+        return .018f + 1.20f * .70f * fill;
+    }
+
     private void InitializeEmitters(ReadOnlySpan<FoliaMachi.Vertex> vertices, ReadOnlySpan<uint> indices)
     {
         var emitters = new List<Emitter>();
@@ -233,7 +248,10 @@ internal sealed unsafe partial class MachiDxrBackend
                 {
                     // Estimate average lit coverage; actual text and color come from the live atlas.
                     2 => FoliaMachi.BoardWhiteRadiance * .08f,
+                    8 when a.UvY.Z == 6 => .16f,
                     6 or 8 => 1.1f,
+                    FoliaMachi.TidegateLightMaterial => a.Color.W * TidegateMeanGain((int)a.UvY.Z)
+                        * (.2126f * a.Color.X + .7152f * a.Color.Y + .0722f * a.Color.Z),
                     // Only a fraction of the display is lit while music is playing.
                     FoliaMachi.SpectrumDisplayMaterial => .24f,
                     // Each meter segment has the same lit radiance. Color.W is its slot.

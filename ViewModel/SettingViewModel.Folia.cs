@@ -268,7 +268,7 @@ public partial class SettingViewModel
         get => _settings.FoliaSonnetPostProcess;
         set => _settings.FoliaSonnetPostProcess = value;
     }
-    private static readonly string[] FoliaMachiScenes = ["auto", "konbini", "station", "kowloon", "cruise"];
+    private static readonly string[] FoliaMachiScenes = ["auto", "konbini", "station", "kowloon", "cruise", "cyberpunk"];
     private static readonly string[] FoliaMachiTimesOfDay = ["auto", "cycle", "day", "dusk", "night"];
     private static readonly string[] FoliaMachiWeathers = ["auto", "clear", "rain", "snow", "fog"];
 

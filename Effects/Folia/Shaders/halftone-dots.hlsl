@@ -139,7 +139,7 @@ float getGooeyBall(float2 uv, float r, float baseR) {
   sizeRadius = mix(sizeRadius * baseR, 0., r);
   d = 1. - sst(0., sizeRadius, d);
 
-  d = pow(d, 2. + baseR);
+  d = pow(max(d, 0.), 2. + baseR);
   return d;
 }
 
@@ -227,7 +227,7 @@ float4 Paper(float2 inputUV, float4 coordinate) {
     stepMultiplier = 6.;
   }
 
-  float cellsPerSide = mix(300., 7., pow(u_size, .7));
+  float cellsPerSide = mix(300., 7., pow(max(u_size, 0.), .7));
   cellsPerSide /= stepMultiplier;
   float cellSizeY = 1. / cellsPerSide;
   float2 pad = cellSizeY * vec2(1. / u_imageAspectRatio, 1.);
@@ -240,11 +240,11 @@ float4 Paper(float2 inputUV, float4 coordinate) {
   uv -= vec2(.5);
   uv /= pad;
 
-  float contrast = mix(0., 15., pow(u_contrast, 1.5));
+  float contrast = mix(0., 15., pow(max(u_contrast, 0.), 1.5));
   float baseRadius = u_radius;
   if (u_originalColors == true) {
     contrast = mix(.1, 4., pow(u_contrast, 2.));
-    baseRadius = 2. * pow(.5 * u_radius, .3);
+    baseRadius = 2. * pow(max(.5 * u_radius, 0.), .3);
   }
 
   float totalShape = 0.;
@@ -336,7 +336,7 @@ float4 Paper(float2 inputUV, float4 coordinate) {
 
   float grainOverlay = valueNoise(rotate(grainUV, 1.) + vec2(3.));
   grainOverlay = mix(grainOverlay, valueNoise(rotate(grainUV, 2.) + vec2(-1.)), .5);
-  grainOverlay = pow(grainOverlay, 1.3);
+  grainOverlay = pow(max(grainOverlay, 0.), 1.3);
 
   float grainOverlayV = grainOverlay * 2. - 1.;
   float3 grainOverlayColor = vec3(step(0., grainOverlayV));

@@ -11,7 +11,7 @@ internal sealed partial class FoliaMachi
     internal const float TrafficSpeed = 8;
 
     internal void WriteActorTransforms(Span<Matrix4x4> output, Plan plan, double position, double ambientTime,
-        float delta, ref float? previousDoor, in Matrix4x4 swell)
+        float delta, ref float? previousDoor, in Matrix4x4 swell, int lyricTarget = -1)
     {
         float door = DoorOpenness(plan, position);
         if (previousDoor is float previous)
@@ -31,9 +31,11 @@ internal sealed partial class FoliaMachi
             {
                 1 => Matrix4x4.CreateTranslation(-.86f * door, 0, 0),
                 2 => Matrix4x4.CreateTranslation(.86f * door, 0, 0),
+                3 when SceneId == CyberpunkSceneId => RotateAt(actor.Pivot, actor.Axis, (float)(-Math.Tau * (ambientTime % 36) / 36)),
                 3 => RotateAt(actor.Pivot, actor.Axis, (float)(-ambientTime * (plan.FanSpeed + fan++ * .37) * (Math.PI * 2) % (Math.PI * 2))) * swell,
                 4 => RotateAt(actor.Pivot, Vector3.UnitY, (isCruise ? .06f : .12f) * Wave(ambientTime, 1.7, flag++ * 1.9)) * swell,
                 TrafficActorKind => TrafficPose(ambientTime),
+                6 when SceneId == CyberpunkSceneId => plan.TidegateLyricPose(lyricTarget, position),
                 7 => swell,
                 _ => Matrix4x4.Identity,
             };
@@ -48,6 +50,8 @@ internal sealed partial class FoliaMachi
 
     internal Matrix4x4 TrafficPose(double ambientTime)
     {
+        if (SceneId == CyberpunkSceneId) return TidegateTrainPose(ambientTime);
+
         const double Window = 26;
         // The covered approaches span 54 to 128 m. Leave enough road to both
         // openings for the full headlight cone and vehicle bounds.
