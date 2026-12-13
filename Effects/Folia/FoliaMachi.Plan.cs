@@ -302,12 +302,28 @@ internal sealed partial class FoliaMachi
                     ref readonly var glyph = ref line.Glyphs[i];
                     float at = x + (glyph.Offset - row.Offset) * font;
                     bool accent = glyph.ActiveColor.HasValue;
+                    Vector2 sweep = sweeps.Length == 0 ? Vector2.UnitY : sweeps[i];
+                    float progress = -1, cue = 0;
+                    if (wordSynced)
+                    {
+                        // A continuous word sweep already has a distinct ink interval
+                        // for each letter. Other Tidegate glyphs use the atlas clock.
+                        ref readonly var word = ref line.Source.Words[glyph.Word];
+                        bool glyphClock = tidegate && sweep == Vector2.UnitY;
+                        double start = glyphClock ? glyph.Start : word.Start;
+                        double end = glyphClock ? glyph.End : word.End;
+                        cue = Math.Clamp((float)((position - timing.WordEntrance(start)) / timing.Lookahead), 0, 1);
+                        if (position >= start)
+                            progress = Math.Clamp((float)((position - start) / Math.Max(.001, end - start)), 0, 1);
+                    }
                     float size = font, center = y, alpha = 1, angle = 0;
                     if (tidegate)
                     {
                         ref readonly TidegatePhrase phrase = ref _phrases[target];
                         accent |= glyph.Word == phrase.FocusWord;
-                        var pose = phrase.Sample(line.Source, glyph, position, accent, rows.Length == 1);
+                        var pose = wordSynced
+                            ? phrase.SampleSynced(position, progress, sweep, accent, rows.Length == 1)
+                            : phrase.SampleLine(position, glyph.Index, rows.Length == 1);
                         size = font * pose.Scale;
                         at += (font - size) * glyph.Glyph.Advance * .5f + font * pose.X;
                         center += font * pose.Y;
@@ -320,9 +336,6 @@ internal sealed partial class FoliaMachi
                         painter.Glyph(glyph.Glyph, at, top, size, accent ? _steadyAccent : _steadyInk, alpha, angle);
                         continue;
                     }
-                    // All glyphs use the authored interval and the sweep coordinates prepared for this word.
-                    var word = line.Source.Words[glyph.Word];
-                    float cue = Math.Clamp((float)((position - timing.WordEntrance(word.Start)) / timing.Lookahead), 0, 1);
                     Vector3 sung = accent ? _sungAccent : _sungInk;
                     Vector3 pending = Vector3.Lerp(_pendingInk, _pendingCueInk, cue);
                     Vector3 sweepInk = _sweepInk;
@@ -331,8 +344,6 @@ internal sealed partial class FoliaMachi
                         pending = Vector3.Lerp(pending, sung, .38f + .22f * cue);
                         sweepInk = Vector3.Lerp(sung, Vector3.One, .27f);
                     }
-                    float progress = position < word.Start ? -1 :
-                        Math.Clamp((float)((position - word.Start) / Math.Max(.001, word.End - word.Start)), 0, 1);
                     int first = painter.Count;
                     painter.Glyph(glyph.Glyph, at, top, size, sung, alpha, angle);
                     if (painter.Count == first) continue;
@@ -340,7 +351,6 @@ internal sealed partial class FoliaMachi
                     ref FoliaInstance instance = ref output[first];
                     instance.GlyphData.Y = 1;
                     instance.GlyphData.Z = FoliaTextAtlas.GlyphPaddingEm / glyph.Glyph.Width;
-                    Vector2 sweep = sweeps.Length == 0 ? Vector2.UnitY : sweeps[i];
                     instance.Transform.Y = sweep.X;
                     instance.Transform.Z = sweep.Y;
                     instance.Effect = new(progress, pending.X, pending.Y, pending.Z);

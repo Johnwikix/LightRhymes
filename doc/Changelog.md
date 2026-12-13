@@ -2,6 +2,10 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-13 霓虹潮闸逐字动画跟随字时
+
+- `FoliaMachi.Plan.cs`、`FoliaMachi.TidegateLyrics.cs` 让逐字歌词的起落、缩放与扫色共用字形时间，短音唱完即落，长音随尾音回落。普通行保留整句入场。
+
 ## 2026-12-13 霓虹潮闸增强运镜、频谱与悬空歌词
 
 - `cyberpunk.py`、`cyberpunk.machi.br`、`FoliaMachi.Cyberpunk.cs` 丰富城市建筑和霓虹细节，镜头沿水道推拉、横移，靠岸时降低视点。

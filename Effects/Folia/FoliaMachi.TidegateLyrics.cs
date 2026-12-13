@@ -58,8 +58,18 @@ internal sealed partial class FoliaMachi
                 if (i + 1 < lines.Length && lines[i + 1].Source.Start > line.Start)
                     end = Math.Min(end, lines[i + 1].Source.Start);
                 double duration = end - line.Start;
-                float speed = duration < .18 ? 0 : (float)(1 / Math.Min(.36, duration * .34));
-                result[i] = new(line.Start, end, speed, 1f / Math.Max(1, lines[i].Glyphs.Length - 1),
+                float enterSpeed = duration < .18 ? 0 : (float)(1 / Math.Min(.36, duration * .34));
+                float exitSpeed = enterSpeed * 2.5f;
+                if (line.WordSynced && lines[i].Glyphs.Length != 0)
+                {
+                    // The shared strip settles early. Do not fade a held final
+                    // syllable when the next line starts without a gap.
+                    double arrival = Math.Min(.16, lines[i].Glyphs[0].End - line.Start);
+                    double departure = Math.Min(.144, end - line.Words[^1].End);
+                    enterSpeed = duration < .18 || arrival < .04 ? 0 : (float)(1 / arrival);
+                    exitSpeed = duration < .18 || departure < .04 ? 0 : (float)(1 / departure);
+                }
+                result[i] = new(line.Start, end, enterSpeed, exitSpeed, 1f / Math.Max(1, lines[i].Glyphs.Length - 1),
                     AccentWord(lines[i]));
             }
             return result;
@@ -96,37 +106,41 @@ internal sealed partial class FoliaMachi
 
         private readonly record struct TidegateGlyph(float X, float Y, float Scale, float Angle, float Opacity);
 
-        private readonly record struct TidegatePhrase(double Start, double End, float Speed, float Spacing, int FocusWord)
+        private readonly record struct TidegatePhrase(double Start, double End, float EnterSpeed, float ExitSpeed,
+            float Spacing, int FocusWord)
         {
-            internal float Arrival(double time) => Speed == 0 ? 1 : (float)(time - Start) * Speed;
-            internal float Departure(double time) => Speed == 0 ? 0 : Ease(1 - (float)(End - time) * Speed * 2.5f);
+            internal float Arrival(double time) => EnterSpeed == 0 ? 1 : (float)(time - Start) * EnterSpeed;
+            internal float Departure(double time) => ExitSpeed == 0 ? 0 : Ease(1 - (float)(End - time) * ExitSpeed);
             internal float Opacity(double time) => (.25f + .75f * Ease(Arrival(time) * 1.3f)) * (1 - .8f * Departure(time));
 
-            internal TidegateGlyph Sample(FoliaLine line, in FoliaPreparedGlyph glyph, double time, bool accent, bool singleRow)
+            internal TidegateGlyph SampleSynced(double time, float progress, Vector2 sweep, bool accent, bool singleRow)
             {
-                // A short stagger brings the whole phrase into view. Only a
-                // timed word gets the second lift at its actual vocal attack.
-                float phase = glyph.Index * Spacing;
+                // Match the leading edge in MachiPanelPS. The local clock spans
+                // the complete glyph, even for a short consonant or a long note.
+                float t = progress;
+                if (progress is > 0 and < 1 && sweep.Y > 0)
+                    t = (progress - sweep.X) / sweep.Y;
+                float attack = Ease(t / .30f);
+                float release = Ease((1 - t) / .45f);
+                float rebound = 1 - .18f * Ease((t - .30f) / .25f);
+                float lift = attack * rebound * release * (accent ? 1 : .80f);
+                float pending = 1 - attack;
+                float rise = .055f * pending - .19f * lift;
+                return new(0, rise * (singleRow ? 1 : .46f),
+                    1 - .055f * pending + .09f * lift, 0, Opacity(time) * (1 - .16f * pending));
+            }
+
+            internal TidegateGlyph SampleLine(double time, int index, bool singleRow)
+            {
+                float phase = index * Spacing;
                 float enter = Ease((Arrival(time) - .28f * phase) / .72f);
                 float exit = Ease((Departure(time) - .22f * phase) / .78f);
-                float lift = 0;
-                if (line.WordSynced && Speed > 0)
-                {
-                    ref readonly var word = ref line.Words[glyph.Word];
-                    float age = (float)(time - word.Start);
-                    float pulse = Math.Clamp((float)(word.End - word.Start) * .72f, .12f, .38f);
-                    if (age >= 0 && age < pulse)
-                    {
-                        float t = age / pulse;
-                        lift = Ease(t * 3) * Ease((1 - t) * 1.5f) * (accent ? 1 : .68f);
-                    }
-                }
                 float travel = 1 - enter;
                 float bounce = 4 * enter * travel;
-                float rise = .24f * travel - .095f * bounce - .11f * lift - .14f * exit;
+                float rise = .24f * travel - .095f * bounce - .14f * exit;
                 return new((phase - .5f) * (.34f * travel - .18f * exit),
                     rise * (singleRow ? 1 : .46f),
-                    1 - .28f * travel + .10f * bounce + .066f * lift - .09f * exit,
+                    1 - .28f * travel + .10f * bounce - .09f * exit,
                     (phase - .5f) * .24f * (travel - exit), (.18f + .82f * enter) * (1 - .80f * exit));
             }
         }
