@@ -145,8 +145,7 @@
 	<WindowsPackageType>MSIX</WindowsPackageType>
   </PropertyGroup>
   <!-- NativeAOT publish items already provide the PDB for the packaged executable. -->
-  <Target Name="ExcludeManagedSymbolsFromNativeAotMsix" BeforeTargets="GetPackagingOutputs"
-          Condition="'$(WindowsPackageType)' == 'MSIX' and '$(PublishAot)' == 'true' and '$(IncludePublishItemsOutputGroup)' == 'true'">
+  <Target Name="ExcludeManagedSymbolsFromNativeAotMsix" BeforeTargets="GetPackagingOutputs" Condition="'$(WindowsPackageType)' == 'MSIX' and '$(PublishAot)' == 'true' and '$(IncludePublishItemsOutputGroup)' == 'true'">
     <PropertyGroup>
       <IncludeDebugSymbolsProjectOutputGroup>false</IncludeDebugSymbolsProjectOutputGroup>
     </PropertyGroup>
@@ -169,5 +168,9 @@
   <Import Project="Rendering/DxcAssets.targets" />
   <ItemGroup>
     <EmbeddedResource Include="External/Folia/Machi/*.machi.br" LogicalName="Spectrum.Folia.Machi.%(Filename)%(Extension)" WithCulture="false" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Remove="G:\SoftwareProject\winui\spectrum\Rendering\..\Native\FoliaText\bin\Spectrum.FoliaText.dll" />
+    <Content Remove="G:\SoftwareProject\winui\spectrum\Rendering\..\Native\Reconstruction\bin\Spectrum.Reconstruction.dll" />
   </ItemGroup>
 </Project>
