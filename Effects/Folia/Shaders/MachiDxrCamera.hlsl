@@ -30,6 +30,12 @@ cbuffer Camera : register(b0)
     uint RestirMode; // 0 = classic path tracing, 1 = seed reservoirs, 2 = reuse history
     uint LightSampleCount; // Samples per frame in the tail of PrimaryHits, zero when unused.
     float2 PreviousRayJitter;
+    uint CabinInstance, CabinLightCount;
+    float CabinPdfScale;
+    float FogAmount, FogFocus;
+    uint FogEmitterCount;
+    float4 ShelterHeights;
+    float2 RainSlope;
 }
 
 // MachiDxrBackend.TraceGuides also controls which UAVs are allocated and transitioned.

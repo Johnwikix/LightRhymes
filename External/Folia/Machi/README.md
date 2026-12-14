@@ -23,13 +23,15 @@ The donor extraction culls or decimates repeated hardware details in Blender. Cl
 
 | Scene | Indexed vertices | Triangles | Sign and surface atlas | Analytic lights | Actors | Brotli bytes |
 | --- | ---: | ---: | --- | ---: | ---: | ---: |
-| Convenience store | 483,599 | 333,020 | 2048 × 1215 | 0 | 10 | 4,177,720 |
-| Gas station | 530,307 | 386,916 | 2048 × 1626 | 2 | 4 | 4,622,461 |
-| Kowloon | 496,395 | 334,222 | 2048 × 1022 | 5 | 1 | 3,954,208 |
-| Ocean cruise | 581,236 | 599,200 | 2048 × 510 | 0 | 5 | 5,164,603 |
-| Night Shift | 805,111 | 542,181 | 2048 × 258 | 16 | 3 | 5,306,837 |
+| Convenience store | 494,501 | 338,862 | 2048 × 1215 | 0 | 10 | 4,248,692 |
+| Gas station | 539,441 | 387,212 | 2048 × 1626 | 2 | 4 | 4,666,816 |
+| Kowloon | 501,120 | 333,894 | 2048 × 1022 | 5 | 1 | 3,969,221 |
+| Ocean cruise | 542,316 | 558,974 | 2048 × 510 | 0 | 5 | 4,894,583 |
+| Night Shift | 760,837 | 516,095 | 2048 × 258 | 16 | 3 | 5,033,957 |
 
-Night Shift is an original Blender scene built by `Build/FoliaMachi/cyberpunk.py`. The static set has 501,588 triangles. The extractor, train and two curved text strips use 872, 39,593 and 128 triangles respectively. The loader adds no geometry. Material 8 uses the live lyric texture and a cutout hit test for both text bands. The loader sets the auxiliary V tag to 6 for these strips. Material 22 uses the asphalt tile and localized wet-road reflections. The packer replaces Blender's single transparent pixel with the shared surface atlas, including the filtered mip levels.
+Night Shift is an original Blender scene built by `Build/FoliaMachi/cyberpunk.py`. The static set has 502,687 triangles. The extractor, train and two curved text strips use 872, 12,408 and 128 triangles respectively. The loader adds no geometry. Material 8 uses the live lyric texture and a cutout hit test for both text bands. The loader sets the auxiliary V tag to 6 for these strips. Material 22 uses the asphalt tile and localized wet-road reflections. The packer replaces Blender's single transparent pixel with the shared surface atlas, including the filtered mip levels.
+
+The three carriages share one moving actor. Each has ten 18 mm side panes in open window and door bays. Two raked windscreens complete the 32 closed glass meshes. Thirty one-sided ceiling panels illuminate the seats, poles, straps and eleven commuters. These panels store their linear RGB radiance in the three binary16 fields of material 11. The parked taxi uses separate glazing, seats, an interior light and rear lights. Deep visors shield the distant road lamps from the camera behind the lyric strip.
 
 Material 23 stores phase in U and the spectrum band plus one in the packed overlay U field. Zero means no individual band is assigned. Overlay V selects fixed lights (0), the five rows of the rail bridge display (1–5), four five-row peak meters (6–25), the seven steps of the loudness meter (26–32), the noodle shop (33) and the battery exchange (34). All three vertices of a triangle share the same band and tag.
 
@@ -39,7 +41,9 @@ The cruise windows use material 19 and the same linear emission channels as mate
 
 The six buoy instances are generated when loading the cruise scene. They use world-space anchors outside the ship's swept route and reuse the actor transforms for wave motion, inter-frame motion vectors and ray-traced occlusion. The displacement pass writes foam coverage to the ocean vertices alongside the existing wake displacement and normals.
 
-The table lists packed geometry. Including the spectrum displays and buoys, the loaded scenes have 333,027, 386,928, 334,234 and 599,968 triangles respectively. The outer window frames omit the back face embedded in the wall. This leaves room for the loading bays, market stalls, parked vans and rooftop equipment in `Build/FoliaMachi/street_details.py`.
+The table lists packed geometry. Including the spectrum displays and buoys, the loaded scenes have 338,869, 387,224, 333,906, 559,742 and 516,095 triangles respectively.
+
+`Build/FoliaMachi/shops.py` models the shopfront chiller, checkout and display tower supports, the forecourt trusses and illuminated grade signs, and the market dispensary, bar and food stall. The delivery vans in `street_details.py` have separate cabins, glazing and loading doors. The exporter uses fewer radial segments for the rooftop water tanks and fuel hoses. On the cruise ship, shielded lights under the promenade follow the flare of the hull. The illuminated wheelhouse has a curved visor and projecting bridge wings. The rear of the lyric board and the small reading lights in the staterooms use simplified meshes.
 
 Kowloon's seven panes below the spectrum display form a level meter. The loader assigns them material 21 and stores the left-to-right segment index in the fourth color channel. All seven use the same dark glass and light up in order with the combined power of the 19 spectrum bands.
 
@@ -91,6 +95,6 @@ Headless Chromium reads the upstream scene graph and rasterizes its Canvas 2D si
 
 `MCH4` stores a little-endian header, framing points, actor ranges and pivots, analytic light parameters, packed vertices, indices and an RGBA8 atlas. Positions use metres with Y up. The packed geometry stores sRGB colors, four-bit roughness and four-bit metalness. Material 13 adds a dielectric clearcoat over the vehicle pigment layer. The final 258 atlas rows hold filtered, repeating asphalt, paving, masonry, concrete and standing-seam tiles. Their channels encode reflectance variation, two relief slopes and roughness variation. The DXR shader samples the tiles in world space. Dynamic text has separate UV coordinates.
 
-Rayscape frames the actual output viewport. Its portrait camera fits the wide-angle view to the set and uses the main lyric board's packed geometry to keep that screen in view as the focal length increases. The convenience store frames the three-sided spectrum layer above the lyric tower during the telephoto orbit. The gas station balances the canopy's spectrum display with the truck's lyric board in narrower views. The cruise portrait camera looks slightly farther toward the bow so the ship fills more of the tall frame. The preview and ray tracer use the same projection and orbit timing.
+Rayscape frames the actual output viewport. Its portrait camera fits the wide-angle view to the set and uses the main lyric board's packed geometry to keep that screen in view as the focal length increases. Each town camera descends on the approach to show the interiors and rises on the return. The convenience store frames the three-sided spectrum layer above the lyric tower during the telephoto orbit. The gas station balances the canopy's spectrum display with the truck's lyric board in narrower views. The cruise camera changes height during the bow-to-stern orbit and looks farther toward the bow in portrait. Night Shift tracks across the road in opposite directions on alternate train passes. The preview and ray tracer use the same projection and orbit timing.
 
 Actor ranges follow the static triangles and operate on baked world coordinates. The Kowloon hologram has a separate opacity-tested range. The exporter generates `FoliaMachi.WeatherData.cs` for precipitation. `FoliaMachi.Environment.cs` defines steam volumes fitted to the baked vents, manholes and cookware. The lamp shades and diffusers cast light through the path tracer.

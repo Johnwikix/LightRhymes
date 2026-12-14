@@ -12,7 +12,7 @@ from functools import lru_cache
 from math import acos, atan, cos, pi, radians, sin, tau
 from pathlib import Path
 from random import Random
-from struct import Struct, pack
+from struct import Struct, pack, unpack
 import sys
 
 import bpy
@@ -23,6 +23,8 @@ X, Y, Z = Vector((1, 0, 0)), Vector((0, 1, 0)), Vector((0, 0, 1))
 EXTRACTOR = Vector((-5.96, 4.32, 0.25))
 TRAIN = Vector((0, 6.98, -12))
 TRACK = -atan(0.22)
+CONTACT_HEIGHT = 8.213
+CONTACT_RADIUS = .021
 ACTORS = [(3, EXTRACTOR, Z), (5, Vector(), X), (6, Vector(), Z)]
 SPOTS = [
     ((-3.42, 0.639, -1.92), (-3.41, 0.05, -1.52), "ff2337", 1.32, 1.82),
@@ -71,6 +73,11 @@ def paint(name, rgb, rough, metal=0.0, kind=0, gain=0.0, band=-1, meter=0):
     shader.inputs["Base Color"].default_value = mat.diffuse_color
     shader.inputs["Metallic"].default_value = metal
     shader.inputs["Roughness"].default_value = rough
+    if kind == 1:
+        shader.inputs["Transmission Weight"].default_value = 1.0
+        shader.inputs["IOR"].default_value = 1.5
+    if kind == 13:
+        shader.inputs["Coat Weight"].default_value = 1.0
     if gain:
         shader.inputs["Emission Color"].default_value = mat.diffuse_color
         shader.inputs["Emission Strength"].default_value = gain
@@ -92,7 +99,18 @@ def palette():
     paint("Patina", "2f5359", 0.42, 0.69)
     paint("Enamel", "275461", 0.36, 0.20)
     paint("Aubergine", "302445", 0.49, 0.14)
-    paint("Coach", "98acb7", 0.39, 0.31)
+    paint("Coach", "a8bfc7", 0.31, 0.35, kind=13)
+    paint("Rail turquoise", "11727d", 0.27, 0.32, kind=13)
+    paint("Safety glass", "a7c9d2", 0.06, kind=1)
+    paint("Car lining", "e7ded2", 0.51)
+    paint("Transit moquette", "226071", 0.83)
+    paint("Cabin opal", "ffe2ba", 0.42, kind=11, gain=5.8)
+    paint("Cabin daylight", "e0f8ff", 0.42, kind=11, gain=4.2)
+    paint("Tail lens", "ff293e", 0.29, kind=11, gain=3.65)
+    paint("Cab lacquer", "20636a", 0.24, 0.32, kind=13)
+    paint("Commuter", "252738", 0.81)
+    paint("Camel coat", "996246", 0.77)
+    paint("Complexion", "bb8664", 0.69)
     paint("Glass", "111b32", 0.21, 0.36)
     paint("Deck", "344054", 0.58, 0.60, 4)
     paint("Concrete", "282f43", 0.73, 0.04, 9)
@@ -272,7 +290,7 @@ class Part:
             not bevel
             and min(size) >= 0.038
             and max(size) >= 0.19
-            and self.group.startswith(("02", "03", "04", "05", "06", "08", "09"))
+            and self.group.startswith(("02", "03", "04", "05", "06", "08"))
             and mat not in ("Glass", "Gasket", "Amber", "Warm slot", "Brake", "Ice", "Ruby", "Ivory")
         ):
             bevel = min(0.012, 0.12 * min(size))
@@ -1021,6 +1039,24 @@ def cross_street():
         p.box((x, 0.36, z), (0.24, 0.72, 0.24), "Cast", 0.038)
         p.lens((x, 0.53, z + 0.133), 0.118, 0.066, "Warm slot")
     p.finish("Underpass lights and bend markers")
+    # The far bend is seen below the lyrics. Stagger the pools of light
+    # instead of filling the dark opening behind the lettering.
+    for k, (x, z) in enumerate(((-3.58, -17.2), (3.87, -23.7), (-3.4, -29.3))):
+        side = 1 if x > 0 else -1
+        arm = x - side * 1.31
+        p.pipe([(x, 0, z), (x, 3.62, z), (arm, 3.62, z)], .066, "Zinc", 8, .28, 3)
+        p.box((arm, 3.53, z), (1.28, .159, .447), "Armour", .053)
+        # A deep forward visor keeps the bright diffuser out of the lyric
+        # sightline. Leave the bottom open to illuminate the wet junction.
+        p.box((arm, 3.421, z + .219), (1.241, .184, .045), "Armour")
+        p.face(p.points((arm + a, 3.44, z + b) for a, b in chamfer(1.13, .34, 0)),
+               "Cabin daylight" if side < 0 else "Cabin opal")
+        for step in range(3):
+            u = x - side * .39
+            v = z - step * 1.48
+            p.box((u, .356, v), (.136, .712, .14), "Zinc")
+            p.lens((u, .604, v + .074), .13, .086, "Scarlet" if k == 0 else "Amber")
+    p.finish("Wet underpass • staggered lighting and delineators")
     rng = Random(4459)
     for layer in range(3):
         for i in range(-5, 6):
@@ -1093,68 +1129,134 @@ def viaduct():
     p.finish("Trackside spectrum, group peaks and level meter")
 
 
+def rail_passenger(p, x, z, facing, coat, standing=False):
+    """Slumped seated riders and standing commuters in the aisle, in metres."""
+    hip = 0.17 if standing else -0.24
+    lean = .09 if standing else .155
+    p.loft([
+        [(x + u, hip + h, z - v + facing * d) for u, v in chamfer(w, depth, .065)]
+        for h, w, depth, d in ((0, .34, .26, 0), (.41, .43, .24, lean * .64),
+                              (.48, .36, .23, lean), (.54, .16, .14, lean))
+    ], coat, smooth=True)
+    neck = z + facing * lean
+    p.lathe((x, hip + .51, neck), Y, [(0, .051), (.075, .061), (.104, .091),
+            (.194, .101), (.255, .092), (.28, .047)],
+            ["Complexion", "Complexion", "Complexion", "Gasket", "Gasket"], 9)
+    for s in (-1, 1):
+        knee = (x + s * .115, -.24 if standing else -.29, z + facing * (.05 if standing else .39))
+        p.pipe([(x + s * .102, hip, z), knee, (x + s * .125, -.64, knee[2] - .045)], .085, "Commuter", 6)
+        p.pipe([(x + s * .178, hip + .413, neck), (x + s * .215, hip + .17, neck + facing * .061),
+                (x + s * .041, hip + .18, neck + facing * .23)], .06, coat, 6)
+
+
+def rail_side(p, x, s):
+    # Build the shell between the apertures. A closed, 18 mm pane sits
+    # inside each reveal, with no opaque wall or emissive card behind it.
+    z = s * .98
+    p.box((x, .95, z), (5.76, .21, .12), "Coach")
+    p.box((x, -.484, z), (5.76, .548, .12), "Coach")
+    p.box((x, -.377, s * 1.048), (5.76, .232, .022), "Rail turquoise")
+    p.box((x, -.539, s * 1.046), (5.76, .046, .018), "Ochre")
+    left = -2.88
+    for k in range(-2, 3):
+        door = abs(k) == 2
+        u = k * 1.13
+        width = .80 if door else 1.01
+        edge = u - width / 2
+        p.box((x + (left + edge) * .5, .3175, z), (edge - left, 1.055, .12), "Indigo steel")
+        left = u + width / 2
+        p.box((x + u, .3175, z), (width, 1.055, .018), "Safety glass")
+        # The folded rubber reveal is open through the centre.
+        p.loft([[(x + u + a, .3175 + b, z + d)
+                 for a, b in chamfer(width + m, 1.055 + m, .093)]
+                for d, m in ((-.068, .016), (-.046, -.074), (.046, -.074), (.068, .016))],
+               ["Rim", "Gasket", "Rim"], cap=False)
+        if door:
+            p.box((x + u, -.472, s * 1.066), (.903, .591, .031), "Zinc")
+            p.box((x + u, .139, s * 1.087), (.038, 1.786, .023), "Indigo steel")
+            for t in (-1, 1):
+                p.box((x + u + t * .45, .138, s * 1.063), (.026, 1.76, .048), "Gasket")
+            p.box((x + u, .946, s * 1.046), (.51, .047, .018), "Amber")
+            p.box((x + u, -.73, s * 1.073), (.945, .058, .113), "Rim")
+        else:
+            p.box((x + u, .646, s * 1.025), (width, .029, .027), "Zinc")
+    p.box((x + (left + 2.88) * .5, .3175, z), (2.88 - left, 1.055, .12), "Indigo steel")
+
+
+def rail_end(p, x, s, cab):
+    end = x + s * 2.88
+    if not cab:
+        p.box((end + s * .23, .143, 0), (.46, 1.82, 2.079), "Coach", .052)
+        p.box((end + s * .25, .117, 0), (.52, 1.721, 1.112), "Zinc")
+        return
+
+    # A stepped prow with a recessed, raked windscreen between the pillars.
+    for low, high, mat in ((-.757, -.101, "Rail turquoise"), (.815, 1.095, "Coach")):
+        p.loft([[(end + s * v, (low + high) * .5 + s * y, z) for y, z in chamfer(high - low, w, .077)]
+                for v, w in ((0, 2.08), (.35, 1.98), (.535, 1.737))], mat)
+    for t in (-1, 1):
+        p.beam((end, .357, t * .982), (end + s * .498, .357, t * .817), .135, .924, "Indigo steel")
+        p.box((end + s * .55, -.295, t * .582), (.07, .122, .339), "Brake" if s < 0 else "Ivory", .022)
+    p.box((end + s * .448, .357, 0), (.021, .94, 1.62), "Safety glass", rotate=Matrix.Rotation(s * .119, 3, "Z"))
+    p.box((end + s * .196, -.133, 0), (.385, .215, 1.7), "Armour", .034)
+    p.box((end - s * .28, .138, -.335), (.141, .774, .446), "Transit moquette", .047)
+
+
 def monorail():
     p = Part("09 - Light rail [5]", TRAIN, TRACK, actor=5)
-    p.rotation @= Matrix.Diagonal((2.0, 2.14, 2.0))
     for i in (-1, 0, 1):
-        x = 3.54 * i
-        # Cross sections face +X. Taper the outer cab ends above the skirt.
-        sections = []
-        for station, w, h, lift in [
-            (-1.71, 0.75, 0.59, -0.06),
-            (-1.57, 0.94, 0.78, 0),
-            (-1.28, 0.99, 0.86, 0),
-            (1.28, 0.99, 0.86, 0),
-            (1.57, 0.94, 0.78, 0),
-            (1.71, 0.75, 0.59, -0.06),
-        ]:
-            if station * i <= 0:
-                w, h, lift = 0.99, 0.86, 0
-            sections.append([(x + station, lift + y, z) for y, z in chamfer(h, w, 0.128)])
-        p.loft(sections, ["Zinc", "Coach", "Coach", "Coach", "Zinc"])
+        x = 7.08 * i
+        p.box((x, -.696, 0), (5.76, .129, 1.846), "Terrace")
+        p.box((x, 1.028, 0), (5.76, .094, 1.868), "Car lining")
+        p.loft([[(x + u, 1.052 + y, z) for y, z in chamfer(.112, w, .048)]
+                for u, w in ((-3.24, 1.93), (-2.84, 2.10), (2.84, 2.10), (3.24, 1.93))], "Coach")
         for s in (-1, 1):
-            p.box((x, 0.052, s * 0.50), (2.56, 0.341, 0.025), "Glass", 0.061)
-            p.box((x, -0.217, s * 0.496), (2.54, 0.041, 0.014), "Lacquer")
-            for j in range(7):
-                pos = x + (j - 3) * 0.35
-                p.box(
-                    (pos, 0.069, s * 0.518),
-                    (0.269, 0.188, 0.023),
-                    ("Warm slot", "Amber", "Glass", "Warm slot")[(i + j) % 4],
-                    0.039,
-                )
-                p.box((pos, 0.064, s * 0.531), (0.017, 0.19, 0.011), "Zinc")
-            for j in (-1, 1):
-                pivot = x + 0.833 * j
-                p.box((pivot, -0.412, s * 0.25), (0.63, 0.119, 0.36), "Indigo steel", 0.042)
-                p.box((pivot, -0.438, s * 0.387), (0.67, 0.103, 0.21), "Armour", 0.024, bevel=0.012)
-                for dx in (-0.224, 0, 0.224):
-                    p.bolt((pivot + dx, -0.432, s * 0.488), Z * s, 0.023, "Rim")
-                # Sliding door seams and a narrow sill below the glazing.
-                p.box((x + 1.044 * j, -0.157, s * 0.508), (0.271, 0.031, 0.044), "Rim", 0.012)
-                for dx in (-0.15, 0.15):
-                    p.box((x + 1.044 * j + dx, -0.176, s * 0.506), (0.012, 0.237, 0.018), "Gasket")
-            for j in range(7):
-                p.box(
-                    (x - 0.284 + 0.094 * j, -0.256, s * 0.498),
-                    (0.046, 0.075, 0.016),
-                    "Zinc",
-                    0.006,
-                    Matrix.Rotation(-0.31, 3, "Z"),
-                )
-            p.rod((x - 1.23, 0.269, s * 0.505), (x + 1.23, 0.269, s * 0.505), 0.014, "Rim", 8)
-        for j in (-1, 1):
-            p.box((x + j * 0.59, 0.433, 0), (0.83, 0.082, 0.67), "Zinc", 0.031, bevel=0.011)
-            for k in range(8):
-                p.box((x + j * 0.59 - 0.323 + k * 0.092, 0.48, 0), (0.057, 0.028, 0.46), "Armour", 0.009)
-        if i:
-            p.box((x + i * 1.71, 0.049, 0), (0.034, 0.202, 0.612), "Glass", 0.013)
-            for s in (-1, 1):
-                p.box((x + i * 1.72, -0.17, s * 0.195), (0.046, 0.068, 0.16), "Brake" if i < 0 else "Amber")
+            rail_side(p, x, s)
+            rail_end(p, x, s, i == s)
+            p.box((x + 1.751 * s, -.799, 0), (1.19, .164, 1.768), "Armour", .039)
+            for t in (-1, 1):
+                for axle in (-.354, .354):
+                    p.lathe((x + 1.751 * s + axle, -.854, t * .681), Z * t,
+                            [(-.082, .23), (.082, .23), (.108, .144)], ["Armour", "Rim"], 10)
         if i < 1:
             for j in range(4):
-                p.box((x + 1.725 + 0.03 * j, 0, 0), (0.022, 0.68, 0.81), "Gasket", 0.008)
-        p.finish(f"Cabin {i+2}")
+                p.box((x + 3.39 + j * .10, .102, 0), (.085, 1.74, 1.868), "Gasket", .036)
+        p.finish(f"Car {i+2} • shell, glazed bays, doors and trucks")
+
+        # Segmented, downward-facing emitters illuminate the actual occupants.
+        for s in (-1, 1):
+            for k in range(-2, 3):
+                u = x + k * 1.12
+                p.box((u, .949, s * .58), (1.08, .074, .25), "Car lining")
+                p.face(p.points((u + a, .908, s * .58 + b)
+                                for a, b in chamfer(1.06, .225, 0)),
+                       "Cabin daylight" if i == 0 else "Cabin opal")
+            p.box((x, -.404, s * .729), (3.31, .123, .397), "Transit moquette", .034)
+            p.box((x, -.131, s * .854), (3.31, .455, .087), "Transit moquette", .036)
+            for k in (-1, 1):
+                p.rod((x + 1.66 * k, -.631, s * .451), (x + 1.66 * k, .994, s * .451), .026, "Ochre", 8)
+            p.rod((x - 1.66, .847, s * .451), (x + 1.66, .847, s * .451), .023, "Nickel", 8)
+            for k in range(-2, 3):
+                u = x + k * .588
+                p.box((u, .764, s * .451), (.049, .158, .025), "Gasket")
+                p.pipe([(u, .693, s * .451), (u - .087, .563, s * .451),
+                        (u + .087, .563, s * .451), (u, .693, s * .451)], .019, "Ochre", 6)
+        riders = {
+            -1: [(-1.21, -.61, "Camel coat"), (-.52, -.61, "Commuter"), (1.21, .61, "Enamel")],
+            0: [(-1.24, .61, "Vinyl"), (.037, -.61, "Commuter"), (.688, -.61, "Camel coat")],
+            1: [(-.644, -.61, "Enamel"), (.014, -.61, "Vinyl"), (1.22, .61, "Commuter")],
+        }
+        for u, z, coat in riders[i]:
+            rail_passenger(p, x + u, z, 1 if z < 0 else -1, coat)
+        if i != -1:
+            rail_passenger(p, x - 1.965, -.142, 1, "Commuter", standing=True)
+        p.finish(f"Car {i+2} • lit saloon, seats, grab rails and commuters")
+    # Low-profile contact shoe, sprung up to the underside of both wires.
+    contact = CONTACT_HEIGHT - CONTACT_RADIUS - TRAIN.y
+    for s in (-1, 1):
+        p.beam((-.89, 1.104, s * .436), (-1.261, contact - .049, s * .436), .084, .029, "Rim")
+    p.box((-1.261, contact - .0235, 0), (.117, .047, 1.677), "Gasket")
+    p.finish("Spring collector")
 
 
 def refreshment_kiosk():
@@ -1519,34 +1621,54 @@ def parked_cab():
                 (2.07, 1.68, 0.41, 0.577),
             ]
         ],
-        ["Armour", "Enamel", "Enamel", "Patina", "Armour"],
+        ["Armour", "Cab lacquer", "Cab lacquer", "Cab lacquer", "Cab lacquer"],
     )
     p.loft(
         [
             [(x, h, z) for x, z in reversed(chamfer(w, d, 0.162))]
-            for w, d, h in [(1.691, 2.85, 0.771), (1.393, 1.78, 1.297), (1.279, 1.63, 1.347)]
+            for w, d, h in [(1.423, 1.812, 1.272), (1.377, 1.75, 1.316), (1.184, 1.566, 1.355)]
         ],
-        ["Glass", "Enamel"],
+        ["Gasket", "Cab lacquer"],
     )
+    # Closed laminated lights, each swept outwards from its inner face.
+    # The rear parcel shelf and head restraints remain visible on the orbit.
+    p.box((0, .84, 1.054), (1.399, .044, .55), "Gasket", .019)
+    p.box((0, 1.251, -.521), (.333, .047, .164), "Rim")
+    p.face(p.points((x, 1.224, z - .52) for x, z in chamfer(.286, .118, 0)), "Cabin opal")
     for s in (-1, 1):
+        p.loft([[(s * u, y, s * (z + d)) for u, y, z in (
+            (-.694, .79, 1.422), (.694, .79, 1.422), (.55, 1.287, .886), (-.55, 1.287, .886))]
+                for d in (-.009, .009)], "Safety glass")
+        p.loft([[(s * (x + d), y, -s * u) for u, y, x in (
+            (-1.269, .79, .824), (1.269, .79, .824), (.735, 1.287, .677), (-.735, 1.287, .677))]
+                for d in (-.009, .009)], "Safety glass")
+        p.box((s * .366, .91, .746), (.624, .291, .166), "Commuter", .029)
+        p.box((s * .369, 1.061, .765), (.278, .161, .142), "Tyre", .052)
+        p.box((s * .371, 1.104, -.135), (.262, .13, .144), "Gasket", .047)
+        p.box((s * .371, .893, -.16), (.551, .292, .149), "Commuter", .063)
+        for end in (-1, 1):
+            p.beam((s * .746, .778, end * 1.332), (s * .59, 1.288, end * .798), .222, .16, "Cab lacquer", .046)
+            p.beam((s * .686, .79, end * 1.428), (s * .54, 1.292, end * .889), .045, .037, "Zinc")
         for z in (-1.35, 1.339):
             wheel(p, (s * 0.822, 0.296, z), 0.294)
         for z in (-1, 0, 1):
             p.beam((s * 0.827, 0.765, z * 1.21), (s * 0.669, 1.312, z * 0.74), 0.077, 0.053, "Armour")
         p.rod((s * 0.803, 0.864, -0.89), (s * 1.01, 0.982, -0.83), 0.023, "Armour")
         p.box((s * 1.019, 0.995, -0.834), (0.185, 0.129, 0.149), "Enamel", 0.033)
-        for i in range(7):
-            p.lens((s * (0.357 + 0.058 * i), 0.653, 2.083), 0.043, 0.082, "Brake")
+        p.box((s * .531, .638, 2.067), (.533, .183, .059), "Gasket", .052)
+        p.lens((s * .539, .668, 2.099), .451, .051, "Tail lens", .019)
+        p.lens((s * .704, .608, 2.10), .119, .046, "Tail lens")
+        p.lens((s * .448, .607, 2.10), .254, .047, "Vinyl")
         p.box((s * 0.762, 0.835, 1.824), (0.064, 0.197, 0.052), "Armour")
         p.box((s * 0.59, 0.419, 2.09), (0.27, 0.084, 0.101), "Gasket", 0.033)
         p.lens((s * 0.59, 0.447, 2.151), 0.2, 0.017, "Rust")
-    p.box((0, 0.946, 1.796), (1.796, 0.056, 0.216), "Patina", 0.015)
+    p.box((0, .945, 1.796), (1.796, .056, .216), "Cab lacquer", .015, bevel=.012)
+    p.lens((0, .947, 1.906), .512, .023, "Tail lens")
     p.lens((0, 0.576, 2.081), 0.371, 0.124, "Ochre")
     label(p, "08-71", (0, 0.576, 2.094), 0.292, 0.074, "Gasket")
-    p.box((0, 1.403, 0.09), (0.573, 0.123, 0.21), "Cast", 0.03)
-    p.lens((0, 1.41, 0.205), 0.497, 0.071, "Warm slot")
-    for j in range(7):
-        p.lens((0, 0.848 + 0.066 * j, 1.454 - 0.118 * j), 1.213 - 0.027 * j, 0.016, "Cast", 0)
+    p.box((0, 1.423, .09), (.615, .153, .218), "Cast", .047)
+    p.lens((0, 1.424, .205), .529, .107, "Amber")
+    label(p, "TAXI", (0, 1.424, .209), .331, .077, "Indigo steel")
     p.box((0, 0.384, 2.088), (1.591, 0.134, 0.06), "Cast", 0.037)
     for j in range(16):
         p.box(((j - 7.5) * 0.065, 0.39, 2.126), (0.034, 0.094, 0.027), "Gasket", 0.008)
@@ -1781,48 +1903,6 @@ def track_detail():
         for s in (-1, 1):
             p.bolt((x + s * 0.061, 5.072, 1.873), Z, 0.018, "Cast")
     p.finish("Bridge conduits, clamp rails, downpipes and display clips")
-    p = Part("09 - Light rail [5]", TRAIN, TRACK, actor=5)
-    for i in (-1, 0, 1):
-        x = i * 7.08
-        for s in (-1, 1):
-            for j in range(7):
-                u = x + (j - 3) * 0.7
-                p.box((u, 0.392, s * 1.047), (0.573, 0.037, 0.048), "Rim", 0.012)
-                p.box((u, -0.096, s * 1.047), (0.574, 0.053, 0.052), "Cast", 0.014)
-                if (i + j) % 4 != 2:
-                    for k in range((i + j) % 3):
-                        v = u + 0.13 - 0.28 * k
-                        p.lathe(
-                            (v, 0.116, s * 1.068), Z * s, [(0, 0.084), (0.027, 0.084), (0.046, 0.056)], "Cast", 12
-                        )
-                        p.box((v, 0.009, s * 1.069), (0.228, 0.164, 0.061), "Cast", 0.066)
-            for k in (-1, 1):
-                u = x + 2.327 * k
-                p.pipe(
-                    [
-                        (u - 0.34, -0.558, s * 1.038),
-                        (u - 0.34, 0.627, s * 1.038),
-                        (u + 0.34, 0.627, s * 1.038),
-                        (u + 0.34, -0.558, s * 1.038),
-                    ],
-                    0.021,
-                    "Armour",
-                    8,
-                    0.079,
-                    3,
-                )
-                p.box((u, 0.13, s * 1.064), (0.45, 0.459, 0.032), "Glass", 0.036)
-                p.box((u, 0.532, s * 1.062), (0.261, 0.049, 0.035), "Brake" if k == 1 else "Warm slot")
-                p.box((u, -0.61, s * 1.047), (0.762, 0.063, 0.092), "Rim")
-                p.rod((u - 0.219, -0.334, s * 1.08), (u - 0.219, -0.17, s * 1.08), 0.016, "Nickel", 8)
-            for j in range(13):
-                p.box((x + (j - 6) * 0.421, 0.713, s * 0.99), (0.344, 0.081, 0.046), "Armour", 0.019)
-            for j in range(3):
-                u = x + (j - 1) * 1.667
-                p.box((u, -0.534, s * 1.027), (1.594, 0.048, 0.025), "Enamel")
-            for j in range(15):
-                p.box((x - 1.61 + j * 0.217, -0.71, s * 0.984), (0.168, 0.034, 0.132), "Rim")
-        p.finish(f"Cabin window seals, passengers, doors and louvres {i+2}")
 
 
 def tower_detail(p, i, layer, x, z, w, h):
@@ -1990,44 +2070,9 @@ def line_equipment():
         cable(p, (-12, 8.504, z), (12, 8.504, z), 0.191, 0.017, "Gasket", 32)
         for j in range(23):
             u = j - 11
-            p.rod((u, 8.213, z), (u, 8.313 + 0.191 * (u / 12) ** 2, z), 0.009, "Zinc", 6)
-        p.rod((-12, 8.213, z), (12, 8.213, z), 0.021, "Cast", 8)
+            p.rod((u, CONTACT_HEIGHT, z), (u, 8.313 + 0.191 * (u / 12) ** 2, z), 0.009, "Zinc", 6)
+        p.rod((-12, CONTACT_HEIGHT, z), (12, CONTACT_HEIGHT, z), CONTACT_RADIUS, "Cast", 8)
     p.finish("Conductor supports, blocks and insulated feeders")
-    # Cab-mounted fairings, bogies, heated glazing and power collector.
-    p = Part("09 - Light rail [5]", TRAIN, TRACK, actor=5)
-    for i in (-1, 0, 1):
-        x = i * 7.08
-        for s in (-1, 1):
-            u = x + 1.751 * s
-            for t in (-1, 1):
-                for axle in (-0.354, 0.354):
-                    p.lathe(
-                        (u + axle, -0.833, t * 0.691),
-                        Z * t,
-                        [(-0.081, 0.231), (0.081, 0.231), (0.099, 0.214), (0.103, 0.14), (0.136, 0.109)],
-                        ["Armour", "Rim", "Cast", "Zinc"],
-                        16,
-                    )
-                p.box((u, -0.752, t * 0.864), (1.273, 0.239, 0.219), "Armour", 0.044)
-                for n in range(6):
-                    p.lathe((u, -0.913 + n * 0.041, t * 0.991), Y, [(0, 0.092), (0.018, 0.086)], "Zinc", 10)
-                for j in (-1, 1):
-                    p.bolt((u + j * 0.347, -0.779, t * 0.983), Z * t, 0.037, "Rim")
-            p.box((x + s * 0.994, 0.947, 0), (1.52, 0.166, 1.184), "Cast", 0.042)
-            for j in range(14):
-                p.box((x + s * (0.338 + j * 0.097), 1.035, 0), (0.049, 0.046, 1.057), "Zinc")
-            if i:
-                p.box((x + i * 3.426, 0.111, s * 0.681), (0.084, 0.321, 0.186), "Armour", 0.039)
-                p.box(
-                    (x + i * 3.481, 0.086, s * 0.681), (0.028, 0.216, 0.107), "Brake" if i < 0 else "Ivory", 0.013
-                )
-        label(p, f"NS 0{i+2}", (x, -0.303, 1.054), 0.756, 0.134, "Putty")
-        p.finish(f"Truck suspension and roof plant {i+2}")
-    for s in (-1, 1):
-        p.beam((-1.478, 1.068, s * 0.436), (-0.426, 1.139, s * 0.436), 0.044, 0.037, "Cast")
-        p.beam((-0.426, 1.139, s * 0.436), (-1.261, 1.199, s * 0.436), 0.038, 0.039, "Rim")
-    p.box((-1.261, 1.208, 0), (0.117, 0.047, 1.677), "Gasket")
-    p.finish("Spring collector")
 
 
 def shop_services():
@@ -2209,8 +2254,10 @@ def inspection_rig():
     lens.clip_start, lens.clip_end = 0.10, 200
     camera = bpy.data.objects.new("Night Shift", lens)
     group.objects.link(camera)
-    camera.location = blender((0, 1.38, 4.93 * 55 / 12))
-    camera.rotation_euler = (pi / 2 - atan(0.13 / (4.93 * 55 / 12)), 0, 0)
+    # Match the static 16:9 view in CreateTidegateCamera.
+    camera.location = blender((-.18, 1.16, 4.93 * 55 / 12))
+    target = Vector(blender((-.0162, 1.56, 0)))
+    camera.rotation_euler = (target - camera.location).to_track_quat("-Z", "Y").to_euler()
     scene.camera = camera
     scene.render.resolution_x, scene.render.resolution_y = 1920, 1080
     scene.world = bpy.data.worlds.new("Night")
@@ -2239,7 +2286,12 @@ def pack_material(mat):
     rgb = [srgb(c) for c in mat.diffuse_color[:3]]
     surface = (round(mat.roughness * 15) << 4) | round(mat.metallic * 15)
     band = mat["Spectrum Band"]
-    return kind, gain, *rgb, surface, band + 1, mat["Spectrum Meter"]
+    # A type 11 area light uses binary16 radiance in U, V and overlay U.
+    if kind == 11:
+        energy = [c * mat["MCH4 Gain"] for c in mat.diffuse_color[:3]]
+        red, green, blue = unpack("<3H", pack("<3e", *energy))
+        return (kind, 16, *rgb, surface, blue, 0), (red, green)
+    return (kind, gain, *rgb, surface, band + 1, mat["Spectrum Meter"]), None
 
 
 def export(path):
@@ -2272,7 +2324,7 @@ def export(path):
         for tri in mesh.loop_triangles:
             if not tri.area > 0:
                 raise ValueError(f"Degenerate triangle in {obj.name}: {tri.polygon_index}")
-            mat = materials[tri.material_index]
+            mat, radiance = materials[tri.material_index]
             phase = (mat[6] - 1) / 18 if mat[0] == 23 and mat[6] else 0
             for vi, loop in zip(tri.vertices, tri.loops):
                 u, v = uv[loop].uv if uv else (phase, 0)
@@ -2282,7 +2334,7 @@ def export(path):
                 else:
                     normal = machi((normal_matrix @ corners[loop].vector).normalized())
                 nx, ny, nz = (round(c * 32767) for c in normal)
-                a, b = round(u * 65535), round(v * 65535)
+                a, b = radiance or (round(u * 65535), round(v * 65535))
                 key = vi, nx, ny, nz, a, b, tri.material_index
                 index = shared.get(key)
                 if index is None:

@@ -10,7 +10,7 @@ internal enum MachiDxrSignal
     Diffuse, DiffuseSh, Specular, SpecularSh, Normal, ViewZ, Motion, DiffuseFactor, SpecularFactor, Deterministic,
     Reflection, ReflectionNormal, ReflectionZ, ReflectionMotion, Transmission, TransmissionNormal, TransmissionZ,
     TransmissionMotion, Noisy, Albedo, SpecularAlbedo, LinearNormal, Depth, SpecularDistance,
-    ReconstructionDepth, ReconstructionMotion, NeonPeak, Unshadowed, Penumbra, ShadowTranslucency, Count
+    ReconstructionDepth, ReconstructionMotion, NeonPeak, Unshadowed, Penumbra, ShadowTranslucency, FogLight, Count
 }
 
 internal static class MachiDxrShaders
@@ -20,7 +20,8 @@ internal static class MachiDxrShaders
     private static readonly Lazy<string> ResolveSource = new(() => ExpandSharedIncludes(FoliaShaderLibrary.Load("MachiResolve")));
     internal static string Trace => TraceSource.Value;
     internal static string InlineTrace => InlineTraceSource.Value;
-    internal static readonly string[] InlinePasses = ["TracePrimary", "ShadeSolid", "ShadeOptical", "ShadeOcean", "ShadeResampled"];
+    internal static readonly string[] InlinePasses = ["TracePrimary", "ShadeSolid", "ShadeOptical", "ShadeOcean", "ShadeResampled", "TraceFog"];
+    internal const int FogPass = 5;
     internal const int SolidPass = 1, ResampledPass = 4;
     internal const int OpticalPass = 2;
     internal static string Resolve => ResolveSource.Value;

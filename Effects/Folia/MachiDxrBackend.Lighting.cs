@@ -27,6 +27,40 @@ internal sealed unsafe partial class MachiDxrBackend
     private int _analyticSlotBytes;
     private int _analyticCount;
     private float _analyticFraction;
+    // A small deterministic set keeps tiny fluorescent strips and ship
+    // windows stable in the volume without sampling the full emitter table.
+    private readonly record struct FogFixture(int Instance, Vector3 Center, Vector3 Normal, Vector3 Intensity, float Score);
+    private readonly FogFixture[] _fogFixtures = new FogFixture[8];
+    private int _fogFixtureCount;
+    private uint _fogEmitterCount;
+
+    private void ConsiderFogFixture(int instance, Vector3 center, Vector3 normal, Vector3 intensity)
+    {
+        float score = Vector3.Dot(intensity, new(.2126f, .7152f, .0722f)) / (1 + center.LengthSquared() * .012f);
+        int replace = _fogFixtureCount;
+        float weakest = float.MaxValue;
+        for (int i = 0; i < _fogFixtureCount; i++)
+        {
+            ref readonly var item = ref _fogFixtures[i];
+            // Coalesce the two faces of a panel. Keep the sample on the
+            // brighter triangle to avoid moving the origin inside a housing.
+            if (item.Instance == instance && Vector3.Dot(item.Normal, normal) > .96f
+                && Vector3.DistanceSquared(item.Center, center) < .64f)
+            {
+                _fogFixtures[i] = new(instance, score > item.Score ? center : item.Center, item.Normal,
+                    item.Intensity + intensity, item.Score + score);
+                return;
+            }
+            if (item.Score < weakest)
+            {
+                weakest = item.Score;
+                replace = i;
+            }
+        }
+        if (_fogFixtureCount < _fogFixtures.Length) replace = _fogFixtureCount++;
+        else if (score <= weakest) return;
+        _fogFixtures[replace] = new(instance, center, normal, intensity, score);
+    }
 
     private FoliaMachi.Light[] _staticLights = [];
     private FoliaMachi.DynamicLight[] _dynamicLights = [];
@@ -48,7 +82,7 @@ internal sealed unsafe partial class MachiDxrBackend
         _aliasLowScratch = new int[capacity];
         _aliasHighScratch = new int[capacity];
 
-        _analyticSlotBytes = ((capacity * sizeof(AnalyticLight)) + 255) & ~255;
+        _analyticSlotBytes = (((capacity + _fogFixtureCount) * sizeof(AnalyticLight)) + 255) & ~255;
         _analyticLights = SceneBuffer(checked((ulong)FrameSlots * (ulong)_analyticSlotBytes));
         _analyticLightsMapped = _analyticLights.Map<byte>(0);
 
@@ -56,7 +90,7 @@ internal sealed unsafe partial class MachiDxrBackend
             UpdateAnalyticLights(slot, default, 0f);
     }
 
-    private void UpdateAnalyticLights(int frameSlot, ReadOnlySpan<Matrix4x4> actorTransforms, float headlightIntensity)
+    private void UpdateAnalyticLights(int frameSlot, ReadOnlySpan<Matrix4x4> actorTransforms, float headlightIntensity, bool fog = false)
     {
         bool headlightsOn = headlightIntensity > 1e-4f;
         Vector3 luma = new(.2126f, .7152f, .0722f);
@@ -121,9 +155,27 @@ internal sealed unsafe partial class MachiDxrBackend
         }
 
         AnalyticLight* target = (AnalyticLight*)(_analyticLightsMapped + frameSlot * _analyticSlotBytes);
+        // The tail is excluded from the surface-light alias distribution.
+        _fogEmitterCount = 0;
+        if (fog)
+        {
+            for (int i = 0; i < _fogFixtureCount; i++)
+            {
+                ref readonly var source = ref _fogFixtures[i];
+                var transform = source.Instance == 0 || actorTransforms.IsEmpty
+                    ? Matrix4x4.Identity : actorTransforms[source.Instance - 1];
+                if (!FoliaMachi.IsActorVisible(_instances[source.Instance].Kind, transform)) continue;
+                target[count + _fogEmitterCount++] = new AnalyticLight
+                {
+                    PositionRange = new(Vector3.Transform(source.Center, transform), 6f),
+                    DirectionOuter = new(Vector3.TransformNormal(source.Normal, transform), 0),
+                    RadianceInner = new(source.Intensity, 1)
+                };
+            }
+        }
         if (count == 0 || total <= 0f)
         {
-            target[0] = default;
+            if (_fogEmitterCount == 0) target[0] = default;
             _analyticCount = 0;
             _analyticFraction = 0f;
             return;

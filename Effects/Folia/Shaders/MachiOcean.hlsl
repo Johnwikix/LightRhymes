@@ -136,13 +136,15 @@ float2 Wake(float2 p, float pitch)
     float a = max(0, behindBow);
     // A crest wraps the fine entry and separates from each shoulder.
     float shoulder = beam - (.34 + 1.70*(1-exp(-.31*a)) + .24*a);
-    float width = .42 + .036*a;
+    // The near grid is 22 cm. Span at least three intervals per shoulder
+    // so alternating triangle diagonals cannot notch the breaking crest.
+    float width = .68 + .031*a;
     float u = shoulder/width;
-    float bow = .40*(1-1.6*u*u)*exp(-u*u - .081*a)*smoothstep(-1,.7,behindBow)
+    float bow = .28*(1-1.22*u*u)*exp(-u*u - .081*a)*smoothstep(-1,.7,behindBow)
         * BandLimit(2.8*width,pitch);
     float bowFan = .16*KelvinBand(a,beam-.40,float2(.69,.724),pitch)
         * smoothstep(.5,4,a)*exp(-.036*a);
-    float foam = saturate(2.4 * bow + 1.35 * bowFan);
+    float foam = saturate(3.2 * bow + 1.35 * bowFan);
     float aft = max(0,-11.7-p.x);
     if (aft <= 0) return float2(bow + bowFan, foam);
     float gate = smoothstep(0,2.0,aft)*exp(-.034*aft);

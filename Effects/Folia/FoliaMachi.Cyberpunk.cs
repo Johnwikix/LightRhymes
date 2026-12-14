@@ -73,15 +73,22 @@ internal sealed partial class FoliaMachi
             : float.Lerp(4.93f, 4.88f, (float)(focalLengthMm - normal) / (tele - normal));
         float tanHalfFov = HalfFrameHeightMm / focalLengthMm;
         float distance = MathF.Min(132, MathF.Max(halfHeight, 6.05f / aspect) / tanHalfFov);
-        Vector3 eye = new(0, 1.38f, distance);
+        // Just above the wet road, with enough headroom for the carriages
+        // above the bridge on the long end of the lens.
+        Vector3 eye = new(-.18f, 1.16f, distance);
         if (motionWeight > 0)
         {
             float weight = motionWeight * motionWeight * (3 - 2 * motionWeight);
-            eye.X = weight * (.76f * Wave(time, 36, 0) + .08f * Wave(time, 15, .7));
-            eye.Y += weight * .035f * Wave(time, 24, .5);
-            eye.Z = MathF.Min(132, distance * (1 + weight * .039f * Wave(time, 45, 1.25)));
+            // Cross the street once per two train passes, travelling in
+            // opposite directions to vary the parallax against the shops.
+            float track = weight * Wave(time, 48, -.58);
+            float push = weight * Wave(time, 48, Math.PI * .5 - .58);
+            eye.X += .87f * track;
+            eye.Y -= .11f * push;
+            eye.Z = MathF.Min(132, distance * (1 - .041f * push));
         }
-        Vector3 target = new(.09f * eye.X, 1.25f + .35f * (eye.Y - 1.38f), 0);
+        float rise = MathF.Max(0, (float)(focalLengthMm - normal) / (tele - normal));
+        Vector3 target = new(.09f * eye.X, 1.56f + .53f * rise + .28f * (eye.Y - 1.16f), 0);
         // Focus on the resting plane, independent of the phrase animation.
         Vector3 lyricCentre = new(0, 2.42f, 0);
         float focus = Vector3.Dot(lyricCentre - eye, Vector3.Normalize(target - eye));

@@ -332,16 +332,16 @@ def _kowloon(kit):
                            ((-.031, .338), (-.013, .349), (.006, .359), (.020, .348), (.029, .337)))
         profile.extend([(bottom + .590, .338), (bottom + .609, .345), (bottom + .624, .337),
                         (bottom + .652, .309), (bottom + .678, .246), (bottom + .685, .175)])
-        _lathe(kit, f"{name}/Rolled and seamed shell", x, z, profile, stainless, sides=32)
+        _lathe(kit, f"{name}/Rolled and seamed shell", x, z, profile, stainless, sides=20)
         for level in (.033, .563):
             y = bottom + level
             _lathe(kit, f"{name}/Girth band", x, z, [(y - .013, .339), (y - .009, .349),
-                   (y + .009, .349), (y + .013, .339)], bright, sides=32, capped=False)
+                   (y + .009, .349), (y + .013, .339)], bright, sides=20, capped=False)
         _lathe(kit, f"{name}/Manway flange", x - .04, z + .025,
-               [(bottom + .680, .116), (bottom + .692, .123), (bottom + .702, .123)], rubber, sides=24)
+               [(bottom + .680, .116), (bottom + .692, .123), (bottom + .702, .123)], rubber, sides=12)
         _lathe(kit, f"{name}/Inspection cover", x - .04, z + .025,
                [(bottom + .700, .118), (bottom + .721, .118),
-                (bottom + .733, .107), (bottom + .738, .088)], bright, sides=28)
+                (bottom + .733, .107), (bottom + .738, .088)], bright, sides=12)
         for side in (-1, 1):
             hx = x - .04 + side * .045
             kit.rod(f"{name}/Lid handle upright", (hx, bottom + .728, z + .025),
@@ -432,9 +432,9 @@ def _pump(kit, x, z, name, steel, dark, rubber, nozzle, lamp):
         start = hose_point(.270, 1.554, .074)
         low = hose_point(.468, .483, .209)
         end = hose_point(.358, .888, .197)
-        path = [start] + _bezier(start, hose_point(.52, 1.55, .073), hose_point(.57, .493, .215), low, 18)
-        path += _bezier(low, hose_point(.338, .474, .207), hose_point(.332, .728, .197), end, 11)
-        _pipe(kit, f"{name}/Flexible hose", path, .027, rubber, sides=12)
+        path = [start] + _bezier(start, hose_point(.52, 1.55, .073), hose_point(.57, .493, .215), low, 10)
+        path += _bezier(low, hose_point(.338, .474, .207), hose_point(.332, .728, .197), end, 7)
+        _pipe(kit, f"{name}/Flexible hose", path, .027, rubber, sides=8)
         kit.rod(f"{name}/Hose coupling", start, hose_point(.317, 1.551, .077), .038, steel, sides=16)
         kit.rod(f"{name}/Nozzle swivel", end, hose_point(.363, .938, .197), .032, steel, sides=16)
         kit.box(f"{name}/Nozzle holster", hose_point(.303, 1.082, .13), (.088, .268, .153), dark, bevel=.025)
@@ -444,14 +444,14 @@ def _pump(kit, x, z, name, steel, dark, rubber, nozzle, lamp):
         guard_start = hose_point(.395, 1.115, .196)
         guard_end = hose_point(.363, .927, .196)
         guard = [guard_start] + _bezier(guard_start, hose_point(.491, 1.104, .197),
-                                        hose_point(.497, .942, .198), guard_end, 13)
-        _pipe(kit, f"{name}/Trigger guard", guard, .014, dark, sides=10)
+                                        hose_point(.497, .942, .198), guard_end, 6)
+        _pipe(kit, f"{name}/Trigger guard", guard, .014, dark, sides=6)
         kit.rod(f"{name}/Trigger lever", hose_point(.415, 1.064, .196),
                 hose_point(.394, .999, .196), .010, steel, sides=10)
         spout = hose_point(.375, 1.15, .186)
         tip = hose_point(.293, 1.256, .133)
         path = [spout] + _bezier(spout, hose_point(.365, 1.23, .18), hose_point(.309, 1.260, .15), tip, 9)
-        _pipe(kit, f"{name}/Stainless spout", path, .016, steel, sides=12)
+        _pipe(kit, f"{name}/Stainless spout", path, .016, steel, sides=6)
         front = z + side * .185
         # The upstream display occupies y=1.21..1.41. Frame the console below it.
         kit.box(f"{name}/Payment face", (x, 1.063, front), (.382, .254, .051), dark, bevel=.018)
@@ -554,9 +554,9 @@ def _street_lamps(scene_id, kit):
     # Lamps at pavement edges illuminate the visible façades and supply long
     # off-axis reflections in cars. Each diffuser emits only through its underside.
     sites = {
-        "konbini": [(-6.15, 1.94, 3.55, .60, .36), (5.71, -1.7, 3.7, -.62, .11)],
+        "konbini": [(-6.15, 1.94, 3.55, .60, .36), (5.79, -3.19, 3.7, -.62, .11)],
         "kowloon": [(-5.90, 5.72, 3.3, .53, -.24), (6.52, 2.95, 3.0, -.53, -.20)],
-        "station": [(-6.16, 1.90, 3.82, .65, -.16), (5.97, 6.92, 3.55, -.20, -.65)],
+        "station": [(-6.16, 1.90, 3.82, .65, -.16), (8.46, 7.09, 3.55, .14, -.65)],
     }
     metal = kit.mat("Galvanized column and outreach", "#aab1b0", .33, .87)
     shoe = kit.mat("Cast iron column shoe", "#515858", .49, .84)

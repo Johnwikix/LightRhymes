@@ -27,6 +27,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
     private const int MachiSteamCapacity = 2, MachiSteamStride = 5;
     private const int MachiSteamLighting = MachiSteamStart + MachiSteamCapacity * MachiSteamStride;
     private const int MachiBoardLighting = MachiSteamLighting + 9;
+    private const int MachiGlintColors = MachiBoardLighting + 1 + FoliaMachi.BoardFaceConstantCount;
     private const double TrackPauseGraceSeconds = .25;
     private static readonly byte[] EmptyCover = [14, 17, 24, 255];
 
@@ -807,6 +808,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         }
         for (int i = 0; i < 3; ++i)
             _lightData[18 + i] = i < glints ? new(layout.Glints[i].Position, layout.Glints[i].Radius) : default;
+        asset.WriteGlintColors(new Span<Vector4>(_lightData + MachiGlintColors, 3));
         for (int i = 0; i < _machiDrips; ++i)
         {
             var d = layout.Drips[i];
@@ -853,6 +855,11 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         *(Matrix4x4*)(_lightData + 4) = camera.RayBasis;
         _lightData[8] = new(environment.SkyBottom, environment.Mist);
         _lightData[9] = new(environment.Rain, environment.Snow, environment.Haze, environment.Daylight);
+        // Fade out the last few percent of the exponential tail. Both passes
+        // then stop using the volume at the same time, even during a crossfade.
+        float fog = _machiEnvironment.Fog;
+        fog *= Math.Clamp((fog - .01f) / .03f, 0, 1);
+        _lightData[MachiSteamLighting + 7] = new(environment.MoonDirection, fog);
 
         float flash = 0;
         if (environment.Rain >= .5f && anchor >= 0 && song.Lines[anchor].IsChorus && (anchor == 0 || !song.Lines[anchor - 1].IsChorus))
@@ -869,7 +876,6 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             + environment.CityGlow + new Vector3(.014f, .02f, .028f), isCruise ? FoliaMachi.CruiseSea.ShipSpeed : 0);
         _lightData[MachiSteamLighting + 1] = new(environment.SunDirection, 0);
         _lightData[MachiSteamLighting + 2] = new(environment.SunRadiance, isCruise ? 1f : 0f);
-        _lightData[MachiSteamLighting + 7] = new(environment.MoonDirection, 0);
         _lightData[MachiSteamLighting + 8] = new(environment.MoonRadiance, 0);
         _lightData[11] = new(environment.SkyTop, camera.FocusDistance);
         float spectrumStrength = _settings.FoliaMachiNeonStrength;
@@ -916,6 +922,9 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             AmbientTime = weatherTime, Rain = environment.Rain, Puddles = _machiEnvironment.PuddlePattern,
             PuddleFill = environment.PuddleFill, RainTime = weatherTime,
             RainShelters = *(Matrix4x4*)(_lightData + 14),
+            ShelterHeights = _lightData[13], RainSlope = new(_lightData[12].Y, _lightData[12].Z),
+            // The light-volume pass samples the near set (see AtmospherePS).
+            Fog = fog * (1 - environment.Daylight * (isCruise ? .78f : .64f)),
             SkyBottom = environment.SkyBottom, Artificial = environment.Artificial,
             SnowCover = environment.SnowCover, Mist = environment.Mist, Haze = environment.Haze,
             SpectrumEnabled = spectrumStrength > 0, NeonPeakEnabled = neonPeakEnabled, CruiseNeonColorShift = neonColorShift,
@@ -945,11 +954,14 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
 
         var depth = _machiBackend.SurfaceDepth;
         var neonPeak = _machiBackend.NeonPeak;
+        var fogLight = _machiBackend.FogLight;
         _lightData[MachiDepthPostIndex] = new(_machiBackend.SurfaceDepthUvOffset,
             _settings.FoliaMachiChromaticAberration ? 1 : 0, _settings.FoliaMachiDepthOfField ? 1 : 0);
         SetStageState(commands);
         commands.ResourceBarrierTransition(depth, ResourceStates.NonPixelShaderResource, ResourceStates.PixelShaderResource);
         commands.ResourceBarrierTransition(neonPeak, ResourceStates.NonPixelShaderResource, ResourceStates.PixelShaderResource);
+        // t2 stays bound even when FogScatter is skipped on a clear frame.
+        commands.ResourceBarrierTransition(fogLight, ResourceStates.NonPixelShaderResource, ResourceStates.PixelShaderResource);
         var atmosphere = Rtv(1);
         var bloom = _bloom;
         if (bloom != null)
@@ -957,12 +969,23 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         else
             commands.ResourceBarrierTransition(_textures[4]!, ResourceStates.PixelShaderResource, ResourceStates.RenderTarget);
         RecordFullStage(commands, atmosphere, _machiAtmosphere!, 2);
+        commands.ResourceBarrierTransition(fogLight, ResourceStates.PixelShaderResource, ResourceStates.NonPixelShaderResource);
         commands.SetPipelineState(_machiSteam!);
         commands.DrawInstanced(6, (uint)_machiSteamCount, 0, 0);
         if (bloom != null)
         {
             float night = 1 - _lightData[9].W;
-            bloom.Apply(commands, _textures[4]!, Rtv(1), false, .06f + .09f * night, linearHdr: true, streaks: .12f * night * night);
+            // Keep neighbouring light boxes legible. Scattering in damp
+            // air is already integrated at the actual lamps before bloom.
+            float glare = _machi!.SceneId switch
+            {
+                "konbini" or "station" => .089f,
+                "kowloon" => .10f,
+                FoliaMachi.CyberpunkSceneId => .126f,
+                _ => .15f
+            };
+            bloom.Apply(commands, _textures[4]!, Rtv(1), false, float.Lerp(.05f, glare, night),
+                linearHdr: true, streaks: .085f * night * night);
         }
         else
             commands.ResourceBarrierTransition(_textures[4]!, ResourceStates.RenderTarget, ResourceStates.PixelShaderResource);
@@ -1045,11 +1068,11 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         string shader = FoliaShaderLibrary.Background(file);
         int pipelineVersion = ps switch
         {
-            "AtmospherePS" => 24,
-            "LensPS" => 22,
+            "AtmospherePS" => 26,
+            "LensPS" => 23,
             "MachiPanelPS" => 14,
             "CopyPS" or "SpritePS" => 12,
-            _ => file == "Machi" ? 17 : 10
+            _ => file == "Machi" ? 18 : 10
         };
         return GpuPipelineCache.Create(_device, new GraphicsPipelineStateDescription
         {
@@ -1074,8 +1097,8 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         bool mesh = multipleTargets && depth;
         int pipelineVersion = (file, vs) switch
         {
-            ("Machi", "WeatherVS") => 16,
-            ("Machi", _) => 14,
+            ("Machi", "WeatherVS") => 18,
+            ("Machi", _) => 15,
             _ => 10
         };
         return GpuPipelineCache.Create(_device, new GraphicsPipelineStateDescription
@@ -1181,6 +1204,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
                 var texture = slot switch
                 {
                     0 when _atlas!.IsShared => _glyphAtlas.Distance,
+                    2 when _machiActive && table == 2 => _machiBackend?.FogLight ?? _textures[2],
                     3 when table is not (2 or 3) => _textures[1],
                     4 => (table is 1 or 3 ? _textures[4] : null) ?? _textures[1],
                     _ => _textures[slot]

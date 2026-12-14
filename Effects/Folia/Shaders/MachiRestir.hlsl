@@ -10,7 +10,7 @@ struct RestirRecord
     float3 bounce;
     uint2 indirect; // RGB16F weighted incident radiance + 16-bit geometric normal
 };
-RWStructuredBuffer<RestirRecord> RestirHistory : register(u31);
+RWStructuredBuffer<RestirRecord> RestirHistory : register(u32);
 
 uint PackRestirNormal(float3 n)
 {

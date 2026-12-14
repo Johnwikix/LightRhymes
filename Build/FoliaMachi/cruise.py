@@ -44,7 +44,8 @@ WINDOW_MATERIALS = {
     "Cabin moon": ("bfd2de", .48, (.33, .45, .54)),
     "Cabin curtain": ("b9ab91", .75, (.052, .035, .023)),
     "Gallery dim": ("b78960", .51, (.060, .036, .020)),
-    "Porthole lamp": ("5e94a5", .48, (.033, .045, .062)),
+    "Porthole lamp": ("9cbfc6", .48, (.112, .183, .217)),
+    "Porthole warm": ("ffc486", .48, (.334, .183, .069)),
 }
 
 
@@ -79,7 +80,7 @@ def palette():
     add("PoolWater", "2095b0", .025, kind=18)
     add("Antifouling", "7a1c1c", .38)
     add("Boot topping", "141920", .25, kind=13)
-    add("Midnight hull", "123449", .22, kind=13)
+    add("Midnight hull", "20516c", .29, kind=13)
     add("Porcelain enamel", "eee9da", .22, kind=13)
     add("Ivory fascia", "f9f3df", .27, kind=13)
     add("Lagoon enamel", "187c82", .24, kind=13)
@@ -113,6 +114,9 @@ def palette():
     add("Sidelight green", "18ee66", .16, kind=11, glow=(.05, 2.5, .35))
     add("Sidelight red", "ff2222", .16, kind=11, glow=(2.65, .035, .025))
     add("Opal lamp", "fff1ce", .2, kind=11, glow=(2.1, 1.72, .98))
+    add("Hull wash", "c3ecff", .26, kind=11, glow=(3.8, 6.1, 8.2))
+    add("Bridge cove", "ffd695", .27, kind=11, glow=(2.5, 1.48, .59))
+    add("Pilot light", "70c5d5", .32, kind=11, glow=(.18, .61, .78))
     add("Lyrics", "173846", .26, kind=2, cells=[150, 60])
     add("Ticker", "123942", .26, kind=6, cells=[220, 14])
     add("Title", "21434a", .25, kind=7, sign_slot="title_board", overlay_band=0)
@@ -422,8 +426,14 @@ def inset_port(g, x0,x1,y0,y1,side, mat, tunnel=False):
     # Bridge the shell patch to a circular reveal. The glazing physically sits
     # inside the shell; the hole remains open through the original plating.
     x,y = (x0+x1)/2,(y0+y1)/2
-    radius = .115 if tunnel else .058
-    cs = circle(24)
+    # The thruster shares a 247 mm plating cell. Keep the flange inside
+    # both seams while preserving the bore and guard clearance.
+    radii = (.118, .111, .115*.91, .115*.88) if tunnel else tuple(
+        .058 * scale for scale in (1.23, 1.12, .91, .88))
+    # Keep diagonal samples at each corner of the square aperture. Sixteen
+    # points are sufficient for the portholes below the promenade.
+    segments = 16
+    cs = circle(segments)
     rings = []
     for level in range(5):
         pts = []
@@ -434,17 +444,17 @@ def inset_port(g, x0,x1,y0,y1,side, mat, tunnel=False):
                 if not tunnel:
                     yy = .38+(yy-.38)*(sheer(xx)-.38)/(sheer(x)-.38)
             else:
-                rr = radius*(1.23,1.12,.91,.88)[level-1]
+                rr = radii[level-1]
                 xx,yy = x+rr*c,y+rr*s
             xx,yy,zz = hull_point(xx,yy,side)
             pts.append((xx,yy,zz+side*(0,.003,.013,.006,-.035)[level]))
         rings.append(pts if side>0 else pts[::-1])
     base = g.points(p for r in rings for p in r)
     for j,m in enumerate((mat,BRASS if not tunnel else DARK,BRASS if not tunnel else DARK,DARK)):
-        for i in range(24):
-            a,b = base+j*24+i,base+j*24+(i+1)%24
-            g.face((a,b,b+24,a+24),m, j<1)
-    g.face(range(base+96,base+120),"Wheelhouse glass" if not tunnel else DARK)
+        for i in range(segments):
+            a,b = base+j*segments+i,base+j*segments+(i+1)%segments
+            g.face((a,b,b+segments,a+segments),m, j<1)
+    g.face(range(base+4*segments,base+5*segments),"Wheelhouse glass" if not tunnel else DARK)
     if tunnel:
         for d in (-.064,0,.064):
             h = sqrt(.09**2-d*d)
@@ -458,7 +468,8 @@ def inset_port(g, x0,x1,y0,y1,side, mat, tunnel=False):
             lamp.append((xx,yy,zz-side*.070))
         a = g.points(lamp if side>0 else lamp[::-1])
         with g.audio_window():
-            g.face(range(a,a+4),"Porthole lamp")
+            warm = round(x*2 + y*9 + side) % 7 in (0, 2, 3)
+            g.face(range(a,a+4),"Porthole warm" if warm else "Porthole lamp")
 
 
 def railing(g,path,height=.22,spacing=.38,metal=STEEL,closed=False):
@@ -527,7 +538,7 @@ def hull(g):
             k = g.points(pts if x>0 else pts[::-1])
             g.face(range(k,k+4),TEAK if x<0 and j>=14 else
                    ("Antifouling" if j<12 else "Boot topping" if j<14 else WHITE))
-    g.oval((12.15,-.92,0),(1.40,.70,.48),"Antifouling",60,28)
+    g.oval((12.15,-.92,0),(1.40,.70,.48),"Antifouling",24,12)
     g.finish("Shell plating • glazed scuttles, waterline and bulb")
 
 
@@ -729,7 +740,7 @@ def suite(g,w,lit,chair):
     # Projecting reading lights and pleated drapery articulate the door reveals.
     g.rod((-w*.355,.292,-.49),(-w*.355,.292,-.443),.012,BRASS,8)
     g.oval((-w*.355,.302,-.441),(.030,.041,.026),
-           "Curtain" if lit==3 else "Cabin ivory",12,6)
+           "Curtain" if lit==3 else "Cabin ivory",6,4)
     for j in range(4):
         g.box(((.314+j*.018)*w,.214,-.486+(j%2)*.009),
               (.013,.366,.021),"Curtain")
@@ -829,15 +840,37 @@ def bridge(g):
             inward = Vector((-(b[1]-a[1]),0,b[0]-a[0])).normalized()*.016
             g.skin([[lb,hb,hi,lo],[lb+inward,hb+inward,hi+inward,lo+inward]],
                    "Wheelhouse glass",False)
-            if j==0 and idx%3 or count>1:
-                g.rod(lo,hi,.020,IVORY,10)
+            if count>1 or idx%3==0:
+                g.rod(lo,hi,.021,IVORY,8)
     g.loft([(4.49,rounded(6.58,9.65,-2.30,2.30,.79,.54,12)),
             (4.55,rounded(6.58,9.65,-2.30,2.30,.79,.54,12)),
             (4.64,rounded(6.69,9.54,-2.20,2.20,.77,.51,12))],[NAVY,WHITE])
+    # A light shelf behind the raked glazing and a thin, curved brow.
+    # Let the bridge cast light through the panes instead of painting them.
+    edge = rounded(6.56,9.67,-2.32,2.32,.79,.54,8)
+    g.pipe([(x,4.548,z) for x,z in edge],.024,BRASS,6,True)
+    g.pipe([(x,4.494,z) for x,z in edge],.018,"Pilot light",6,True)
+    for z in (-1.54,-.77,0,.77,1.54):
+        g.box((8.49,4.464,z),(1.15,.046,.214),IVORY)
+        a = g.points([(x,4.437,z+dz) for x,dz in ((7.93,-.09),(9.05,-.09),(9.05,.09),(7.93,.09))])
+        g.face(range(a,a+4),"Bridge cove")
+        g.box((9.028,4.004,z),(.334,.154,.729),NAVY)
+        g.box((8.986,4.086,z),(.392,.022,.755),HONEY)
+        g.box((8.952,4.16,z),(.046,.128,.301),DARK)
+        g.box((8.979,4.16,z),(.009,.098,.274),"Pilot light")
     for side in (-1,1):
         contour = rounded(7.52,8.90,min(side*1.91,side*3.45),
                           max(side*1.91,side*3.45),.21,.24)
         g.slab(contour,3.835,3.925,IVORY)
+        # Wrap the bridge wing in a solid bulwark with the upper glass
+        # still visible. The wing ends carry a protected navigation lamp.
+        for xx in (7.57,8.85):
+            g.box((xx,3.977,side*2.693),(.061,.113,.906),WHITE)
+        g.box((8.211,3.971,side*3.394),(.994,.121,.059),WHITE)
+        g.box((8.211,3.872,side*3.461),(.99,.078,.047),NAVY)
+        g.box((8.16,4.014,side*2.67),(.279,.174,.333),NAVY)
+        g.box((8.16,4.112,side*2.67),(.285,.029,.346),HONEY)
+        g.box((8.228,4.139,side*2.67),(.084,.034,.194),"Pilot light")
         for xx in (7.75,8.56):
             g.rod((xx-.16,3.79,side*1.87),(xx,3.85,side*3.28),.052,WHITE,14)
         # Clip each edge at the wheelhouse side. Joining a filtered list can
@@ -865,6 +898,35 @@ def bridge(g):
             g.box((8.36,4.29,side*(1.05+j*.29)),(.045,.16,.212),"Pool light")
         furniture_chair(g,8.17,3.925,side*1.35,pi/2)
     g.finish("Pilot house • cantilevered bridge wings and ECDIS")
+
+
+def hull_lights(g):
+    # A row of boxed floodlights under the promenade. Each housing follows
+    # the flare of the hull and the two emitting triangles aim down and in.
+    for side in (-1,1):
+        for x in (-10.63,-8.89,-6.73,-4.45,-2.17,.11,2.39,4.67,6.95,9.08,11.34):
+            y = .38+.814*(sheer(x)-.38)
+            location = hull_point(x,y,side)
+            tangent = side*(Vector(hull_point(x+.12,y,side))-Vector(hull_point(x-.12,y,side)))
+            with g.frame(location,atan2(-tangent.z,tangent.x)):
+                g.slab([(-.24,-.023),(.24,-.023),(.19,.161),(-.19,.161)],-.012,.056,IVORY)
+                g.box((0,-.024,.144),(.379,.066,.035),NAVY)
+                a = g.points([(-.172,-.018,.046),(.172,-.018,.046),
+                              (.172,-.055,.124),(-.172,-.055,.124)])
+                g.face(range(a,a+4),"Hull wash")
+        # Recessed rubbing strakes follow the waterline. A broader band of
+        # teal lacquer breaks up the long black shape at grazing incidence.
+        for y0,y1,mat in ((.266,.315,"Lagoon enamel"),(.316,.339,BRASS)):
+            line = []
+            for x in np.linspace(-11.4,12.1,70):
+                for h in (y0,y1):
+                    a,b,c = hull_point(x,h,side)
+                    line.append((a,b,c+side*.012))
+            base = g.points(line)
+            for k in range(base,base+len(line)-2,2):
+                face = (k,k+2,k+3,k+1)
+                g.face(face if side>0 else face[::-1],mat,True)
+    g.finish("Promenade • shielded hull floods and boot stripes")
 
 
 def forecastle(g):
@@ -1403,28 +1465,17 @@ def crown_details(g):
 
 
 def service_details(g):
-    # Field-replaceable LED modules face the catwalk; all heat-sink blades and
-    # latch heads stand proud of the cabinet and are visible through the truss.
+    # Only the silhouette of the rear modules is visible through the truss.
     with g.frame(CROWN_BOARD_POSITION,0), g.frame((0,CROWN_CABINET_RISE,0),0):
         for i in range(9):
             for j in range(3):
                 x,y = -2.40+.60*i,5.70+.65*j
                 g.box((x,y,-.361),(.56,.59,.038),NAVY)
-                for k in range(8):
-                    g.box((x-.170+k*.048,y+.050,-.397),(.018,.32,.049),DARK)
-                for dx in (-.244,.244):
-                    for dy in (-.242,.242):
-                        g.rod((x+dx,y+dy,-.381),(x+dx,y+dy,-.398),.019,STEEL,6)
-                g.pipe([(x-.064,y-.17,-.39),(x-.064,y-.17,-.423),
-                        (x+.064,y-.17,-.423),(x+.064,y-.17,-.39)],.012,STEEL,8)
         for i in range(12):
             x = -2.65+i*5.30/11
             for y in (5.4,6.38,7.34):
                 g.box((x,y,-.834),(.12,.13,.02),STEEL)
-                for dx in (-.038,.038):
-                    for dy in (-.037,.037):
-                        g.rod((x+dx,y+dy,-.845),(x+dx,y+dy,-.861),.013,BRASS,6)
-    g.finish("Crown theatre • LED module backs, cooling fins and truss gussets")
+    g.finish("Crown theatre • LED module backs and truss gussets")
 
 # Preview artwork. The MCH4 stream carries planar UVs and slot IDs; Cycles gets
 # an original departure-board graphic in those same UVs without covering a face.
@@ -1676,7 +1727,8 @@ def export_raw(groups,mats,directory):
     return manifest
 
 VIEWS = {
-    "hero": ((.70,2.70,-.16),AZIMUTH,ELEVATION,44.0,55),
+    # Static 16:9 hull fit from CreateCruiseCamera at 55 mm.
+    "hero": ((1.464,2.340,-1.518),AZIMUTH+5*pi/180,7.25*pi/180,36.113,55),
     "bow": ((8.55,1.48,.42),.79,.238,16.9,46),
     "lido_billboard": ((-.70,5.75,.20),0,.58,20.9,48),
     "stern_wake": ((-7.73,2.80,.18),-.89,.245,28.5,46),
@@ -1702,6 +1754,8 @@ def studio(scene):
     rig.objects.link(cam)
     scene.camera = cam
     cam.data.clip_end = 550.
+    cam.data.sensor_fit = "VERTICAL"
+    cam.data.sensor_height = 24
     set_camera("hero")
     world = bpy.data.worlds.new("Maritime daylight")
     scene.world = world
@@ -1801,7 +1855,7 @@ def build(directory):
         groups.append(col)
     ocean(Geometry(groups[0],materials))
     ship = Geometry(groups[1],materials)
-    for assembly in (hull,ground_tackle,marina,promenade,balconies,bridge,forecastle,
+    for assembly in (hull,hull_lights,ground_tackle,marina,promenade,balconies,bridge,forecastle,
                      pool_deck,spa_bar,funnel,mast,billboard,nameplates,painted_registry,
                      gallery_ends,shell_livery,crown_details,service_details):
         assembly(ship)

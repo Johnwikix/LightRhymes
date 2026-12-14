@@ -154,12 +154,14 @@ def export(model_id, directory):
     """Callable from Blender MCP. Only the newly created collection is exported."""
     import fixtures
     import neighborhood
+    import shops
     import vehicles
 
     kit = Kit("Machi " + model_id)
     if model_id in SCENES:
         neighborhood.build(model_id, kit)
         fixtures.build(model_id, kit)
+        {"konbini": shops.konbini, "kowloon": shops.kowloon, "station": shops.station}[model_id](kit)
     elif model_id == "window-plant":
         neighborhood.window_plant(kit)
     elif model_id in VEHICLES:

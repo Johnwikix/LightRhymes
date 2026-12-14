@@ -36,6 +36,7 @@ internal sealed partial class FoliaMachi
 
     private const float Dusk = .45f;
     private static readonly Vector3 NightDirection = Vector3.Normalize(new(-7, 13, 8));
+    private static readonly Vector3 CruiseNightDirection = Vector3.Normalize(new(9, 5, 6));
     private static readonly Vector3 DuskDirection = Vector3.Normalize(new(-11, 3, 6));
     private static readonly Vector3 DayDirection = Vector3.Normalize(new(-6, 16, 8));
     private static readonly Vector3 NightSky = Color(0x0e1524), DaySky = Color(0x4d8bd4);
@@ -51,7 +52,7 @@ internal sealed partial class FoliaMachi
     private static readonly Vector3 KonbiniNightSky = Color(0x121a36), KonbiniNightHorizon = Color(0x29345c);
     private static readonly Vector3 StationNightSky = Color(0x18182e), StationNightHorizon = Color(0x443458);
     private static readonly Vector3 KowloonNightSky = Color(0x1a1734), KowloonNightHorizon = Color(0x423160);
-    private static readonly Vector3 CruiseNightSky = Color(0x091326), CruiseNightHorizon = Color(0x1b3354);
+    private static readonly Vector3 CruiseNightSky = Color(0x0b1931), CruiseNightHorizon = Color(0x2b496d);
     private static readonly Vector3 KonbiniGlow = Color(0x3d5785), StationGlow = Color(0x5d467e),
         KowloonGlow = Color(0x794d9f), CruiseGlow = Color(0x285a82);
 
@@ -112,8 +113,8 @@ internal sealed partial class FoliaMachi
                 daylight = Dusk;
                 break;
             case "night":
-                sunDirection = -NightDirection;
-                moonDirection = NightDirection;
+                moonDirection = sceneId == "cruise" ? CruiseNightDirection : NightDirection;
+                sunDirection = -moonDirection;
                 daylight = 0;
                 moonIllumination = 1;
                 break;
@@ -171,7 +172,9 @@ internal sealed partial class FoliaMachi
         float elevation = sunDirection.Y;
         // 云雨雾雪遮住月亮；晴朗白天仍可看到升起的月亮。
         float moonVisibility = UsesAstronomicalTime(timeOfDay) ? .25f + .75f * night : night;
-        float moon = .035f * moonIllumination * moonVisibility * clear * Smooth(0, .10f, moonDirection.Y);
+        // A lower, brighter key picks up the bow and wake out at sea. Keep
+        // the astronomical direction, phase and weather extinction intact.
+        float moon = (sceneId == "cruise" ? .23f : .085f) * moonIllumination * moonVisibility * clear * Smooth(0, .10f, moonDirection.Y);
         float sun = (1.9f * Smooth(0, Dusk, d) + 3.2f * Smooth(Dusk, 1, d)) * (1 - .80f * overcast)
             * Smooth(0, .10f, elevation);
         float twilight = Smooth(-.20f, .06f, elevation) * (1 - Smooth(.24f, .60f, elevation));
@@ -199,10 +202,18 @@ internal sealed partial class FoliaMachi
             _ => (NightSky, NightHorizon, Vector3.Zero)
         };
         Vector3 cityGlow = glow * ((1 - .75f * d) * (1 - .85f * d) / MathF.PI);
-        // Under the viaduct the night sky is almost fully occluded. Keep the
-        // blue city light on wet steel even when cloud cover hides the moon.
-        if (sceneId == CyberpunkSceneId)
-            hemisphere += .08f * night;
+        // Keep the skylight cool against tungsten and sodium lamps. The
+        // ocean has no surrounding buildings to contribute bounced light.
+        Vector3 nightFill = sceneId switch
+        {
+            "konbini" => new(.86f, 1.18f, 2.04f),
+            "station" => new(.92f, 1.26f, 1.72f),
+            "kowloon" => new(.70f, 1.05f, 1.58f),
+            "cruise" => new(1.42f, 2.18f, 2.95f),
+            CyberpunkSceneId => new(1.48f, 1.97f, 2.54f),
+            _ => Vector3.One
+        };
+        hemiSky *= Vector3.Lerp(Vector3.One, nightFill, night);
         float skyGain = 1 - night * (.55f + .24f * overcast);
         Vector3 sky = Vector3.Lerp(Vector3.Lerp(nightSky, DaySky, d), Vector3.Lerp(DuskSky, DawnSky, dawnWeight), .9f * twilight);
         Vector3 horizon = Vector3.Lerp(Vector3.Lerp(nightHorizon, DayHorizon, d), Vector3.Lerp(DuskHorizon, DawnHorizon, dawnWeight), twilight);
@@ -229,6 +240,22 @@ internal sealed partial class FoliaMachi
 
     private static Vector3 Overcast(Vector3 color, float amount, float grayGain) =>
         Vector3.Lerp(color, new Vector3(Vector3.Dot(color, new(.2126f, .7152f, .0722f)) * grayGain), amount);
+
+    // Match the three rain volumes in the baked weather layout, in order.
+    internal void WriteGlintColors(Span<Vector4> colors)
+    {
+        (int first, int second, int third) = SceneId switch
+        {
+            "konbini" => (0x80dfff, 0xffb971, 0xff6277),
+            "station" => (0xffd695, 0x76d9ff, 0xff4879),
+            "kowloon" => (0xff3858, 0x6e61ff, 0xffb551),
+            CyberpunkSceneId => (0xff7835, 0x37d9ff, 0xff974b),
+            _ => (0xffcf93, 0x9ccfff, 0xffb863)
+        };
+        colors[0] = new(Color(first), 0);
+        colors[1] = new(Color(second), 0);
+        colors[2] = new(Color(third), 0);
+    }
 
     private static Vector3 Color(int hex) => new(ToLinear((byte)(hex >> 16)), ToLinear((byte)(hex >> 8)), ToLinear((byte)hex));
 

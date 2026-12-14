@@ -25,6 +25,9 @@ internal readonly record struct MachiDxrFrame(MachiCamera Camera, Vector3 Sky, V
     internal float PuddleFill { get; init; }
     internal float RainTime { get; init; }
     internal Matrix4x4 RainShelters { get; init; }
+    internal Vector4 ShelterHeights { get; init; }
+    internal Vector2 RainSlope { get; init; }
+    internal float Fog { get; init; }
     internal float AmbientTime { get; init; }
     internal float Rain { get; init; }
     internal bool NoVacancy { get; init; }
@@ -94,6 +97,12 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         public ShadowSource ShadowLight;
         public uint DirectionalNrd, RestirMode, LightSampleCount;
         public Vector2 PreviousRayJitter;
+        public uint CabinInstance, CabinLightCount;
+        public float CabinPdfScale;
+        public float FogAmount, FogFocus;
+        public uint FogEmitterCount;
+        public Vector4 ShelterHeights;
+        public Vector2 RainSlope;
     }
 
     private int _width, _height;
@@ -146,6 +155,9 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     internal bool RayReconstructionActive { get; private set; }
     internal ID3D12Resource SurfaceDepth => Signal(MachiDxrSignal.Depth);
     internal ID3D12Resource NeonPeak => Signal(MachiDxrSignal.NeonPeak);
+    internal ID3D12Resource FogLight => Signal(MachiDxrSignal.FogLight);
+    private uint FogWidth => (uint)(_width + 3) / 4;
+    private uint FogHeight => (uint)(_height + 3) / 4;
     internal Vector2 SurfaceDepthUvOffset => RayReconstructionActive || SuperResolutionActive >= ReconstructionMode.XeSS
         ? new(-_previousJitter.X / _width, -_previousJitter.Y / _height) : Vector2.Zero;
     private ID3D12Resource Signal(MachiDxrSignal slot) => _signals[(int)slot];
@@ -180,7 +192,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             {
                 RootSignature = _resolveRoot,
                 ComputeShader = ShaderCompiler.Compile(resolveShader, entry, "cs_6_0")
-            }, "Machi/Resolve/root-v10/celestial-v2/" + entry));
+            }, "Machi/Resolve/root-v12/celestial-v2/" + entry));
             _constantBuffer = Buffer(FrameSlots * 2 * ConstantsStride);
             _mapped = _constantBuffer.Map<byte>(0);
             ReplaceScene(vertices, indices, signPixels, signWidth, signHeight, staticIndexCount, actors, lights, dynamicLights);
@@ -277,7 +289,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
                     (!disableDenoising && reuseSuperResolution &&
                         signal is MachiDxrSignal.ReconstructionDepth or MachiDxrSignal.ReconstructionMotion))
                 {
-                    _signals[i] ??= Texture(SignalFormat(i));
+                    _signals[i] ??= Texture(SignalFormat(i), signal == MachiDxrSignal.FogLight);
                 }
                 else
                 {
@@ -505,9 +517,10 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     private ID3D12Resource CreateBuffer(ulong size, HeapType heap, ResourceStates state, ResourceFlags flags) =>
         _device.CreateCommittedResource(new HeapProperties(heap), HeapFlags.None, ResourceDescription.Buffer(size, flags), state);
 
-    private ID3D12Resource Texture(Format format) =>
+    private ID3D12Resource Texture(Format format, bool fog = false) =>
         _device.CreateCommittedResource(new HeapProperties(HeapType.Default), HeapFlags.None,
-            ResourceDescription.Texture2D(format, (uint)_width, (uint)_height, 1, 1, 1, 0, ResourceFlags.AllowUnorderedAccess), Read);
+            ResourceDescription.Texture2D(format, fog ? FogWidth : (uint)_width, fog ? FogHeight : (uint)_height,
+                1, 1, 1, 0, ResourceFlags.AllowUnorderedAccess), Read);
 
     private CpuDescriptorHandle Cpu(int slot, int descriptor) =>
         _descriptors.GetCPUDescriptorHandleForHeapStart() + (slot * DescriptorsPerFrame + descriptor) * _stride;
@@ -540,7 +553,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         var list = _commandLists[frameSlot]!;
         RecordGeometry(list, frameSlot, actorTransforms, frame);
         float headlights = frame.Artificial <= 0 ? 0f : Math.Max(0f, frame.Headlights ?? frame.Artificial);
-        UpdateAnalyticLights(frameSlot, actorTransforms, headlights);
+        UpdateAnalyticLights(frameSlot, actorTransforms, headlights, frame.Fog > 0);
         bool wasRayReconstruction = RayReconstructionActive;
         bool requestRayReconstruction = !DenoisingDisabled && PrepareRayReconstruction(list, frame.RequestRayReconstruction);
         // The Folia host completes the preceding Machi frame before recording the next.
@@ -608,6 +621,9 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             RestirMode = !resample ? 0u : reuseReservoirs ? 2u : 1u,
             LightSampleCount = resample ? _lightSampleCount : 0,
             PreviousRayJitter = _previousJitter,
+            CabinInstance = _cabinInstance, CabinLightCount = _cabinLightCount, CabinPdfScale = _cabinPdfScale,
+            FogAmount = frame.Fog, FogFocus = camera.FocusDistance, FogEmitterCount = _fogEmitterCount,
+            ShelterHeights = frame.ShelterHeights, RainSlope = frame.RainSlope,
             ShadowLight = useNrd && !requestRayReconstruction ? SelectShadow(frame) : ShadowSource.None
         };
 
@@ -622,7 +638,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             _outputs[frameSlot] = output.NativePointer;
         }
         *(Constants*)(_mapped + offset) = constants;
-        RecordTrace(list, frameSlot, offset, guides, constants.ShadowLight, constants.SamplesPerPixel, resample);
+        RecordTrace(list, frameSlot, offset, guides, constants.ShadowLight, constants.SamplesPerPixel, resample, frame.Fog > 0);
 
         SuperResolutionActive = ReconstructionMode.Off;
         RayReconstructionActive = requestRayReconstruction && TryRayReconstruction(list, camera, output, temporal, frame.DeltaSeconds, timing);
@@ -637,7 +653,8 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
                 constants.Lighting.W = 0;
                 offset += ConstantsStride;
                 *(Constants*)(_mapped + offset) = constants;
-                RecordTrace(list, frameSlot, offset, TraceGuides.Nrd, ShadowSource.None, constants.SamplesPerPixel);
+                RecordTrace(list, frameSlot, offset, TraceGuides.Nrd, ShadowSource.None, constants.SamplesPerPixel,
+                    resample: false, fog: false); // Primary depth and its fog integral have not changed.
             }
             bool denoised = DenoiserAvailable &&
                 Denoise(list, frameSlot, camera, previous, reset || wasRayReconstruction, -jitter, frame.DeltaSeconds,
@@ -691,7 +708,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     }
 
     private void RecordTrace(ID3D12GraphicsCommandList4 list, int frameSlot, int offset,
-        TraceGuides guides, ShadowSource shadow, uint samplesPerPixel, bool resample = false)
+        TraceGuides guides, ShadowSource shadow, uint samplesPerPixel, bool resample, bool fog)
     {
         var tracePipeline = _tracePipeline!;
         TransitionTraceSignals(list, Read, Write, guides, shadow);
@@ -734,12 +751,32 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             list.SetPipelineState1(tracePipeline.Trace!);
             list.DispatchRays(_dispatch);
         }
+        if (fog)
+        {
+            // The low-resolution pass reads current primary depth directly.
+            // Both traversal modes share all light, geometry and camera bindings.
+            list.ResourceBarrierUnorderedAccessView(SurfaceDepth);
+            list.ResourceBarrierTransition(FogLight, Read, Write);
+            if (tracePipeline.InlineTrace is { } fogPasses)
+            {
+                list.SetPipelineState(fogPasses[MachiDxrShaders.FogPass]);
+                list.Dispatch((FogWidth + 7) / 8, (FogHeight + 7) / 8, 1);
+            }
+            else
+            {
+                var dispatch = tracePipeline.FogDispatch;
+                dispatch.Width = FogWidth;
+                dispatch.Height = FogHeight;
+                list.DispatchRays(dispatch);
+            }
+            list.ResourceBarrierTransition(FogLight, Write, Read);
+        }
         TransitionTraceSignals(list, Write, Read, guides, shadow);
     }
 
     private static bool WritesTraceSignal(TraceGuides guides, MachiDxrSignal signal) => signal switch
     {
-        MachiDxrSignal.Noisy or MachiDxrSignal.Depth or MachiDxrSignal.NeonPeak => true,
+        MachiDxrSignal.Noisy or MachiDxrSignal.Depth or MachiDxrSignal.NeonPeak or MachiDxrSignal.FogLight => true,
         MachiDxrSignal.ReconstructionDepth or MachiDxrSignal.ReconstructionMotion =>
             guides is TraceGuides.RayReconstruction or TraceGuides.NrdWithSuperResolution,
         MachiDxrSignal.Albedo or MachiDxrSignal.SpecularAlbedo or MachiDxrSignal.LinearNormal or MachiDxrSignal.SpecularDistance =>
@@ -754,8 +791,8 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     {
         Span<ResourceBarrier> barriers = stackalloc ResourceBarrier[TraceOutputs];
         int count = 0;
-        // The three optional SIGMA UAVs occupy the tail of the trace table.
-        int end = shadow == ShadowSource.None ? (int)MachiDxrSignal.Unshadowed : TraceOutputs;
+        // SIGMA is optional. The fog target has its own conditional barriers.
+        int end = shadow == ShadowSource.None ? (int)MachiDxrSignal.Unshadowed : (int)MachiDxrSignal.FogLight;
         for (int i = 0; i < end; i++)
         {
             if (_signals[i] is { } signal && WritesTraceSignal(guides, (MachiDxrSignal)i))

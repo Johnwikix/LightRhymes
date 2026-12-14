@@ -30,6 +30,8 @@ internal sealed unsafe partial class MachiDxrBackend
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct Emitter(uint Instance, uint Primitive, uint Alias, float Threshold, float AreaPdf);
     private readonly record struct AliasEntry(uint Alias, float Threshold);
+    private uint _cabinInstance, _cabinLightCount;
+    private float _cabinPdfScale;
 
     // Native D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC, triangle-array variant.
     [StructLayout(LayoutKind.Sequential)]
@@ -233,6 +235,11 @@ internal sealed unsafe partial class MachiDxrBackend
     {
         var emitters = new List<Emitter>();
         var weights = new List<float>();
+        var cabin = new List<int>();
+        bool tidegate = false;
+        _cabinInstance = _cabinLightCount = 0;
+        _cabinPdfScale = 0;
+        _fogFixtureCount = 0;
         var pdf = new float[indices.Length / 3];
         float total = 0;
         for (int instance = 0; instance < _instances.Length; instance++)
@@ -243,6 +250,7 @@ internal sealed unsafe partial class MachiDxrBackend
             {
                 ref readonly var a = ref vertices[(int)indices[index]];
                 uint material = (uint)a.PositionMaterial.W;
+                if (instance == 0 && material == FoliaMachi.TidegateLightMaterial) tidegate = true;
                 // The dynamic board remains sampleable when its current frame is black. The shader reads its actual radiance.
                 float estimate = material switch
                 {
@@ -269,8 +277,21 @@ internal sealed unsafe partial class MachiDxrBackend
                 Vector3 p = ToVector(a.PositionMaterial);
                 Vector3 u = ToVector(vertices[(int)indices[index + 1]].PositionMaterial) - p;
                 Vector3 v = ToVector(vertices[(int)indices[index + 2]].PositionMaterial) - p;
-                float area = .5f * Vector3.Cross(u, v).Length();
+                Vector3 normal = Vector3.Cross(u, v);
+                float area = .5f * normal.Length();
                 if (area <= 1e-8f) continue;
+                if (material is 11 or FoliaMachi.CruiseWindowMaterial && a.UvY.Z >= -1.5f)
+                {
+                    Vector3 radiance = new(a.NormalUvX.W, a.UvY.X, a.UvY.Y);
+                    ConsiderFogFixture(instance, p + (u + v) / 3, normal / (2 * area), radiance * area);
+                }
+                // Kind 5 is also used by passing cars. Only Tidegate has the
+                // material-23 rail display in its static geometry.
+                if (tidegate && _instances[instance].Kind == FoliaMachi.TrafficActorKind && material == 11)
+                {
+                    _cabinInstance = (uint)instance;
+                    cabin.Add(emitters.Count);
+                }
                 total += area * estimate;
                 emitters.Add(new((uint)instance, (uint)((index - first) / 3), 0, 0, estimate));
                 weights.Add(area * estimate);
@@ -290,6 +311,31 @@ internal sealed unsafe partial class MachiDxrBackend
                     Alias = entries[i].Alias, Threshold = entries[i].Threshold, AreaPdf = emitters[i].AreaPdf * reciprocal
                 };
             for (int i = 0; i < pdf.Length; i++) pdf[i] *= reciprocal;
+            if (_cabinInstance != 0)
+            {
+                // Append a conditional alias table, preserving global area PDFs
+                // for both sampling techniques and the reverse BSDF connection.
+                var localWeights = new List<float>(cabin.Count);
+                float localTotal = 0;
+                foreach (int i in cabin)
+                {
+                    if (emitters[i].Instance != _cabinInstance) continue;
+                    emitters.Add(emitters[i]);
+                    localWeights.Add(weights[i]);
+                    localTotal += weights[i];
+                }
+                _cabinLightCount = (uint)localWeights.Count;
+                _cabinPdfScale = total / localTotal;
+                AliasEntry[] local = BuildAliasTable(CollectionsMarshal.AsSpan(localWeights), 1 / localTotal);
+                for (int i = 0; i < local.Length; i++)
+                {
+                    int index = (int)_emitterCount + i;
+                    emitters[index] = emitters[index] with
+                    {
+                        Alias = _emitterCount + local[i].Alias, Threshold = local[i].Threshold
+                    };
+                }
+            }
         }
         _emitters = Upload<Emitter>(CollectionsMarshal.AsSpan(emitters));
         _emitterPdf = Upload<float>(pdf);

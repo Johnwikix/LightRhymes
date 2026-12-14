@@ -226,18 +226,26 @@ internal sealed partial class FoliaMachi
         const float Degrees = MathF.PI / 180;
         float portrait = 1 - FoliaPainter.Ease((aspect - FullPortraitAspect) / (1 - FullPortraitAspect));
         Vector3 target = _fitCenter;
-        float azimuth = _azimuth;
-        float elevation = _elevation;
+        // Keep the original street axes. Lower the camera until the lit interiors
+        // clear their eaves, with more height over the crowded market courtyard.
+        bool hasSpectrumTower = SceneId == "konbini";
+        bool hasCanopyDisplay = SceneId == "station";
+        float azimuth = _azimuth + Degrees * (hasSpectrumTower ? -3 : hasCanopyDisplay ? -4 : 3);
+        float elevation = _elevation - Degrees * (hasSpectrumTower ? 8.5f : hasCanopyDisplay ? 7 : 5.5f);
         float dolly = 1;
         float weight = motionWeight * motionWeight * (3 - 2 * motionWeight);
         if (motionWeight > 0)
         {
-            azimuth += Degrees * weight * (15 * Wave(ambientTime, 67, 0) + 5 * Wave(ambientTime, 29, 1.3));
-            elevation = Math.Clamp(elevation + Degrees * weight * 4 * Wave(ambientTime, 47, .7), 20 * Degrees, 70 * Degrees);
-            dolly = MathF.Exp(-.08f * Wave(ambientTime, 41, 2.1) * weight);
+            // A single elliptical move per set. The inward pass descends to
+            // see under the canopy, then cranes out on the return journey.
+            double seconds = hasSpectrumTower ? 64 : hasCanopyDisplay ? 72 : 78;
+            float travel = weight * Wave(ambientTime, seconds, 0);
+            float approach = weight * Wave(ambientTime, seconds, Math.PI * .5);
+            azimuth += Degrees * (hasSpectrumTower ? 13 : hasCanopyDisplay ? 10 : -9) * travel;
+            elevation -= Degrees * (hasCanopyDisplay ? 2.25f : 3) * approach;
+            dolly -= .075f * approach;
             var panRight = new Vector3(MathF.Cos(_azimuth), 0, -MathF.Sin(_azimuth));
-            var panBack = new Vector3(-MathF.Sin(_azimuth), 0, -MathF.Cos(_azimuth));
-            target += weight * (.45f * Wave(ambientTime, 53, .4) * panRight + .3f * Wave(ambientTime, 71, 2.6) * panBack);
+            target += panRight * ((hasCanopyDisplay ? .62f : .32f) * travel);
         }
 
         // The 24 mm height of a 35 mm frame sets the vertical angle at any aspect.
@@ -257,8 +265,6 @@ internal sealed partial class FoliaMachi
         Vector3 back = OrbitDirection(azimuth, elevation);
         Vector3 right = Vector3.Normalize(Vector3.Cross(Vector3.UnitY, back));
         Vector3 up = Vector3.Cross(back, right);
-        bool hasSpectrumTower = SceneId == "konbini";
-        bool hasCanopyDisplay = SceneId == "station";
         if (hasSpectrumTower)
         {
             float closeUp = FoliaPainter.Ease((focalLengthMm - AppSettings.MachiDefaultFocalLengthMm) /
@@ -406,7 +412,7 @@ internal sealed partial class FoliaMachi
         // Lower the optical axis so the set sits slightly above the subtitle area.
         Vector3 lookAt = target - up * (distance * tanHalfFov * reserve);
         Vector3 eye = lookAt + back * distance;
-        float focusDistance = portrait == 0 ? distance : float.Lerp(distance, Vector3.Dot(eye - lyricBoardCenter, back), portrait);
+        float focusDistance = float.Lerp(distance, Vector3.Dot(eye - lyricBoardCenter, back), float.Lerp(.48f, 1, portrait));
         return BuildCamera(eye, lookAt, aspect, halfFov, focusDistance);
     }
 
@@ -434,14 +440,16 @@ internal sealed partial class FoliaMachi
         float portrait = 1 - FoliaPainter.Ease((aspect - FullPortraitAspect) / (1 - FullPortraitAspect));
         float weight = motionWeight * motionWeight * (3 - 2 * motionWeight);
         float bowToStern = (1 - (float)Math.Cos(ambientTime % OrbitSeconds * (Math.Tau / OrbitSeconds))) * .5f;
-        float azimuth = float.Lerp(_azimuth + 7 * Degrees * portrait,
-            float.Lerp(34, -48, bowToStern) * Degrees, weight);
+        float azimuth = float.Lerp(_azimuth + (5 + 5 * portrait) * Degrees,
+            float.Lerp(39, -46, bowToStern) * Degrees, weight);
         float lens = (focalLengthMm - AppSettings.MachiMinimumFocalLengthMm) /
             (float)(AppSettings.MachiMaximumFocalLengthMm - AppSettings.MachiMinimumFocalLengthMm);
         float closeUp = FoliaPainter.Ease((focalLengthMm - AppSettings.MachiDefaultFocalLengthMm) /
             (float)(AppSettings.MachiMaximumFocalLengthMm - AppSettings.MachiDefaultFocalLengthMm));
-        // Keep a shallow downward angle over the promenade through the bow-to-stern orbit.
-        float elevation = (float.Lerp(9.5f, 5.5f, closeUp) + weight * MathF.Sin(MathF.PI * bowToStern)) * Degrees;
+        // Rise over the promenade on the outward pass and skim the waterline
+        // on the return. The two views meet at each end of the orbit.
+        float lift = weight * Wave(ambientTime, OrbitSeconds, 0);
+        float elevation = (float.Lerp(7.25f, 5.5f, closeUp) + lift * (3 - closeUp)) * Degrees;
         Vector3 back = OrbitDirection(azimuth, elevation);
         Vector3 right = Vector3.Normalize(Vector3.Cross(Vector3.UnitY, back));
         Vector3 up = Vector3.Cross(back, right);

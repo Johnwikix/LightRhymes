@@ -6,52 +6,94 @@ from wide_streets import surface
 
 
 def _delivery_van(kit, x, ground, z, paint, trim):
-    """A parked cab-over van. The rear wheels stop just short of the concrete blocks."""
-    rubber = kit.mat("Van/Tyre", "#26262a", .82)
-    glass = kit.mat("Van/Smoked glazing", "#253742", .18, .24)
-    alloy = kit.mat("Van/Wheel trim", "#959998", .39, .58)
+    """Cab-over van. The rear tyres stop just short of the concrete blocks."""
+    rubber = kit.mat("Van/Tyre", "#20262a", .82)
+    glass = kit.mat("Van/Laminated glazing", "#80aebd", .083, kind=1)
+    alloy = kit.mat("Van/Wheel trim", "#b2b9b9", .29, .79)
     lens = kit.mat("Van/Unlit headlight", "#c1c8bc", .23, .24)
-    tail = kit.mat("Van/Tail reflector", "#a53323", .32)
+    tail = kit.mat("Van/Tail reflector", "#ad251c", .23, .15, kind=13)
+    honey = kit.mat("Van/Indicator", "#f4962e", .26, kind=13)
+    cloth = kit.mat("Van/Jersey", "#334553", .76)
 
     def point(u, y, d):
         return x - u, ground + y, z - d
 
-    def part(name, u, y, d, width, height, depth, material):
-        kit.box("Van/" + name, point(u, y, d), (width, height, depth), material)
+    def part(name, u, y, d, width, height, depth, material, radius=0):
+        kit.box("Van/" + name, point(u, y, d), (width, height, depth), material, radius, 1)
 
-    # Chamfered plan, slanted windscreen and a shallow rain lip at the roof.
-    def shell(name, lo, hi, material):
+    def shell(name, rows, material):
         verts = []
-        for y, w, rear, front in (lo, hi):
-            for u, d in [(-w+.09, rear), (w-.09, rear), (w, rear+.09), (w, front-.09),
-                         (w-.09, front), (-w+.09, front), (-w, front-.09), (-w, rear+.09)]:
+        faces = []
+        for y, w, rear, front, cut in rows:
+            start = len(verts)
+            for u, d in [(-w+cut, rear), (w-cut, rear), (w, rear+cut), (w, front-cut),
+                         (w-cut, front), (-w+cut, front), (-w, front-cut), (-w, rear+cut)]:
                 verts.append(point(u, y, d))
-        faces = [(i, i+8, (i+1)%8+8, (i+1)%8) for i in range(8)]
-        faces.extend([tuple(range(8)), tuple(range(15, 7, -1))])
+            if start:
+                for i in range(8):
+                    a, b = start + i, start + (i+1) % 8
+                    faces.append((a-8, a, b, b-8))
+        faces.extend([tuple(range(8)), tuple(range(start+7, start-1, -1))])
         kit.mesh("Van/" + name, verts, faces, material)
 
-    shell("Enamel body", (.19, .51, -1.13, 1.13), (.79, .54, -1.15, 1.15), paint)
-    shell("Cab glass", (.785, .535, -1.14, 1.09), (1.24, .49, -1.11, .88), glass)
-    shell("Roof", (1.235, .515, -1.14, .92), (1.31, .48, -1.11, .88), paint)
+    shell("Stamping", [(.186,.489,-1.108,1.122,.117), (.267,.531,-1.141,1.151,.09),
+                       (.684,.551,-1.157,1.141,.108), (.794,.539,-1.148,1.098,.105)], paint)
+    shell("Crowned roof", [(1.279,.521,-1.134,.889,.138), (1.323,.521,-1.134,.889,.138),
+                           (1.373,.473,-1.113,.854,.145), (1.396,.398,-1.073,.816,.121)], paint)
     for u in (-.31, -.155, 0, .155, .31):
-        part("Pressed roof rib", u, 1.317, -.22, .027, .016, 1.48, paint)
+        part("Pressed rib", u, 1.397, -.22, .027, .016, 1.48, paint)
+    # The cabin, windscreen and rear loading doors share the same roof rake.
     for side in (-1, 1):
-        part("Bumper", 0, .31, side*1.14, .97, .13, .10, rubber)
-        part("Plate", 0, .39, side*1.176, .24, .115, .037, trim)
-        part("Headlamp", side*.345, .59, 1.145, .18, .12, .03, lens)
-        part("Tail light", side*.385, .55, -1.143, .11, .24, .03, tail)
-        part("Painted cargo panel", side*.488, 1.015, -.46, .098, .46, 1.16, paint)
-        part("Waist stripe", side*.535, .707, 0, .018, .075, 2.07, trim)
-        part("Door pull", side*.551, .698, .205, .032, .038, .14, rubber)
+        bottom, top = (1.083, .879) if side == 1 else (-1.136, -1.112)
+        pane = [(u*side, h, d) for u,h,d in ((-.452,.782,bottom),(.452,.782,bottom),
+                                             (.417,1.293,top),(-.417,1.293,top))]
+        verts = [point(u, h, d + depth * side) for depth in (-.011, .009) for u,h,d in pane]
+        faces = [(3,2,1,0), (4,5,6,7), (0,1,5,4), (1,2,6,5), (2,3,7,6), (3,0,4,7)]
+        kit.mesh("Van/Screen", verts, faces, glass)
+        for direction in (-1,1):
+            kit.rod("Van/Pillar", point(.472*direction,.785,bottom-side*.044),
+                    point(.443*direction,1.32,top-side*.042), .071, paint, 8)
+        part("Bumper", 0, .304, side*1.143, 1.015, .141, .117, rubber, .029)
+        part("Plate", 0, .431, side*1.169, .261, .114, .034, honey, .007)
+        part("Headlamp", side*.345, .591, 1.145, .197, .121, .03, lens, .012)
+        part("Tail housing", side*.396, .586, -1.149, .146, .314, .042, rubber, .018)
+        for i, mat in enumerate((tail, lens, honey)):
+            part("Tail lens", side*.396, .491+i*.098, -1.173, .108, .079, .017, mat, .006)
+        # The windscreen leans back at the A pillar. Match its outline.
+        window = [point(side*u, h, d) for u in (.497, .514)
+                  for h,d in ((.79,.164), (1.284,.164), (1.284,.834), (.79,1.037))]
+        kit.mesh("Van/Side window", window, faces if side > 0 else [f[::-1] for f in faces], glass)
+        part("Door pillar", side*.51, 1.034, .138, .088, .498, .075, rubber)
+        part("Cargo moulding", side*.495, 1.034, -.467, .1, .498, 1.162, paint, .028)
+        part("Door stamp", side*.547, 1.054, -.437, .013, .317, .956, trim, .005)
+        part("Recessed panel", side*.552, 1.054, -.437, .012, .29, .921, paint)
+        part("Door pull", side*.552, .739, .234, .024, .047, .129, rubber)
+        part("Waist stripe", side*.549, .628, 0, .016, .097, 2.071, trim)
+        for d in (-.993, .126, .867):
+            part("Door seam", side*.558, .552, d, .012, .461, .014, rubber)
+        part("Rain lip", side*.538, 1.292, -.122, .037, .032, 1.861, alloy)
         part("Mirror stem", side*.588, .887, .826, .16, .03, .038, rubber)
-        part("Mirror", side*.656, .934, .826, .096, .14, .066, rubber)
+        part("Mirror", side*.656, .934, .826, .096, .14, .066, rubber, .017)
+        part("Seat", side*.243, .932, .23, .384, .291, .118, cloth, .032)
+        part("Headrest", side*.243, 1.112, .236, .206, .132, .088, cloth, .027)
+        part("Rack rail", side*.392, 1.449, -.257, .039, .059, 1.287, alloy)
+        for d in (-.787, .336):
+            part("Roof foot", side*.392, 1.394, d, .068, .119, .094, rubber)
+            if side > 0:
+                part("Roof bar", 0, 1.473, d, .884, .057, .058, rubber)
         for d in (-.77, .72):
-            for radius, inner, outer, mat in ((.207, .41, .558, rubber), (.124, .557, .57, alloy)):
-                ring = [(radius*cos(i*tau/12), radius*sin(i*tau/12)) for i in range(12)]
-                verts = [point(side*u, .207+dy, d+dz) for u in (inner, outer) for dy, dz in ring]
-                faces = [(i, (i+1)%12, (i+1)%12+12, i+12) for i in range(12)]
-                faces.extend([tuple(range(11, -1, -1)), tuple(range(12, 24))])
-                kit.mesh("Van/Wheel", verts, faces if side > 0 else [f[::-1] for f in faces], mat)
+            def axle(u):
+                return point(side*u, .214, d)
+            kit.rod("Van/Tyre", axle(.414), axle(.568), .214, rubber, 14)
+            kit.rod("Van/Alloy", axle(.567), axle(.581), .137, alloy, 12)
+            kit.rod("Van/Hub", axle(.58), axle(.589), .082, rubber, 10)
+            for k in range(8):
+                a = k * tau / 8
+                kit.rod("Van/Arch", point(side*.54, .222 + .24*sin(a/2), d + .24*cos(a/2)),
+                        point(side*.54, .222 + .24*sin(a/2+tau/16), d + .24*cos(a/2+tau/16)), .023, rubber, 5)
+    part("Tailgate divider", 0, .845, -1.142, .032, .89, .057, paint)
+    part("Rear sash", 0, .792, -1.154, .894, .046, .043, alloy)
+    part("Tailgate latch", 0, .639, -1.162, .176, .064, .039, rubber)
     part("Air intake", 0, .568, 1.145, .44, .13, .025, rubber)
     part("Grille bar", 0, .576, 1.162, .42, .024, .014, alloy)
 

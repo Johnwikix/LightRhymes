@@ -169,8 +169,4 @@
   <ItemGroup>
     <EmbeddedResource Include="External/Folia/Machi/*.machi.br" LogicalName="Spectrum.Folia.Machi.%(Filename)%(Extension)" WithCulture="false" />
   </ItemGroup>
-  <ItemGroup>
-    <Content Remove="G:\SoftwareProject\winui\spectrum\Rendering\..\Native\FoliaText\bin\Spectrum.FoliaText.dll" />
-    <Content Remove="G:\SoftwareProject\winui\spectrum\Rendering\..\Native\Reconstruction\bin\Spectrum.Reconstruction.dll" />
-  </ItemGroup>
 </Project>

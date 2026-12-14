@@ -8,7 +8,7 @@ struct Hit { float t; uint primitive; float2 bary; uint instance; };
 struct Surface
 {
     float3 p, previousP, n, previousNormal, face, base, emission;
-    float roughness, metal, waterRoughness, wetCoverage, neonPeak;
+    float roughness, metal, waterRoughness, wetCoverage, neonPeak, foam;
     uint material, entering;
 };
 struct Plane
@@ -76,6 +76,7 @@ RWTexture2D<float2> NeonPeak : register(u26); // fixture weight, steady board di
 RWTexture2D<float4> Unshadowed : register(u27);
 RWTexture2D<float> Penumbra : register(u28);
 RWTexture2D<float4> ShadowTranslucency : register(u29);
+RWTexture2D<float4> FogLight : register(u30);
 
 static const float WaterEta = 1.0 / 1.333;
 static const float WaterF0 = ((1.333 - 1.0) / (1.333 + 1.0)) * ((1.333 - 1.0) / (1.333 + 1.0));
@@ -147,8 +148,11 @@ float3 VisibleCelestialDisk(float3 direction)
 
 float3 EnvironmentRadiance(float3 direction)
 {
-    // This radiance lights the scene only along unoccluded secondary paths.
-    return lerp(HemiGroundTime.rgb, HemiSkyRain.rgb, saturate(.5 + .5 * direction.y)) + CityGlow.rgb;
+    // Unoccluded paths see the strongest urban spill near the skyline.
+    // Keep below-horizon reflections distinct from the open sky.
+    float skyline = saturate(1 - abs(direction.y));
+    float3 sky = lerp(HemiGroundTime.rgb, HemiSkyRain.rgb, smoothstep(-.45, .84, direction.y));
+    return sky + CityGlow.rgb * (.48 + 1.18 * skyline * skyline);
 }
 float3 OceanSkyRadiance(float3 direction)
 {
@@ -285,6 +289,8 @@ float WorldPixelWidth(float3 position)
     return abs(mul(float4(position, 1), WorldToView).z) * PixelWidthAtUnitDepth;
 }
 
+float PuddleNoise(float2 position);
+
 void SurfaceTexture(inout Surface s, float3 incident)
 {
     uint width, height;
@@ -303,8 +309,30 @@ void SurfaceTexture(inout Surface s, float3 incident)
     float4 texel = TileMip(uv, tile, mip, float2(width,height));
     if (mip < 4)
         texel = lerp(texel, TileMip(uv, tile, mip + 1, float2(width,height)), frac(level));
-    s.base *= .38 + texel.r;
-    s.roughness = clamp(s.roughness + .36*(texel.a-.5), .04, .98);
+    // The atlas contains fine relief. Vary the longer wear pattern in
+    // metres so distant asphalt and concrete retain shape across mip levels.
+    float2 plane = uv * period;
+    bool paving = tile < 2;
+    float2 weatherScale = paving ? float2(2.7,3.6) : float2(1.4,.46);
+    float wear = PuddleNoise(plane * weatherScale);
+    float2 turned = float2(.8 * plane.x - .6 * plane.y, .6 * plane.x + .8 * plane.y);
+    float streak = PuddleNoise((paving ? turned * 4.5 : plane * float2(6.7,.88)) + 9.13);
+    float patina = paving ? .50 + .18*(wear-.5) + .32*(streak-.5) : .57 * wear + .43 * streak;
+    s.base *= (.38 + texel.r) * (.61 + .68 * patina);
+    s.roughness = clamp(s.roughness + .42*(texel.a-.5) + .23*(patina-.5), .04, .98);
+    if (paving)
+    {
+        // Smoothed binder and worn pavers retain a broad, broken highlight
+        // on dry days. Rain and standing water add their own dielectric lobe.
+        float polished = 1 - smoothstep(.23,.74,patina);
+        s.roughness = lerp(s.roughness, tile == 0 ? .36 : .45, .18 + .28 * polished);
+        s.base *= 1 - .12 * polished;
+    }
+    else if (tile != 4)
+    {
+        float splash = 1 - smoothstep(.05,.63 + .25 * wear,s.p.y);
+        s.base *= 1 - splash * (.23 + .26 * SkyWetness.w);
+    }
     float3 slope = u*(texel.g-.5) + v*(texel.b-.5);
     s.n = normalize(s.n - slope);
     s.previousNormal = normalize(s.previousNormal - slope);
@@ -338,12 +366,51 @@ float2 SnowGrain(int2 cell, float2 position)
     return float2(dot(offset, offset * float2(shape, 2 - shape)), threshold);
 }
 
-float SnowCoverage(Surface s, float3 incident)
+float Shelter(float3 p)
+{
+    float shelter = 0;
+    [unroll] for (uint i = 0; i < 4; i++)
+    {
+        float rise = ShelterHeights[i] - p.y;
+        float2 atRoof = p.xz - RainSlope*max(0,rise);
+        float2 inset = min(atRoof - RainShelters[i].xy, RainShelters[i].zw - atRoof);
+        float2 vertical = min(p.xz - RainShelters[i].xy, RainShelters[i].zw - p.xz);
+        float interior = max(min(inset.x,inset.y),min(vertical.x,vertical.y));
+        shelter = max(shelter, smoothstep(.06,.5,rise)*smoothstep(-.1,.34,interior));
+    }
+    return shelter;
+}
+
+// Specialize at each call site. Only directly visible snow resolves single
+// grains. Glass and mirror paths still need the real roof silhouette, while
+// indirect lighting uses average ground coverage and the analytic shelters.
+static const uint IndirectSnow = 0, OpticalSnow = 1, PrimarySnow = 2;
+
+float SnowCoverage(Surface s, float3 incident, float3 localPosition, uint snowDetail)
 {
     float accumulation = saturate(Lighting.y);
-    float upward = smoothstep(.6, .9, s.n.y);
-    [branch] if (accumulation <= 0 || accumulation >= 1 || upward <= 0)
-        return accumulation * upward;
+    [branch] if (accumulation <= 0 || s.face.y < .24 || s.n.y < .3) return 0;
+    float3 upstream = normalize(float3(-RainSlope.x,1,-RainSlope.y));
+    float upward = smoothstep(.34,.93,dot(upstream,s.n));
+    // Real overhangs, bridges, vehicle roofs and indoor shelves need the
+    // geometry test. Rectangular rain bounds alone cannot follow these.
+    if (upward<=0) return 0;
+    if (snowDetail == IndirectSnow)
+        return GroundMaterial(s.material) ? .65 * upward * accumulation * (1 - Shelter(s.p)) : 0;
+    if (Occluded(s.p+.006*s.face,upstream,14)) return 0;
+    float2 p=localPosition.xz;
+    float drift=.67*PuddleNoise(p*float2(.94,.56))+.33*PuddleNoise(p*3.5+1.7);
+    float compacted=0;
+    if (s.material==StreetAsphaltMaterial)
+    {
+        float x=abs(p.x);
+        float track=min(abs(x-1.14),abs(x-2.63));
+        compacted=1-smoothstep(.075,.22+.12*drift,track);
+    }
+    else if (GroundMaterial(s.material))
+        compacted=.54*(1-smoothstep(.20,.53,drift));
+    accumulation*=saturate(.47+.71*drift-.55*compacted);
+    upward*=saturate(.53+.75*drift-.39*compacted);
 
     // Keep the thin layer's original threshold distribution and let the thick layer close gradually.
     float depth = accumulation * (1 - (1 - SnowThresholdRange - SnowGrainRamp)
@@ -356,10 +423,10 @@ float SnowCoverage(Surface s, float3 incident)
 
     float facing = max(.18, abs(dot(normalize(incident), s.face)));
     float footprint = WorldPixelWidth(s.p) * SnowGrainsPerMeter / facing;
-    [branch] if (footprint >= 1.35) return mean * upward;
+    [branch] if (snowDetail != PrimarySnow || footprint >= 1.35) return mean * upward;
 
     // The hash grid places grains. Jittered centers and aspect ratios give them irregular outlines.
-    float2 position = s.p.xz * SnowGrainsPerMeter;
+    float2 position = p * SnowGrainsPerMeter;
     int2 cell = (int2)floor(position);
     float2 local = position - cell;
     float2 grains[9];
@@ -396,22 +463,19 @@ float2 RainRipple(float2 position, float scale, float time, float salt)
     if (HemiSkyRain.w < 1 && PuddleHash(cell + salt + floor(progress) * .37) > HemiSkyRain.w) return 0;
     float2 delta = gridPosition - center;
     float distance = length(delta);
-    float wave = distance - phase * .46;
-    if (abs(wave) >= .07) return 0;
-    float ring = 1 - smoothstep(0, .07, abs(wave));
-    return (delta / max(distance, 1e-4)) * sin(wave * 48) * ring * (1 - phase);
+    float wave = distance - sqrt(phase) * .43;
+    // Damp both the expanding primary rim and its trailing capillary ring
+    // before reaching a cell boundary.
+    float edge = .5 - max(abs(frac(gridPosition.x)-.5),abs(frac(gridPosition.y)-.5));
+    float ring = 1-smoothstep(.015,.11,abs(wave+.026));
+    return (delta/max(distance,1e-4))*sin(wave*63)*ring*(1-phase)*smoothstep(0,.085,edge);
 }
 void WetGround(inout Surface s, float exposed)
 {
     bool asphalt = s.material == StreetAsphaltMaterial;
     if (exposed <= 0 || s.face.y <= .5 || (!asphalt && max(SkyWetness.w, Puddles.w) <= 0)) return;
     float2 p = s.p.xz;
-    float shelter = 0;
-    [unroll] for (uint i = 0; i < 4; i++)
-    {
-        float2 inset = min(p - RainShelters[i].xy, RainShelters[i].zw - p);
-        shelter = max(shelter, smoothstep(.05, .95, min(inset.x, inset.y)));
-    }
+    float shelter = Shelter(s.p);
     // Residual water collects in ruts and against the kerb. The crown and
     // aggregate break up the reflection even at peak rainfall.
     float fill = Puddles.w;
@@ -438,19 +502,20 @@ void WetGround(inout Surface s, float exposed)
     }
     float depth = basin - bank - .10 * length(s.n.xz);
     float footprint = WorldPixelWidth(s.p);
-    float edgeWidth = clamp(.24 * footprint, .004, .022);
+    float edgeWidth = clamp(.48 * footprint, .012, .065);
     float pool = smoothstep(-edgeWidth, .045 + edgeWidth, depth) * smoothstep(0, .14, fill);
     float dampBank = smoothstep(-.14, -.015, depth) * film;
     s.base *= 1 - .17 * dampBank;
     s.wetCoverage = lerp(film * (.26 + .23 * basin + .17 * dampBank), 1, pool) * exposed;
     s.waterRoughness = lerp((asphalt ? .19 : .30) - .07 * dampBank, .045, pool);
     float2 wobble = float2(PuddleNoise(p * 2.7 + 3.1), PuddleNoise(p * 2.7 - 11.4)) - .5;
-    float2 slope = wobble * lerp(.009, .003, pool);
+    float2 slope = wobble * lerp(.014, .006, pool);
     if (HemiSkyRain.w > 0 && pool > 0 && shelter < 1)
     {
         float time = SkyBottom.w;
         float2 ripple = RainRipple(p, 2.3, time, 0) + .7 * RainRipple(p, 3.9, time * 1.13, 19);
-        slope += ripple * ((asphalt ? .009 : .018) * pool * (1 - shelter));
+        float resolved = 1-smoothstep(.026,.12,footprint);
+        slope += ripple * ((asphalt ? .018 : .032) * pool * (1 - shelter) * resolved);
     }
     float3 up = float3(0, 1, 0);
     float3 rippleNormal = float3(slope.x, 0, slope.y) * (film * exposed);
@@ -668,7 +733,7 @@ void EvaluatePoolWater(inout Surface s)
     s.roughness = 0.025;
 }
 
-Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups)
+Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint snowDetail = IndirectSnow)
 {
     uint offset = TriangleOffset(hit);
     Vertex a = Vertices[Indices[offset]], b = Vertices[Indices[offset + 1]], c = Vertices[Indices[offset + 2]];
@@ -700,6 +765,7 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups)
     s.neonPeak = 0;
     s.waterRoughness = 0;
     s.wetCoverage = 0;
+    s.foam = 0;
     uint materialParameters = (uint)a.v.w;
     s.roughness = materialParameters == 0 ? .72 : max(.03, (materialParameters >> 4) / 15.0);
     s.metal = (materialParameters & 15) / 15.0;
@@ -723,6 +789,27 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups)
         // Aerated water scatters more of the incident light and breaks up
         // glossy reflections. Keep its guide albedo consistent with the volume.
         float foam = color.w;
+        [branch] if (foam > .001)
+        {
+            // Tear the interpolated crest into advancing streaks. Fade the
+            // small bubbles into mean coverage before they alias at distance.
+            float2 sea = s.p.xz + float2(OceanParams.w * OceanParams.z, 0);
+            float wash = PuddleNoise(sea * float2(2.6, 5.4));
+            float resolved = 1 - smoothstep(.025, .09, WorldPixelWidth(s.p));
+            float bubbles = lerp(.5, PuddleNoise(sea * float2(9, 14)), resolved);
+            foam = saturate(foam * (.34 + 1.9 * wash + 1.35 * (bubbles - .5)));
+            // The top side of a breaking crest can have a smooth normal
+            // beyond grazing even though the ray struck its upward face.
+            // Bring it back to grazing instead of flipping to the underside.
+            if (s.face.y > 0 && s.n.y < 0)
+            {
+                float3 view = -normalize(direction);
+                s.n = normalize(-s.n + view * (dot(s.n,view) + .01));
+                s.previousNormal = -s.previousNormal;
+                s.entering = 1;
+            }
+        }
+        s.foam = foam;
         s.base = lerp(OceanBodyColor, float3(.63, .78, .80), foam);
         float slopeVariance = dot(float3(a.v.w,b.v.w,c.v.w),weights);
         s.waterRoughness = lerp(OceanRoughness(slopeVariance, HemiSkyRain.w), .54, foam);
@@ -786,6 +873,17 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups)
     {
         bool isHeadlight = s.material == 11 && a.v.z < -1.5;
         s.emission = float3(a.normalU.w, a.v.xy) * (isHeadlight ? HeadlightIntensity : Lighting.z);
+        // Large low-output vertical diffusers on the surrounding houses.
+        // Local variation stays on the pane for direct, reflected and sampled
+        // light. Leave the small fixtures and moving cruise windows untouched.
+        if (hit.instance == 0 && s.material == 11 && abs(s.face.y) < .05 &&
+            dot(crossNormal, crossNormal) > .0576 && max(a.normalU.w, max(a.v.x,a.v.y)) < 1.4)
+        {
+            float u = dot(s.p.xz, float2(-s.face.z, s.face.x));
+            float fold = PuddleNoise(float2(u * 7.5, .61 * s.p.y));
+            float lit = PuddleNoise(float2(u, 1.6 * s.p.y));
+            s.emission *= .19 + .34 * fold + .42 * lit;
+        }
         if (s.material == CruiseWindowMaterial)
         {
             uint fixture = (uint)a.v.z;
@@ -833,13 +931,20 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups)
     }
     bool ground = GroundMaterial(s.material);
     bool textured = ground || (s.material >= 14 && s.material <= 16);
-    float snow = (s.material == 0 || textured) && s.material != 17 && s.material != 18 ? SnowCoverage(s, direction) : 0;
+    float snow = (s.material == 0 || s.material == 13 || textured) ? SnowCoverage(s, direction, localPosition, snowDetail) : 0;
     if (textured)
     {
         float3 smoothNormal = s.n;
         float3 previousSmoothNormal = s.previousNormal;
         SurfaceTexture(s, direction);
-        if (ground) WetGround(s, 1 - snow);
+        if (ground)
+        {
+            // Fade both the film and its darkening before skipping buried pools.
+            float3 dry = s.base;
+            float buried = smoothstep(.30, .60, snow);
+            WetGround(s, (1 - snow) * (1 - buried));
+            s.base = lerp(s.base, dry, buried);
+        }
         if (snow > 0)
         {
             s.n = normalize(lerp(s.n, smoothNormal, .65 * snow));
@@ -878,8 +983,10 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups)
     }
     if (snow > 0)
     {
-        s.base = lerp(s.base, float3(.77, .84, .91), snow);
+        float powder = PuddleNoise(localPosition.xz*7.4);
+        s.base = lerp(s.base, float3(.71,.79,.89)*(.84+.26*powder), snow);
         s.roughness = lerp(s.roughness, .82, snow);
+        s.metal *= 1-snow;
     }
     return s;
 }
@@ -1161,12 +1268,23 @@ bool DistantOceanEnvironment(float3 origin, float3 direction, out float3 color)
     return true;
 }
 
-SceneEmitter SelectEmitter(float sample)
+SceneEmitter SelectEmitter(float sample, bool local = false)
 {
-    float column = sample * Lighting.x;
-    SceneEmitter candidate = Emitters[min((uint)column, (uint)Lighting.x - 1)];
+    uint count = local ? CabinLightCount : (uint)Lighting.x;
+    uint start = local ? (uint)Lighting.x : 0;
+    float column = sample * count;
+    SceneEmitter candidate = Emitters[start + min((uint)column, count - 1)];
     if (frac(column) >= candidate.threshold) return Emitters[candidate.alias];
     return candidate;
+}
+
+// Keep one global stratum for exterior sources. The other strata use the
+// conditional density of the vehicle's own luminaires. Both techniques can
+// reach the same fixture, so the BSDF and light estimators need the mixture.
+float CabinDensity(uint instance, uint material)
+{
+    float local = instance == CabinInstance && material == 11 ? CabinPdfScale : 0;
+    return (1 + (OpticalLightSamples - 1) * local) / OpticalLightSamples;
 }
 
 AnalyticEmitter SelectAnalytic(float sample)
@@ -1395,7 +1513,7 @@ void DirectCelestialLighting(Surface s, float3 view, float2 sample, bool accumul
 }
 
 #if MACHI_INLINE_TRACE
-RWStructuredBuffer<uint4> PrimaryHits : register(u30);
+RWStructuredBuffer<uint4> PrimaryHits : register(u31);
 
 uint LightAddress(uint index)
 {
@@ -1431,7 +1549,7 @@ void PresampleEmitter(uint index)
 
 void EvaluateEmitter(Surface s, float3 view, float3 lightSample, bool separated, float primarySpecularRate,
     bool allAnalytic, out float3 d, out float3 r, out float3 l, uint emitterSamples, bool testVisibility, out float lightDistance,
-    bool presampled, bool previous = false)
+    bool presampled, bool previous = false, bool cabin = false)
 {
     d = r = l = 0;
     lightDistance = 0;
@@ -1468,13 +1586,16 @@ void EvaluateEmitter(Surface s, float3 view, float3 lightSample, bool separated,
     else
 #endif
     {
-        SceneEmitter emitter = SelectEmitter(column);
+        bool local = cabin && column >= 1.0 / OpticalLightSamples;
+        if (cabin)
+            column = local ? (column * OpticalLightSamples - 1) / (OpticalLightSamples - 1) : column * OpticalLightSamples;
+        SceneEmitter emitter = SelectEmitter(column, local);
         if (!Instances[emitter.instance].visible) return;
         float radial = sqrt(lightSample.y);
         Hit lightHit = {0, emitter.primitive, radial * float2(1 - lightSample.z, lightSample.z), emitter.instance};
         Surface light = Evaluate(lightHit, s.p);
         position = light.p;
-        areaPdf = emitter.areaPdf;
+        areaPdf = emitter.areaPdf * (cabin ? CabinDensity(emitter.instance, light.material) : 1);
         face = light.face;
         emission = light.emission;
     }
@@ -1511,11 +1632,11 @@ void EvaluateEmitter(Surface s, float3 view, float3 lightSample, bool separated,
 }
 
 void DirectEmitters(Surface s, float3 view, float3 lightSample, bool separated, float primarySpecularRate,
-    bool allAnalytic, out float3 d, out float3 r, out float3 l, uint emitterSamples = 1, bool presampled = false)
+    bool allAnalytic, out float3 d, out float3 r, out float3 l, uint emitterSamples = 1, bool presampled = false, bool cabin = false)
 {
     float unusedDistance;
     EvaluateEmitter(s, view, lightSample, separated, primarySpecularRate, allAnalytic,
-        d, r, l, emitterSamples, true, unusedDistance, presampled);
+        d, r, l, emitterSamples, true, unusedDistance, presampled, false, cabin);
 }
 
 bool Scatter(Surface s, float3 samples, inout float3 direction, inout float3 throughput, out float bsdfPdf)
@@ -1551,7 +1672,7 @@ bool Scatter(Surface s, float3 samples, inout float3 direction, inout float3 thr
 
 Plane FollowPath(float3 origin, float3 direction, float3 throughput, float bsdfPdf,
     uint3 path, uint stream, uint remaining, uint firstLightSamples, bool oceanReflect,
-    bool splitIndirect, out float3 firstEmission, out float3 connectionNormal, bool presampled = false)
+    bool splitIndirect, out float3 firstEmission, out float3 connectionNormal, bool presampled = false, bool cabin = false)
 {
     firstEmission = connectionNormal = 0;
     Plane result = (Plane)0;
@@ -1594,6 +1715,7 @@ Plane FollowPath(float3 origin, float3 direction, float3 throughput, float bsdfP
             float emitterPdf = (1 - analyticChance) * EmitterPdf[TriangleOffset(hit) / 3]
                 * hit.t * hit.t / max(abs(dot(s.face, direction)), 1e-6);
             uint lightSamples = step == 0 ? firstLightSamples : 1;
+            if (step == 0 && cabin) emitterPdf *= CabinDensity(hit.instance, s.material);
             float weight = bsdfPdf > 0 ? PowerHeuristic(bsdfPdf, emitterPdf * lightSamples) : 1;
             result.color += throughput * s.emission * weight;
         }
@@ -1636,11 +1758,11 @@ Plane FollowPath(float3 origin, float3 direction, float3 throughput, float bsdfP
     return result;
 }
 Plane Follow(float3 origin, float3 direction, float3 throughput, float bsdfPdf,
-    uint3 path, uint stream, uint remaining, uint firstLightSamples, bool oceanReflect = false)
+    uint3 path, uint stream, uint remaining, uint firstLightSamples, bool oceanReflect = false, bool cabin = false)
 {
     float3 unusedEmission, unusedNormal;
     return FollowPath(origin, direction, throughput, bsdfPdf, path, stream, remaining, firstLightSamples,
-        oceanReflect, false, unusedEmission, unusedNormal);
+        oceanReflect, false, unusedEmission, unusedNormal, false, cabin);
 }
 
 Plane FollowOptical(float3 origin, float3 direction, float3 throughput, uint3 path, uint stream, bool inWater = false)
@@ -1667,7 +1789,7 @@ Plane FollowOptical(float3 origin, float3 direction, float3 throughput, uint3 pa
             throughput *= exp(-hit.t * float3(0.42, 0.075, 0.04));
             inWater = false;
         }
-        Surface s = Evaluate(hit, origin);
+        Surface s = Evaluate(hit, origin, AllGroups, OpticalSnow);
         uint vertex = stream * 64 + depth;
         if (s.material == 1 || s.material == 18)
         {
@@ -1717,6 +1839,7 @@ Plane FollowOptical(float3 origin, float3 direction, float3 throughput, uint3 pa
             celestialD, celestialS, unusedMomentD, unusedMomentS);
         DirectHeadlights(s, -direction, path, vertex, false, 1, 1, hlDiffuse, hlSpecular, unusedMomentD, unusedMomentS);
         result.color += throughput * (celestialD + celestialS + hlDiffuse + hlSpecular);
+        bool cabin = CabinLightCount != 0 && hit.instance == CabinInstance;
         // Stratify the triangle alias-table sample. Use the same number of
         // light samples in the matching BSDF-path MIS weight.
         [loop]
@@ -1725,7 +1848,7 @@ Plane FollowOptical(float3 origin, float3 direction, float3 throughput, uint3 pa
             float3 sample = PathSample(path, vertex, 3 + 32 * stratum);
             sample.x = (sample.x + stratum) / OpticalLightSamples;
             float3 d, r;
-            DirectEmitters(s, -direction, sample, true, -1, true, d, r, unusedDirection, OpticalLightSamples);
+            DirectEmitters(s, -direction, sample, true, -1, true, d, r, unusedDirection, OpticalLightSamples, false, cabin);
             result.color += throughput * (d + r) / OpticalLightSamples;
         }
         // Sample each lobe once and use its conditional PDF for MIS.
@@ -1741,7 +1864,7 @@ Plane FollowOptical(float3 origin, float3 direction, float3 throughput, uint3 pa
             float3 bsdf = lobe == 0 ? diffuse : specular;
             float3 weight = throughput * bsdf * (saturate(dot(s.n, outgoing)) / probability);
             Plane samplePath = Follow(Offset(s, outgoing), outgoing, weight, probability, path,
-                stream * 2 + lobe + 9, MaxBounces - depth - 1, OpticalLightSamples);
+                stream * 2 + lobe + 9, MaxBounces - depth - 1, OpticalLightSamples, false, cabin);
             result.color += samplePath.color;
         }
         result.color = min(max(result.color, 0), 320);
@@ -1862,13 +1985,10 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
     RestirRecord reservoirs = (RestirRecord)0;
     uint firstSample = (uint)SunDirectionFrame.w * SamplesPerPixel;
     float inverseSpp = rcp((float)SamplesPerPixel);
-    float skyY = (pixel.y + .5) / SizeJitter.y;
     float3 d = 0, r = 0, dFactor = 1, sFactor = 1;
     CelestialShadow shadow = (CelestialShadow)0;
     shadow.blocker = NRD_FP16_MAX;
-    float3 skyColor = (OceanParams.z > 0
-        ? MachiSkyGradient(primary, SkyBottom.rgb, SkyWetness.rgb)
-        : lerp(SkyWetness.rgb, SkyBottom.rgb, skyY * skyY)) + VisibleCelestialDisk(primary);
+    float3 skyColor = MachiSkyGradient(primary, SkyBottom.rgb, SkyWetness.rgb) + VisibleCelestialDisk(primary);
     float3 deterministic = skyColor;
     float3 dDirection = -primary, sDirection = -primary;
     float dDistance = 0, sDistance = 0;
@@ -1886,7 +2006,7 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
 #endif
     if (hit.primitive != 0xffffffff)
     {
-        Surface s = Evaluate(hit, origin, group);
+        Surface s = Evaluate(hit, origin, group, PrimarySnow);
         deterministic = s.emission;
         neonPeak = s.neonPeak;
         bool opticalSurface = group == OpticalGroup || (group == AllGroups && IsOpticalMaterial(s.material));
@@ -2058,7 +2178,10 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
             }
             float3 volume = OceanVolumeRadiance(s, view);
             // Refracted underwater hull, bulbous bow & bronze propellers.
-            if (nearShipSq < 22.0 * 22.0 && clearWater > 0.01)
+            // Bubbles scatter light before it reaches the submerged hull.
+            // Otherwise its dark plating replaces even pure white froth.
+            float openWater = (1 - s.foam) * (1 - s.foam);
+            if (nearShipSq < 22.0 * 22.0 && clearWater * openWater > 0.01)
             {
                 float3 subDir = refract(primary, s.n, WaterEta);
                 if (subDir.y < -0.02)
@@ -2080,13 +2203,13 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
                             float3 subLight = HemiSkyRain.rgb * 0.56
                                 + keyRadiance * saturate(dot(sub.n, keyDirection)) * 0.45;
                             // A submerged hit replaces light from beyond that depth with its own radiance.
-                            volume = lerp(volume, clearWater * sub.base * subLight, atten);
+                            volume = lerp(volume, clearWater * sub.base * subLight, atten * openWater);
                             [branch] if (hasSun && any(MoonRadiance.rgb > 0))
                             {
                                 float moonDepth = depth / max(.45, MoonDirection.y);
                                 float3 moonAtten = exp(-(subHit.t + moonDepth) * extinction);
                                 float moonIncidence = saturate(dot(sub.n, MoonDirection.xyz));
-                                volume += clearWater * sub.base * MoonRadiance.rgb * (.45 * moonIncidence) * moonAtten;
+                                volume += openWater * clearWater * sub.base * MoonRadiance.rgb * (.45 * moonIncidence) * moonAtten;
                             }
                         }
                     }
@@ -2338,6 +2461,150 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
     }
 }
 
+// Single scattering at one sample per 4x4 trace pixels. Sample the
+// influential part of each local light instead of marching the entire ray
+// in fixed steps. This is deterministic even without temporal reconstruction.
+float FogPhase(float cosine)
+{
+    const float g = .42;
+    float d = 1 + g*g - 2*g*cosine;
+    return (1-g*g) * rsqrt(d*d*d) / (4*Pi);
+}
+
+float FogDensity(float height)
+{
+    bool sea = OceanParams.z > 0;
+    float scale = min(1, (sea ? 34 : 21) / max(FogFocus, .1));
+    height = max(0, height);
+    return FogAmount * scale * (.0035 + .009*exp(-height/16) + .016*exp(-height/(sea ? 3.3 : 1.8)));
+}
+
+float3 FogSun(float3 eye, float3 ray, float limit, float3 direction, float3 irradiance)
+{
+    if (!any(irradiance>0)) return 0;
+    // Beyond the set the mean sky is already included by AtmospherePS.
+    float reach = min(limit, FogFocus + 14);
+    float amount = 0;
+    [loop] for (uint i=0; i<2; i++)
+    {
+        float t = reach*(.29+.48*i);
+        float3 p = eye + ray*t;
+        float density = FogDensity(p.y);
+        if (!Occluded(p, direction, 90)) amount += density*exp(-density*t);
+    }
+    return irradiance * (FogPhase(dot(ray,direction))*amount*reach*.5);
+}
+
+float3 FogLocal(float3 eye, float3 ray, float limit, AnalyticEmitter light, bool mesh, float center, float halfChord)
+{
+    uint profile = light.flags & AnalyticProfileMask;
+    float3 axis = light.directionOuter.xyz;
+    float range = light.positionRange.w;
+    float3 intensity = light.radianceInner.rgb * (profile != 0 ? HeadlightIntensity : Lighting.z);
+    float near = max(.1,center-halfChord);
+    float far = min(limit,center+halfChord);
+    float3 radial = light.positionRange.xyz-eye-center*ray;
+    // Equiangular quadrature concentrates taps at the closest approach.
+    // Finite source radius keeps the change of variables well-conditioned.
+    float width = sqrt(dot(radial,radial)+(mesh ? .15 : .044));
+    float a = atan((near-center)/width);
+    float stepAngle = (atan((far-center)/width)-a)/3;
+    float energy = 0;
+    [loop] for (uint i=0;i<3;i++)
+    {
+        float along = center + width*tan(a+(i+.5)*stepAngle);
+        float3 p = eye + ray*along;
+        float3 delta = light.positionRange.xyz-p;
+        float r = length(delta);
+        if (r < .01) continue;
+        float3 toLight = delta/r;
+        float falloff = saturate(1-pow(r/range,4));
+        falloff *= falloff;
+        float cosine = dot(-toLight,axis);
+        if (mesh) falloff *= saturate(cosine);
+        else if (profile != 0) falloff *= HeadlightAttenuation(axis,-toLight,profile);
+        else if (light.directionOuter.w >= 0)
+            falloff *= smoothstep(light.directionOuter.w,max(light.directionOuter.w+.0001,light.radianceInner.w),cosine);
+        if (falloff < .001) continue;
+        if (Occluded(p,toLight,r-.008)) continue;
+        float density = FogDensity(p.y);
+        energy += falloff*FogPhase(dot(ray,toLight))*density*exp(-density*(along+r));
+    }
+    return intensity*(energy*stepAngle/width);
+}
+
+void IntegrateFog(uint2 cell)
+{
+    uint2 size = (uint2)SizeJitter.xy;
+    if (any(cell*4>=size)) return;
+    uint2 pixel = min(cell*4+2,size-1);
+    float3 eye = RayBasis[3].xyz;
+    float3 ray = WorldEyeRay(pixel);
+    float depth = RayBasis[1].w/(Depth[pixel]+RayBasis[0].w);
+    float limit = depth*length(ray);
+    ray = normalize(ray);
+    float3 sum = FogSun(eye,ray,limit,SunDirectionFrame.xyz,SunRadianceFar.rgb);
+    sum += FogSun(eye,ray,limit,MoonDirection.xyz,MoonRadiance.rgb);
+    // Cull by light sphere and rank by estimated incident energy. The
+    // deterministic cap bounds visibility cost at six local rays per cell.
+    uint analyticCount = (uint)AnalyticLightControl.x;
+    float2 score = 0, center = 0, extent = 0;
+    float third = 0;
+    uint2 index = 0;
+    [loop] for (uint i=0;i<analyticCount+FogEmitterCount;i++)
+    {
+        AnalyticEmitter light = AnalyticLights[i];
+        float radius = light.positionRange.w;
+        if (radius<=0) continue;
+        float3 delta = light.positionRange.xyz-eye;
+        float along = dot(delta,ray);
+        float3 side = delta-along*ray;
+        float d2 = dot(side,side);
+        if (d2 >= radius*radius) continue;
+        float chord = sqrt(radius*radius-d2);
+        float overlap = min(along+chord,limit)-max(along-chord,.1);
+        if (overlap<=0) continue;
+        float power = dot(light.radianceInner.xyz,float3(.2126,.7152,.0722));
+        float rank = power*saturate(overlap/radius)/(1+d2);
+        if (light.directionOuter.w>=0)
+        {
+            // Project a point inside the beam onto the visible ray. Deprioritize
+            // lights aimed at the wall opposite the sample or behind its surface.
+            float3 axis = light.directionOuter.xyz;
+            float t = clamp(along+.27*radius*dot(ray,axis),0,limit);
+            float3 toSample = t*ray-delta;
+            float facing = dot(toSample,axis)*rsqrt(.0025+dot(toSample,toSample));
+            rank *= smoothstep(light.directionOuter.w-.42,light.directionOuter.w+.08,facing);
+        }
+        if (rank<=score.y)
+        {
+            third=max(third,rank);
+            continue;
+        }
+        third=score.y;
+        if (rank>score.x)
+        {
+            score.y=score.x;
+            center.y=center.x;
+            extent.y=extent.x;
+            index.y=index.x;
+        }
+        uint slot = rank>score.x ? 0 : 1;
+        score[slot]=rank;
+        center[slot]=along;
+        extent[slot]=chord;
+        index[slot]=i;
+    }
+    [loop] for (uint j=0;j<2;j++)
+    {
+        if (score[j]<=0) break;
+        // Fade a marginal choice through zero as its rank crosses third place.
+        float confidence = smoothstep(0,.23,(score[j]-third)/max(score[j],1e-6));
+        sum += confidence*FogLocal(eye,ray,limit,AnalyticLights[index[j]],index[j]>=analyticCount,center[j],extent[j]);
+    }
+    FogLight[cell]=float4(min(sum,24),depth);
+}
+
 #if MACHI_INLINE_TRACE
 [numthreads(8, 8, 1)]
 void ShadeSolid(uint2 pixel : SV_DispatchThreadID) { ShadeScene(pixel, SolidGroup); }
@@ -2355,7 +2622,11 @@ void ShadeOptical(uint2 tile : SV_GroupID, uint index : SV_GroupIndex)
 }
 [numthreads(8, 8, 1)]
 void ShadeOcean(uint2 pixel : SV_DispatchThreadID) { ShadeScene(pixel, OceanGroup); }
+[numthreads(8, 8, 1)]
+void TraceFog(uint2 cell : SV_DispatchThreadID) { IntegrateFog(cell); }
 #else
+[shader("raygeneration")]
+void FogRayGen() { IntegrateFog(DispatchRaysIndex().xy); }
 [shader("raygeneration")]
 void RayGen() { ShadeScene(DispatchRaysIndex().xy, AllGroups, 0, 1, RestirMode != 0); }
 #endif

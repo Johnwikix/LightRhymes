@@ -2,6 +2,18 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-14 修复光迹万象在 Visual Studio 构建后渲染失败
+
+- WinExSpectrumTest.csproj 移除针对本机路径的排除项，恢复随构建和发布输出复制 Spectrum.FoliaText.dll 和 Spectrum.Reconstruction.dll，修复字形生成和 NRD 初始化失败。
+
+## 2026-12-14 光迹万象更新五景模型、镜头与雨雪雾
+
+- Build/FoliaMachi、External/Folia/Machi 重建三处街景的店铺陈设、灯具和邮轮细节。夜班街口列车改用有厚度的玻璃窗，能透过车窗看到顶灯、吊环和乘客。
+- FoliaMachi.Assets.cs、FoliaMachi.Cyberpunk.cs 调整五景机位、运镜轨迹和对焦，让街边店铺与桥上列车更清晰。
+- MachiDxrBackend、MachiTrace.hlsl、MachiOcean.hlsl 调整车厢随车照明、街面反射和海面波浪。
+- FoliaMachi.Environment.cs、Machi.hlsl、RayscapeGpuEffect.cs 更新雨丝、积水、飘雪和路面积雪，修正雾天海面的斜向接缝。
+- MachiDxrShaders.cs、MachiDxrBackend、MachiTrace.hlsl 在雾天追踪光源与遮挡，按场景深度合成体积光，覆盖内联光追和 DispatchRays 两条路径。
+
 ## 2026-12-13 光迹万象重制赛博朋克场景「夜班街口」
 
 - Build/FoliaMachi、External/Folia/Machi：重建夜宵铺、换电柜、街边车辆、旧楼、换乘连廊和高架列车。整景含动态物体与歌词共 542,181 个三角形。
