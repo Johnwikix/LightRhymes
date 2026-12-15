@@ -458,7 +458,7 @@ public sealed partial class CanvasPanel : UserControl
             _settings.HdrEnabled, _settings.HdrWhiteNits, _settings.HdrPeakNits, EffectiveRate,
             effect, effect.GetSceneOptions(_settings, (float)dpi, _wallpaperBottomInsetPixels), _settings.VerticalSyncEnabled,
             effect.Id == Effects.Rayscape.RayscapeGpuEffect.EffectId && _settings.MachiDlssFrameGeneration,
-            _settings.WallpaperEnabled), dpi);
+            _settings.WallpaperEnabled, _settings.MachiDlssFrameGenerationMultiplier), dpi);
     }
 
     private void ApplyActivity()
@@ -569,7 +569,8 @@ public sealed partial class CanvasPanel : UserControl
         if (name == nameof(AppSettings.RefreshRate)) { ChangeRefreshRate(); return; }
         if (name is nameof(AppSettings.FoliaMachiGpuQualityOverride) or nameof(AppSettings.FoliaMachiGpuQuality)
             or nameof(AppSettings.FoliaMachiDlssPreset) or nameof(AppSettings.FoliaMachiDenoiser)
-            or nameof(AppSettings.MachiDlssFrameGeneration) or nameof(AppSettings.WallpaperEnabled))
+            or nameof(AppSettings.MachiDlssFrameGeneration) or nameof(AppSettings.MachiDlssFrameGenerationMultiplier)
+            or nameof(AppSettings.WallpaperEnabled))
         {
             if (_activeId == Effects.Rayscape.RayscapeGpuEffect.EffectId) ConfigureGpu();
             return;

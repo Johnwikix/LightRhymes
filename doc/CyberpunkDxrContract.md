@@ -81,7 +81,7 @@
 
 ## 夜班街口的实现边界
 
-- [Blender 建模与导出脚本](../Build/FoliaMachi/cyberpunk.py)写出 501,367 个静态三角形，以及排风扇、列车和字形三个连续区间，共 514,775 个三角形。[打包与复现步骤](../External/Folia/Machi/README.md)使用 `pack-cyberpunk`。运行时只读取嵌入的 MCH4 压缩资源，无需安装 Blender 或 MCP。
+- [Blender 建模与导出脚本](../Build/FoliaMachi/cyberpunk.py)写出 501,427 个静态三角形，以及排风扇、列车和字形三个连续区间，共 514,835 个三角形。[打包与复现步骤](../External/Folia/Machi/README.md)使用 `pack-cyberpunk`。运行时只读取嵌入的 MCH4 压缩资源，无需安装 Blender 或 MCP。
 - `FoliaMachi.Cyberpunk.cs` 定义取景、列车时序、雨檐和蒸汽。`FoliaMachi.Actors.cs` 更新排风扇、列车和字带的实例变换。两条字带共用一个允许透明测试的 BLAS。进退场由播放时钟控制 TLAS 实例，词级回弹与扫色写入同帧字图，不重建 BLAS。跳播直接取目标姿态，暂停时冻结歌词动画。
 - `Plan.WritePanel` 只写主区和译文区，前奏使用主区显示曲名和艺人。切歌时清空旧字，同一歌曲的视口改变时沿用现有排版直至新计划就绪。主区与译文共用材质 8，由辅助坐标 `UvY.Z = 6` 区分本景。字隙在主射线、遮挡和反射中都可穿透。此景不启用主板平面补光。
 - 超分或光线重建时，主射线与雾光相机射线排除字带实例掩码 4。反射、间接光和阴影继续读取同一张字图。`TidegateLyricsVS/PS` 在大气合成后、蒸汽和泛光前以输出分辨率绘制两条曲面，按场景深度遮挡，覆盖率供景深和降水使用。表 2 的 t6 绑定字图，`BoardFaces[0].Plane` 保存字带平移与灯光强度。修改建模脚本 `lyrics()` 的几何或图集布局时同步这两个入口和 `WeatherPS`。

@@ -2533,9 +2533,19 @@
                         </controls:SettingsCard>
                         <controls:SettingsCard x:Name="MachiGenerationCard" x:Uid="MachiGeneration"
                             Description="{x:Bind ViewModel.MachiGenerationDescription, Mode=OneWay}">
-                            <ToggleSwitch
-                                AutomationProperties.LabeledBy="{x:Bind MachiGenerationCard}"
-                                IsOn="{x:Bind ViewModel.MachiDlssFrameGeneration, Mode=TwoWay}" />
+                            <StackPanel Orientation="Horizontal" Spacing="12">
+                                <ComboBox x:Uid="MachiGenerationMultiplier" Width="92" VerticalAlignment="Center"
+                                    SelectedIndex="{x:Bind ViewModel.MachiGenerationMultiplierIndex, Mode=TwoWay}">
+                                    <ComboBoxItem Content="2×" />
+                                    <ComboBoxItem Content="3×" />
+                                    <ComboBoxItem Content="4×" />
+                                    <ComboBoxItem Content="5×" />
+                                    <ComboBoxItem Content="6×" />
+                                </ComboBox>
+                                <ToggleSwitch VerticalAlignment="Center"
+                                    AutomationProperties.LabeledBy="{x:Bind MachiGenerationCard}"
+                                    IsOn="{x:Bind ViewModel.MachiDlssFrameGeneration, Mode=TwoWay}" />
+                            </StackPanel>
                         </controls:SettingsCard>
                         <controls:SettingsCard x:Name="FoliaMachiSamplesPerPixelCard" x:Uid="FoliaMachiSamplesPerPixel">
                             <StackPanel Orientation="Horizontal" Spacing="12">

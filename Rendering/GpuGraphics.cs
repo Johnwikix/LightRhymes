@@ -63,10 +63,12 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             var machi = _effect as IMachiRenderEffect;
             var machiStatus = machi?.MachiStatus ?? MachiRenderStatus.Idle;
             if (!_stageOwnsReconstruction || machi == null)
-                return new(_capabilities, _options.Mode, _activeMode, _unsupportedScale, _hardwareRaytracing, machiStatus, _generationStatus);
+                return new(_capabilities, _options.Mode, _activeMode, _unsupportedScale, _hardwareRaytracing, machiStatus, _generationStatus,
+                    _generation?.Multiplier ?? 0, _generation?.MaxMultiplier ?? 0);
             var active = machiStatus == MachiRenderStatus.RayReconstruction ? ReconstructionMode.Off
                 : machi.MachiSuperResolution >= ReconstructionMode.XeSS ? machi.MachiSuperResolution : _activeMode;
-            return new(_capabilities, _machiRequestedMode, active, machi.MachiUnsupportedScale, _hardwareRaytracing, machiStatus, _generationStatus);
+            return new(_capabilities, _machiRequestedMode, active, machi.MachiUnsupportedScale, _hardwareRaytracing, machiStatus, _generationStatus,
+                    _generation?.Multiplier ?? 0, _generation?.MaxMultiplier ?? 0);
         }
     }
     private ColorOutputPipelines _pipelines = null!;
@@ -495,6 +497,8 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
     public bool Render(double elapsed, float white, float peak)
     {
         LastFrameRendered = false;
+        SubmittedFrames = 0;
+        GenerationWoken = false;
         LastPresentMilliseconds = 0;
         LastGpuWaitMilliseconds = 0;
         _effect.SetHdrOutput(_hdr, white, peak);
@@ -649,8 +653,9 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
         busy = result.Code == (int)Vortice.DXGI.ResultCode.WasStillDrawing;
         bool submitted = !busy;
         if (submitted) result.CheckError();
-        if (generated) return submitted && result.Code == 0;
-        if (_generation != null && result.Code != 0) submitted = false;
+        if (result.Code == 0) SubmittedFrames++;
+        if (generated) return result.Code == 0;
+        if (_generationRequested && result.Code != 0) submitted = false;
         LastFrameRendered = true;
         if (submitted && (!_attached || _resized))
         {
@@ -835,4 +840,5 @@ internal readonly record struct GpuSceneOptions(int RenderScalePercent, Reconstr
 
 /// <summary>Immutable render-thread status, marshalled to the UI only when it changes.</summary>
 internal readonly record struct ReconstructionStatus(uint Capabilities, ReconstructionMode Requested, ReconstructionMode Active, bool UnsupportedScale = false,
-    bool HardwareRaytracing = false, MachiRenderStatus Machi = MachiRenderStatus.Idle, DlssGenerationStatus Generation = DlssGenerationStatus.Off);
+    bool HardwareRaytracing = false, MachiRenderStatus Machi = MachiRenderStatus.Idle, DlssGenerationStatus Generation = DlssGenerationStatus.Off,
+    int GenerationMultiplier = 0, int GenerationMaxMultiplier = 0);

@@ -368,6 +368,35 @@ float Shelter(float3 p)
     return shelter;
 }
 
+float SnowRoof(float2 offset, float2 halfSize, float clearance, float feather)
+{
+    float2 inset = halfSize - abs(offset);
+    return smoothstep(.02, .23, clearance) * smoothstep(-feather, feather, min(inset.x, inset.y));
+}
+
+float SnowShelter(float3 p)
+{
+    float shelter = Shelter(p);
+    if (SnowShelters == 1)
+    {
+        // cyberpunk.py viaduct(): 84 x 3.41 m deck, yaw -atan(.22).
+        float2 axis = normalize(float2(1, .22));
+        float2 q = p.xz - float2(0, -12);
+        float2 local = float2(dot(q, axis), dot(q, float2(-axis.y, axis.x)));
+        return max(shelter, SnowRoof(local, float2(42, 1.705), 4.895 - p.y, .75));
+    }
+    if (SnowShelters == 2)
+    {
+        // Kowloon: street_details.py produce stand and the eight sloping
+        // fabric panels in kowloon.machi. Keep their upper faces exposed.
+        float stall = SnowRoof(p.xz - float2(-5.12, 7.55), float2(1.05, .655), 2.132 - p.y, .18);
+        float hem = lerp(2.338, 1.970, saturate((p.z - 1.198) / 1.813));
+        float tarp = SnowRoof(p.xz - float2(4.975, 2.105), float2(1.025, .907), hem - p.y, .22);
+        return max(shelter, max(stall, tarp));
+    }
+    return shelter;
+}
+
 // Camera and optical rays follow the same continuous snow cover.
 // Indirect lighting only needs average coverage and analytic shelters.
 static const uint IndirectSnow = 0, OpticalSnow = 1, PrimarySnow = 2;
@@ -378,14 +407,23 @@ float SnowCoverage(Surface s, float3 incident, float3 localPosition, uint snowDe
     [branch] if (accumulation <= 0 || s.face.y < .24 || s.n.y < .3) return 0;
     float3 upstream = normalize(float3(-RainSlope.x,1,-RainSlope.y));
     float upward = smoothstep(.34,.93,dot(upstream,s.n));
-    // Real overhangs, bridges, vehicle roofs and indoor shelves need the
-    // geometry test. Rectangular rain bounds alone cannot follow these.
     if (upward<=0) return 0;
+    float exposure = 1 - SnowShelter(s.p);
+    [branch] if (exposure <= 0) return 0;
     if (snowDetail == IndirectSnow)
-        return GroundMaterial(s.material) ? .65 * upward * accumulation * (1 - Shelter(s.p)) : 0;
-    if (Occluded(s.p+.006*s.face,upstream,14)) return 0;
+        return GroundMaterial(s.material) ? .65 * upward * accumulation * exposure : 0;
     float2 p=localPosition.xz;
     float drift=.67*PuddleNoise(p*float2(.94,.46))+.33*PuddleNoise(p*float2(3.2,1.8)+1.7);
+    // Roofs use the soft shelter bounds above. Wind fills in beneath wires
+    // and signs, so only nearby geometry (e.g. a chassis) reduces deposition.
+    // Use the nearest surface, independent of traversal order or frame jitter.
+    const float contactRange = 1.2;
+    Hit blocker = Trace(s.p + .006 * s.face, upstream, contactRange);
+    if (blocker.primitive != 0xffffffff)
+    {
+        float contact = 1 - smoothstep(.06, contactRange, blocker.t);
+        exposure *= 1 - (.90 - .25 * drift) * contact * contact;
+    }
     float footprint = WorldPixelWidth(s.p) / max(.12, abs(dot(normalize(incident), s.face)));
     float scour = 0;
     [branch] if (snowDetail == PrimarySnow && footprint < .14)
@@ -410,7 +448,7 @@ float SnowCoverage(Surface s, float3 incident, float3 localPosition, uint snowDe
     // crystals into the diffuse layer even at the closest camera position.
     float depth = accumulation * (.62 + .49 * drift - .52 * compacted + .105 * scour);
     float cover = smoothstep(.025, .94, depth);
-    return upward * cover;
+    return upward * cover * exposure;
 }
 
 float2 RainRipple(float2 position, float scale, float time, float salt)

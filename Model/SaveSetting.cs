@@ -59,6 +59,7 @@ namespace WinExSpectrumTest.Model
         public int FoliaMachiSamplesPerPixel { get; set; } = 1;
         public int FoliaMachiMaxBounces { get; set; } = 8;
         public bool MachiDlssFrameGeneration { get; set; }
+        public int MachiDlssFrameGenerationMultiplier { get; set; } = 2;
         public bool FoliaMachiChromaticAberration { get; set; } = true;
         public bool FoliaMachiDepthOfField { get; set; } = true;
         public bool FoliaMachiBloom { get; set; } = true;

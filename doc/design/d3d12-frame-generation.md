@@ -1,6 +1,6 @@
 # 光迹万象 · 在现有 WinUI 3 面板内接入 D3D12 帧生成
 
-> 本文保留前期调研和备选方案。当前只实现了光迹万象 **DLSS FG 2×**，实际开关、限制、依赖及后续验证以 [RTX 交接文档](rayscape-dlss-fg-handoff.md) 为准。AMD 和 Intel FG 均未接入。
+> 本文保留前期调研和备选方案。当前光迹万象支持 **DLSS FG 2×–6× 首选倍率**，实际倍率受 NGX 报告的设备能力限制。开关、依赖及后续验证以 [RTX 交接文档](rayscape-dlss-fg-handoff.md) 为准。AMD 和 Intel FG 均未接入。
 
 2026-12-15 · 初始设计提案。仅面向 EffectId 为 rayscape 的光迹万象，保留 GpuPanel、SwapChainPanel、现有 Composition 交换链和 XAML 层级。其他效果、窗口形态、现有持久化字段及重建选项不变。
 

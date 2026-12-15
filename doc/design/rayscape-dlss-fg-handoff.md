@@ -1,8 +1,14 @@
-# 光迹万象 DLSS Frame Generation 2× · RTX 设备交接
+# 光迹万象 DLSS Frame Generation 2×–6× · RTX 设备交接
 
-2026-12-15。**本次交付的是默认关闭的实验性代码，尚无 RTX 实机或离屏运行结果。** 请先读取仓库根 AGENTS.md。本轮用户仅要求接入 DLSS FG，继续使用 WinUI 3 SwapChainPanel 和原生 Composition 链。不要加入其他厂商 FG、替代算法、注入器或独立 HWND。前期 [调研稿](d3d12-frame-generation.md) 中的备选方案和建议门槛不代表本次实现。
+2026-12-15。**帧生成仍为实验性功能，默认关闭，首选倍率默认 2×。** 用户已反馈初版 2× 在本机初步生效。初版为方便验证按半周期提交的两张画面，应用要求 VSync、30–120 FPS 上限和至少两倍刷新率。本轮取消这三项策略限制，沿用 WinUI 3 SwapChainPanel 和原生 Composition 链。多帧生成的实际倍率以 NGX 能力为准，屏幕显示节奏和音画延迟仍须实机验收。前期[调研稿](d3d12-frame-generation.md)只作历史参考。
 
-本次已完成隔离目录中的 Windows x64 Release 非打包 NativeAOT 发布（退出码 0），核对了 Spectrum.exe、Spectrum.Reconstruction.dll、nvngx_dlssg.dll 的打包位置、厂商库签名和 SHA-256、DLSS.txt 以及中英资源键。发布仍报告 SharpGen.Runtime 裁剪汇总警告 IL2104、Satori GC 实验提示和缺少 win-x64.pubxml 的提示。未运行应用、GPU 或音频探针，未生成或验证 MSIX。临时发布文件不随交接保留。
+初版 2× 已完成隔离目录中的 Windows x64 Release 非打包 NativeAOT 发布（退出码 0），核对了 Spectrum.exe、Spectrum.Reconstruction.dll、nvngx_dlssg.dll 的打包位置、厂商库签名和 SHA-256、DLSS.txt 以及中英资源键。发布仍报告 SharpGen.Runtime 裁剪汇总警告 IL2104、Satori GC 实验提示和缺少 win-x64.pubxml 的提示。未运行应用、GPU 或音频探针，未生成或验证 MSIX。临时发布文件不随交接保留。
+
+本轮 FG 与夜班街口路面修复的 Windows x64 Release 非打包 NativeAOT 发布退出码为 0。已核对 99 个预编译 HLSL 入口、原生桥及第 4 节的四个导出、DLSSG 库校验值、许可证、resources.pri 新键和嵌入可执行文件的 cyberpunk.machi.br。未验证 MSIX。
+
+本轮隔离 .NET 11 Release 计数探针覆盖了 Win2D 与 GPU 混合记录、部分提交、统计重启及 6× 模拟样本。预热后 10,000 次 `RenderDebugStatistics.Record` 当前线程分配 0 字节。该结果仅覆盖统计函数。
+
+本机 RTX 5070 Ti 的 NGX 离屏探针报告最高 6×。2× 至 6× 各创建、销毁两轮，共 390 次 Evaluate 成功，其中 60 次重置被否决，330 次正常求值均未被否决。子帧互异且有序。**6× 首个子帧的正向运动位置误差超出探针自定阈值。** 每帧向右 16 px 时，两轮各 11 个样本均比理想位置更靠近当前帧，偏差为 2.016–2.319 px，超过 2 px。全屏等深同向对照仍可复现。反向运动的最大偏差为 1.268 px。原因待查，不能据此归因于 SDK。该测试没有调用 Present，未验证显示节奏或实机观感。
 
 ## 1. 下一位 agent 从这里开始
 
@@ -46,24 +52,28 @@ try {
 
 ## 3. 已实现的调用链
 
-- 每个窗口的 `MachiDlssFrameGeneration` 在 AppSettings、SaveSetting 默认 false，DataJsonService 双向映射，SettingsJsonContext 已涵盖 SaveSetting。开关在 WindowSettingsPage 光迹万象画质区域，状态经 ReconstructionStatus 和 GpuPanel 回 UI。存储用户请求，运行失败不改设置。
-- CanvasPanel 只为 rayscape 传递请求。GpuRenderer 使用真实帧上限（含后台降频）、VSync、壁纸与尺寸调整状态。GpuGraphics 要求当前为 NVIDIA DXR、非壁纸、VSync 开启、30–120 的非零真实帧上限，目标显示刷新率至少为其两倍，整数报告允许约 1 Hz 容差。刷新率来自显式窗口对应的监视器，每秒复查。进程内只允许一个 FG 会话。关闭、暂停、尺寸重建、换效果和退出时释放；切回稳定场景后重新申请。
+- 每个窗口保存 `MachiDlssFrameGeneration` 和 `MachiDlssFrameGenerationMultiplier`。旧配置没有倍率字段时沿用 2×。AppSettings 限制首选值为 2–6，SaveSetting 经 SettingsJsonContext 和 DataJsonService 双向映射。在 WindowSettingsPage 的光迹万象画质区可预选倍率。ReconstructionStatus 经 GpuPanel 回传状态，Active 时显示使用倍率和设备上限。运行失败或能力不足时保留偏好。
+- CanvasPanel 只为 rayscape 启用 FG。GpuRenderer 采用通用真实帧上限（含后台降频，0 为不限帧），VSync 仍控制交换链呈现。要求 NVIDIA DXR、有效信号且非壁纸模式。进程内只允许一个 FG 会话。暂停、尺寸重建、换效果、关闭或退出时释放。
 - [MachiDxrBackend.Record](../../Effects/Folia/MachiDxrBackend.cs) 在覆盖前一相机前提供本帧快照。NRD、RawWithMotion 取主表面对，成功的 NRD+SR、RR 取 ReconstructionDepth 与 ReconstructionMotion。纯 Raw 不写 Motion，classic、上传、加载、同帧 RR/SR 失败或无合格信号时不得插值。场景历史重置、切歌、seek、异常时间间隔或提交断序后用真实帧重建历史。运动为当前到上一帧的输入像素，桥内按追踪宽高归一。投影不含 jitter，传入 SDK 抖动而非反号的射线偏移。深度为常规 0..1。
 - [RayscapeGpuEffect](../../Effects/Rayscape/RayscapeGpuEffect.cs) 保留现有重建、蒸汽、Bloom、镜头、天气和场内文字。宿主最终输出经 RecordComposition 写独立 RGB10 真实纹理，XAML 卡片留在系统合成层。场景内文字和雨雪仍一起插值，须特别看重影。HDR 路径传入实际输出标志，未单独认证。
-- 原生桥共享现有 NGX 锁、设备会话和销毁机制。独立的 FG handle 与参数表、固定 376 字节 C ABI、D3D12 命令列表和 RGB10 UAV。单次 Evaluate 的 multiFrameCount 和 multiFrameIndex 均为 1。插值结果直接来自 NVIDIA。重建组件和效果模拟都只处理真实帧。
-- FG 会话保留真实帧，分开提交场景和 NGX，读取 4 字节 OutputDisableInterpolation 的首字节。首帧、重置、SDK 否决时只交真实帧。其余先提交 G，再等半个真实帧周期并检查可用槽，交 R。每次重取背缓冲索引，真实帧暂忙最多再试一次。初始化、调度失败回到原始真实帧路径，关再开重试。设备移除仍由原渲染器恢复。
+- 原生桥共享 NGX 锁与设备会话，使用独立 FG handle、参数表和原有 376 字节帧结构。创建时读取 `MultiFrameCountMax`，以可插入帧数加一作为倍率上限。未报告多帧能力时按 2× 处理。实际倍率 M 取首选值与设备上限中较小者。`DlssGenerationEvaluateMulti` 对同一组真实帧输入按顺序传 `multiFrameCount = M - 1` 和 `multiFrameIndex = 1…M - 1`。仅真实帧执行效果模拟和重建。
+- FG 会话保留真实帧，复用一张 RGB10 生成纹理。每次求值后等 GPU 完成，读回 4 字节 OutputDisableInterpolation 的首字节。重置帧及 SDK 否决的输出跳过提交。先按顺序提交生成帧，最后提交真实帧。限帧时按本轮剩余时间和剩余输出数分配等待时间，不限帧时跟随 GPU 和交换链就绪情况。
+- 关闭 VSync 后，生成帧无需等待垂直刷新。交换链暂忙且本轮有剩余时间时，整组生成帧最多短暂等待并重试一次。若生成帧仍未提交，跳过本轮后续生成帧的提交，继续完成整组求值并优先提交真实帧。真实帧暂忙时最多再试一次。若真实帧未能提交，下轮重置历史。
+- 控制唤醒打断求值序列时，释放未完成的会话，恢复后重新创建。离屏对照曾观察到中途打断后仅重置历史时，恢复首组出现较大位置偏差，重建会话后该现象消失。初始化或求值失败回到真实帧，可关再开重试。设备移除仍由原渲染器恢复。
 
-## 4. RTX 离屏第一轮
+## 4. RTX 离屏验证方法
 
-本次未提供运行结果。现有 HdrProbe 仅同步了新 partial 的编译依赖，**不能直接视为已覆盖 FG**。在 .tools 下另建最小独立入口，所有渲染探针必须使用 `new SpectrumAnalyzer(captureAudio: false)` 并注入合成数据，先检查构造链和隐式设备活动。无需为算法创建窗口或调用 Present。
+HdrProbe 编译成功无法证明 FG 执行或图像正确。在 .tools 下另建最小独立入口，所有渲染探针必须使用 `new SpectrumAnalyzer(captureAudio: false)` 并注入合成数据，先检查构造链和隐式设备活动。无需为算法创建窗口或调用 Present。
 
-1. 在真实 RTX D3D12 设备和 direct 队列初始化原生桥，验证 DlssGenerationCreate、DlssGenerationEvaluate、ReconstructionDestroy 导出和 ABI。初始化命令执行并等待 fence 后才能执行 Evaluate。目标可用 1920×1080 SDR，先用相同追踪尺寸，创建 RGB10 输入、RG16F 运动、R32F 设备深度、同尺寸 RGB10 UAV 输出、4 字节 UAV 和 readback。输入状态 NON_PIXEL_SHADER_RESOURCE，输出 UNORDERED_ACCESS。开启 D3D12 debug layer 排查格式或状态问题，SDK 不接受格式时记录确切返回值，勿代换算法。
-2. 用透视相机和已知深度画一个横向匀速运动的高对比物体。初帧 reset，连续输入至少十帧。物体每帧向右 16 像素时，对应表面速度为 (-16,0)。读回生成结果和禁用标志，检查有效帧的质心接近前后中点、静态背景不漂移、输出非空且不等于简单复制。再测相机平移、交替 jitter、遮挡、切镜和不同输入比例。报告分开列出每次 NGX 结果、veto 和图像误差。
+1. 在真实 RTX D3D12 设备和 direct 队列初始化原生桥，验证 DlssGenerationCreate、DlssGenerationGetMaxMultiplier、DlssGenerationEvaluateMulti、ReconstructionDestroy 导出和 ABI。初始化命令执行并等待 fence 后才能执行 Evaluate。目标可用 1920×1080 SDR，先用相同追踪尺寸，创建 RGB10 输入、RG16F 运动、R32F 设备深度、同尺寸 RGB10 UAV 输出、4 字节 UAV 和 readback。输入状态 NON_PIXEL_SHADER_RESOURCE，输出 UNORDERED_ACCESS。开启 D3D12 debug layer 排查格式或状态问题，SDK 不接受格式时记录确切返回值，勿代换算法。
+2. 用透视相机和已知深度画一个横向匀速运动的高对比物体。初帧 reset，连续输入至少十帧。物体每帧向右 16 像素时，对应表面速度为 (-16,0)。读回生成结果和禁用标志，检查各有效生成帧的质心按顺序接近前后位置间的 index/M 分点、静态背景不漂移、输出非空且不等于简单复制。再测相机平移、交替 jitter、遮挡、切镜和不同输入比例。报告分开列出每次 NGX 结果、veto 和图像误差。
 3. 重复创建、销毁、切换尺寸和交错 SR/RR，测试失败恢复、设备释放与并发窗口抢占。记录 GPU 毫秒、显存、句柄、预热后线程分配。若失败先排查 DLL 版本与签名、所选适配器、驱动、NGX 发现路径、项目 ID、FrameGeneration.Available、RGB10 UAV 支持和矩阵布局。创建返回 -2 可能是 NGX 初始化或能力查询失败，不能只凭它认定显卡不支持。
 
 ## 5. 仅由用户或经当次明确授权后执行的实机步骤
 
-1. 在 120 Hz 屏先用 60 上限，或 144 Hz 屏用 72。运行正式安装包或上节发布目录中的 Spectrum.exe，打开普通窗口的光迹万象，选 konbini、固定相机、晴天、SDR、NRD、100% 追踪比例，先关闭歌词与额外镜头效果，开启垂直同步。确认关闭 FG 时画面正常，再开启 DLSS 帧生成 2×。第一组完成后关掉 FG 以输出统计。
-2. 查看设置页状态与 AppLog。打包时在应用 LocalState 下 Logs，回退位置为 `%LOCALAPPDATA%\SpectrumVisualization\Logs`。搜索 `DLSS FG initialized`、`DLSS FG evaluation failed` 和 `DLSS FG retired`。initialized 只证明创建成功。retired 中 evaluations 为 NGX 成功调用数，generatedSubmitted 为提交成功的生成帧，realSubmitted 为该路径提交的真实帧，skipped 为未交生成帧的轮数。状态 Active 仅表示曾成功交出成对画面，连跳四次会回到等待。缺输入、壁纸、刷新不足、其他窗口占用及失败各有提示。普通 FPS/诊断与 MachiFramePresented 仍按真实帧更新。
-3. 用可辨识运动和显示端实际时间线验证 DWM 是否合并了两次提交。不能仅看 NGX 成功、两个 Present 或计数翻倍。对比关闭 FG、开启 FG、原生目标上限三组。记录至少 60 秒的有效显示间隔、P95/P99、重复/丢帧、功耗和声画延迟，必要时用户以外部高速录像对照。再做 RR、各 SR、RawWithMotion、无运动 Raw、HDR、歌词切换、玻璃与湿地、巡航、雨雪、跨屏 DPI、壁纸、双窗口、最小化、关闭和启动中退出。
-4. 当前实现优先保守同步，单槽真实帧、NGX、禁用标志回读、两次拷贝之间有 GPU 等待。生成帧提交后在渲染线程等待半周期，重负载下可能拖慢真实帧。没有异步独立呈现队列、动态倍率、Reflex 集成或自动按负载降级。请先验证视觉正确性和节奏，再根据实际耗时决定是否拆分提交槽和排队。若显示端长期合并帧、音画延迟明显或收益不足，关闭开关并保留证据。不要把这一版本当成已经通过 RTX 验收的发行版。
+1. 运行正式安装包或上节发布目录中的 Spectrum.exe，打开普通窗口的光迹万象，选择 konbini、固定相机、晴天、SDR、NRD、100% 追踪比例，先关闭歌词与额外镜头效果。从关闭 FG 开始，依次选择 2× 到 6×，比较首选、实际倍率和设备上限。分别检查 VSync 开关、上限 60、144 和不限帧。选超出设备上限的倍率后重启，确认仍保留偏好。每组结束后关闭 FG 以输出统计。
+2. 查看设置页状态与 AppLog。打包时在应用 LocalState 下 Logs，回退位置为 `%LOCALAPPDATA%\SpectrumVisualization\Logs`。搜索 `DLSS FG initialized`、`DLSS FG evaluation failed` 和 `DLSS FG retired`。initialized 只证明创建成功。retired 中 evaluations 为 NGX 成功调用数，generatedSubmitted 为提交成功的生成帧，realSubmitted 为该路径提交的真实帧，skipped 为未交生成帧的轮数。Active 表示曾提交至少一张生成帧和真实帧，不能证明每轮都交足 M 张。连续四轮未交生成帧回到等待。缺输入、壁纸、其他窗口占用及失败各有提示。
+
+   调试覆盖层每 500 ms 采样。渲染 FPS 按真实渲染次数计算，丢弃计数只含未提交的真实帧。请求 FG 时，真实与生成提交 FPS 分别统计成功的 Present，总提交 FPS 包含两者。即便本轮真实帧未交，之前成功的生成帧仍计入。RenderDiagnostics 和 MachiFramePresented 继续跟踪真实帧。
+3. 用可辨识运动和显示端实际时间线验证 DWM 是否合并了多次提交。不能仅看 NGX 成功、多次 Present 或计数增加。对比关闭 FG、开启 FG、原生目标上限三组。记录至少 60 秒的有效显示间隔、P95/P99、重复/丢帧、功耗和声画延迟，必要时用户以外部高速录像对照。再做 RR、各 SR、RawWithMotion、无运动 Raw、HDR、歌词切换、玻璃与湿地、巡航、雨雪、跨屏 DPI、壁纸、双窗口、最小化、关闭和启动中退出。
+4. 当前实现优先保守同步，单槽真实帧、NGX、禁用标志回读、各次拷贝之间有 GPU 等待。生成帧提交后在渲染线程按目标间隔等待，重负载下可能拖慢真实帧。没有异步独立呈现队列、动态倍率、Reflex 集成或自动按负载降级。请先验证视觉正确性和节奏，再根据实际耗时决定是否拆分提交槽和排队。若显示端长期合并帧、音画延迟明显或收益不足，关闭开关并保留证据。不要把这一版本当成已经通过 RTX 验收的发行版。

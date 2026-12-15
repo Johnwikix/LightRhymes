@@ -55,11 +55,11 @@ internal sealed unsafe partial class GpuGraphics
         (PresentAllowsTearing ? PresentFlags.AllowTearing : PresentFlags.None) |
         (nonblocking ? PresentFlags.DoNotWait : PresentFlags.None);
 
-    internal bool WaitForPresentationSlot(WaitHandle wake, long rebuildDeadline)
+    internal bool WaitForPresentationSlot(WaitHandle wake, long rebuildDeadline, bool retryReal = false)
     {
         // The first complete image binds the composition chain. Resizes similarly
         // submit a replacement before publishing the new dimensions to the panel.
-        if (!VerticalSyncEnabled || !_attached || _resized || _presentationSlotReserved ||
+        if ((!VerticalSyncEnabled && !retryReal) || !_attached || _resized || _presentationSlotReserved ||
             _frameLatencyHandle is not { SafeWaitHandle.IsInvalid: false } latency) return true;
 
         long now = Stopwatch.GetTimestamp();

@@ -8,6 +8,8 @@ using WinExSpectrumTest.Rendering;
 
 namespace WinExSpectrumTest.Effects.Folia;
 
+internal enum MachiSnowShelters : uint { None = 0, Viaduct = 1, Market = 2 }
+
 internal readonly record struct MachiDxrFrame(MachiCamera Camera, Vector3 Sky, Vector3 SunDirection,
     Vector3 SunRadiance, float Wetness, float DeltaSeconds, bool ResetHistory, bool RequestRayReconstruction)
 {
@@ -31,6 +33,7 @@ internal readonly record struct MachiDxrFrame(MachiCamera Camera, Vector3 Sky, V
     internal Vector4 SkyWeather { get; init; }
     internal float SkyFlash { get; init; }
     internal float GroundY { get; init; }
+    internal MachiSnowShelters SnowShelters { get; init; }
     internal float AmbientTime { get; init; }
     internal float Rain { get; init; }
     internal bool NoVacancy { get; init; }
@@ -109,6 +112,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         public float SkyFlash, SkyHalfPixel;
         public Vector4 SkyWeather;
         public float GroundY;
+        public MachiSnowShelters SnowShelters;
     }
 
     private int _width, _height;
@@ -200,7 +204,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             {
                 RootSignature = _resolveRoot,
                 ComputeShader = ShaderCompiler.Compile(resolveShader, entry, "cs_6_0")
-            }, "Machi/Resolve/root-v12/celestial-v4/scale-v2/" + entry));
+            }, "Machi/Resolve/root-v12/celestial-v4/scale-v2/snow-shelters-v1/" + entry));
             _constantBuffer = Buffer((ulong)(FrameSlots * 2 * ConstantsStride));
             _mapped = _constantBuffer.Map<byte>(0);
             ReplaceScene(vertices, indices, signPixels, signWidth, signHeight, staticIndexCount, actors, lights, dynamicLights);
@@ -637,6 +641,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             FogAmount = frame.Fog, FogFocus = camera.FocusDistance, FogEmitterCount = _fogEmitterCount,
             ShelterHeights = frame.ShelterHeights, RainSlope = frame.RainSlope,
             SkyFlash = frame.SkyFlash, SkyWeather = frame.SkyWeather, GroundY = frame.GroundY,
+            SnowShelters = frame.SnowShelters,
             SkyHalfPixel = AtmospherePrepared
                 ? 1 / (camera.Projection.M22 * _renderSize.OutputHeight) : 0,
             ShadowLight = useNrd && !requestRayReconstruction ? SelectShadow(frame) : ShadowSource.None

@@ -167,6 +167,12 @@ namespace WinExSpectrumTest.Model
         public string FoliaMachiDenoiser { get => _foliaMachiDenoiser; set => Set(ref _foliaMachiDenoiser, value is "dlss-rr" or "none" or "nrd" ? value : "auto"); }
         private bool _machiDlssFrameGeneration;
         public bool MachiDlssFrameGeneration { get => _machiDlssFrameGeneration; set => Set(ref _machiDlssFrameGeneration, value); }
+        private int _machiDlssFrameGenerationMultiplier = 2;
+        public int MachiDlssFrameGenerationMultiplier
+        {
+            get => _machiDlssFrameGenerationMultiplier;
+            set => Set(ref _machiDlssFrameGenerationMultiplier, Math.Clamp(value, 2, 6));
+        }
         private bool _foliaMachiChromaticAberration = true;
         public bool FoliaMachiChromaticAberration { get => _foliaMachiChromaticAberration; set => Set(ref _foliaMachiChromaticAberration, value); }
         private bool _foliaMachiDepthOfField = true;

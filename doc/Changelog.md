@@ -2,6 +2,15 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-15 光迹万象支持多帧生成，修复雪地硬影和夜班街口路面接缝
+
+- GpuGraphics、GpuRenderer 和 Native/Reconstruction 移除 FG 对垂直同步、30–120 FPS 和显示器刷新率的限制，按 NGX 报告的能力调度多帧生成。
+- WindowSettingsPage、AppSettings、SaveSetting 和 DataJsonService 按窗口保存 2×–6× 首选倍率，超出设备上限时降低实际倍率。旧配置沿用 2×，开关默认关闭。
+- RenderDebugStatistics、RenderDebugViewModel 分列真实帧、生成帧和总提交速率，屏幕实际显示帧率仍需独立验证。详见[交接文档](design/rayscape-dlss-fg-handoff.md)。
+- MachiTrace.hlsl 在各 DXR 场景按屋檐范围和近处遮挡距离平滑调整积雪，避免电线、招牌等高处物体在雪地留下硬边剪影。
+- RayscapeGpuEffect、MachiDxrBackend 和 MachiDxrCamera.hlsl 区分夜班街口高架与九龙摊棚的遮雪范围，保留棚下少雪区域。
+- Build/FoliaMachi/cyberpunk.py、cyberpunk.machi.br 将夜班街口的三块沥青补丁嵌平路面，消除左侧地面接缝处的高度差。
+
 ## 2026-12-15 光迹万象实验性 DLSS 帧生成
 
 - MachiDxrBackend、RayscapeGpuEffect 提供实际追踪分支的深度、运动、相机和历史重置状态。

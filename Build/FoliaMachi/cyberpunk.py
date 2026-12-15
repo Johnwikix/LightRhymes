@@ -408,7 +408,17 @@ def label(p, text, center, width, height, coat):
 
 def pavement():
     p = Part("01 - Road works")
-    p.face(p.points([(-30, 0, 138), (30, 0, 138), (30, 0, -77), (-30, 0, -77)]), "Asphalt")
+    patches = [(-2.61, 7.15, 1.82, 3.2), (2.25, 14.7, 1.37, 2.5), (-2.0, -0.5, 1.84, 2.14)]
+    # Inlay the repairs in one shared grid. Raised patch walls stay dark under snow.
+    xs = sorted({-30, 30} | {x + s * w / 2 for x, _, w, _ in patches for s in (-1, 1)})
+    zs = sorted({-77, 138} | {z + s * h / 2 for _, z, _, h in patches for s in (-1, 1)})
+    rows = [p.points((x, 0, z) for x in xs) for z in zs]
+    for j, (low, high) in enumerate(zip(rows, rows[1:])):
+        cz = (zs[j] + zs[j + 1]) / 2
+        for i, (a, b) in enumerate(zip(xs, xs[1:])):
+            cx = (a + b) / 2
+            repaired = any(abs(cx - x) < w / 2 and abs(cz - z) < h / 2 for x, z, w, h in patches)
+            p.face((high[i], high[i + 1], low[i + 1], low[i]), "Resurfaced" if repaired else "Asphalt")
     # Individual slabs, cast kerbs and a recessed loading bay.
     for side in (-1, 1):
         for j in range(-20, 23):
@@ -473,8 +483,7 @@ def pavement():
         for i in range(-3, 4):
             p.box((x, 0.024, z + i * 0.084), (0.44, 0.005, 0.012), "Cast")
     p.finish("Patched road paint and ribbed access covers")
-    for x, z, w, h in [(-2.61, 7.15, 1.82, 3.2), (2.25, 14.7, 1.37, 2.5), (-2.0, -0.5, 1.84, 2.14)]:
-        p.box((x, -0.008, z), (w, 0.019, h), "Resurfaced")
+    for x, z, w, h in patches:
         for k in range(4):
             # Flat asphalt ribbons take the same snow cover as the patch.
             # Stagger intersecting runs above the 3 mm road markings.

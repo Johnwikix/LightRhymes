@@ -1,17 +1,5 @@
 // Shares the existing NGX gate, device session and Context destructor with SR/RR.
 // The caller owns the command list, input/output textures, fences and presentation.
-API int DlssGenerationDisplayHz(HWND window) noexcept
-{
-    MONITORINFOEXW info{};
-    info.cbSize = sizeof(info);
-    DEVMODEW mode{};
-    mode.dmSize = sizeof(mode);
-    auto monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
-    if (!monitor || !GetMonitorInfoW(monitor, &info) ||
-        !EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode)) return 0;
-    return static_cast<int>(mode.dmDisplayFrequency);
-}
-
 struct DlssGenerationFrame
 {
     ID3D12Resource *color, *depth, *motion, *interpolated, *disable;
@@ -36,6 +24,11 @@ API int DlssGenerationCreate(ID3D12Device* device, ID3D12GraphicsCommandList* li
         // The lock must be released before destroying a partially initialized Context.
         NgxLock lock;
         if (!InitNgx(*context, false, true)) return -2;
+        // NGX reports interpolated frames, excluding the real frame. Older
+        // implementations without this capability support single interpolation.
+        unsigned int count = 0;
+        if (NVSDK_NGX_SUCCEED(context->parameters->Get(NVSDK_NGX_DLSSG_Parameter_MultiFrameCountMax, &count)) && count > 1)
+            context->generationCountMax = count;
         NVSDK_NGX_DLSSG_Create_Params desc{};
         desc.Width = width;
         desc.Height = height;
@@ -51,9 +44,16 @@ API int DlssGenerationCreate(ID3D12Device* device, ID3D12GraphicsCommandList* li
     catch (...) { return -3; }
 }
 
-API int DlssGenerationEvaluate(Context* context, ID3D12GraphicsCommandList* list, const DlssGenerationFrame* frame) noexcept
+API unsigned int DlssGenerationGetMaxMultiplier(const Context* context) noexcept
 {
-    if (!context || !list || !frame || !frame->color || !frame->depth || !frame->motion ||
+    return context ? context->generationCountMax + 1 : 0;
+}
+
+API int DlssGenerationEvaluateMulti(Context* context, ID3D12GraphicsCommandList* list,
+    const DlssGenerationFrame* frame, unsigned int count, unsigned int index) noexcept
+{
+    if (!context || !index || index > count || count > context->generationCountMax ||
+        !list || !frame || !frame->color || !frame->depth || !frame->motion ||
         !frame->interpolated || !frame->disable) return -1;
     try
     {
@@ -65,7 +65,8 @@ API int DlssGenerationEvaluate(Context* context, ID3D12GraphicsCommandList* list
         inputs.pOutputDisableInterpolation = frame->disable;
 
         NVSDK_NGX_DLSSG_Opt_Eval_Params params{};
-        params.multiFrameCount = params.multiFrameIndex = 1;
+        params.multiFrameCount = count;
+        params.multiFrameIndex = index;
         params.reset = frame->reset != 0;
         params.colorBuffersHDR = frame->hdr != 0;
         params.cameraMotionIncluded = true;

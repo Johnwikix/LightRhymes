@@ -8,7 +8,7 @@ using WinExSpectrumTest.Service;
 
 namespace WinExSpectrumTest.Rendering;
 
-internal enum DlssGenerationStatus { Off, Waiting, Unsupported, Timing, NoInputs, Active, Failed, Busy, Suspended }
+internal enum DlssGenerationStatus { Off, Waiting, Unsupported, NoInputs, Active, Failed, Busy, Suspended }
 
 internal interface IDlssGenerationSource
 {
@@ -40,20 +40,20 @@ internal sealed unsafe partial class GpuGraphics
     private GpuFramePacer? _generationPacer;
     private WaitHandle? _generationWake;
     private double _generationInterval;
-    private long _generationDisplayChecked;
-    private int _generationDisplayHz;
-    private nint _generationWindow;
+    private int _generationMultiplier;
+    internal int SubmittedFrames { get; private set; }
+    internal bool GenerationWoken { get; private set; }
     private DlssGenerationStatus _generationPolicy;
 
     [LibraryImport("Spectrum.Reconstruction")]
     private static partial int DlssGenerationCreate(nint device, nint list, int width, int height,
         int renderWidth, int renderHeight, out nint handle);
     [LibraryImport("Spectrum.Reconstruction")]
-    private static partial int DlssGenerationEvaluate(nint handle, nint list, DlssGenerationFrame* frame);
+    private static partial int DlssGenerationEvaluateMulti(nint handle, nint list, DlssGenerationFrame* frame, int count, int index);
     [LibraryImport("Spectrum.Reconstruction", EntryPoint = "ReconstructionDestroy")]
     private static partial void DestroyGeneration(nint handle);
     [LibraryImport("Spectrum.Reconstruction")]
-    private static partial int DlssGenerationDisplayHz(nint window);
+    private static partial int DlssGenerationGetMaxMultiplier(nint handle);
 
     private sealed class GenerationSession : IDisposable
     {
@@ -61,8 +61,9 @@ internal sealed unsafe partial class GpuGraphics
         internal ID3D12Resource Real = null!, Generated = null!, Disable = null!, Readback = null!;
         internal byte* Veto;
         internal long Evaluations, GeneratedSubmissions, RealSubmissions, Skipped;
-        internal int ConsecutiveSkips;
+        internal int ConsecutiveSkips, Multiplier, MaxMultiplier;
         internal bool Hdr;
+        internal long FrameStarted;
 
         public void Dispose()
         {
@@ -82,20 +83,24 @@ internal sealed unsafe partial class GpuGraphics
         }
     }
 
-    internal void ConfigureGeneration(bool requested, bool suspended, float rate, nint window, GpuFramePacer pacer, WaitHandle wake)
+    internal void ConfigureGeneration(bool requested, bool suspended, float rate, int multiplier, GpuFramePacer pacer, WaitHandle wake)
     {
         if (!requested && !_generationRequested) return;
         _generationRequested = requested;
         _generationPacer = pacer;
         _generationWake = wake;
-        _generationWindow = window;
-        double interval = rate > 0 ? Stopwatch.Frequency / (2d * rate) : 0;
-        if (_generationInterval != interval) _resetGeneration = true;
+        multiplier = Math.Clamp(multiplier, 2, 6);
+        double interval = rate > 0 ? Stopwatch.Frequency / (double)rate : 0;
+        if (_generationInterval != interval || _generationMultiplier != multiplier)
+        {
+            _resetGeneration = true;
+            _generationFailure = DlssGenerationStatus.Off;
+        }
+        _generationMultiplier = multiplier;
         _generationInterval = interval;
         _generationPolicy = !requested ? DlssGenerationStatus.Off :
             suspended ? DlssGenerationStatus.Suspended :
             _adapterVendorId != 0x10de || !_hardwareRaytracing ? DlssGenerationStatus.Unsupported :
-            !VerticalSyncEnabled || rate is < 30 or > 120 ? DlssGenerationStatus.Timing :
             DlssGenerationStatus.Waiting;
         if (!requested) _generationFailure = DlssGenerationStatus.Off;
     }
@@ -126,21 +131,6 @@ internal sealed unsafe partial class GpuGraphics
         }
         try
         {
-            long now = Environment.TickCount64;
-            if (_generationDisplayChecked == 0 || now - _generationDisplayChecked >= 1000)
-            {
-                int hz = DlssGenerationDisplayHz(_generationWindow);
-                if (_generationDisplayHz != hz) _resetGeneration = true;
-                _generationDisplayHz = hz;
-                _generationDisplayChecked = now;
-            }
-            // EnumDisplaySettings rounds fractional display rates (e.g. 119.88 Hz).
-            if (_generationDisplayHz + 1.001 < Stopwatch.Frequency / _generationInterval)
-            {
-                ReleaseGeneration();
-                _generationStatus = DlssGenerationStatus.Timing;
-                return;
-            }
             if (_generation != null && _generation.Hdr != _hdr) ReleaseGeneration();
             if (_generation == null)
             {
@@ -153,6 +143,8 @@ internal sealed unsafe partial class GpuGraphics
                 InitializeGeneration(_generation);
                 _generationStatus = DlssGenerationStatus.Waiting;
             }
+            _generation.Multiplier = Math.Min(_generationMultiplier, _generation.MaxMultiplier);
+            _generation.FrameStarted = Stopwatch.GetTimestamp();
             source.SupplyGenerationInputs = true;
         }
         catch (Exception error)
@@ -174,7 +166,7 @@ internal sealed unsafe partial class GpuGraphics
             ResourceDescription.Texture2D(OutputFormat, (uint)Width, (uint)Height, 1, 1, 1, 0, ResourceFlags.AllowUnorderedAccess),
             ResourceStates.UnorderedAccess);
         session.Disable = _device.CreateCommittedResource(new HeapProperties(HeapType.Default), HeapFlags.None,
-            ResourceDescription.Buffer(4, ResourceFlags.AllowUnorderedAccess), ResourceStates.UnorderedAccess);
+            ResourceDescription.Buffer(4, ResourceFlags.AllowUnorderedAccess), ResourceStates.Common);
         session.Readback = _device.CreateCommittedResource(new HeapProperties(HeapType.Readback), HeapFlags.None,
             ResourceDescription.Buffer(4), ResourceStates.CopyDest);
         session.Veto = session.Readback.Map<byte>(0);
@@ -198,7 +190,8 @@ internal sealed unsafe partial class GpuGraphics
         }
         Submit();
         WaitForGpu(SignalGpu());
-        AppLog.Info($"DLSS FG initialized {_machiRenderSize.Width}x{_machiRenderSize.Height} -> {Width}x{Height}, HDR={_hdr}");
+        session.MaxMultiplier = DlssGenerationGetMaxMultiplier(session.Handle);
+        AppLog.Info($"DLSS FG initialized max={session.MaxMultiplier}x, {_machiRenderSize.Width}x{_machiRenderSize.Height} -> {Width}x{Height}, HDR={_hdr}");
     }
 
     private bool GenerateAndPresent(GenerationSession session, DlssGenerationFrame frame, float white, float peak)
@@ -208,16 +201,115 @@ internal sealed unsafe partial class GpuGraphics
         ulong rendered = SignalGpu();
         CommitAntialiasTiming(rendered);
         // Isolate NGX recording. If it fails we discard only this list and still have the real image.
-        long started = Stopwatch.GetTimestamp();
-        BeginCommands();
-        if (CaptureTimings) LastGpuWaitMilliseconds += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         frame.Color = session.Real.NativePointer;
         frame.Interpolated = session.Generated.NativePointer;
         frame.Disable = session.Disable.NativePointer;
         frame.Hdr = _hdr ? 1u : 0;
         if (_resetGeneration) frame.Reset = 1;
+
+        // Keep the same inputs for the full 1..N sequence, even on reset or veto.
+        // On a busy swap chain, finish evaluating without further generated
+        // presents. An interrupted sequence can leave stale motion after reset
+        // on 310.9.1, so retire the session if a control wake cuts it short.
+        double deadline = 0;
+        int evaluated = 0;
+        bool skipOutput = false;
+        bool retryAvailable = true;
+        bool generated = false;
+        for (int index = 1; index < session.Multiplier; index++)
+        {
+            if (index > 1 && (GenerationWoken || _generationWake!.WaitOne(0)))
+            {
+                GenerationWoken = true;
+                break;
+            }
+            if (!EvaluateGeneration(session, frame, index)) break;
+            evaluated = index;
+            if (skipOutput || frame.Reset != 0 || *session.Veto != 0) continue;
+            if (generated && !WaitForGenerationOutput(deadline)) break;
+            deadline = 0;
+            if (!CopyGenerationOutput(session.Generated, ResourceStates.UnorderedAccess, true, out bool busy))
+            {
+                // At most one short non-vblank retry for the entire sequence.
+                // Keep most of the remaining budget for the retained real frame.
+                if (!busy || !retryAvailable || !RetryGeneratedFrame(session))
+                {
+                    skipOutput = true;
+                    continue;
+                }
+                retryAvailable = false;
+            }
+            generated = true;
+            session.GeneratedSubmissions++;
+            long now = Stopwatch.GetTimestamp();
+            // Spend only the remaining real-frame budget, including subsequent
+            // evaluations and copies. Never feed the previous frame's waits back
+            // into the pacer. Uncapped output follows GPU and swap-chain readiness.
+            double remaining = session.FrameStarted + _generationInterval - now;
+            deadline = now + Math.Max(0, remaining) / (session.Multiplier - index);
+        }
+        if (generated && !GenerationWoken && evaluated == session.Multiplier - 1 && deadline > 0)
+            WaitForGenerationOutput(deadline);
+        if (generated) session.ConsecutiveSkips = 0;
+        else
+        {
+            session.Skipped++;
+            if (session.ConsecutiveSkips < 4) session.ConsecutiveSkips++;
+        }
+        bool submitted = CopyGenerationOutput(session.Real, ResourceStates.NonPixelShaderResource, false, out _);
+        if (submitted)
+        {
+            session.RealSubmissions++;
+            ((IMachiRenderEffect)_effect).MachiFramePresented();
+        }
+        _resetGeneration = !submitted;
+        if (_generationFailure != DlssGenerationStatus.Off)
+        {
+            ReleaseGeneration();
+            _generationStatus = DlssGenerationStatus.Failed;
+        }
+        else if (evaluated < session.Multiplier - 1)
+        {
+            ReleaseGeneration();
+            _generationStatus = DlssGenerationStatus.Waiting;
+        }
+        else if (generated && submitted) _generationStatus = DlssGenerationStatus.Active;
+        else if (frame.Reset != 0 || !submitted || session.ConsecutiveSkips >= 4)
+            _generationStatus = DlssGenerationStatus.Waiting;
+        return submitted;
+    }
+
+    private bool RetryGeneratedFrame(GenerationSession session)
+    {
+        long now = Stopwatch.GetTimestamp();
+        double remaining = session.FrameStarted + _generationInterval - now;
+        if (remaining <= 0) return false;
+        double retryAt = now + Math.Min(Stopwatch.Frequency * .001, remaining * .25);
+        GenerationWoken = !_generationPacer!.WaitUntil(retryAt);
+        if (CaptureTimings) LastGpuWaitMilliseconds += Stopwatch.GetElapsedTime(now).TotalMilliseconds;
+        return !GenerationWoken && Stopwatch.GetTimestamp() < session.FrameStarted + _generationInterval &&
+            PresentFrame(true, out _);
+    }
+
+    private bool WaitForGenerationOutput(double deadline)
+    {
+        long started = Stopwatch.GetTimestamp();
+        bool ready = _generationPacer!.WaitUntil(deadline) &&
+            WaitForPresentationSlot(_generationWake!, long.MaxValue);
+        if (CaptureTimings) LastGpuWaitMilliseconds += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        GenerationWoken = !ready;
+        return ready;
+    }
+
+    private bool EvaluateGeneration(GenerationSession session, DlssGenerationFrame frame, int index)
+    {
+        long started = Stopwatch.GetTimestamp();
+        BeginCommands();
+        if (CaptureTimings) LastGpuWaitMilliseconds += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        // Buffers decay to COMMON at the end of each ExecuteCommandLists batch.
+        Transition(session.Disable, ResourceStates.Common, ResourceStates.UnorderedAccess);
         int result;
-        try { result = DlssGenerationEvaluate(session.Handle, _commands.NativePointer, &frame); }
+        try { result = DlssGenerationEvaluateMulti(session.Handle, _commands.NativePointer, &frame, session.Multiplier - 1, index); }
         catch (Exception error)
         {
             AppLog.Caught(error);
@@ -234,52 +326,18 @@ internal sealed unsafe partial class GpuGraphics
             WaitForGpu(SignalGpu());
             if (CaptureTimings) LastGpuWaitMilliseconds += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             session.Evaluations++;
+            return true;
         }
         else
         {
             _commands.Close();
             AppLog.Info($"DLSS FG evaluation failed 0x{result:X8}, real frames only");
             _generationFailure = DlssGenerationStatus.Failed;
+            return false;
         }
-
-        bool generated = false;
-        if (result == 0 && frame.Reset == 0 && *session.Veto == 0)
-        {
-            generated = CopyGenerationOutput(session.Generated, ResourceStates.UnorderedAccess, true);
-            if (generated)
-            {
-                session.GeneratedSubmissions++;
-                session.ConsecutiveSkips = 0;
-                // Leave enough time between presents for composition. Control changes interrupt this wait.
-                double deadline = Stopwatch.GetTimestamp() + _generationInterval;
-                if (_generationPacer!.WaitUntil(deadline))
-                    WaitForPresentationSlot(_generationWake!, (long)(deadline + _generationInterval));
-            }
-        }
-        if (!generated)
-        {
-            session.Skipped++;
-            if (session.ConsecutiveSkips < 4) session.ConsecutiveSkips++;
-        }
-        bool submitted = CopyGenerationOutput(session.Real, ResourceStates.NonPixelShaderResource, false);
-        if (submitted)
-        {
-            session.RealSubmissions++;
-            ((IMachiRenderEffect)_effect).MachiFramePresented();
-        }
-        _resetGeneration = !submitted;
-        if (_generationFailure != DlssGenerationStatus.Off)
-        {
-            ReleaseGeneration();
-            _generationStatus = DlssGenerationStatus.Failed;
-        }
-        else if (generated && submitted) _generationStatus = DlssGenerationStatus.Active;
-        else if (frame.Reset != 0 || !submitted || session.ConsecutiveSkips >= 4)
-            _generationStatus = DlssGenerationStatus.Waiting;
-        return submitted;
     }
 
-    private bool CopyGenerationOutput(ID3D12Resource source, ResourceStates before, bool generated)
+    private bool CopyGenerationOutput(ID3D12Resource source, ResourceStates before, bool generated, out bool busy)
     {
         BeginCommands();
         var target = _backBuffers[(int)_swapChain.CurrentBackBufferIndex]!;
@@ -290,12 +348,14 @@ internal sealed unsafe partial class GpuGraphics
         Transition(source, ResourceStates.CopySource, generated ? ResourceStates.UnorderedAccess : ResourceStates.Common);
         Submit();
         ulong copied = SignalGpu();
-        bool submitted = PresentFrame(generated, out bool busy);
+        bool submitted = PresentFrame(generated, out busy);
         // DO_NOT_WAIT leaves the same buffer current on WAS_STILL_DRAWING.
         // Retry the real frame once, without duplicating simulation or NGX evaluation.
-        if (!generated && busy &&
-            WaitForPresentationSlot(_generationWake!, (long)(Stopwatch.GetTimestamp() + _generationInterval)))
-            submitted = PresentFrame();
+        if (!generated && busy && !GenerationWoken)
+        {
+            GenerationWoken = !WaitForPresentationSlot(_generationWake!, long.MaxValue, retryReal: true);
+            if (!GenerationWoken) submitted = PresentFrame();
+        }
         long started = Stopwatch.GetTimestamp();
         WaitForGpu(copied);
         if (CaptureTimings) LastGpuWaitMilliseconds += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
@@ -306,7 +366,6 @@ internal sealed unsafe partial class GpuGraphics
     {
         ReleaseGeneration();
         if (_generationRequested) _generationStatus = DlssGenerationStatus.Suspended;
-        _generationDisplayChecked = 0;
     }
 
     private void ReleaseGeneration()

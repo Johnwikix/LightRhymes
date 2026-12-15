@@ -76,6 +76,11 @@ public sealed class RenderDebugViewModel : ObservableObject, IDisposable
                 frame.Hdr ? "HDR10" : "SDR", aa, limit,
                 _resources.GetString(frame.VerticalSync ? "RenderDebugVSync"
                     : frame.Tearing ? "RenderDebugTearing" : "RenderDebugComposed"), timingLabel, timing);
+            if (frame.SubmittedFrames >= 0)
+            {
+                renderBlock += "\n" + string.Format(CultureInfo.CurrentCulture, _resources.GetString("RenderDebugGeneration"),
+                    sample.RealSubmissions / seconds, sample.GeneratedSubmissions / seconds);
+            }
         }
         Text = hardwareBlock.Length > 0 ? renderBlock + "\n" + hardwareBlock : renderBlock;
     }

@@ -960,6 +960,8 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             Fog = fog * (1 - environment.Daylight * (isCruise ? .78f : .64f)),
             SkyWeather = new(environment.Rain, environment.Snow, fog, environment.Daylight),
             SkyFlash = flash, GroundY = asset.Weather.GroundY,
+            SnowShelters = isTidegate ? MachiSnowShelters.Viaduct :
+                asset.SceneId == "kowloon" ? MachiSnowShelters.Market : MachiSnowShelters.None,
             SkyBottom = environment.SkyBottom, Artificial = environment.Artificial,
             SnowCover = environment.SnowCover, Mist = environment.Mist, Haze = environment.Haze,
             SpectrumEnabled = spectrumStrength > 0, NeonPeakEnabled = neonPeakEnabled, CruiseNeonColorShift = neonColorShift,

@@ -151,6 +151,7 @@ struct Context
     NVSDK_NGX_Parameter* parameters = nullptr;
     NVSDK_NGX_Handle* dlss = nullptr;
     bool ngx = false;
+    uint32_t generationCountMax = 1;
     uint32_t outputWidth = 0, outputHeight = 0;
 
     ~Context()

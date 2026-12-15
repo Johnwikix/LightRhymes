@@ -816,9 +816,10 @@ namespace WinExSpectrumTest.ViewModel
                 OnPropertyChanged(nameof(RayscapeBoardFontWeight));
                 return;
             }
-            if (name == nameof(AppSettings.MachiDlssFrameGeneration))
+            if (name is nameof(AppSettings.MachiDlssFrameGeneration) or nameof(AppSettings.MachiDlssFrameGenerationMultiplier))
             {
                 OnPropertyChanged(nameof(MachiDlssFrameGeneration));
+                OnPropertyChanged(nameof(MachiGenerationMultiplierIndex));
                 OnPropertyChanged(nameof(MachiGenerationDescription));
                 return;
             }

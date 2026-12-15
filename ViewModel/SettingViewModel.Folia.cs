@@ -325,14 +325,29 @@ public partial class SettingViewModel
         set => _settings.MachiDlssFrameGeneration = value;
     }
 
+    public int MachiGenerationMultiplierIndex
+    {
+        get => _settings.MachiDlssFrameGenerationMultiplier - 2;
+        set
+        {
+            if (_isInitialized && value is >= 0 and <= 4)
+                _settings.MachiDlssFrameGenerationMultiplier = value + 2;
+        }
+    }
+
     public string MachiGenerationDescription
     {
         get
         {
+            var current = _owner.Reconstruction.Status;
             var status = !MachiDlssFrameGeneration ? Rendering.DlssGenerationStatus.Off :
-                !_owner.Reconstruction.Known ? Rendering.DlssGenerationStatus.Waiting :
-                _owner.Reconstruction.Status.Generation;
-            return new Microsoft.Windows.ApplicationModel.Resources.ResourceLoader().GetString("MachiGeneration" + status);
+                !_owner.Reconstruction.Known || current.Generation == Rendering.DlssGenerationStatus.Off
+                    ? Rendering.DlssGenerationStatus.Waiting : current.Generation;
+            var resources = new ResourceLoader();
+            string description = resources.GetString("MachiGeneration" + status);
+            if (status != Rendering.DlssGenerationStatus.Active) return description;
+            return string.Format(CultureInfo.CurrentCulture, description,
+                current.GenerationMultiplier, current.GenerationMaxMultiplier);
         }
     }
 
@@ -579,6 +594,7 @@ public partial class SettingViewModel
         OnPropertyChanged(nameof(FoliaMachiSamplesPerPixel));
         OnPropertyChanged(nameof(FoliaMachiMaxBounces));
         OnPropertyChanged(nameof(MachiDlssFrameGeneration));
+        OnPropertyChanged(nameof(MachiGenerationMultiplierIndex));
         OnPropertyChanged(nameof(MachiGenerationDescription));
         OnPropertyChanged(nameof(FoliaMachiChromaticAberration));
         OnPropertyChanged(nameof(FoliaMachiDepthOfField));

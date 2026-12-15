@@ -9,7 +9,8 @@ using WinExSpectrumTest.Service;
 namespace WinExSpectrumTest.Rendering;
 
 internal readonly record struct GpuRenderSettings(int Width, int Height, bool Active, bool Hdr, float WhiteNits, float PeakNits,
-    float FramesPerSecond, EffectDescriptor Effect, GpuSceneOptions Scene, bool VerticalSyncEnabled = false, bool DlssGeneration = false, bool Wallpaper = false);
+    float FramesPerSecond, EffectDescriptor Effect, GpuSceneOptions Scene, bool VerticalSyncEnabled = false, bool DlssGeneration = false, bool Wallpaper = false,
+    int DlssGenerationMultiplier = 2);
 
 /// <summary>Owns the GPU host and active effect on one explicitly started worker.</summary>
 internal sealed class GpuRenderer
@@ -290,7 +291,7 @@ internal sealed class GpuRenderer
                         pacer.Reset();
                     }
                     graphics.ConfigureGeneration(settings.DlssGeneration, settings.Wallpaper || nextRebuild != long.MaxValue,
-                        settings.FramesPerSecond, _hwnd, pacer, _wake);
+                        settings.FramesPerSecond, settings.DlssGenerationMultiplier, pacer, _wake);
                     if (!graphics.WaitForPresentationSlot(_wake, nextRebuild)) continue;
 
                     now = Stopwatch.GetTimestamp();
@@ -311,11 +312,17 @@ internal sealed class GpuRenderer
                             graphics.LastPresentMilliseconds, graphics.LastGpuWaitMilliseconds, graphics.RenderSize,
                             reconstruction.Active, settings.Scene.DlssPreset, hdr, graphics.PresentAllowsTearing, settings.FramesPerSecond,
                             graphics.LastAntialiasMilliseconds, reconstruction.Machi == MachiRenderStatus.RayReconstruction,
-                            graphics.VerticalSyncEnabled));
+                            graphics.VerticalSyncEnabled, settings.DlssGeneration ? graphics.SubmittedFrames : -1));
                     if (!graphics.ReconstructionDeferred && _lastReconstruction != reconstruction)
                     {
                         _lastReconstruction = reconstruction;
                         _publishReconstruction(reconstruction);
+                    }
+                    // A subframe wait may already have consumed the auto-reset wake.
+                    if (graphics.GenerationWoken)
+                    {
+                        pacer.Reset();
+                        continue;
                     }
                 }
                 catch (Exception ex)
