@@ -63,10 +63,10 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             var machi = _effect as IMachiRenderEffect;
             var machiStatus = machi?.MachiStatus ?? MachiRenderStatus.Idle;
             if (!_stageOwnsReconstruction || machi == null)
-                return new(_capabilities, _options.Mode, _activeMode, _unsupportedScale, _hardwareRaytracing, machiStatus);
+                return new(_capabilities, _options.Mode, _activeMode, _unsupportedScale, _hardwareRaytracing, machiStatus, _generationStatus);
             var active = machiStatus == MachiRenderStatus.RayReconstruction ? ReconstructionMode.Off
                 : machi.MachiSuperResolution >= ReconstructionMode.XeSS ? machi.MachiSuperResolution : _activeMode;
-            return new(_capabilities, _machiRequestedMode, active, machi.MachiUnsupportedScale, _hardwareRaytracing, machiStatus);
+            return new(_capabilities, _machiRequestedMode, active, machi.MachiUnsupportedScale, _hardwareRaytracing, machiStatus, _generationStatus);
         }
     }
     private ColorOutputPipelines _pipelines = null!;
@@ -134,7 +134,7 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             _commands.Close();
             _submission[0] = _commands;
             _fence = _device.CreateFence(0, FenceFlags.None);
-            _rtvs = _device.CreateDescriptorHeap(new DescriptorHeapDescription(DescriptorHeapType.RenderTargetView, 6));
+            _rtvs = _device.CreateDescriptorHeap(new DescriptorHeapDescription(DescriptorHeapType.RenderTargetView, 7));
             _srvs = _device.CreateDescriptorHeap(new DescriptorHeapDescription(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView, 3, DescriptorHeapFlags.ShaderVisible));
             _rtvStride = (int)_device.GetDescriptorHandleIncrementSize(DescriptorHeapType.RenderTargetView);
             _srvStride = (int)_device.GetDescriptorHandleIncrementSize(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView);
@@ -313,6 +313,8 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
 
     private void CreateSceneResources(GpuSceneOptions options, GpuRenderSize size)
     {
+        ReleaseGeneration();
+        _generationFailure = DlssGenerationStatus.Off;
         _aaAcceptPending = false;
         _frameIndex = 0;
         _nextFrameIndex = 0;
@@ -504,6 +506,7 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             CreateSceneResources(_options);
             ResetHistory();
         }
+        PrepareGeneration();
         BeginAntialiasTimingFrame();
         if (_effect is ITemporalGpuEffect { ResetHistoryRequested: true }) _temporal?.Reset();
         if (PipelineEnabled) return RenderPipelined(elapsed, white, peak);
@@ -519,6 +522,7 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
         Transition(_scene!, ResourceStates.RenderTarget, ResourceStates.PixelShaderResource);
         if (!_effect.CanPresentFrame)
         {
+            _resetGeneration = true;
             // Glyph and image staging reuse their buffers only after these commands complete.
             Submit();
             WaitForGpu(SignalGpu());
@@ -561,12 +565,20 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
 
     internal void ResetHistory()
     {
+        _resetGeneration = true;
         _temporal?.Reset();
         if (_effect is IMachiRenderEffect machi) machi.ResetMachiHistory();
     }
 
     private bool ComposeAndPresent(float white, float peak)
     {
+        if (_generation != null && _effect is IDlssGenerationSource source)
+        {
+            var frame = source.GenerationFrame;
+            if (frame.Motion != 0) return GenerateAndPresent(_generation, frame, white, peak);
+            _resetGeneration = true;
+            _generationStatus = DlssGenerationStatus.NoInputs;
+        }
         RecordComposition(white, peak);
         Submit();
         ulong rendered = SignalGpu();
@@ -579,7 +591,7 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
         return presented;
     }
 
-    private void RecordComposition(float white, float peak)
+    private void RecordComposition(float white, float peak, ID3D12Resource? retained = null)
     {
         bool spatial = _antialias != null && (!_stageOwnsReconstruction ||
             _effect is IMachiRenderEffect { MachiStatus: not MachiRenderStatus.RayReconstruction, MachiSuperResolution: < ReconstructionMode.XeSS });
@@ -615,24 +627,30 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
         }
         _commands.SetGraphicsRootDescriptorTable(2, sceneSrv);
         int buffer = (int)_swapChain.CurrentBackBufferIndex;
-        Transition(_backBuffers[buffer]!, ResourceStates.Common, ResourceStates.RenderTarget);
-        _commands.OMSetRenderTargets(Rtv(buffer), null);
+        var output = retained ?? _backBuffers[buffer]!;
+        Transition(output, ResourceStates.Common, ResourceStates.RenderTarget);
+        _commands.OMSetRenderTargets(Rtv(retained != null ? 6 : buffer), null);
         _commands.SetPipelineState(spatial ? _smaa != null ? _pipelines.PreparedOutput : _pipelines.AntialiasOutput : _pipelines.Output);
         _commands.DrawInstanced(3, 1, 0, 0);
         // FXAA is fused with color encoding in AntialiasOutput; report that whole pass.
         if (spatial && _activeMode == ReconstructionMode.Fxaa) EndAntialiasTiming();
-        Transition(_backBuffers[buffer]!, ResourceStates.RenderTarget, ResourceStates.Common);
+        Transition(output, ResourceStates.RenderTarget, retained == null ? ResourceStates.Common : ResourceStates.NonPixelShaderResource);
         ResolveAntialiasTiming();
     }
 
-    private bool PresentFrame()
+    private bool PresentFrame() => PresentFrame(false, out _);
+
+    private bool PresentFrame(bool generated, out bool busy)
     {
         long started = CaptureTimings ? Stopwatch.GetTimestamp() : 0;
         var result = _swapChain.Present(PresentationSyncInterval, PresentationFlags(nonblocking: true));
         _presentationSlotReserved = false;
-        if (CaptureTimings) LastPresentMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-        bool submitted = result.Code != (int)Vortice.DXGI.ResultCode.WasStillDrawing;
+        if (CaptureTimings) LastPresentMilliseconds += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        busy = result.Code == (int)Vortice.DXGI.ResultCode.WasStillDrawing;
+        bool submitted = !busy;
         if (submitted) result.CheckError();
+        if (generated) return submitted && result.Code == 0;
+        if (_generation != null && result.Code != 0) submitted = false;
         LastFrameRendered = true;
         if (submitted && (!_attached || _resized))
         {
@@ -740,6 +758,7 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             if (_fence != null) WaitForGpu();
         }
         catch (Exception ex) { App.WriteCrashLog("GPU drain", ex.Message, ex); }
+        ReleaseGeneration();
         ReleaseSizeResources();
         DisposeAntialiasTiming();
         DisposeResource(_effect);
@@ -816,4 +835,4 @@ internal readonly record struct GpuSceneOptions(int RenderScalePercent, Reconstr
 
 /// <summary>Immutable render-thread status, marshalled to the UI only when it changes.</summary>
 internal readonly record struct ReconstructionStatus(uint Capabilities, ReconstructionMode Requested, ReconstructionMode Active, bool UnsupportedScale = false,
-    bool HardwareRaytracing = false, MachiRenderStatus Machi = MachiRenderStatus.Idle);
+    bool HardwareRaytracing = false, MachiRenderStatus Machi = MachiRenderStatus.Idle, DlssGenerationStatus Generation = DlssGenerationStatus.Off);

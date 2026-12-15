@@ -165,6 +165,8 @@ namespace WinExSpectrumTest.Model
         public string FoliaMachiScene { get => _foliaMachiScene; set => Set(ref _foliaMachiScene, value is "konbini" or "station" or "kowloon" or "cruise" or "cyberpunk" ? value : "auto"); }
         public bool FoliaMachiMotion { get => _foliaMachiMotion; set => Set(ref _foliaMachiMotion, value); }
         public string FoliaMachiDenoiser { get => _foliaMachiDenoiser; set => Set(ref _foliaMachiDenoiser, value is "dlss-rr" or "none" or "nrd" ? value : "auto"); }
+        private bool _machiDlssFrameGeneration;
+        public bool MachiDlssFrameGeneration { get => _machiDlssFrameGeneration; set => Set(ref _machiDlssFrameGeneration, value); }
         private bool _foliaMachiChromaticAberration = true;
         public bool FoliaMachiChromaticAberration { get => _foliaMachiChromaticAberration; set => Set(ref _foliaMachiChromaticAberration, value); }
         private bool _foliaMachiDepthOfField = true;

@@ -9,7 +9,7 @@ using WinExSpectrumTest.Service;
 namespace WinExSpectrumTest.Rendering;
 
 internal readonly record struct GpuRenderSettings(int Width, int Height, bool Active, bool Hdr, float WhiteNits, float PeakNits,
-    float FramesPerSecond, EffectDescriptor Effect, GpuSceneOptions Scene, bool VerticalSyncEnabled = false);
+    float FramesPerSecond, EffectDescriptor Effect, GpuSceneOptions Scene, bool VerticalSyncEnabled = false, bool DlssGeneration = false, bool Wallpaper = false);
 
 /// <summary>Owns the GPU host and active effect on one explicitly started worker.</summary>
 internal sealed class GpuRenderer
@@ -180,6 +180,7 @@ internal sealed class GpuRenderer
                     try
                     {
                         graphics?.Drain();
+                        graphics?.ResetHistory();
                         pauseRequest.TrySetResult();
                     }
                     catch (Exception ex)
@@ -192,6 +193,12 @@ internal sealed class GpuRenderer
                 if (!settings.Active || settings.Width <= 0 || settings.Height <= 0)
                 {
                     if (pauseRequest == null) graphics?.Drain();
+                    graphics?.SuspendGeneration();
+                    if (graphics != null && settings.DlssGeneration && _lastReconstruction != graphics.Reconstruction)
+                    {
+                        _lastReconstruction = graphics.Reconstruction;
+                        _publishReconstruction(graphics.Reconstruction);
+                    }
                     graphics?.ResetHistory();
                     _wake.WaitOne();
                     previous = Stopwatch.GetTimestamp();
@@ -282,6 +289,8 @@ internal sealed class GpuRenderer
                         graphics.VerticalSyncEnabled = settings.VerticalSyncEnabled;
                         pacer.Reset();
                     }
+                    graphics.ConfigureGeneration(settings.DlssGeneration, settings.Wallpaper || nextRebuild != long.MaxValue,
+                        settings.FramesPerSecond, _hwnd, pacer, _wake);
                     if (!graphics.WaitForPresentationSlot(_wake, nextRebuild)) continue;
 
                     now = Stopwatch.GetTimestamp();

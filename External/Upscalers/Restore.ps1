@@ -16,6 +16,7 @@ $packages = @(
         'Kits/FidelityFX/upscalers/include/ffx_upscale.h', 'Kits/FidelityFX/docs/license.md',
         'Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll', 'Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll') },
     @{ Name = 'dlss'; Repo = 'NVIDIA/DLSS'; Commit = '374959484e79a640feaba44c93ac8cfb0a03f5b5'; Files = @(
+        'include/nvsdk_ngx_defs_dlssg.h', 'include/nvsdk_ngx_params_dlssg.h', 'include/nvsdk_ngx_helpers_dlssg_d3d.h', 'lib/Windows_x86_64/rel/nvngx_dlssg.dll',
         'include/nvsdk_ngx.h', 'include/nvsdk_ngx_defs.h', 'include/nvsdk_ngx_params.h',
         'include/nvsdk_ngx_helpers.h', 'include/nvsdk_ngx_helpers_d3d.h', 'include/nvsdk_ngx_helpers_cuda.h', 'LICENSE.txt',
         'include/nvsdk_ngx_defs_dlssd.h', 'include/nvsdk_ngx_params_dlssd.h', 'include/nvsdk_ngx_helpers_dlssd.h',

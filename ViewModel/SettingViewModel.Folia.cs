@@ -319,6 +319,23 @@ public partial class SettingViewModel
         }
     }
 
+    public bool MachiDlssFrameGeneration
+    {
+        get => _settings.MachiDlssFrameGeneration;
+        set => _settings.MachiDlssFrameGeneration = value;
+    }
+
+    public string MachiGenerationDescription
+    {
+        get
+        {
+            var status = !MachiDlssFrameGeneration ? Rendering.DlssGenerationStatus.Off :
+                !_owner.Reconstruction.Known ? Rendering.DlssGenerationStatus.Waiting :
+                _owner.Reconstruction.Status.Generation;
+            return new Microsoft.Windows.ApplicationModel.Resources.ResourceLoader().GetString("MachiGeneration" + status);
+        }
+    }
+
     public bool FoliaMachiChromaticAberration
     {
         get => _settings.FoliaMachiChromaticAberration;
@@ -561,6 +578,8 @@ public partial class SettingViewModel
         OnPropertyChanged(nameof(FoliaMachiDenoiserIndex));
         OnPropertyChanged(nameof(FoliaMachiSamplesPerPixel));
         OnPropertyChanged(nameof(FoliaMachiMaxBounces));
+        OnPropertyChanged(nameof(MachiDlssFrameGeneration));
+        OnPropertyChanged(nameof(MachiGenerationDescription));
         OnPropertyChanged(nameof(FoliaMachiChromaticAberration));
         OnPropertyChanged(nameof(FoliaMachiDepthOfField));
         OnPropertyChanged(nameof(FoliaMachiBloom));

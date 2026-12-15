@@ -1,6 +1,6 @@
 # Reconstruction SDKs
 
-The files required to build the XeSS-SR, FSR 3.1 and DLSS/DLAA and Ray Reconstruction adapters are
+The files required to build the XeSS-SR, FSR 3.1 and DLSS/DLAA and Ray Reconstruction / Frame Generation adapters are
 kept in this repository at the official upstream commits listed below. A normal
 checkout does not need a separate SDK download. Verify the vendored files with:
 
@@ -19,7 +19,7 @@ approximately 205 MiB; each vendor keeps its own license.
 
 - XeSS: https://github.com/intel/xess, `de0fb9c1c510661c571164e1418ceca8101dab69`.
 - FSR: https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK, `60f4ea81909200d8542eca14dccb2628b763a9a3`. The adapter explicitly selects a 3.1 provider from the SDK, not FSR 4 or frame generation.
-- DLSS: https://github.com/NVIDIA/DLSS, `374959484e79a640feaba44c93ac8cfb0a03f5b5`. Links the static x64 NGX library and packages the release `nvngx_dlss.dll` and `nvngx_dlssd.dll`.
+- DLSS: https://github.com/NVIDIA/DLSS, `374959484e79a640feaba44c93ac8cfb0a03f5b5`. Links the static x64 NGX library and packages the release `nvngx_dlss.dll`, `nvngx_dlssd.dll` and `nvngx_dlssg.dll`.
 
 `Rendering/ReconstructionAssets.targets` builds the bridge and copies DLLs and
 licenses for normal builds, MSIX content and unpackaged publishes. It never downloads
@@ -50,7 +50,9 @@ slots. This is the application's requested preset; driver overrides can still
 affect model selection. SDK initialization and resource replacement run only on
 the render thread after outstanding GPU work completes. Unlimited frame rate
 removes application timer pacing, not these resource-lifetime synchronization
-requirements. No frame generation is included.
+requirements. The separate experimental Rayscape DLSS Frame Generation bridge reuses the device session
+and its lock. It writes an application-owned texture and never replaces the composition
+swap chain. See [RTX handoff](../../doc/design/rayscape-dlss-fg-handoff.md).
 
 ## Distribution
 

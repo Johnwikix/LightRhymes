@@ -473,6 +473,16 @@ CPU 工作 {3:F2} ms | Present {4:F2} ms | GPU 等待 {5:F2} ms
   <data name="FoliaMachiDenoiser.Header" xml:space="preserve"><value>路径追踪降噪</value></data>
   <data name="FoliaMachiDenoiserAuto.Content" xml:space="preserve"><value>自动（优先 DLSS RR）</value></data>
   <data name="FoliaMachiDenoiserNone.Content" xml:space="preserve"><value>无降噪</value></data>
+  <data name="MachiGeneration.Header" xml:space="preserve"><value>DLSS 帧生成 2×（实验性）</value></data>
+  <data name="MachiGenerationOff" xml:space="preserve"><value>需要 RTX 40 系或更新显卡和垂直同步。可能增加音画延迟。</value></data>
+  <data name="MachiGenerationWaiting" xml:space="preserve"><value>正在等待可插值的连续画面。</value></data>
+  <data name="MachiGenerationUnsupported" xml:space="preserve"><value>当前显卡或驱动不支持 DLSS 帧生成。</value></data>
+  <data name="MachiGenerationTiming" xml:space="preserve"><value>请开启垂直同步，设置 30–120 的真实帧上限，显示器刷新率需至少为其两倍。</value></data>
+  <data name="MachiGenerationNoInputs" xml:space="preserve"><value>当前渲染路径缺少有效运动信息，仅提交真实帧。</value></data>
+  <data name="MachiGenerationActive" xml:space="preserve"><value>已提交 DLSS 生成帧和真实帧。实际显示节奏由系统合成决定。</value></data>
+  <data name="MachiGenerationFailed" xml:space="preserve"><value>初始化或执行失败，已恢复真实帧。关闭后重新开启可重试。</value></data>
+  <data name="MachiGenerationBusy" xml:space="preserve"><value>另一个窗口正在使用帧生成。</value></data>
+  <data name="MachiGenerationSuspended" xml:space="preserve"><value>暂停、壁纸模式或尺寸调整期间不生成帧。</value></data>
   <data name="FoliaMachiChromaticAberration.Header" xml:space="preserve"><value>色散</value></data>
   <data name="FoliaMachiDepthOfField.Header" xml:space="preserve"><value>景深模糊</value></data>
   <data name="FoliaMachiBloom.Header" xml:space="preserve"><value>泛光</value></data>

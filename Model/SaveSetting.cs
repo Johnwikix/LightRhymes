@@ -58,6 +58,7 @@ namespace WinExSpectrumTest.Model
         public string FoliaMachiDenoiser { get; set; } = "auto";
         public int FoliaMachiSamplesPerPixel { get; set; } = 1;
         public int FoliaMachiMaxBounces { get; set; } = 8;
+        public bool MachiDlssFrameGeneration { get; set; }
         public bool FoliaMachiChromaticAberration { get; set; } = true;
         public bool FoliaMachiDepthOfField { get; set; } = true;
         public bool FoliaMachiBloom { get; set; } = true;

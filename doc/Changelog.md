@@ -2,6 +2,13 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-15 光迹万象实验性 DLSS 帧生成
+
+- MachiDxrBackend、RayscapeGpuEffect 提供实际追踪分支的深度、运动、相机和历史重置状态。
+- Native/Reconstruction、External/Upscalers 沿用固定的 NVIDIA NGX 版本，加入 DLSS FG 运行库、签名来源和校验值。
+- GpuGraphics、GpuRenderer 在现有 WinUI 面板上分时提交一张生成帧和一张真实帧，缺少有效输入或 NGX 失败时回到真实帧。
+- WindowSettingsPage 和窗口设置新增独立的 2× 开关及状态，默认关闭，壁纸模式暂停。RTX 实机验证见 [交接文档](design/rayscape-dlss-fg-handoff.md)。
+
 ## 2026-12-15 光迹万象稳定超分雾光与动态歌词，自动天气加入雾雨和雾雪
 
 - MachiTrace.hlsl、Machi.hlsl 将超分后的雾光固定在无抖动相机网格，三盏邻近灯共享六次局部可见性采样，减轻灯带闪动与交界处暗斑。

@@ -554,6 +554,7 @@ namespace WinExSpectrumTest.ViewModel
                 return;
             }
             UpdateDxrSupport();
+            OnPropertyChanged(nameof(MachiGenerationDescription));
             OnPropertyChanged(nameof(MachiAvailable));
             OnPropertyChanged(nameof(MachiRendererStatus));
             OnPropertyChanged(nameof(GpuXeSSAvailable));
@@ -813,6 +814,12 @@ namespace WinExSpectrumTest.ViewModel
             if (name == nameof(AppSettings.RayscapeBoardFontWeight))
             {
                 OnPropertyChanged(nameof(RayscapeBoardFontWeight));
+                return;
+            }
+            if (name == nameof(AppSettings.MachiDlssFrameGeneration))
+            {
+                OnPropertyChanged(nameof(MachiDlssFrameGeneration));
+                OnPropertyChanged(nameof(MachiGenerationDescription));
                 return;
             }
             if (name.StartsWith("Folia", StringComparison.Ordinal))

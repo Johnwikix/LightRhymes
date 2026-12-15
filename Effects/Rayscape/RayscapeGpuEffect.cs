@@ -17,8 +17,21 @@ using WinExSpectrumTest.Services;
 namespace WinExSpectrumTest.Effects.Rayscape;
 
 /// <summary>Standalone DXR path-tracing visualizer effect ("光迹万象 / Rayscape").</summary>
-internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRenderEffect, IBottomInsetAwareGpuEffect
+internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRenderEffect, IDlssGenerationSource, IBottomInsetAwareGpuEffect
 {
+    public bool SupplyGenerationInputs { get; set; }
+    private bool _generationCut;
+    public DlssGenerationFrame GenerationFrame
+    {
+        get
+        {
+            if (!CanPresentMachi || _machiBackend == null) return default;
+            var frame = _machiBackend.GenerationFrame;
+            if (_generationCut) frame.Reset = 1;
+            return frame;
+        }
+    }
+
     public const string EffectId = "rayscape";
 
     private const int Capacity = 32768;
@@ -291,6 +304,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         bool songChanged = !ReferenceEquals(_song, previousSong);
         bool seek = Math.Abs(position - _lastPosition) > .5;
         bool motionReset = songChanged || seek || elapsedSeconds > .25;
+        _generationCut = motionReset;
         _lastPosition = position;
 
         using var audio = _analyzer.ReadFrame();
@@ -967,7 +981,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         RecordNativeInstances(commands, panel, _machiPanel!);
         commands.ResourceBarrierTransition(_panelTexture!, ResourceStates.RenderTarget, ResourceStates.NonPixelShaderResource);
         commands.ResourceBarrierTransition(_textures[3]!, ResourceStates.PixelShaderResource, ResourceStates.UnorderedAccess);
-        _machiBackend!.Record(commands, _textures[3]!, _panelTexture!, 0, in _machiFrame, _actorTransforms, timing);
+        _machiBackend!.Record(commands, _textures[3]!, _panelTexture!, 0, in _machiFrame, _actorTransforms, timing, SupplyGenerationInputs);
         commands.ResourceBarrierTransition(_textures[3]!, ResourceStates.UnorderedAccess, ResourceStates.PixelShaderResource);
         commands.ResourceBarrierTransition(_panelTexture!, ResourceStates.NonPixelShaderResource, ResourceStates.PixelShaderResource);
         if (!_machiBackend.DenoisingDisabled && !_machiBackend.DenoiserAvailable && !_machiBackend.RayReconstructionActive)

@@ -19,6 +19,7 @@
 #include <nvsdk_ngx_helpers.h>
 #include <nvsdk_ngx_helpers_d3d.h>
 #include <nvsdk_ngx_helpers_dlssd_d3d.h>
+#include <nvsdk_ngx_helpers_dlssg_d3d.h>
 
 using Microsoft::WRL::ComPtr;
 #define API extern "C" __declspec(dllexport)
@@ -197,7 +198,7 @@ static bool PrepareNgxInfo(NgxSession& session)
     return true;
 }
 
-static bool InitNgx(Context& context, bool rayReconstruction = false)
+static bool InitNgx(Context& context, bool rayReconstruction = false, bool frameGeneration = false)
 {
     // The caller holds ngxGate and releases it before disposing a failed context.
     auto entry = ngxSessions.try_emplace(context.device).first;
@@ -225,6 +226,8 @@ static bool InitNgx(Context& context, bool rayReconstruction = false)
     context.ngx = true;
     if (NVSDK_NGX_FAILED(NVSDK_NGX_D3D12_GetCapabilityParameters(&context.parameters))) return false;
     int available = 0;
+    if (frameGeneration)
+        return NVSDK_NGX_SUCCEED(context.parameters->Get(NVSDK_NGX_Parameter_FrameGeneration_Available, &available)) && available;
     return NVSDK_NGX_SUCCEED(context.parameters->Get(rayReconstruction ? NVSDK_NGX_Parameter_SuperSamplingDenoising_Available : NVSDK_NGX_Parameter_SuperSampling_Available, &available)) && available;
 }
 
@@ -531,6 +534,8 @@ API int ReconstructionExecute(Context* ctx, ID3D12GraphicsCommandList* commands,
 }
 
 API void ReconstructionDestroy(Context* context) noexcept { delete context; }
+
+#include "DlssFrameGeneration.inl"
 
 API int ReconstructionExecuteDlssd(Context* ctx, ID3D12GraphicsCommandList* commands, const RayReconstructionFrame* frame) noexcept
 {

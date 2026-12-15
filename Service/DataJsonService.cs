@@ -201,6 +201,7 @@ namespace WinExSpectrumTest.Service
                 runtime.FoliaMachiDenoiser = settings.FoliaMachiDenoiser;
                 runtime.FoliaMachiSamplesPerPixel = settings.FoliaMachiSamplesPerPixel;
                 runtime.FoliaMachiMaxBounces = settings.FoliaMachiMaxBounces;
+                runtime.MachiDlssFrameGeneration = settings.MachiDlssFrameGeneration;
                 runtime.FoliaMachiChromaticAberration = settings.FoliaMachiChromaticAberration;
                 runtime.FoliaMachiDepthOfField = settings.FoliaMachiDepthOfField;
                 runtime.FoliaMachiBloom = settings.FoliaMachiBloom;
@@ -349,6 +350,7 @@ namespace WinExSpectrumTest.Service
                 FoliaMachiDenoiser = runtime.FoliaMachiDenoiser,
                 FoliaMachiSamplesPerPixel = runtime.FoliaMachiSamplesPerPixel,
                 FoliaMachiMaxBounces = runtime.FoliaMachiMaxBounces,
+                MachiDlssFrameGeneration = runtime.MachiDlssFrameGeneration,
                 FoliaMachiChromaticAberration = runtime.FoliaMachiChromaticAberration,
                 FoliaMachiDepthOfField = runtime.FoliaMachiDepthOfField,
                 FoliaMachiBloom = runtime.FoliaMachiBloom,

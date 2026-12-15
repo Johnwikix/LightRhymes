@@ -160,6 +160,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     internal bool RayReconstructionAvailable { get; private set; }
     internal bool RayReconstructionActive { get; private set; }
     internal bool AtmospherePrepared { get; private set; }
+    internal DlssGenerationFrame GenerationFrame { get; private set; }
     internal ID3D12Resource SurfaceDepth => Signal(MachiDxrSignal.Depth);
     internal ID3D12Resource NeonPeak => Signal(MachiDxrSignal.NeonPeak);
     internal ID3D12Resource FogLight => Signal(MachiDxrSignal.FogLight);
@@ -547,7 +548,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
 
     internal void Record(ID3D12GraphicsCommandList commands, ID3D12Resource output, ID3D12Resource lyrics,
         int frameSlot, in MachiDxrFrame frame, ReadOnlySpan<Matrix4x4> actorTransforms = default,
-        MachiReconstructionTiming timing = default)
+        MachiReconstructionTiming timing = default, bool generation = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if ((uint)frameSlot >= FrameSlots) throw new ArgumentOutOfRangeException(nameof(frameSlot));
@@ -561,6 +562,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         RecordGeometry(list, frameSlot, actorTransforms, frame);
         float headlights = frame.Artificial <= 0 ? 0f : Math.Max(0f, frame.Headlights ?? frame.Artificial);
         UpdateAnalyticLights(frameSlot, actorTransforms, headlights, frame.Fog > 0);
+        GenerationFrame = default;
         bool wasRayReconstruction = RayReconstructionActive;
         bool requestRayReconstruction = !DenoisingDisabled && PrepareRayReconstruction(list, frame.RequestRayReconstruction);
         // The Folia host completes the preceding Machi frame before recording the next.
@@ -654,6 +656,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         RecordTrace(list, frameSlot, offset, guides, constants.ShadowLight, constants.SamplesPerPixel, resample, frame.Fog > 0);
 
         SuperResolutionActive = ReconstructionMode.Off;
+        bool denoised = false;
         RayReconstructionActive = requestRayReconstruction && TryRayReconstruction(list, camera, output, temporal, frame.DeltaSeconds, timing);
         if (!RayReconstructionActive)
         {
@@ -680,7 +683,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
                 RecordTrace(list, frameSlot, offset, fallbackGuides, ShadowSource.None, constants.SamplesPerPixel,
                     resample: false, fog: centerRays && frame.Fog > 0);
             }
-            bool denoised = DenoiserAvailable &&
+            denoised = DenoiserAvailable &&
                 Denoise(list, frameSlot, camera, previous, reset || wasRayReconstruction, -jitter, frame.DeltaSeconds,
                     constants.SamplesPerPixel, constants.ShadowLight, constants.ShadowLight == ShadowSource.Moon ? moon : sun);
             if (denoised && !_nrdBound[frameSlot])
@@ -718,6 +721,36 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             for (int slot = 0; slot < FrameSlots; slot++)
                 if (_nrdBound[slot]) BindResolveInputs(slot);
             ReleaseDenoisers();
+        }
+        // RR can re-trace in another mode on failure. Never pair that color with the
+        // first trace's optical motion, or use an unwritten Motion UAV on raw frames.
+        if (generation && guides != TraceGuides.Raw && requestRayReconstruction == RayReconstructionActive &&
+            (!requestSuperResolution || SuperResolutionActive == _superResolutionMode) &&
+            (!useNrd || requestRayReconstruction || denoised))
+        {
+            bool optical = guides is TraceGuides.RayReconstruction or TraceGuides.NrdWithSuperResolution;
+            var depth = optical ? Signal(MachiDxrSignal.ReconstructionDepth) : SurfaceDepth;
+            var motion = Signal(optical ? MachiDxrSignal.ReconstructionMotion : MachiDxrSignal.Motion);
+            if (Matrix4x4.Invert(camera.ViewProjection, out var inverse) &&
+                Matrix4x4.Invert(camera.Projection, out var inverseProjection) &&
+                Matrix4x4.Invert(previous.ViewProjection, out var previousInverse))
+            {
+                var view = camera.View;
+                GenerationFrame = new DlssGenerationFrame
+                {
+                    Depth = depth.NativePointer, Motion = motion.NativePointer,
+                    Projection = camera.Projection, InverseProjection = inverseProjection,
+                    ClipToPrevious = inverse * previous.ViewProjection,
+                    PreviousToClip = previousInverse * camera.ViewProjection,
+                    Position = camera.RayBasis.Translation,
+                    Right = new(view.M11, view.M21, view.M31),
+                    Up = new(view.M12, view.M22, view.M32),
+                    Forward = new(-view.M13, -view.M23, -view.M33),
+                    Jitter = jitter, Near = FoliaMachi.Near, Far = FoliaMachi.Far,
+                    Fov = camera.VerticalFieldOfView, Aspect = camera.Projection.M22 / camera.Projection.M11,
+                    Reset = reset ? 1u : 0u
+                };
+            }
         }
         _reservoirsValid = resample;
         _reservoirLightScale = frame.Artificial;

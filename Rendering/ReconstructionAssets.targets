@@ -26,6 +26,7 @@
     <Content Include="$(ReconstructionRoot)External\Upscalers\xess\third-party-programs.txt" Link="Licenses\XeSS-third-party.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="$(ReconstructionRoot)External\Upscalers\fsr\Kits\FidelityFX\docs\license.md" Link="Licenses\FSR.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="$(ReconstructionRoot)External\Upscalers\dlss\lib\Windows_x86_64\rel\nvngx_dlssd.dll" Link="nvngx_dlssd.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(ReconstructionRoot)External\Upscalers\dlss\lib\Windows_x86_64\rel\nvngx_dlssg.dll" Link="nvngx_dlssg.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="$(ReconstructionRoot)External\Upscalers\dlss\LICENSE.txt" Link="Licenses\DLSS.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="BuildReconstructionBridge" BeforeTargets="PrepareForBuild" Condition="'$(EnableVendorReconstruction)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipReconstructionNativeBuild)' != 'true'">
