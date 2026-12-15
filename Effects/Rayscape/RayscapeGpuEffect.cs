@@ -159,6 +159,16 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
     public bool MachiUnsupportedScale => _machiBackend?.SuperResolutionResult == -30;
     public bool WaitingForMachiVendorInitialization => _waitForMachiVendorInitialization && UsesMachiReconstruction;
 
+    // A failed SIGMA dispatch can leave RELAX available, but the next frame
+    // must release shadow resources and rebind both descriptor slots first.
+    public bool CanBufferMachiFrame => MachiDenoisingRequested switch
+    {
+        MachiDenoisingMode.RayReconstruction => MachiStatus == MachiRenderStatus.RayReconstruction,
+        MachiDenoisingMode.Nrd => _machiBackend is { ShadowResult: 0, DenoiserResult: 0, SuperResolutionResult: 0 }
+            && MachiStatus is MachiRenderStatus.Nrd or MachiRenderStatus.NrdSuperResolution,
+        _ => false
+    };
+
     public MachiRenderStatus MachiStatus
     {
         get

@@ -52,6 +52,7 @@ internal sealed unsafe partial class MachiDxrBackend
     private Mesh[] _instances = [];
     private uint _oceanVertexCount;
     private bool _hasOceanMaterial;
+    private bool _hasAlphaGeometry;
     private ID3D12RootSignature? _oceanRoot;
     private ID3D12PipelineState? _oceanPipeline;
     private readonly List<IDisposable> _sceneOwned = [];
@@ -209,6 +210,9 @@ internal sealed unsafe partial class MachiDxrBackend
     private Mesh CreateMesh(uint firstIndex, uint count, uint vertexCount, uint kind, bool alphaGeometry,
         bool deformable = false, bool tidegateLyrics = false)
     {
+        // Use the BLAS flags for the whole scene, including any off-camera
+        // cutouts that secondary paths and shadow rays can reach.
+        _hasAlphaGeometry |= alphaGeometry;
         var inputs = new BuildRaytracingAccelerationStructureInputs
         {
             Type = RaytracingAccelerationStructureType.BottomLevel,
@@ -553,6 +557,7 @@ internal sealed unsafe partial class MachiDxrBackend
         _instances = [];
         _oceanVertexCount = 0;
         _hasOceanMaterial = false;
+        _hasAlphaGeometry = false;
         _staticLights = [];
         _dynamicLights = [];
         _initialUploadSlot = -1;

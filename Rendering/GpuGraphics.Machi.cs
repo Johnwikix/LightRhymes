@@ -18,7 +18,7 @@ internal sealed unsafe partial class GpuGraphics : IMachiTraceSubmission
     private bool TryRecordBufferedMachi(double elapsed)
     {
         if (!_machiSlots || _generationRequested || VerticalSyncEnabled || !_hasPresentedEffectFrame ||
-            _effect is not IMachiRenderEffect { MachiStatus: MachiRenderStatus.RayReconstruction } stage)
+            _effect is not IMachiRenderEffect { CanBufferMachiFrame: true } stage)
             return false;
 
         var slot = _frames[_nextFrameIndex]!;
@@ -42,8 +42,8 @@ internal sealed unsafe partial class GpuGraphics : IMachiTraceSubmission
         Submit();
         // The post fence retires both lists on this queue. If recording aborts,
         // the worker drains the queue before disposing either allocator.
-        // Keep the GPU supplied while protecting the previous NGX dispatch from
-        // the next CPU Evaluate. Never wait inside the shared NGX lock.
+        // Allow the new trace to run while protecting the previous NRD or
+        // reconstruction dispatch. Never wait inside the shared NGX lock.
         FinishBufferedMachi();
         slot.PostAllocator.Reset();
         _commands = slot.PostCommands;
@@ -59,9 +59,9 @@ internal sealed unsafe partial class GpuGraphics : IMachiTraceSubmission
         _frames[_nextFrameIndex]!.RetireFenceValue = _machiRetire;
         CommitAntialiasTiming(_machiRetire);
         _nextFrameIndex = (_nextFrameIndex + 1) % PipelineDepth;
-        // A failed RR evaluation can have recorded fallback work. Retire it
+        // A failed denoiser or upscaler can have recorded fallback work. Retire it
         // before the next frame releases or rebinds any associated resources.
-        if (_effect is not IMachiRenderEffect { MachiStatus: MachiRenderStatus.RayReconstruction })
+        if (_effect is not IMachiRenderEffect { CanBufferMachiFrame: true })
             FinishBufferedMachi();
     }
 }

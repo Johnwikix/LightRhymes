@@ -38,7 +38,7 @@ internal static class ShaderCatalog
         Pair(FoliaShaderLibrary.Background("Wenflash"), "Fullscreen", "WenflashPrintPS");
         compile(MachiDxrShaders.Trace, "", "lib_6_3");
         for (int i = 0; i < MachiDxrShaders.InlinePasses.Length; i++)
-            compile(MachiDxrShaders.InlineSource(i), MachiDxrShaders.InlinePasses[i], "cs_6_5");
+            compile(MachiDxrShaders.InlineSource(i), MachiDxrShaders.InlinePasses[i].Entry, "cs_6_5");
         string resolve = MachiDxrShaders.Resolve;
         compile(resolve, "Resolve", "cs_6_0");
         compile(resolve, "ResolveRaw", "cs_6_0");

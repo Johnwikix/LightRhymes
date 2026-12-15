@@ -56,7 +56,7 @@ internal sealed unsafe partial class GpuGraphics
     {
         // All prior submissions have retired. DXR uses two lists on one queue,
         // while the temporal pipeline owns a separate scene queue.
-        bool dxr = CanBufferMachi && _stageOwnsReconstruction && _machiDenoising == MachiDenoisingMode.RayReconstruction;
+        bool dxr = CanBufferMachi && _stageOwnsReconstruction && _machiDenoising != MachiDenoisingMode.None;
         if (_machiSlots != dxr) DisposePipeline();
         _machiSlots = dxr;
         _machiRetire = 0;

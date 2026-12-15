@@ -17,17 +17,39 @@ internal static class MachiDxrShaders
 {
     private static readonly Lazy<string> TraceSource = new(BuildTrace);
     private static readonly Lazy<string> InlineTraceSource = new(() => "#define MACHI_INLINE_TRACE 1\n" + Trace);
-    private static readonly Lazy<string> SolidRrSource = new(() => "#define MACHI_SOLID_RR 1\n" + InlineTrace);
     private static readonly Lazy<string> ResolveSource = new(() => ExpandSharedIncludes(FoliaShaderLibrary.Load("MachiResolve")));
     internal static string Trace => TraceSource.Value;
     internal static string InlineTrace => InlineTraceSource.Value;
-    internal static readonly string[] InlinePasses = ["TracePrimary", "ShadeSolid", "ShadeOptical", "ShadeOcean", "ShadeResampled", "TraceFog", "ShadeSolidRR"];
+    internal readonly record struct InlinePass(string Entry, string Defines = "", int Fallback = -1);
+    private const string SolidRr = "#define MACHI_SOLID_RR 1\n";
+    private const string Opaque = "#define MACHI_OPAQUE 1\n";
+    private const string Land = "#define MACHI_LAND 1\n";
+    private const string OpaqueRr = Opaque + "#define MACHI_RR_ONE 1\n";
+    private const string OpaqueNrdSr = Opaque + "#define MACHI_NRD_SR_ONE 1\n";
+    internal static readonly InlinePass[] InlinePasses =
+    [
+        new("TracePrimary"), new("ShadeSolid"), new("ShadeOptical"), new("ShadeOcean"),
+        new("ShadeResampled"), new("TraceFog"), new("ShadeSolidRR", SolidRr, SolidPass),
+        new("ResetOpticalQueue"),
+        new("ShadeSolidRR", SolidRr + Opaque + Land, SolidRrPass),
+        new("ShadeOptical", OpaqueRr, OpticalPass), new("ShadeOcean", OpaqueRr, OceanPass),
+        new("ShadeResampled", OpaqueNrdSr + Land, ResampledPass),
+        new("ShadeOptical", OpaqueNrdSr, OpticalPass), new("ShadeOcean", OpaqueNrdSr, OceanPass)
+    ];
     internal const int FogPass = 5;
     internal const int SolidPass = 1, ResampledPass = 4;
     internal const int OpticalPass = 2;
     internal const int OceanPass = 3;
     internal const int SolidRrPass = 6;
-    internal static string InlineSource(int index) => index == SolidRrPass ? SolidRrSource.Value : InlineTrace;
+    internal const int ResetOpticalPass = 7;
+    internal const int LandRrPass = 8, OpticalRrPass = 9, OceanRrPass = 10;
+    internal const int LandNrdSrPass = 11, OpticalNrdSrPass = 12, OceanNrdSrPass = 13;
+    internal static string InlineSource(int index) => InlinePasses[index].Defines + InlineTrace;
+    internal static int FallbackPass(int index)
+    {
+        int fallback = InlinePasses[index].Fallback;
+        return fallback >= 0 ? fallback : index;
+    }
     internal static string Resolve => ResolveSource.Value;
 
     internal static int SignalComponents(MachiDxrSignal signal) => signal switch

@@ -28,7 +28,7 @@ void Resolve(uint3 id : SV_DispatchThreadID)
     float4 direct = Deterministic[p];
     float3 color = direct.rgb;
     float z = ViewZ[p];
-    if (abs(z) < SunRadianceFar.w)
+    [branch] if (abs(z) < SunRadianceFar.w)
     {
         float3 diffuseColor, specularColor;
         [branch] if (DirectionalNrd == 0)
@@ -65,22 +65,26 @@ void Resolve(uint3 id : SV_DispatchThreadID)
             color += Unshadowed[p].rgb * SIGMA_BackEnd_UnpackShadow(mask).yzw;
         }
     }
-    bool hasReflection = abs(ReflectionZ[p]) < SunRadianceFar.w;
-    bool hasTransmission = abs(TransmissionZ[p]) < SunRadianceFar.w;
-    if (hasReflection || hasTransmission)
+    else
     {
-        float3 optical = 0;
-        if (hasReflection) optical += RELAX_BackEnd_UnpackRadiance(Reflection[p]).rgb * DiffuseFactor[p].rgb;
-        if (hasTransmission) optical += RELAX_BackEnd_UnpackRadiance(Transmission[p]).rgb * SpecularFactor[p].rgb;
-        if (TraceGuideMode == NrdSuperResolutionGuides)
+        // Glass leaves ViewZ invalid, so a valid primary surface needs no optical depth loads.
+        bool hasReflection = abs(ReflectionZ[p]) < SunRadianceFar.w;
+        bool hasTransmission = abs(TransmissionZ[p]) < SunRadianceFar.w;
+        if (hasReflection || hasTransmission)
         {
-            // Restore bounded subpixel contrast for cabin details before temporal upscaling.
-            // Keep the denoised chroma and exclude deterministic emission and sky from the correction.
-            float luma = _NRD_Luminance(optical);
-            float residual = clamp((direct.a - luma) / max(luma, 1e-4), -1, 1);
-            optical *= 1 + .35 * residual;
+            float3 optical = 0;
+            if (hasReflection) optical += RELAX_BackEnd_UnpackRadiance(Reflection[p]).rgb * DiffuseFactor[p].rgb;
+            if (hasTransmission) optical += RELAX_BackEnd_UnpackRadiance(Transmission[p]).rgb * SpecularFactor[p].rgb;
+            if (TraceGuideMode == NrdSuperResolutionGuides)
+            {
+                // Restore bounded subpixel contrast for cabin details before temporal upscaling.
+                // Keep the denoised chroma and exclude deterministic emission and sky from the correction.
+                float luma = _NRD_Luminance(optical);
+                float residual = clamp((direct.a - luma) / max(luma, 1e-4), -1, 1);
+                optical *= 1 + .35 * residual;
+            }
+            color += optical;
         }
-        color += optical;
     }
     // Apply the primary segment once, after glass and shadow composition.
     if (SkyHalfPixel>0 && OceanParams.z<=0)

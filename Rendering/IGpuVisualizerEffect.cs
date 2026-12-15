@@ -30,7 +30,7 @@ internal enum MachiFrameStatus { None, Loading, Ready, Unsupported, Failed }
 internal enum MachiRenderStatus { Idle, Nrd, RayReconstruction, NrdFallback, Unavailable, NrdSuperResolution, Raw, RawSuperResolution }
 internal enum MachiDenoisingMode { Nrd, RayReconstruction, None }
 
-/// <summary>The host submits the trace and returns a fresh list for RR and composition.</summary>
+/// <summary>The host submits the trace and returns a fresh list for denoising and composition.</summary>
 internal interface IMachiTraceSubmission
 {
     ID3D12GraphicsCommandList4 SubmitTrace();
@@ -48,6 +48,7 @@ internal interface IMachiRenderEffect
     void ResetMachiHistory();
     bool HasMachiNeonPeak { get; }
     MachiRenderStatus MachiStatus { get; }
+    bool CanBufferMachiFrame { get; }
     bool WaitingForMachiVendorInitialization => false;
     bool TryPrepareBufferedFrame(double elapsed, int slot);
     void RecordScene(ID3D12GraphicsCommandList commands, CpuDescriptorHandle target, MachiReconstructionTiming timing,

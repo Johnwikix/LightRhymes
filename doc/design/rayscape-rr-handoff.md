@@ -1,5 +1,7 @@
 # 光迹万象 4K RR 性能改造交接
 
+后续基于 `5ad1a5a` 的焦段、玻璃着色和 NRD 优化见[第二轮测试与交接](rayscape-dxr-lens-nrd.md)。下文保留第一轮基线及当时的工作区状态。
+
 2026-12-15，起点 `398ac62`，分支 `feat/widget-frame-and-feather`。先读 [改造计划](rayscape-dxr-4k-rr-performance.md) 和根目录 AGENTS.md。工作区内文件未提交，继续前用 `git status --short`、`git diff` 检查，保留已有改动。
 
 ## 目标与边界

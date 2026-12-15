@@ -40,7 +40,8 @@ internal sealed unsafe partial class MachiDxrBackend
                         Root(RootParameterType.ShaderResourceView, 7),
                         Root(RootParameterType.ShaderResourceView, 8),
                         Root(RootParameterType.UnorderedAccessView, TraceOutputs),
-                        Root(RootParameterType.UnorderedAccessView, TraceOutputs + 1)
+                        Root(RootParameterType.UnorderedAccessView, TraceOutputs + 1),
+                        Root(RootParameterType.UnorderedAccessView, TraceOutputs + 2)
                     ],
                     [new StaticSamplerDescription(0, Filter.MinMagMipLinear, TextureAddressMode.Clamp, TextureAddressMode.Clamp,
                         TextureAddressMode.Clamp, 0, 1, ComparisonFunction.Never, StaticBorderColor.TransparentBlack,
@@ -95,7 +96,7 @@ internal sealed unsafe partial class MachiDxrBackend
             {
                 Parallel.For(0, passes.Length, i =>
                 {
-                    string pass = MachiDxrShaders.InlinePasses[i];
+                    string pass = MachiDxrShaders.InlinePasses[i].Entry;
                     var description = new ComputePipelineStateDescription
                     {
                         RootSignature = TraceRoot,
@@ -103,18 +104,20 @@ internal sealed unsafe partial class MachiDxrBackend
                     };
                     try
                     {
-                        passes[i] = GpuPipelineCache.CreateBackgroundCompute(device, description, "Machi/Trace/root-v12/restir-v2/sea-v3/celestial-v4/spectrum-display-v4/buoy-light-v1/board-radiance-v2/lyrics-mask-v1/snow-shelters-v1/" + pass, cacheGeneration);
+                        passes[i] = GpuPipelineCache.CreateBackgroundCompute(device, description,
+                            $"Machi/Trace/root-v13/optical-queue-v1/{pass}/{i}", cacheGeneration);
                     }
-                    catch (SharpGenException error) when (i == MachiDxrShaders.SolidRrPass &&
+                    catch (SharpGenException error) when (MachiDxrShaders.FallbackPass(i) != i &&
                         error.HResult is unchecked((int)0x80070057) or unchecked((int)0x80004001) or unchecked((int)0x887A0004))
                     {
-                        AppLog.Caught(error, "Using the general solid pass for Ray Reconstruction");
+                        AppLog.Caught(error, "Using the general shader for " + pass);
                     }
                 });
-                // The general pass can also shade one-sample RR. Own each PSO only once.
+                // Only own the PSOs that were actually created, before aliasing fallbacks.
                 foreach (var pass in passes)
                     if (pass != null) _owned.Add(pass);
-                passes[MachiDxrShaders.SolidRrPass] ??= passes[MachiDxrShaders.SolidPass];
+                for (int i = 0; i < passes.Length; i++)
+                    passes[i] ??= passes[MachiDxrShaders.FallbackPass(i)];
                 complete = true;
                 return passes;
             }

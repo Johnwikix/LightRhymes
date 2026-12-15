@@ -144,6 +144,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     private readonly ID3D12PipelineState _resolve, _resolveRaw, _resolveScale;
     private ID3D12Resource? _resolveInput;
     private ID3D12Resource? _primaryHits, _reservoirs;
+    private ulong _opticalQueueOffset;
     private uint _lightSampleCount;
     private bool _reservoirsValid;
     private float _reservoirLightScale;
@@ -235,11 +236,12 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
 
     private ID3D12Resource CreatePrimaryHits()
     {
-        // TracePrimary writes one hit per pixel, then two sets of 3 uint4s per
-        // light sample. Each thread prepares at most one point in the tail.
+        // Non-overlapping root UAVs in one allocation. Reserve both light
+        // tables even when resampling is off, then a count and one uint per pixel.
         ulong pixels = (ulong)_width * (uint)_height;
         _lightSampleCount = DenoisingDisabled ? 0 : (uint)Math.Min(32768UL, pixels / 2);
-        ulong bytes = checked(pixels * 16 + 2 * _lightSampleCount * 48);
+        _opticalQueueOffset = checked(pixels * 16 + 2 * _lightSampleCount * 48);
+        ulong bytes = checked(_opticalQueueOffset + (pixels + 1) * sizeof(uint));
         return CreateBuffer(bytes, HeapType.Default, Write, ResourceFlags.AllowUnorderedAccess);
     }
 
@@ -661,7 +663,8 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             _outputs[frameSlot] = output.NativePointer;
         }
         *(Constants*)(_mapped + offset) = constants;
-        RecordTrace(list, frameSlot, offset, guides, constants.ShadowLight, constants.SamplesPerPixel, resample, frame.Fog > 0);
+        RecordTrace(list, frameSlot, offset, guides, constants.ShadowLight, constants.SamplesPerPixel,
+            resample, frame.Fog > 0, frame.OceanParams.Z);
         if (submission != null) list = submission.SubmitTrace();
 
         SuperResolutionActive = ReconstructionMode.Off;
@@ -690,7 +693,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
                 offset += ConstantsStride;
                 *(Constants*)(_mapped + offset) = constants;
                 RecordTrace(list, frameSlot, offset, fallbackGuides, ShadowSource.None, constants.SamplesPerPixel,
-                    resample: false, fog: centerRays && frame.Fog > 0);
+                    resample: false, fog: centerRays && frame.Fog > 0, seaSpeed: frame.OceanParams.Z);
             }
             denoised = DenoiserAvailable &&
                 Denoise(list, frameSlot, camera, previous, reset || wasRayReconstruction, -jitter, frame.DeltaSeconds,
@@ -775,7 +778,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     }
 
     private void RecordTrace(ID3D12GraphicsCommandList4 list, int frameSlot, int offset,
-        TraceGuides guides, ShadowSource shadow, uint samplesPerPixel, bool resample, bool fog)
+        TraceGuides guides, ShadowSource shadow, uint samplesPerPixel, bool resample, bool fog, float seaSpeed)
     {
         var tracePipeline = _tracePipeline!;
         TransitionTraceSignals(list, Read, Write, guides, shadow);
@@ -798,17 +801,44 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         {
             uint x = (uint)(_width + 7) / 8, y = (uint)(_height + 7) / 8;
             list.SetComputeRootUnorderedAccessView(10, _primaryHits!.GPUVirtualAddress);
+            list.SetComputeRootUnorderedAccessView(12, _primaryHits.GPUVirtualAddress + _opticalQueueOffset);
             list.ResourceBarrierUnorderedAccessView(_primaryHits);
+            if (samplesPerPixel == 1)
+            {
+                list.SetPipelineState(inline[MachiDxrShaders.ResetOpticalPass]);
+                list.Dispatch(1, 1, 1);
+                list.ResourceBarrierUnorderedAccessView(_primaryHits);
+            }
             list.SetPipelineState(inline[0]);
             list.Dispatch(x, y, 1);
             list.ResourceBarrierUnorderedAccessView(_primaryHits);
-            int solidPass = resample ? MachiDxrShaders.ResampledPass :
-                guides == TraceGuides.RayReconstruction && samplesPerPixel == 1 && shadow == ShadowSource.None
-                    ? MachiDxrShaders.SolidRrPass : MachiDxrShaders.SolidPass;
+            int solidPass = resample ? MachiDxrShaders.ResampledPass : MachiDxrShaders.SolidPass;
+            int opticalPass = MachiDxrShaders.OpticalPass, oceanPass = MachiDxrShaders.OceanPass;
+            bool opaqueLand = !_hasAlphaGeometry && !_hasOceanMaterial && seaSpeed == 0;
+            if (samplesPerPixel == 1 && guides == TraceGuides.RayReconstruction && shadow == ShadowSource.None && !resample)
+            {
+                solidPass = opaqueLand ? MachiDxrShaders.LandRrPass : MachiDxrShaders.SolidRrPass;
+                if (!_hasAlphaGeometry)
+                {
+                    opticalPass = MachiDxrShaders.OpticalRrPass;
+                    oceanPass = MachiDxrShaders.OceanRrPass;
+                }
+            }
+            else if (samplesPerPixel == 1 && guides == TraceGuides.NrdWithSuperResolution && !_hasAlphaGeometry)
+            {
+                if (resample && opaqueLand) solidPass = MachiDxrShaders.LandNrdSrPass;
+                opticalPass = MachiDxrShaders.OpticalNrdSrPass;
+                oceanPass = MachiDxrShaders.OceanNrdSrPass;
+            }
             for (int i = 1; i < MachiDxrShaders.ResampledPass; i++)
             {
                 if (i == MachiDxrShaders.OceanPass && !_hasOceanMaterial) continue;
-                int pass = i == MachiDxrShaders.SolidPass ? solidPass : i;
+                int pass = i switch
+                {
+                    MachiDxrShaders.SolidPass => solidPass,
+                    MachiDxrShaders.OpticalPass => opticalPass,
+                    _ => oceanPass
+                };
                 list.SetPipelineState(inline[pass]);
                 // ShadeOptical covers a 4x4 tile with four consecutive lanes per pixel at high spp.
                 if (i == MachiDxrShaders.OpticalPass && samplesPerPixel >= 4)

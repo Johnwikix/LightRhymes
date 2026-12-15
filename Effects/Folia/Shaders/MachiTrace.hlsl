@@ -3,12 +3,20 @@
 #include "Microfacet.hlsli"
 #include "NoiseAndSequences.hlsli"
 
-#ifdef MACHI_SOLID_RR
+#if defined(MACHI_SOLID_RR) || defined(MACHI_RR_ONE)
 // Specialize after the camera declaration so the shared constant buffer keeps its layout.
 #define TraceGuideMode 3.0f
 #define RestirMode 0u
 #define SamplesPerPixel 1u
 #define ShadowLight 0u
+#elif defined(MACHI_NRD_SR_ONE)
+#define TraceGuideMode 4.0f
+#define SamplesPerPixel 1u
+#endif
+
+#ifdef MACHI_LAND
+// Selected only with no ocean triangles and a zero sea speed.
+#define OceanParams float4(0, 0, 0, 0)
 #endif
 
 struct Vertex { float4 positionMaterial, color, normalU, v; };
@@ -94,6 +102,15 @@ static const float Epsilon = .001;
 static const uint OpticalLightSamples = 4;
 static const uint SolidGroup = 0, OpticalGroup = 1, OceanGroup = 2, AllGroups = 3, EmitterGroup = 4;
 static const uint GlassMaterial = 1, OceanMaterial = 17, PoolMaterial = 18;
+
+bool IsOceanMaterial(uint material)
+{
+#ifdef MACHI_LAND
+    return false;
+#else
+    return material == OceanMaterial;
+#endif
+}
 
 bool IsOpticalMaterial(uint material)
 {
@@ -214,6 +231,11 @@ Hit Trace(float3 origin, float3 direction, float limit, uint instanceMask = 0xff
     Hit hit = {0, 0xffffffff, float2(0, 0), 0};
 #if MACHI_INLINE_TRACE
     // Keep the path state in ray generation while the hardware traverses triangles.
+#ifdef MACHI_OPAQUE
+    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> query;
+    query.TraceRayInline(Scene, RAY_FLAG_NONE, instanceMask, ray);
+    query.Proceed();
+#else
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
     query.TraceRayInline(Scene, RAY_FLAG_NONE, instanceMask, ray);
     while (query.Proceed())
@@ -221,6 +243,7 @@ Hit Trace(float3 origin, float3 direction, float limit, uint instanceMask = 0xff
         if (!IsTransparentLyric(query.CandidateInstanceID(), query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics()))
             query.CommitNonOpaqueTriangleHit();
     }
+#endif
     if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
     {
         hit.t = query.CommittedRayT();
@@ -242,6 +265,11 @@ bool Occluded(float3 origin, float3 direction, float limit)
     ray.TMax = limit;
 #if MACHI_INLINE_TRACE
     // The first accepted blocker is sufficient. Reject transparent lyrics before committing it.
+#ifdef MACHI_OPAQUE
+    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+    query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xff, ray);
+    query.Proceed();
+#else
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
     query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xff, ray);
     while (query.Proceed())
@@ -249,6 +277,7 @@ bool Occluded(float3 origin, float3 direction, float limit)
         if (!IsTransparentLyric(query.CandidateInstanceID(), query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics()))
             query.CommitNonOpaqueTriangleHit();
     }
+#endif
     return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 #else
     Hit hit = {0, 0, float2(0, 0), 0};
@@ -764,7 +793,7 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint snowDet
     s.entering = orientation > 0;
     s.n *= orientation;
     s.previousNormal = normalize(mul(float4(localNormal * orientation, 0), instance.previous).xyz);
-    s.material = (uint)a.positionMaterial.w;
+    s.material = group == OceanGroup ? OceanMaterial : (uint)a.positionMaterial.w;
     float4 color = a.color * weights.x + b.color * weights.y + c.color * weights.z;
     float2 uv = float2(a.normalU.w, a.v.x) * weights.x + float2(b.normalU.w, b.v.x) * weights.y
         + float2(c.normalU.w, c.v.x) * weights.z;
@@ -787,7 +816,7 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint snowDet
             s.roughness = .035;
         return s;
     }
-    if (group == OceanGroup || (group == AllGroups && s.material == OceanMaterial))
+    if (group == OceanGroup || (group == AllGroups && IsOceanMaterial(s.material)))
     {
         // The water instance is in world space. Its vertex history follows
         // the same barycentrics as the deformed triangle intersected by DXR.
@@ -1129,7 +1158,7 @@ float2 EvaluateBsdf(Surface s, float3 view, float3 l, out float3 diffuse, out fl
     float3 h = normalize(view + l);
     float nh = saturate(dot(s.n, h));
     float vh = saturate(dot(view, h));
-    bool oceanWater = s.material == 17;
+    bool oceanWater = IsOceanMaterial(s.material);
     float3 substrate = s.base * (1 - s.metal);
     float dryPdf = 0;
     if (s.wetCoverage < 1)
@@ -1232,6 +1261,50 @@ float3 OceanVolumeRadiance(Surface s, float3 view)
     return transmitted * (s.base * (HemiSkyRain.rgb * .78)
         + OceanVolumeLight(s, view, SunDirectionFrame.xyz, SunRadianceFar.rgb)
         + OceanVolumeLight(s, view, MoonDirection.xyz, MoonRadiance.rgb));
+}
+
+float3 PrimaryOceanVolume(Surface s, float3 primary, float clearWater, float nearShipSq)
+{
+    float3 volume = OceanVolumeRadiance(s, -primary);
+    // Refracted underwater hull, bulbous bow & bronze propellers.
+    // Bubbles scatter light before it reaches the submerged hull.
+    // Otherwise its dark plating replaces even pure white froth.
+    float openWater = (1 - s.foam) * (1 - s.foam);
+    if (nearShipSq < 22.0 * 22.0 && clearWater * openWater > 0.01)
+    {
+        float3 subDir = refract(primary, s.n, WaterEta);
+        if (subDir.y < -0.02)
+        {
+            Hit subHit = Trace(Offset(s, subDir), subDir, 6.0);
+            if (subHit.primitive != 0xffffffff)
+            {
+                Surface sub = Evaluate(subHit, s.p);
+                if (sub.material != 17)
+                {
+                    // Light crosses the surface twice on its way to and from the hull.
+                    float depth = max(0, s.p.y - sub.p.y);
+                    bool hasSun = any(SunRadianceFar.rgb > 0);
+                    float3 keyDirection = hasSun ? SunDirectionFrame.xyz : MoonDirection.xyz;
+                    float3 keyRadiance = hasSun ? SunRadianceFar.rgb : MoonRadiance.rgb;
+                    float keyDepth = depth / max(.45, keyDirection.y);
+                    const float3 extinction = float3(1.45, .36, .18);
+                    float3 atten = exp(-(subHit.t + keyDepth) * extinction);
+                    float3 subLight = HemiSkyRain.rgb * 0.56
+                        + keyRadiance * saturate(dot(sub.n, keyDirection)) * 0.45;
+                    // A submerged hit replaces light from beyond that depth with its own radiance.
+                    volume = lerp(volume, clearWater * sub.base * subLight, atten * openWater);
+                    [branch] if (hasSun && any(MoonRadiance.rgb > 0))
+                    {
+                        float moonDepth = depth / max(.45, MoonDirection.y);
+                        float3 moonAtten = exp(-(subHit.t + moonDepth) * extinction);
+                        float moonIncidence = saturate(dot(sub.n, MoonDirection.xyz));
+                        volume += openWater * clearWater * sub.base * MoonRadiance.rgb * (.45 * moonIncidence) * moonAtten;
+                    }
+                }
+            }
+        }
+    }
+    return volume;
 }
 
 float DistantOceanRoughness()
@@ -1530,6 +1603,15 @@ void DirectCelestialLighting(Surface s, float3 view, float2 sample, bool accumul
 
 #if MACHI_INLINE_TRACE
 RWStructuredBuffer<uint4> PrimaryHits : register(u31);
+// A separate view of the tail of PrimaryHits. Index zero counts queued
+// pixels. The original pixel coordinates also select the sample sequence.
+RWStructuredBuffer<uint> OpticalPixels : register(u33);
+
+[numthreads(1, 1, 1)]
+void ResetOpticalQueue()
+{
+    OpticalPixels[0] = 0;
+}
 
 uint LightAddress(uint index)
 {
@@ -1735,14 +1817,14 @@ Plane FollowPath(float3 origin, float3 direction, float3 throughput, float bsdfP
             float weight = bsdfPdf > 0 ? PowerHeuristic(bsdfPdf, emitterPdf * lightSamples) : 1;
             result.color += throughput * s.emission * weight;
         }
-        if (s.material == 17 && s.entering)
+        if (IsOceanMaterial(s.material) && s.entering)
             result.color += throughput * OceanVolumeRadiance(s, -direction);
         // At the budget boundary the last ray may still see a light or the sky.
         if (step == remaining) break;
         // The light hit at this vertex belongs to direct MIS. Only the remaining
         // incoming radiance can be reconnected to another diffuse receiver.
         if (splitIndirect && step == 0 && hit.instance == 0 && !IsOpticalMaterial(s.material)
-            && s.material != OceanMaterial && s.roughness >= .45 && s.metal < .5 && s.wetCoverage < .1)
+            && !IsOceanMaterial(s.material) && s.roughness >= .45 && s.metal < .5 && s.wetCoverage < .1)
         {
             firstEmission = result.color;
             connectionNormal = s.face;
@@ -1846,7 +1928,7 @@ Plane FollowOptical(float3 origin, float3 direction, float3 throughput, uint3 pa
         }
         // Preserve camera-visible emission along the ideal glass path.
         result.deterministic = throughput * s.emission;
-        if (s.material == 17 && s.entering)
+        if (IsOceanMaterial(s.material) && s.entering)
             result.deterministic += throughput * OceanVolumeRadiance(s, -direction);
         if (depth == MaxBounces) return result;
         result.deterministic += throughput * TotalAnalyticLighting(s, -direction);
@@ -1979,6 +2061,15 @@ void TracePrimary(uint2 pixel : SV_DispatchThreadID)
     // DXR instance IDs occupy the lower 24 bits. Each pixel belongs to exactly one shading dispatch.
     uint index = pixel.y * (uint)SizeJitter.x + pixel.x;
     PrimaryHits[index] = uint4(hit.primitive, hit.instance | (group << 24), asuint(hit.bary));
+    if (SamplesPerPixel == 1 && group == OpticalGroup)
+    {
+        // One reservation per wave, regardless of how sparse the glass is.
+        uint base = 0;
+        uint count = WaveActiveCountBits(true);
+        if (WaveIsFirstLane()) InterlockedAdd(OpticalPixels[0], count, base);
+        uint slot = WaveReadLaneFirst(base) + WavePrefixCountBits(true);
+        OpticalPixels[1 + slot] = pixel.x | (pixel.y << 16);
+    }
     if (index < 2 * LightSampleCount && Lighting.x > 0) PresampleEmitter(index);
 }
 #endif
@@ -2077,7 +2168,8 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
 #if !MACHI_INLINE_TRACE
     Hit hit = TracePrimarySurface(origin, primary, limit);
 #endif
-    if (hit.primitive != 0xffffffff)
+    // TracePrimary sends misses to SolidGroup. An inline ocean pixel always has a water hit.
+    if (group == OceanGroup || hit.primitive != 0xffffffff)
     {
         Surface s = Evaluate(hit, origin, group, PrimarySnow);
         deterministic = s.emission;
@@ -2173,6 +2265,13 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
             // Keep traced sky misses and ship hits in the same denoiser signal.
             float reflectionWeight = CruiseReflectionWeight(s.p, reflected) * (1 - oceanBlend);
             float nearShipSq = dot(s.p.xz, s.p.xz);
+            // Finish refraction before the reflection path so foam, depth and
+            // transmission weights need not survive its bounce loop.
+            float3 volume = PrimaryOceanVolume(s, primary, clearWater, nearShipSq);
+            deterministic += skyReflection * (1.0 - reflectionWeight);
+            deterministic += volume;
+            if (oceanBlend > 0)
+                deterministic = lerp(deterministic, DistantOceanRadiance(distantNormal, primary), oceanBlend);
             float3 momentS = 0;
             uint specularRays = 0;
             if (writeDenoiser) sDistance = NRD_FrontEnd_SpecHitDistAveraging_Begin();
@@ -2236,7 +2335,6 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
             }
             d *= inverseSpp;
             r *= inverseSpp;
-            deterministic += skyReflection * (1.0 - reflectionWeight);
             if (writeDenoiser)
             {
                 NRD_FrontEnd_SpecHitDistAveraging_End(sDistance);
@@ -2249,51 +2347,10 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
                 Hit guideHit = Trace(Offset(s, reflected), reflected, SunRadianceFar.w);
                 if (guideHit.primitive != 0xffffffff) sDistance = sDistance > 0 ? min(sDistance, guideHit.t) : guideHit.t;
             }
-            float3 volume = OceanVolumeRadiance(s, view);
-            // Refracted underwater hull, bulbous bow & bronze propellers.
-            // Bubbles scatter light before it reaches the submerged hull.
-            // Otherwise its dark plating replaces even pure white froth.
-            float openWater = (1 - s.foam) * (1 - s.foam);
-            if (nearShipSq < 22.0 * 22.0 && clearWater * openWater > 0.01)
-            {
-                float3 subDir = refract(primary, s.n, WaterEta);
-                if (subDir.y < -0.02)
-                {
-                    Hit subHit = Trace(Offset(s, subDir), subDir, 6.0);
-                    if (subHit.primitive != 0xffffffff)
-                    {
-                        Surface sub = Evaluate(subHit, s.p);
-                        if (sub.material != 17)
-                        {
-                            // Light crosses the surface twice on its way to and from the hull.
-                            float depth = max(0, s.p.y - sub.p.y);
-                            bool hasSun = any(SunRadianceFar.rgb > 0);
-                            float3 keyDirection = hasSun ? SunDirectionFrame.xyz : MoonDirection.xyz;
-                            float3 keyRadiance = hasSun ? SunRadianceFar.rgb : MoonRadiance.rgb;
-                            float keyDepth = depth / max(.45, keyDirection.y);
-                            const float3 extinction = float3(1.45, .36, .18);
-                            float3 atten = exp(-(subHit.t + keyDepth) * extinction);
-                            float3 subLight = HemiSkyRain.rgb * 0.56
-                                + keyRadiance * saturate(dot(sub.n, keyDirection)) * 0.45;
-                            // A submerged hit replaces light from beyond that depth with its own radiance.
-                            volume = lerp(volume, clearWater * sub.base * subLight, atten * openWater);
-                            [branch] if (hasSun && any(MoonRadiance.rgb > 0))
-                            {
-                                float moonDepth = depth / max(.45, MoonDirection.y);
-                                float3 moonAtten = exp(-(subHit.t + moonDepth) * extinction);
-                                float moonIncidence = saturate(dot(sub.n, MoonDirection.xyz));
-                                volume += openWater * clearWater * sub.base * MoonRadiance.rgb * (.45 * moonIncidence) * moonAtten;
-                            }
-                        }
-                    }
-                }
-            }
-            deterministic += volume;
             if (oceanBlend > 0)
             {
                 d *= 1 - oceanBlend;
                 r *= 1 - oceanBlend;
-                deterministic = lerp(deterministic, DistantOceanRadiance(distantNormal, primary), oceanBlend);
             }
         }
         else
@@ -2751,14 +2808,26 @@ void ShadeSolid(uint2 pixel : SV_DispatchThreadID) { ShadeScene(pixel, SolidGrou
 #endif
 [numthreads(8, 8, 1)]
 void ShadeResampled(uint2 pixel : SV_DispatchThreadID) { ShadeScene(pixel, SolidGroup, 0, 1, true); }
-// Use linear quads. Four contiguous lanes read the same primary hit and
-// bounds, so even at image edges all four participate in the reduction.
 [numthreads(64, 1, 1)]
 void ShadeOptical(uint2 tile : SV_GroupID, uint index : SV_GroupIndex)
 {
     bool parallel = SamplesPerPixel >= 4;
-    uint2 pixel = parallel ? tile * 4 + uint2((index >> 2) & 3, index >> 4)
-                           : tile * 8 + uint2(index & 7, index >> 3);
+    uint2 pixel;
+    if (SamplesPerPixel == 1)
+    {
+        uint tilesX = ((uint)SizeJitter.x + 7) / 8;
+        uint item = (tile.y * tilesX + tile.x) * 64 + index;
+        if (item >= OpticalPixels[0]) return;
+        uint packed = OpticalPixels[item + 1];
+        pixel = uint2(packed & 65535, packed >> 16);
+    }
+    else
+    {
+        // At high spp, all four consecutive lanes share a pixel and take
+        // the same bounds check, including along partially covered tiles.
+        pixel = parallel ? tile * 4 + uint2((index >> 2) & 3, index >> 4)
+                         : tile * 8 + uint2(index & 7, index >> 3);
+    }
     ShadeScene(pixel, OpticalGroup, parallel ? index & 3 : 0, parallel ? 4 : 1);
 }
 [numthreads(8, 8, 1)]

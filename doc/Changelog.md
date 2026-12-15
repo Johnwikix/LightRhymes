@@ -2,6 +2,12 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-15 光迹万象优化玻璃、海面和 NRD 的渲染吞吐
+
+- `Effects/Folia/MachiDxrBackend*.cs`、`MachiDxrShaders.cs`、`Shaders/MachiTrace.hlsl`、`Rendering/ShaderCatalog.cs` 在 1 SPP 内联追踪时集中处理玻璃和池水像素，为无需镂空测试的场景预编译 RR 和 NRD 超分着色器。保留原焦距、采样、反弹和高采样率路径。
+- `Effects/Folia/Shaders/MachiResolve.hlsl` 在有效主表面跳过虚拟反射和透射深度读取。海面着色提前计算水体和折射。
+- `Effects/Rayscape/RayscapeGpuEffect.cs`、`Rendering/GpuGraphics.Machi.cs`、`GpuGraphics.Pipeline.cs`、`IGpuVisualizerEffect.cs` 将 NVIDIA 无限帧双槽提交扩展到显式 NRD，关闭垂直同步和帧生成时生效。降噪、阴影或超分失败时先等待在途工作完成。
+
 ## 2026-12-15 光迹万象减少无限帧 DLSS RR 的帧间等待
 
 - `Rendering/GpuGraphics.Machi.cs`、`GpuGraphics.Pipeline.cs`、`GpuGraphics.cs`、`GpuRenderer.cs`、`IGpuVisualizerEffect.cs` 在关闭垂直同步和插帧、无限帧且 RR 稳定生效时，提前提交下一帧追踪，保留重建和资源切换的完成等待。
