@@ -54,7 +54,7 @@ internal readonly record struct MachiDxrFrame(MachiCamera Camera, Vector3 Sky, V
 /// <summary>Records Machi path tracing and reconstruction on the caller's ordered direct queue.</summary>
 internal sealed unsafe partial class MachiDxrBackend : IDisposable
 {
-    private const int FrameSlots = 2;
+    internal const int FrameSlots = GpuGraphics.PipelineDepth;
     private const int TraceOutputs = (int)MachiDxrSignal.Count;
     private const int ResolveDenoiserInputs = 15;
     private const int ResolveStart = TraceOutputs + 2;
@@ -550,26 +550,29 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             }, Cpu(slot, index));
     }
 
-    internal void Record(ID3D12GraphicsCommandList commands, ID3D12Resource output, ID3D12Resource lyrics,
+    internal ID3D12GraphicsCommandList Record(ID3D12GraphicsCommandList commands, ID3D12Resource output, ID3D12Resource lyrics,
         int frameSlot, in MachiDxrFrame frame, ReadOnlySpan<Matrix4x4> actorTransforms = default,
-        MachiReconstructionTiming timing = default, bool generation = false)
+        MachiReconstructionTiming timing = default, bool generation = false, IMachiTraceSubmission? submission = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if ((uint)frameSlot >= FrameSlots) throw new ArgumentOutOfRangeException(nameof(frameSlot));
-        if (_commandPointers[frameSlot] != commands.NativePointer)
+        if (commands is not ID3D12GraphicsCommandList4 list)
         {
-            _commandLists[frameSlot]?.Dispose();
-            _commandLists[frameSlot] = commands.QueryInterface<ID3D12GraphicsCommandList4>();
-            _commandPointers[frameSlot] = commands.NativePointer;
+            if (_commandPointers[frameSlot] != commands.NativePointer)
+            {
+                _commandLists[frameSlot]?.Dispose();
+                _commandLists[frameSlot] = commands.QueryInterface<ID3D12GraphicsCommandList4>();
+                _commandPointers[frameSlot] = commands.NativePointer;
+            }
+            list = _commandLists[frameSlot]!;
         }
-        var list = _commandLists[frameSlot]!;
         RecordGeometry(list, frameSlot, actorTransforms, frame);
         float headlights = frame.Artificial <= 0 ? 0f : Math.Max(0f, frame.Headlights ?? frame.Artificial);
         UpdateAnalyticLights(frameSlot, actorTransforms, headlights, frame.Fog > 0);
         GenerationFrame = default;
         bool wasRayReconstruction = RayReconstructionActive;
         bool requestRayReconstruction = !DenoisingDisabled && PrepareRayReconstruction(list, frame.RequestRayReconstruction);
-        // The Folia host completes the preceding Machi frame before recording the next.
+        // Provider changes run only on the drained, single-frame path.
         if (_shadow != 0 && (requestRayReconstruction || !DenoiserAvailable || ShadowResult != 0))
             ReleaseShadows();
         if (!requestRayReconstruction)
@@ -659,6 +662,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         }
         *(Constants*)(_mapped + offset) = constants;
         RecordTrace(list, frameSlot, offset, guides, constants.ShadowLight, constants.SamplesPerPixel, resample, frame.Fog > 0);
+        if (submission != null) list = submission.SubmitTrace();
 
         SuperResolutionActive = ReconstructionMode.Off;
         bool denoised = false;
@@ -767,6 +771,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         _previousJitter = -jitter;
         _jitterIndex++;
         _frameIndex++;
+        return submission == null ? commands : list;
     }
 
     private void RecordTrace(ID3D12GraphicsCommandList4 list, int frameSlot, int offset,
@@ -797,9 +802,13 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             list.SetPipelineState(inline[0]);
             list.Dispatch(x, y, 1);
             list.ResourceBarrierUnorderedAccessView(_primaryHits);
+            int solidPass = resample ? MachiDxrShaders.ResampledPass :
+                guides == TraceGuides.RayReconstruction && samplesPerPixel == 1 && shadow == ShadowSource.None
+                    ? MachiDxrShaders.SolidRrPass : MachiDxrShaders.SolidPass;
             for (int i = 1; i < MachiDxrShaders.ResampledPass; i++)
             {
-                int pass = resample && i == MachiDxrShaders.SolidPass ? MachiDxrShaders.ResampledPass : i;
+                if (i == MachiDxrShaders.OceanPass && !_hasOceanMaterial) continue;
+                int pass = i == MachiDxrShaders.SolidPass ? solidPass : i;
                 list.SetPipelineState(inline[pass]);
                 // ShadeOptical covers a 4x4 tile with four consecutive lanes per pixel at high spp.
                 if (i == MachiDxrShaders.OpticalPass && samplesPerPixel >= 4)

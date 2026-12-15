@@ -27,13 +27,15 @@
     <Compile Include="../../../Model/FrameRateSettings.cs" LinkBase="Settings" />
     <Compile Include="../../../Rendering/GpuGraphics.Presentation.cs;../../../Rendering/GpuGraphics.Pipeline.cs;../../../Rendering/RenderDebugStatistics.cs" LinkBase="Rendering" />
     <Compile Include="../../../Rendering/GpuGraphics.Timing.cs" LinkBase="Rendering" />
+    <Compile Include="../../../Rendering/GpuGraphics.Machi.cs" LinkBase="Rendering" />
     <Compile Include="../../../Rendering/GpuDeviceLease.cs;../../../Rendering/GpuShaderWarmup.cs" LinkBase="Rendering" />
     <Compile Include="../../../Rendering/GpuRenderer.cs;../../../Rendering/HdrStatus.cs;../../../Service/RenderDiagnostics.cs;../../../Effects/EffectDescriptor.cs" LinkBase="Worker" />
     <Compile Include="../../../Rendering/GpuFramePacer.cs" LinkBase="Rendering" />
     <Compile Include="../../../Rendering/SmaaPass.cs;../../../Rendering/TemporalReconstruction.cs" LinkBase="Rendering" />
     <EmbeddedResource Include="../../../External/FXAA/Fxaa3_11.h" LogicalName="Spectrum.Fxaa3_11.h" />
     <Compile Include="../../../Model/AppSettings.cs;../../../Model/AppSettings.FoliaTheme.cs;../../../Model/AppSettings.FoliaTuning.cs;../../../Model/AppSettings.FoliaScenes.cs;../../../Model/FoliaThemeSettings.cs;../../../Model/MainWindowPlacement.cs;../../../Model/WindowSession.cs;../../../Model/SaveSetting.cs;../../../Model/SaveSetting.FoliaTuning.cs;../../../Model/SaveSetting.FoliaScenes.cs;../../../Manager/SettingsJsonContext.cs;../../../Manager/SettingManager.cs" LinkBase="Settings" />
-    <!-- SettingsJsonContext serializes Services.Lyrics preference and cache types; keep the probe self-contained. -->
+    <!-- Keep the serialization context and the settings it references together. -->
+    <Compile Include="../../../Model/ShortcutSettings.cs;../../../Service/ScenePreset.cs" LinkBase="Settings" />
     <Compile Include="../../../Services/Lyrics/LyricsContent.cs" LinkBase="Lyrics" />
     <PackageReference Include="ComputeSharp" Version="3.2.0" />
     <PackageReference Include="Vortice.D3DCompiler" Version="3.6.2" />

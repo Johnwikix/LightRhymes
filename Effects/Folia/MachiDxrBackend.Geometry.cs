@@ -51,6 +51,7 @@ internal sealed unsafe partial class MachiDxrBackend
 
     private Mesh[] _instances = [];
     private uint _oceanVertexCount;
+    private bool _hasOceanMaterial;
     private ID3D12RootSignature? _oceanRoot;
     private ID3D12PipelineState? _oceanPipeline;
     private readonly List<IDisposable> _sceneOwned = [];
@@ -262,6 +263,8 @@ internal sealed unsafe partial class MachiDxrBackend
             {
                 ref readonly var a = ref vertices[(int)indices[index]];
                 uint material = (uint)a.PositionMaterial.W;
+                // Match TracePrimary's first indexed vertex across all instances, including non-deforming water.
+                _hasOceanMaterial |= material == 17;
                 if (instance == 0 && material == FoliaMachi.TidegateLightMaterial) tidegate = true;
                 // The dynamic board remains sampleable when its current frame is black. The shader reads its actual radiance.
                 float estimate = material switch
@@ -549,6 +552,7 @@ internal sealed unsafe partial class MachiDxrBackend
         _sceneOwned.Clear();
         _instances = [];
         _oceanVertexCount = 0;
+        _hasOceanMaterial = false;
         _staticLights = [];
         _dynamicLights = [];
         _initialUploadSlot = -1;

@@ -22,12 +22,19 @@ internal readonly record struct GpuEffectServices(GraphicsDevice Compute, ID3D12
     // Provides the output viewport and DPI for CPU scene preparation before the first Resize.
     internal GpuRenderSize InitialSize { get; init; }
     internal int InitialDetail { get; init; }
+    internal bool CanBufferMachi { get; init; }
     internal Action<MachiFrameStatus>? PublishMachiFrameStatus { get; init; }
 }
 
 internal enum MachiFrameStatus { None, Loading, Ready, Unsupported, Failed }
 internal enum MachiRenderStatus { Idle, Nrd, RayReconstruction, NrdFallback, Unavailable, NrdSuperResolution, Raw, RawSuperResolution }
 internal enum MachiDenoisingMode { Nrd, RayReconstruction, None }
+
+/// <summary>The host submits the trace and returns a fresh list for RR and composition.</summary>
+internal interface IMachiTraceSubmission
+{
+    ID3D12GraphicsCommandList4 SubmitTrace();
+}
 
 internal interface IMachiRenderEffect
 {
@@ -42,7 +49,9 @@ internal interface IMachiRenderEffect
     bool HasMachiNeonPeak { get; }
     MachiRenderStatus MachiStatus { get; }
     bool WaitingForMachiVendorInitialization => false;
-    void RecordScene(ID3D12GraphicsCommandList commands, CpuDescriptorHandle target, MachiReconstructionTiming timing);
+    bool TryPrepareBufferedFrame(double elapsed, int slot);
+    void RecordScene(ID3D12GraphicsCommandList commands, CpuDescriptorHandle target, MachiReconstructionTiming timing,
+        IMachiTraceSubmission? submission = null);
     void MachiFramePresented();
 }
 

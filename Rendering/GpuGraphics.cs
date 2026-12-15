@@ -310,6 +310,7 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
         {
             InitialSize = CreateRenderSize(width, height, options),
             InitialDetail = options.Detail,
+            CanBufferMachi = CanBufferMachi,
             PublishMachiFrameStatus = _publishMachiFrameStatus
         });
 
@@ -511,7 +512,7 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
         return found;
     }
 
-    public bool Render(double elapsed, float white, float peak)
+    public bool Render(double elapsed, float white, float peak, bool unlimited = false)
     {
         LastFrameRendered = false;
         SubmittedFrames = 0;
@@ -527,10 +528,25 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             CreateSceneResources(_options);
             ResetHistory();
         }
+        // A transition to FG can initialize NGX and reuse the real-frame resources.
+        if (_generationRequested) FinishBufferedMachi();
         PrepareGeneration();
         BeginAntialiasTimingFrame();
         if (_effect is ITemporalGpuEffect { ResetHistoryRequested: true }) _temporal?.Reset();
         if (PipelineEnabled) return RenderPipelined(elapsed, white, peak);
+        if (unlimited && TryRecordBufferedMachi(elapsed))
+        {
+            if (!_effect.CanPresentFrame)
+            {
+                _resetGeneration = true;
+                Submit();
+                WaitForGpu(SignalGpu());
+                return false;
+            }
+            SubmitBufferedMachi(white, peak);
+            return PresentFrame();
+        }
+        FinishBufferedMachi();
         TemporalFrame frame = _temporal?.BeginFrame(elapsed) ?? default;
         if (_effect is ITemporalGpuEffect temporalEffect) temporalEffect.SetTemporalFrame(frame);
         _effect.PrepareFrame(elapsed, _options.Detail);

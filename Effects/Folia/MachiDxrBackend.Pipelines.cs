@@ -99,11 +99,22 @@ internal sealed unsafe partial class MachiDxrBackend
                     var description = new ComputePipelineStateDescription
                     {
                         RootSignature = TraceRoot,
-                        ComputeShader = ShaderCompiler.Compile(MachiDxrShaders.InlineTrace, pass, "cs_6_5")
+                        ComputeShader = ShaderCompiler.Compile(MachiDxrShaders.InlineSource(i), pass, "cs_6_5")
                     };
-                    passes[i] = GpuPipelineCache.CreateBackgroundCompute(device, description, "Machi/Trace/root-v12/restir-v2/sea-v3/celestial-v4/spectrum-display-v4/buoy-light-v1/board-radiance-v2/lyrics-mask-v1/snow-shelters-v1/" + pass, cacheGeneration);
+                    try
+                    {
+                        passes[i] = GpuPipelineCache.CreateBackgroundCompute(device, description, "Machi/Trace/root-v12/restir-v2/sea-v3/celestial-v4/spectrum-display-v4/buoy-light-v1/board-radiance-v2/lyrics-mask-v1/snow-shelters-v1/" + pass, cacheGeneration);
+                    }
+                    catch (SharpGenException error) when (i == MachiDxrShaders.SolidRrPass &&
+                        error.HResult is unchecked((int)0x80070057) or unchecked((int)0x80004001) or unchecked((int)0x887A0004))
+                    {
+                        AppLog.Caught(error, "Using the general solid pass for Ray Reconstruction");
+                    }
                 });
-                _owned.AddRange(passes);
+                // The general pass can also shade one-sample RR. Own each PSO only once.
+                foreach (var pass in passes)
+                    if (pass != null) _owned.Add(pass);
+                passes[MachiDxrShaders.SolidRrPass] ??= passes[MachiDxrShaders.SolidPass];
                 complete = true;
                 return passes;
             }

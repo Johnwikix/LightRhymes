@@ -2,6 +2,12 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-15 光迹万象减少无限帧 DLSS RR 的帧间等待
+
+- `Rendering/GpuGraphics.Machi.cs`、`GpuGraphics.Pipeline.cs`、`GpuGraphics.cs`、`GpuRenderer.cs`、`IGpuVisualizerEffect.cs` 在关闭垂直同步和插帧、无限帧且 RR 稳定生效时，提前提交下一帧追踪，保留重建和资源切换的完成等待。
+- `Effects/Rayscape/RayscapeGpuEffect.cs`、`Effects/Folia/MachiDxrBackend*.cs`、`MachiDxrShaders.cs` 分槽复用上传数据和命令列表，场景无海面材质时跳过海面着色，保留邮轮海面。
+- `Effects/Folia/Shaders/MachiTrace.hlsl`、`Rendering/ShaderCatalog.cs` 为 1 SPP 的内联 DLSS RR 增加实体着色入口，提前写出主表面引导并准备湿地双波瓣射线。采样数和反弹上限保持不变。
+
 ## 2026-12-15 光迹万象调整帧生成限速、垂直同步和雨雪绘制
 
 - GpuRenderer、GpuGraphics 在帧生成生效时将通用刷新率作为总输出目标。关闭或回退后及其他模式仍用原帧率上限，无限帧率保持不变。

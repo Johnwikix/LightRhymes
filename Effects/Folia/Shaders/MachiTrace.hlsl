@@ -3,6 +3,14 @@
 #include "Microfacet.hlsli"
 #include "NoiseAndSequences.hlsli"
 
+#ifdef MACHI_SOLID_RR
+// Specialize after the camera declaration so the shared constant buffer keeps its layout.
+#define TraceGuideMode 3.0f
+#define RestirMode 0u
+#define SamplesPerPixel 1u
+#define ShadowLight 0u
+#endif
+
 struct Vertex { float4 positionMaterial, color, normalU, v; };
 struct Hit { float t; uint primitive; float2 bary; uint instance; };
 struct Surface
@@ -1977,6 +1985,55 @@ void TracePrimary(uint2 pixel : SV_DispatchThreadID)
 
 #include "MachiRestir.hlsl"
 
+struct SolidRay
+{
+    float3 origin, direction, weight;
+    float pdf;
+};
+
+SolidRay SpawnSolidRay(Surface s, float3 view, uint3 path, bool specular, bool wetRoad, float specularRate,
+    out float probability)
+{
+    float3 samples = PathSample(path, 0, specular ? 2 : 1);
+    float3 direction = specular ? SampleSpecular(s, view, samples.xy, samples.z) : CosineSample(s.n, samples.xy);
+    probability = wetRoad ? 1 : specular ? specularRate : 1 - specularRate;
+    float3 sampledDiffuse, sampledSpecular;
+    float2 conditionalPdf = EvaluateBsdf(s, view, direction, sampledDiffuse, sampledSpecular);
+    float pdf = (specular ? conditionalPdf.y : conditionalPdf.x) * probability;
+    SolidRay ray = (SolidRay)0;
+    if (pdf <= 0) return ray;
+    float3 value = specular ? sampledSpecular : sampledDiffuse;
+    ray.weight = value * saturate(dot(s.n, direction)) / pdf;
+    ray.origin = Offset(s, direction);
+    ray.direction = direction;
+    ray.pdf = pdf;
+    return ray;
+}
+
+// Use the actual primary depth before virtual reflection/transmission
+// guides override it. Sky misses already carry their own atmospheric veil.
+float PrimaryTransmission(uint2 pixel, float3 primary, float depth)
+{
+    float transmissionToEye = 1;
+    [branch] if (SkyHalfPixel>0 && OceanParams.z<=0 && depth<1)
+    {
+        float3 eye=RayBasis[3].xyz;
+        float reach=RayBasis[1].w/(depth+RayBasis[0].w)*length(WorldEyeRay(pixel));
+        float h0=max(0,eye.y-GroundY);
+        float h1=max(0,eye.y+primary.y*reach-GroundY);
+        transmissionToEye=MachiTransmission(eye,primary,reach,FogFocus,false,
+            h0,h1,-1.8*RainSlope*HemiGroundTime.w,SkyWeather);
+    }
+    return transmissionToEye;
+}
+
+void StoreNoisy(uint2 pixel, float3 noisyColor, float transmissionToEye)
+{
+    if (SkyHalfPixel>0 && OceanParams.z<=0)
+        noisyColor=lerp(MachiMist(SkyBottom.rgb,SkyWeather.w,SkyWeather.z,false),noisyColor,transmissionToEye);
+    Noisy[pixel] = float4(min(NRD_FP16_MAX, noisyColor), 1);
+}
+
 void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride = 1, bool resample = false)
 {
 #if MACHI_INLINE_TRACE
@@ -2241,6 +2298,20 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
         }
         else
         {
+#ifdef MACHI_SOLID_RR
+            // A solid hit has no virtual optical planes. Retire all primary guides
+            // except specular distance before tracing either indirect path.
+            ReflectionMotion[pixel] = motion;
+            Depth[pixel] = depth;
+            ReconstructionDepth[pixel] = depth;
+            ReconstructionMotion[pixel] = motion;
+            Albedo[pixel] = float4(rawAlbedo, 1);
+            SpecularAlbedo[pixel] = float4(rawSpecular, 1);
+            LinearNormal[pixel] = float4(worldNormal, roughness);
+            if (NeonPeakEnabled != 0 || SteadyBoardDiffuseLimit > 0)
+                NeonPeak[pixel] = float2(max(neonPeak, 0), max(-neonPeak, 0));
+            float solidTransmission = PrimaryTransmission(pixel, primary, depth);
+#endif
             float3 view = -primary;
             bool wetRoad = s.wetCoverage > .02;
             float specularRate = clamp(SpecularProbability(s, view), .25, .75);
@@ -2251,8 +2322,12 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
             float3 momentD = 0, momentS = 0;
             uint diffuseRays = 0, specularRays = 0;
             if (writeDenoiser) sDistance = NRD_FrontEnd_SpecHitDistAveraging_Begin();
+#ifdef MACHI_SOLID_RR
+            const uint i = 0;
+#else
             [loop]
             for (uint i = 0; i < SamplesPerPixel; i++)
+#endif
             {
                 uint3 path = uint3(pixel, firstSample + i);
                 float3 sampleD, sampleS, celestialD, celestialS, celestialMomentD, celestialMomentS;
@@ -2282,37 +2357,46 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
                 sampleS += celestialS;
                 bool selectSpecular = (writeDenoiser ? NrdLobeSample(path) : PathSample(path, 0, 5).x) < specularRate;
                 // Wet surfaces sample both lobes. Other surfaces importance-sample one.
+                float probability;
+#ifdef MACHI_SOLID_RR
+                // PathSample is indexed by lobe, so the second ray can be prepared
+                // now without keeping the primary surface live through FollowPath.
+                bool firstSpecular = !wetRoad && selectSpecular;
+                SolidRay first = SpawnSolidRay(s, view, path, firstSpecular, wetRoad, specularRate, probability);
+                SolidRay second = (SolidRay)0;
+                [branch] if (wetRoad)
+                    second = SpawnSolidRay(s, view, path, true, true, specularRate, probability);
+#endif
                 [loop]
                 for (uint lobe = 0; lobe < (wetRoad ? 2 : 1); lobe++)
                 {
+#ifdef MACHI_SOLID_RR
+                    bool specular = lobe == 1 || firstSpecular;
+                    SolidRay ray = first;
+                    if (lobe == 1) ray = second;
+#else
                     bool specular = wetRoad ? lobe == 1 : selectSpecular;
-                    float3 samples = PathSample(path, 0, specular ? 2 : 1);
-                    float3 direction = specular ? SampleSpecular(s, view, samples.xy, samples.z) : CosineSample(s.n, samples.xy);
-                    float probability = wetRoad ? 1 : specular ? specularRate : 1 - specularRate;
-                    float3 sampledDiffuse, sampledSpecular;
-                    float2 conditionalPdf = EvaluateBsdf(s, view, direction, sampledDiffuse, sampledSpecular);
-                    float pdf = (specular ? conditionalPdf.y : conditionalPdf.x) * probability;
-                    if (pdf <= 0) continue;
-                    float3 value = specular ? sampledSpecular : sampledDiffuse;
-                    float3 weight = value * saturate(dot(s.n, direction)) / pdf;
+                    SolidRay ray = SpawnSolidRay(s, view, path, specular, wetRoad, specularRate, probability);
+#endif
+                    if (ray.pdf <= 0) continue;
                     bool reuseDiffuse = reuseSample && !specular && MaxBounces > 1;
                     float3 firstEmission, connectionNormal;
-                    Plane sample = FollowPath(Offset(s, direction), direction, weight, pdf, path, specular ? 4 : 3,
+                    Plane sample = FollowPath(ray.origin, ray.direction, ray.weight, ray.pdf, path, specular ? 4 : 3,
                         MaxBounces - 1, 1, false, reuseDiffuse, firstEmission, connectionNormal, resample);
                     if (reuseDiffuse)
-                        ResampleIndirect(s, view, path, probability, weight, firstEmission, connectionNormal,
-                            reservoirs, sample, direction);
+                        ResampleIndirect(s, view, path, probability, ray.weight, firstEmission, connectionNormal,
+                            reservoirs, sample, ray.direction);
                     if (specular)
                     {
                         sampleS += sample.color;
-                        if (writeMoments) momentS += direction * _NRD_Luminance(sample.color / sFactor);
+                        if (writeMoments) momentS += ray.direction * _NRD_Luminance(sample.color / sFactor);
                         AddSpecularHitDistance(sDistance, sample.hitDistance, writeDenoiser);
                         specularRays++;
                     }
                     else
                     {
                         sampleD += sample.color;
-                        if (writeMoments) momentD += direction * _NRD_Luminance(sample.color / dFactor);
+                        if (writeMoments) momentD += ray.direction * _NRD_Luminance(sample.color / dFactor);
                         dDistance += sample.hitDistance;
                         diffuseRays++;
                     }
@@ -2320,6 +2404,12 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
                 d += sampleD + hlD;
                 r += sampleS + hlS;
             }
+#ifdef MACHI_SOLID_RR
+            // At 1 spp there is at most one specular ray, even on wet surfaces.
+            SpecularDistance[pixel] = sDistance;
+            StoreNoisy(pixel, deterministic + d + r, solidTransmission);
+            return;
+#else
             if (writeMoments)
             {
                 // RELAX stores the luminance-weighted first moment in SH1.
@@ -2345,6 +2435,7 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
                     if (guideHit.primitive != 0xffffffff) sDistance = sDistance > 0 ? min(sDistance, guideHit.t) : guideHit.t;
                 }
             }
+#endif
         }
         if (oceanSurface)
         {
@@ -2400,18 +2491,7 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
         transmissionMotion = validT ? Reproject(transmission.position, transmission.previousPosition) : 0;
         ReflectionMotion[pixel] = reflectionMotion;
     }
-    // Use the actual primary depth before virtual reflection/transmission
-    // guides override it. Sky misses already carry their own atmospheric veil.
-    float transmissionToEye = 1;
-    [branch] if (SkyHalfPixel>0 && OceanParams.z<=0 && depth<1)
-    {
-        float3 eye=RayBasis[3].xyz;
-        float reach=RayBasis[1].w/(depth+RayBasis[0].w)*length(WorldEyeRay(pixel));
-        float h0=max(0,eye.y-GroundY);
-        float h1=max(0,eye.y+primary.y*reach-GroundY);
-        transmissionToEye=MachiTransmission(eye,primary,reach,FogFocus,false,
-            h0,h1,-1.8*RainSlope*HemiGroundTime.w,SkyWeather);
-    }
+    float transmissionToEye = PrimaryTransmission(pixel, primary, depth);
     if (writeDenoiser)
     {
         if (writeMoments)
@@ -2461,9 +2541,7 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
     if (writeMotion) Motion[pixel] = motion;
     float3 noisyColor = deterministic + reflection.deterministic + transmission.deterministic
         + d + r + shadow.visible * inverseSpp + reflection.color + transmission.color;
-    if (SkyHalfPixel>0 && OceanParams.z<=0)
-        noisyColor=lerp(MachiMist(SkyBottom.rgb,SkyWeather.w,SkyWeather.z,false),noisyColor,transmissionToEye);
-    Noisy[pixel] = float4(min(NRD_FP16_MAX, noisyColor), 1);
+    StoreNoisy(pixel, noisyColor, transmissionToEye);
     Depth[pixel] = depth;
     if (NeonPeakEnabled != 0 || SteadyBoardDiffuseLimit > 0)
         NeonPeak[pixel] = float2(max(neonPeak, 0), max(-neonPeak, 0));
@@ -2666,7 +2744,11 @@ void IntegrateFog(uint2 cell)
 
 #if MACHI_INLINE_TRACE
 [numthreads(8, 8, 1)]
+#ifdef MACHI_SOLID_RR
+void ShadeSolidRR(uint2 pixel : SV_DispatchThreadID) { ShadeScene(pixel, SolidGroup); }
+#else
 void ShadeSolid(uint2 pixel : SV_DispatchThreadID) { ShadeScene(pixel, SolidGroup); }
+#endif
 [numthreads(8, 8, 1)]
 void ShadeResampled(uint2 pixel : SV_DispatchThreadID) { ShadeScene(pixel, SolidGroup, 0, 1, true); }
 // Use linear quads. Four contiguous lanes read the same primary hit and

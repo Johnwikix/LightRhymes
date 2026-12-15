@@ -6,7 +6,7 @@ namespace WinExSpectrumTest.Rendering;
 
 internal sealed unsafe partial class GpuGraphics
 {
-    private const int PipelineDepth = 2;
+    internal const int PipelineDepth = 2;
     private ID3D12CommandQueue? _sceneQueue;
     private ID3D12Fence? _sceneFence;
     private ulong _sceneFenceValue;
@@ -25,15 +25,19 @@ internal sealed unsafe partial class GpuGraphics
         internal ID3D12GraphicsCommandList PostCommands = null!;
         internal ulong RetireFenceValue;
 
-        internal PipelineFrame(ID3D12Device device)
+        internal PipelineFrame(ID3D12Device device, bool dxr = false)
         {
             try
             {
                 SceneAllocator = device.CreateCommandAllocator(CommandListType.Direct);
                 PostAllocator = device.CreateCommandAllocator(CommandListType.Direct);
-                SceneCommands = device.CreateCommandList<ID3D12GraphicsCommandList>(0, CommandListType.Direct, SceneAllocator);
+                SceneCommands = dxr
+                    ? device.CreateCommandList<ID3D12GraphicsCommandList4>(0, CommandListType.Direct, SceneAllocator)
+                    : device.CreateCommandList<ID3D12GraphicsCommandList>(0, CommandListType.Direct, SceneAllocator);
                 SceneCommands.Close();
-                PostCommands = device.CreateCommandList<ID3D12GraphicsCommandList>(0, CommandListType.Direct, PostAllocator);
+                PostCommands = dxr
+                    ? device.CreateCommandList<ID3D12GraphicsCommandList4>(0, CommandListType.Direct, PostAllocator)
+                    : device.CreateCommandList<ID3D12GraphicsCommandList>(0, CommandListType.Direct, PostAllocator);
                 PostCommands.Close();
             }
             catch (global::System.Exception caughtException) { AppLog.Caught(caughtException); Dispose(); throw; }
@@ -50,15 +54,24 @@ internal sealed unsafe partial class GpuGraphics
 
     private void ConfigurePipeline(int detail)
     {
+        // All prior submissions have retired. DXR uses two lists on one queue,
+        // while the temporal pipeline owns a separate scene queue.
+        bool dxr = CanBufferMachi && _stageOwnsReconstruction && _machiDenoising == MachiDenoisingMode.RayReconstruction;
+        if (_machiSlots != dxr) DisposePipeline();
+        _machiSlots = dxr;
+        _machiRetire = 0;
         _frameIndex = 0;
         _nextFrameIndex = 0;
         if (PipelineEnabled)
         {
             _sceneQueue ??= _device.CreateCommandQueue(new CommandQueueDescription(CommandListType.Direct));
             _sceneFence ??= _device.CreateFence(0, FenceFlags.None);
+        }
+        if (PipelineEnabled || dxr)
+        {
             for (int i = 0; i < PipelineDepth; i++)
             {
-                _frames[i] ??= new PipelineFrame(_device);
+                _frames[i] ??= new PipelineFrame(_device, dxr);
                 _frames[i]!.RetireFenceValue = 0;
             }
         }

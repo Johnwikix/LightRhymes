@@ -44,6 +44,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
     private const int Capacity = 32768;
     private const int LightConstantsOffset = 768;
     private const int LightConstantsBytes = 4608;
+    private const int FrameConstantBytes = LightConstantsOffset + 2 * LightConstantsBytes;
     private const int MachiDepthPostIndex = 213, MachiSteamStart = MachiDepthPostIndex + 1;
     private const int MachiSteamCapacity = 2, MachiSteamStride = 5;
     private const int MachiSteamLighting = MachiSteamStart + MachiSteamCapacity * MachiSteamStride;
@@ -67,6 +68,9 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
     private string _rootLayoutKey = null!;
     private ID3D12DescriptorHeap _srv = null!, _rtv = null!;
     private ID3D12Resource _constants = null!, _instances = null!;
+    private byte* _constantBase;
+    private FoliaInstance* _instanceBase;
+    private int _uploadSlot, _uploadSlots;
     private Vector4* _mappedFrame;
     private Vector4* _lightData;
     private FoliaInstance* _mapped;
@@ -212,14 +216,14 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         _rtvStride = (int)_device.GetDescriptorHandleIncrementSize(DescriptorHeapType.RenderTargetView);
         _srv = _device.CreateDescriptorHeap(new(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView, 36, DescriptorHeapFlags.ShaderVisible));
         _rtv = _device.CreateDescriptorHeap(new(DescriptorHeapType.RenderTargetView, 2));
+        _uploadSlots = services.CanBufferMachi ? MachiDxrBackend.FrameSlots : 1;
         _constants = _device.CreateCommittedResource(new HeapProperties(HeapType.Upload), HeapFlags.None,
-            ResourceDescription.Buffer(LightConstantsOffset + 2 * LightConstantsBytes), ResourceStates.GenericRead);
-        byte* constants = _constants.Map<byte>(0);
-        _mappedFrame = (Vector4*)constants;
-        _lightData = (Vector4*)(constants + LightConstantsOffset);
+            ResourceDescription.Buffer((ulong)(FrameConstantBytes * _uploadSlots)), ResourceStates.GenericRead);
+        _constantBase = _constants.Map<byte>(0);
         _instances = _device.CreateCommittedResource(new HeapProperties(HeapType.Upload), HeapFlags.None,
-            ResourceDescription.Buffer((ulong)(Capacity * sizeof(FoliaInstance))), ResourceStates.GenericRead);
-        _mapped = _instances.Map<FoliaInstance>(0);
+            ResourceDescription.Buffer((ulong)(Capacity * sizeof(FoliaInstance) * _uploadSlots)), ResourceStates.GenericRead);
+        _instanceBase = _instances.Map<FoliaInstance>(0);
+        SelectUploadSlot(0);
         _prepared = new FoliaInstance[Capacity];
         _root = GpuPipelineCache.CreateRootSignature(_device, new RootSignatureDescription1(RootSignatureFlags.None,
             [new RootParameter1(RootParameterType.ConstantBufferView, new RootDescriptor1(0, 0), ShaderVisibility.All),
@@ -286,22 +290,58 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             Descriptors();
     }
 
-    public void PrepareFrame(double elapsedSeconds, int detail)
+    private void SelectUploadSlot(int slot)
     {
+        _uploadSlot = slot;
+        byte* constants = _constantBase + slot * FrameConstantBytes;
+        _mappedFrame = (Vector4*)constants;
+        _lightData = (Vector4*)(constants + LightConstantsOffset);
+        _mapped = _instanceBase + slot * Capacity;
+    }
+
+    public bool TryPrepareBufferedFrame(double elapsed, int slot)
+    {
+        // Never install uploads or mutate shared descriptors while the previous
+        // frame is live. A background result arriving after this check stays queued.
+        if ((uint)slot >= _uploadSlots || _machiFrameStatus != MachiFrameStatus.Ready || !CanPresentMachi || _upload != null ||
+            _preparation.HasReady || !_hasRequest || _activeScene == null ||
+            _textures[4] == null || (_bloom != null) != _settings.FoliaMachiBloom ||
+            !_requested.Matches(_activeRequest) ||
+            !_activeRequest.Matches(DesiredScene(_playback.Song, _size))) return false;
+
+        // Only a fully retired serial frame can leave staging resources behind.
+        RetireUploads();
+        SelectUploadSlot(slot);
+        PrepareAnimation(elapsed, _activeRequest, _song, buffered: true);
+        return true;
+    }
+
+    private void RetireUploads()
+    {
+        _glyphAtlas.FinishFrame();
         for (int i = 0; i < _uploads.Length; i++)
-            if (!_pending[i])
+            if (_uploads[i] != null && !_pending[i])
             {
                 GpuGraphics.DisposeResource(_uploads[i]);
                 _uploads[i] = null;
             }
+    }
 
+    public void PrepareFrame(double elapsedSeconds, int detail)
+    {
+        SelectUploadSlot(0);
+        RetireUploads();
         var previousSong = _song;
         var request = DesiredScene(_playback.Song, _size);
         UpdatePreparedScene(request);
 
         bool machiReady = _machi != null && _machiPlan?.SceneId == _machiRequestedScene && _failedMachiSelection == null;
         PrepareMachiTargets(machiReady);
+        PrepareAnimation(elapsedSeconds, request, previousSong, buffered: false);
+    }
 
+    private void PrepareAnimation(double elapsedSeconds, in FoliaSceneRequest request, FoliaSong? previousSong, bool buffered)
+    {
         var song = _song!;
         var clock = _playback.Clock;
         double position = clock.Now;
@@ -332,28 +372,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         }
         if (!CanPresentFrame) return;
 
-        bool needsBloom = _machiActive && _settings.FoliaMachiBloom;
-        if (!needsBloom && _bloom != null)
-        {
-            _bloom.Dispose();
-            _bloom = null;
-        }
-        if (_machiActive && _textures[4] == null)
-        {
-            CreateStageLayer();
-            Descriptors();
-        }
-        else if (!_machiActive && _textures[4] != null)
-        {
-            GpuGraphics.DisposeResource(_textures[4]);
-            _textures[4] = null;
-            Descriptors();
-        }
-        if (needsBloom && _bloom == null)
-        {
-            _bloom = new FoliaBloom(_device);
-            _bloom.Resize(_size.Width, _size.Height, _textures[4]!);
-        }
+        if (!buffered) PrepareLayers();
 
         _data[0] = new(_size.Width, _size.Height, _size.OutputWidth, _size.OutputHeight);
         _data[1] = new((float)_animation, (float)position, energy, (float)elapsedSeconds);
@@ -416,20 +435,50 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             instances[.._count].CopyTo(new Span<FoliaInstance>(_mapped, Capacity));
     }
 
+    private void PrepareLayers()
+    {
+        bool needsBloom = _machiActive && _settings.FoliaMachiBloom;
+        if (!needsBloom && _bloom != null)
+        {
+            _bloom.Dispose();
+            _bloom = null;
+        }
+        if (_machiActive && _textures[4] == null)
+        {
+            CreateStageLayer();
+            Descriptors();
+        }
+        else if (!_machiActive && _textures[4] != null)
+        {
+            GpuGraphics.DisposeResource(_textures[4]);
+            _textures[4] = null;
+            Descriptors();
+        }
+        if (needsBloom && _bloom == null)
+        {
+            _bloom = new FoliaBloom(_device);
+            _bloom.Resize(_size.Width, _size.Height, _textures[4]!);
+        }
+    }
+
     public void RecordScene(ID3D12GraphicsCommandList commands, CpuDescriptorHandle target) => RecordScene(commands, target, default);
 
-    public void RecordScene(ID3D12GraphicsCommandList commands, CpuDescriptorHandle target, MachiReconstructionTiming timing)
+    public void RecordScene(ID3D12GraphicsCommandList commands, CpuDescriptorHandle target, MachiReconstructionTiming timing,
+        IMachiTraceSubmission? submission = null)
     {
-        _glyphAtlas.RecordGrowth(commands);
-        if (_upload is { } upload && upload.Scene.Request.Matches(_requested))
-            upload.Record(commands);
-        UploadImages(commands);
+        if (submission == null)
+        {
+            _glyphAtlas.RecordGrowth(commands);
+            if (_upload is { } upload && upload.Scene.Request.Matches(_requested))
+                upload.Record(commands);
+            UploadImages(commands);
+        }
         if (!CanPresentFrame) return;
 
-        SetStageState(commands);
+        SetStageState(commands, bindLighting: submission == null);
         if (_machiActive)
         {
-            RecordMachi(commands, timing);
+            commands = RecordMachi(commands, timing, submission);
             SetStageState(commands);
             RecordFullStage(commands, target, _hdrOutput ? _copy : _machiSdrOutput!, 3);
             if (!HasGenerationOverlay && _count > _nativeForegroundCount)
@@ -496,7 +545,6 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
 
     private void UpdatePreparedScene(in FoliaSceneRequest request)
     {
-        _glyphAtlas.FinishFrame();
         RequestScene(request);
         var ready = _preparation.TakeReady();
         if (ready != null)
@@ -771,7 +819,13 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             _machiSpectrumMotion.Reset(_analyzer.PublicationCount);
             _machiBuoys = default;
             _machiNeonMotion = default;
-            SetMachiWeatherLayout(asset);
+            // The roof, steam and drip layout changes only when a scene is installed.
+            for (int slot = 0; slot < _uploadSlots; slot++)
+            {
+                SelectUploadSlot(slot);
+                SetMachiWeatherLayout(asset);
+            }
+            SelectUploadSlot(0);
             _installedMachiScene = _machiPlan!.SceneId;
             _machiEnvironment.SetPuddleScene(_installedMachiScene);
             _machiActive = true;
@@ -985,7 +1039,8 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         };
     }
 
-    private void RecordMachi(ID3D12GraphicsCommandList commands, MachiReconstructionTiming timing)
+    private ID3D12GraphicsCommandList RecordMachi(ID3D12GraphicsCommandList commands, MachiReconstructionTiming timing,
+        IMachiTraceSubmission? submission)
     {
         var panel = NativeRtv(0);
         commands.ResourceBarrierTransition(_panelTexture!, ResourceStates.PixelShaderResource, ResourceStates.RenderTarget);
@@ -995,7 +1050,8 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         RecordNativeInstances(commands, panel, _machiPanel!);
         commands.ResourceBarrierTransition(_panelTexture!, ResourceStates.RenderTarget, ResourceStates.NonPixelShaderResource);
         commands.ResourceBarrierTransition(_textures[3]!, ResourceStates.PixelShaderResource, ResourceStates.UnorderedAccess);
-        _machiBackend!.Record(commands, _textures[3]!, _panelTexture!, 0, in _machiFrame, _actorTransforms, timing, SupplyGenerationInputs);
+        commands = _machiBackend!.Record(commands, _textures[3]!, _panelTexture!, _uploadSlot,
+            in _machiFrame, _actorTransforms, timing, SupplyGenerationInputs, submission);
         commands.ResourceBarrierTransition(_textures[3]!, ResourceStates.UnorderedAccess, ResourceStates.PixelShaderResource);
         commands.ResourceBarrierTransition(_panelTexture!, ResourceStates.NonPixelShaderResource, ResourceStates.PixelShaderResource);
         if (!_machiBackend.DenoisingDisabled && !_machiBackend.DenoiserAvailable && !_machiBackend.RayReconstructionActive)
@@ -1069,6 +1125,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         commands.ResourceBarrierTransition(_textures[3]!, ResourceStates.RenderTarget, ResourceStates.PixelShaderResource);
         commands.ResourceBarrierTransition(depth, ResourceStates.PixelShaderResource, ResourceStates.NonPixelShaderResource);
         commands.ResourceBarrierTransition(neonPeak, ResourceStates.PixelShaderResource, ResourceStates.NonPixelShaderResource);
+        return commands;
     }
 
     public void RecordGenerationOverlay(ID3D12GraphicsCommandList commands, CpuDescriptorHandle target, float fraction)
@@ -1136,12 +1193,14 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         commands.DrawInstanced(3, 1, 0, 0);
     }
 
-    private void SetStageState(ID3D12GraphicsCommandList commands)
+    private void SetStageState(ID3D12GraphicsCommandList commands, bool bindLighting = true)
     {
         commands.SetDescriptorHeaps(_srv);
         commands.SetGraphicsRootSignature(_root);
-        commands.SetGraphicsRootConstantBufferView(0, _constants.GPUVirtualAddress);
-        commands.SetGraphicsRootConstantBufferView(2, _constants.GPUVirtualAddress + LightConstantsOffset);
+        ulong address = _constants.GPUVirtualAddress + (uint)(_uploadSlot * FrameConstantBytes);
+        commands.SetGraphicsRootConstantBufferView(0, address);
+        // The panel never uses lighting. Its values are finalized after RR.
+        if (bindLighting) commands.SetGraphicsRootConstantBufferView(2, address + LightConstantsOffset);
         commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
         commands.RSSetViewport(0, 0, _size.Width, _size.Height, 0, 1);
         commands.RSSetScissorRect(_size.Width, _size.Height);
@@ -1150,7 +1209,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
     private void Bind(ID3D12GraphicsCommandList commands, int table)
     {
         commands.SetGraphicsRootDescriptorTable(1, _srv.GetGPUDescriptorHandleForHeapStart() + table * 9 * _srvStride);
-        commands.SetGraphicsRootShaderResourceView(4, _instances.GPUVirtualAddress);
+        commands.SetGraphicsRootShaderResourceView(4, _instances.GPUVirtualAddress + (uint)(_uploadSlot * Capacity * sizeof(FoliaInstance)));
     }
 
     private static void SetInstanceOffset(ID3D12GraphicsCommandList commands, uint offset)

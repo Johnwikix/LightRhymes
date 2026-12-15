@@ -17,13 +17,17 @@ internal static class MachiDxrShaders
 {
     private static readonly Lazy<string> TraceSource = new(BuildTrace);
     private static readonly Lazy<string> InlineTraceSource = new(() => "#define MACHI_INLINE_TRACE 1\n" + Trace);
+    private static readonly Lazy<string> SolidRrSource = new(() => "#define MACHI_SOLID_RR 1\n" + InlineTrace);
     private static readonly Lazy<string> ResolveSource = new(() => ExpandSharedIncludes(FoliaShaderLibrary.Load("MachiResolve")));
     internal static string Trace => TraceSource.Value;
     internal static string InlineTrace => InlineTraceSource.Value;
-    internal static readonly string[] InlinePasses = ["TracePrimary", "ShadeSolid", "ShadeOptical", "ShadeOcean", "ShadeResampled", "TraceFog"];
+    internal static readonly string[] InlinePasses = ["TracePrimary", "ShadeSolid", "ShadeOptical", "ShadeOcean", "ShadeResampled", "TraceFog", "ShadeSolidRR"];
     internal const int FogPass = 5;
     internal const int SolidPass = 1, ResampledPass = 4;
     internal const int OpticalPass = 2;
+    internal const int OceanPass = 3;
+    internal const int SolidRrPass = 6;
+    internal static string InlineSource(int index) => index == SolidRrPass ? SolidRrSource.Value : InlineTrace;
     internal static string Resolve => ResolveSource.Value;
 
     internal static int SignalComponents(MachiDxrSignal signal) => signal switch

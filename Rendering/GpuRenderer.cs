@@ -302,7 +302,7 @@ internal sealed class GpuRenderer
                     now = Stopwatch.GetTimestamp();
                     double elapsed = Stopwatch.GetElapsedTime(previous, now).TotalSeconds;
                     previous = now;
-                    bool submitted = graphics.Render(elapsed, settings.WhiteNits, settings.PeakNits);
+                    bool submitted = graphics.Render(elapsed, settings.WhiteNits, settings.PeakNits, unlimited: fps == 0);
                     double renderMilliseconds = debugEnabled ? Stopwatch.GetElapsedTime(renderStarted).TotalMilliseconds : 0;
                     bool frameRendered = graphics.LastFrameRendered;
                     needsFramePoll = !frameRendered ||
