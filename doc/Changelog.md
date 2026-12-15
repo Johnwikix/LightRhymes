@@ -2,6 +2,14 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-15 光迹万象调整帧生成限速、垂直同步和雨雪绘制
+
+- GpuRenderer、GpuGraphics 在帧生成生效时将通用刷新率作为总输出目标。关闭或回退后及其他模式仍用原帧率上限，无限帧率保持不变。
+- GpuGraphics.FrameGeneration、GpuGraphics.Presentation 将垂直同步等待推迟到首张可提交画面，减少帧生成前的空等。交换链暂忙时，普通 DXR 可重试一次。
+- RayscapeGpuEffect、ColorOutputShaderSource 按各输出时刻重绘雨滴、飞溅和雪花，天气层与底部字幕在线性光下合成到 SDR 或 HDR 背景。
+- RenderDebugViewModel 和中英文资源区分输出目标与成功提交帧率。沿用现有设置，不改写已保存的刷新率。
+- GpuGraphics、RenderDebugStatistics 和调试覆盖层单列交换链等待。GPU 等待只计围栏，限帧等待从 CPU 工作中扣除。
+
 ## 2026-12-15 光迹万象支持多帧生成，修复雪地硬影和夜班街口路面接缝
 
 - GpuGraphics、GpuRenderer 和 Native/Reconstruction 移除 FG 对垂直同步、30–120 FPS 和显示器刷新率的限制，按 NGX 报告的能力调度多帧生成。

@@ -56,7 +56,10 @@ public sealed class RenderDebugViewModel : ObservableObject, IDisposable
         }
         var frame = sample.Last;
         double seconds = Math.Max(.001, sample.Seconds);
-        string limit = frame.Limit == 0 ? _resources.GetString("RefreshRateUnlimited") : $"{frame.Limit:0.##} Hz";
+        string limit = frame.Limit == 0 ? _resources.GetString("RefreshRateUnlimited")
+            : frame.SubmittedFrames >= 0
+                ? string.Format(CultureInfo.CurrentCulture, _resources.GetString("RenderDebugGenerationTarget"), frame.Limit)
+                : $"{frame.Limit:0.##} Hz";
         string renderBlock;
         if (!frame.Gpu)
         {
@@ -76,6 +79,8 @@ public sealed class RenderDebugViewModel : ObservableObject, IDisposable
                 frame.Hdr ? "HDR10" : "SDR", aa, limit,
                 _resources.GetString(frame.VerticalSync ? "RenderDebugVSync"
                     : frame.Tearing ? "RenderDebugTearing" : "RenderDebugComposed"), timingLabel, timing);
+            renderBlock += "\n" + string.Format(CultureInfo.CurrentCulture, _resources.GetString("RenderDebugSlotWait"),
+                sample.SlotWaitMilliseconds);
             if (frame.SubmittedFrames >= 0)
             {
                 renderBlock += "\n" + string.Format(CultureInfo.CurrentCulture, _resources.GetString("RenderDebugGeneration"),

@@ -16,6 +16,10 @@ internal sealed class ColorOutputPipelines : IDisposable
     internal ID3D12PipelineState PrepareAntialias { get; private set; } = null!;
     internal ID3D12PipelineState AntialiasOutput { get; private set; } = null!;
     internal ID3D12PipelineState PreparedOutput { get; private set; } = null!;
+    internal ID3D12PipelineState GenerationOverlay { get; private set; } = null!;
+
+    internal void PrepareGeneration() =>
+        GenerationOverlay ??= Create(ColorOutputShaderSource.Source, "CompositeGenerationOverlay", Format.R10G10B10A2_UNorm);
 
     internal ColorOutputPipelines(ID3D12Device device)
     {
@@ -61,6 +65,7 @@ internal sealed class ColorOutputPipelines : IDisposable
 
     public void Dispose()
     {
+        GpuGraphics.DisposeResource(GenerationOverlay);
         GpuGraphics.DisposeResource(AntialiasOutput);
         GpuGraphics.DisposeResource(PreparedOutput);
         GpuGraphics.DisposeResource(PrepareAntialias);

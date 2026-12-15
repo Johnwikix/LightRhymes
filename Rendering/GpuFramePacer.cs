@@ -30,20 +30,41 @@ internal sealed class GpuFramePacer : IDisposable
 
     internal void Reset() => _deadline = Stopwatch.GetTimestamp();
 
-    internal void Wait(double framesPerSecond, long rebuildDeadline = long.MaxValue)
+    // Establish the output clock before rendering so the first group after a
+    // limit change includes rendering and swap-chain waits in its budget.
+    internal void BeginFrame(double framesPerSecond)
     {
+        if (framesPerSecond != 0 && (!double.IsFinite(framesPerSecond) || framesPerSecond < 1)) framesPerSecond = 60;
         if (framesPerSecond != _rate)
         {
             _rate = framesPerSecond;
             Reset();
         }
-        if (framesPerSecond == 0)
+    }
+
+    internal double OutputDeadline(int outputs) =>
+        _rate == 0 ? _deadline : _deadline + outputs * (double)Stopwatch.Frequency / _rate;
+
+    // Anchor every subframe to G1, never to the previous wait's completion.
+    // Reserve the time G1 took for rendering the next group. When that exceeds
+    // one output period, spread the remaining slots up to the group deadline.
+    internal double NextOutputDeadline(int multiplier, int submitted, long first)
+    {
+        if (_rate == 0) return first;
+        double remaining = Math.Max(0, OutputDeadline(multiplier) - first);
+        return first + submitted * Math.Min(Stopwatch.Frequency / _rate, remaining / (multiplier - 1));
+    }
+
+    internal void Wait(double framesPerSecond, long rebuildDeadline = long.MaxValue, int submitted = 1)
+    {
+        BeginFrame(framesPerSecond);
+        if (_rate == 0)
         {
             Reset();
             return;
         }
-        if (!double.IsFinite(framesPerSecond) || framesPerSecond < 1) framesPerSecond = 60;
-        _deadline += Stopwatch.Frequency / framesPerSecond;
+        // Zero submissions still consume one slot, avoiding busy polling.
+        _deadline = OutputDeadline(Math.Max(1, submitted));
         double deadline = Math.Min(_deadline, rebuildDeadline);
         if (deadline <= Stopwatch.GetTimestamp() || !WaitUntil(deadline) || deadline < _deadline) Reset();
     }

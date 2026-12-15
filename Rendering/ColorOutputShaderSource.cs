@@ -82,6 +82,24 @@ internal static class ColorOutputShaderSource
             float noise = frac(52.9829189*frac(dot(pixel,float2(.06711056,.00583715))))-.5;
             return float4(saturate(c+(1-peakCoverage)*noise/1023),1);
         }
+        // FG backgrounds are already display-referred. Decode only covered
+        // pixels and keep the weather/subtitle layer premultiplied in linear light.
+        float4 CompositeGenerationOverlay(float4 p : SV_Position) : SV_Target {
+            int3 pixel = int3(p.xy,0);
+            float4 background = image.Load(pixel);
+            float4 layer = unfilteredScene.Load(pixel);
+            [branch] if (layer.a <= 0) return background;
+            float transmission = 1-saturate(layer.a);
+            if (hdr > .5) {
+                float3 y = pow(background.rgb,32.0/2523);
+                float3 v = max(y-3424.0/4096,0)/(2413.0/128-(2392.0/128)*y);
+                float3 backgroundNits = 10000*pow(v,16384.0/2610);
+                float3 nits = backgroundNits*transmission + ToRec2020(max(layer.rgb,0))*whiteNits;
+                return float4(PQ(min(nits,peakNits)),1);
+            }
+            float3 diffuse = lerp(background.rgb/12.92,pow((background.rgb+.055)/1.055,2.4),step(.04045,background.rgb));
+            return float4(EncodeSrgb(saturate(diffuse*transmission+layer.rgb)),1);
+        }
         float4 ReadPeakSource(float2 uv) {
             // AA alpha holds edge luminance. The original scene carries core coverage and color.
             float4 source = float4(0,0,0,1);

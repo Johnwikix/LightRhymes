@@ -1,6 +1,5 @@
 using WinExSpectrumTest.Service;
 using System;
-using System.Diagnostics;
 using Vortice.Direct3D12;
 
 namespace WinExSpectrumTest.Rendering;
@@ -79,10 +78,8 @@ internal sealed unsafe partial class GpuGraphics
     private bool RenderPipelined(double elapsed, float white, float peak)
     {
         var slot = _frames[_nextFrameIndex]!;
-        long waiting = CaptureTimings ? Stopwatch.GetTimestamp() : 0;
         // Bound resource reuse; SDK-specific synchronization below still lets the next scene run.
         WaitForGpu(slot.RetireFenceValue);
-        LastGpuWaitMilliseconds = CaptureTimings ? Stopwatch.GetElapsedTime(waiting).TotalMilliseconds : 0;
         _frameIndex = _nextFrameIndex;
         ((IBufferedGpuEffect)_effect).SelectFrame(_frameIndex);
         var frame = _temporal!.BeginFrame(elapsed);
@@ -110,9 +107,7 @@ internal sealed unsafe partial class GpuGraphics
             // Keep the next scene running while the CPU waits for the SDK's previous dispatch.
             // A GPU queue dependency alone cannot protect SDK state changed by Evaluate on the CPU.
             sceneReady = SubmitScene(slot.SceneCommands);
-            waiting = CaptureTimings ? Stopwatch.GetTimestamp() : 0;
             WaitForGpu(_fenceValue);
-            if (CaptureTimings) LastGpuWaitMilliseconds += Stopwatch.GetElapsedTime(waiting).TotalMilliseconds;
         }
 
         slot.PostAllocator.Reset();

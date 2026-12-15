@@ -13,7 +13,7 @@ internal static class ShaderCatalog
             compile(source, vs, "vs_5_0");
             foreach (string entry in entries) compile(source, entry, "ps_5_0");
         }
-        Pair(ColorOutputShaderSource.Source, "VS", "Encode", "PrepareAA", "EncodePrepared");
+        Pair(ColorOutputShaderSource.Source, "VS", "Encode", "PrepareAA", "EncodePrepared", "CompositeGenerationOverlay");
         compile(ColorOutputShaderSource.Fxaa(), "EncodeAA", "ps_5_0");
         Pair(SmaaShaderSource.Load(), "VS", "Edges", "Weights", "Blend");
         Pair(SonicTerrainSource.Code, "TerrainVS", "TerrainPS", "TerrainTemporalPS");

@@ -108,6 +108,16 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
     internal bool LastFrameRendered { get; private set; }
     internal double LastPresentMilliseconds { get; private set; }
     internal double LastGpuWaitMilliseconds { get; private set; }
+    internal double LastSlotWaitMilliseconds { get; private set; }
+    internal double LastPacingMilliseconds { get; private set; }
+
+    internal void BeginPresentationTiming(bool enabled)
+    {
+        CaptureTimings = enabled;
+        // The initial DXGI wait may run before Render, or after NGX evaluation.
+        LastSlotWaitMilliseconds = 0;
+        LastPacingMilliseconds = 0;
+    }
 
     public GpuGraphics(SpectrumAnalyzer analyzer, Action<nint, int, int> bind, int width, int height,
         Func<IGpuVisualizerEffect> factory, GpuSceneOptions options, bool requestTearing = true,
@@ -137,7 +147,7 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             _submission[0] = _commands;
             _fence = _device.CreateFence(0, FenceFlags.None);
             _rtvs = _device.CreateDescriptorHeap(new DescriptorHeapDescription(DescriptorHeapType.RenderTargetView, 7));
-            _srvs = _device.CreateDescriptorHeap(new DescriptorHeapDescription(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView, 3, DescriptorHeapFlags.ShaderVisible));
+            _srvs = _device.CreateDescriptorHeap(new DescriptorHeapDescription(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView, 5, DescriptorHeapFlags.ShaderVisible));
             _rtvStride = (int)_device.GetDescriptorHandleIncrementSize(DescriptorHeapType.RenderTargetView);
             _srvStride = (int)_device.GetDescriptorHandleIncrementSize(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView);
             _pipelines = new ColorOutputPipelines(_device);
@@ -354,6 +364,13 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
         if (_activeMode >= ReconstructionMode.XeSS && _temporal == null) _activeMode = ReconstructionMode.Fxaa;
 
         _pipelines.Prepare(_activeMode);
+        if (_effect is IDlssGenerationSource && _hardwareRaytracing && _adapterVendorId == 0x10de)
+        {
+            // Build alongside the output PSOs, never in a generated frame.
+            // A failure must leave ordinary real-frame output available.
+            try { _pipelines.PrepareGeneration(); }
+            catch (Exception error) { AppLog.Caught(error, "DLSS FG weather pipeline unavailable"); }
+        }
         SetColorTexture(ref _primaryScene, true, size.Width, size.Height);
         SetColorTexture(ref _secondScene, PipelineEnabled, size.Width, size.Height);
         SetColorTexture(ref _antialias, _activeMode is ReconstructionMode.Fxaa or ReconstructionMode.Smaa, Width, Height);
@@ -498,7 +515,7 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
     {
         LastFrameRendered = false;
         SubmittedFrames = 0;
-        GenerationWoken = false;
+        RenderWoken = false;
         LastPresentMilliseconds = 0;
         LastGpuWaitMilliseconds = 0;
         _effect.SetHdrOutput(_hdr, white, peak);
@@ -583,14 +600,20 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             _resetGeneration = true;
             _generationStatus = DlssGenerationStatus.NoInputs;
         }
+        if (DeferGenerationSlot && !WaitForGenerationOutput(0))
+        {
+            // A previously valid FG session lost its inputs. Retire the
+            // recorded scene without touching an unavailable back buffer.
+            Submit();
+            WaitForGpu(SignalGpu());
+            return false;
+        }
         RecordComposition(white, peak);
         Submit();
         ulong rendered = SignalGpu();
         CommitAntialiasTiming(rendered);
-        bool presented = PresentFrame();
-        long started = CaptureTimings ? Stopwatch.GetTimestamp() : 0;
+        bool presented = PresentSynchronizedRealFrame();
         WaitForGpu(rendered);
-        if (CaptureTimings) LastGpuWaitMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         if (presented && _effect is IMachiRenderEffect machi) machi.MachiFramePresented();
         return presented;
     }
@@ -630,10 +653,10 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             _commands.SetGraphicsRootDescriptorTable(0, _srvs.GetGPUDescriptorHandleForHeapStart() + _srvStride);
         }
         _commands.SetGraphicsRootDescriptorTable(2, sceneSrv);
-        int buffer = (int)_swapChain.CurrentBackBufferIndex;
+        int buffer = retained == null ? (int)_swapChain.CurrentBackBufferIndex : 6;
         var output = retained ?? _backBuffers[buffer]!;
         Transition(output, ResourceStates.Common, ResourceStates.RenderTarget);
-        _commands.OMSetRenderTargets(Rtv(retained != null ? 6 : buffer), null);
+        _commands.OMSetRenderTargets(Rtv(buffer), null);
         _commands.SetPipelineState(spatial ? _smaa != null ? _pipelines.PreparedOutput : _pipelines.AntialiasOutput : _pipelines.Output);
         _commands.DrawInstanced(3, 1, 0, 0);
         // FXAA is fused with color encoding in AntialiasOutput; report that whole pass.
@@ -714,11 +737,13 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             _device.DeviceRemovedReason.CheckError();
             return;
         }
+        long started = CaptureTimings ? Stopwatch.GetTimestamp() : 0;
         fence.SetEventOnCompletion(value, _gpuDone.SafeWaitHandle.DangerousGetHandle()).CheckError();
         while (fence.CompletedValue < value)
         {
             if (!_gpuDone.WaitOne(100)) _device.DeviceRemovedReason.CheckError();
         }
+        if (CaptureTimings) LastGpuWaitMilliseconds += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         _device.DeviceRemovedReason.CheckError();
     }
 

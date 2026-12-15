@@ -208,6 +208,7 @@ internal sealed class GpuRenderer
                     continue;
                 }
                 long nextRebuild = long.MaxValue;
+                double fps = Model.FrameRateSettings.Normalize(settings.FramesPerSecond);
                 bool needsFramePoll;
                 try
                 {
@@ -290,36 +291,40 @@ internal sealed class GpuRenderer
                         graphics.VerticalSyncEnabled = settings.VerticalSyncEnabled;
                         pacer.Reset();
                     }
+                    if (settings.DlssGeneration) pacer.BeginFrame(fps);
                     graphics.ConfigureGeneration(settings.DlssGeneration, settings.Wallpaper || nextRebuild != long.MaxValue,
-                        settings.FramesPerSecond, settings.DlssGenerationMultiplier, pacer, _wake);
-                    if (!graphics.WaitForPresentationSlot(_wake, nextRebuild)) continue;
+                        fps, settings.DlssGenerationMultiplier, pacer, _wake);
+                    bool debugEnabled = _debug.Enabled;
+                    graphics.BeginPresentationTiming(debugEnabled);
+                    long renderStarted = debugEnabled ? Stopwatch.GetTimestamp() : 0;
+                    if (!graphics.DeferGenerationSlot && !graphics.WaitForPresentationSlot(_wake, nextRebuild)) continue;
 
                     now = Stopwatch.GetTimestamp();
                     double elapsed = Stopwatch.GetElapsedTime(previous, now).TotalSeconds;
                     previous = now;
-                    bool debugEnabled = _debug.Enabled;
-                    graphics.CaptureTimings = debugEnabled;
-                    long renderStarted = debugEnabled ? Stopwatch.GetTimestamp() : 0;
                     bool submitted = graphics.Render(elapsed, settings.WhiteNits, settings.PeakNits);
+                    double renderMilliseconds = debugEnabled ? Stopwatch.GetElapsedTime(renderStarted).TotalMilliseconds : 0;
                     bool frameRendered = graphics.LastFrameRendered;
-                    needsFramePoll = !frameRendered || settings.VerticalSyncEnabled && !submitted;
+                    needsFramePoll = !frameRendered ||
+                        settings.VerticalSyncEnabled && !submitted && !graphics.HasPresentationThrottle;
                     if (submitted) _diagnostics.RecordFrame(activeEffect?.Id, _analyzer.PublicationCount);
                     var reconstruction = graphics.Reconstruction;
                     if (debugEnabled && frameRendered)
                         _debug.Record(new RenderDebugFrame(true, submitted,
-                            Math.Max(0, Stopwatch.GetElapsedTime(renderStarted).TotalMilliseconds
-                                - graphics.LastPresentMilliseconds - graphics.LastGpuWaitMilliseconds),
+                            Math.Max(0, renderMilliseconds - graphics.LastPresentMilliseconds - graphics.LastGpuWaitMilliseconds
+                                - graphics.LastSlotWaitMilliseconds - graphics.LastPacingMilliseconds),
                             graphics.LastPresentMilliseconds, graphics.LastGpuWaitMilliseconds, graphics.RenderSize,
                             reconstruction.Active, settings.Scene.DlssPreset, hdr, graphics.PresentAllowsTearing, settings.FramesPerSecond,
                             graphics.LastAntialiasMilliseconds, reconstruction.Machi == MachiRenderStatus.RayReconstruction,
-                            graphics.VerticalSyncEnabled, settings.DlssGeneration ? graphics.SubmittedFrames : -1));
+                            graphics.VerticalSyncEnabled, settings.DlssGeneration ? graphics.SubmittedFrames : -1,
+                            graphics.LastSlotWaitMilliseconds));
                     if (!graphics.ReconstructionDeferred && _lastReconstruction != reconstruction)
                     {
                         _lastReconstruction = reconstruction;
                         _publishReconstruction(reconstruction);
                     }
                     // A subframe wait may already have consumed the auto-reset wake.
-                    if (graphics.GenerationWoken)
+                    if (graphics.RenderWoken)
                     {
                         pacer.Reset();
                         continue;
@@ -342,10 +347,10 @@ internal sealed class GpuRenderer
                     pacer.Reset();
                     continue;
                 }
-                double fps = Model.FrameRateSettings.Normalize(settings.FramesPerSecond);
-                // Bound polling for pending uploads or synchronized presents rejected by DXGI
-                // even when the application's frame-rate limit is disabled.
-                pacer.Wait(fps == 0 && needsFramePoll ? PendingFramePollRate : fps, nextRebuild);
+                // A valid latency handle already throttles retries. Do not add
+                // a 120 Hz timer on top of the VSync wait after a busy Present.
+                pacer.Wait(fps == 0 && needsFramePoll ? PendingFramePollRate : fps, nextRebuild,
+                    settings.DlssGeneration && fps > 0 ? graphics.SubmittedFrames : 1);
             }
         }
         catch (Exception ex)

@@ -17,6 +17,8 @@ internal sealed unsafe partial class GpuGraphics
     private bool _presentationSlotReserved;
 
     internal bool VerticalSyncEnabled { get; set; }
+    internal bool HasPresentationThrottle => VerticalSyncEnabled && _attached && !_resized &&
+        _frameLatencyHandle is { SafeWaitHandle.IsInvalid: false };
     internal bool AllowsTearing => (_swapChainFlags & SwapChainFlags.AllowTearing) != 0;
     internal bool PresentAllowsTearing => !VerticalSyncEnabled && AllowsTearing;
     internal uint PresentationSyncInterval => VerticalSyncEnabled ? 1u : 0u;
@@ -55,6 +57,19 @@ internal sealed unsafe partial class GpuGraphics
         (PresentAllowsTearing ? PresentFlags.AllowTearing : PresentFlags.None) |
         (nonblocking ? PresentFlags.DoNotWait : PresentFlags.None);
 
+    private bool PresentSynchronizedRealFrame()
+    {
+        bool submitted = PresentFrame(false, out bool busy);
+        if (!busy || !HasPresentationThrottle || !_stageOwnsReconstruction ||
+            _effect is not IMachiRenderEffect || RenderWoken || _renderWake == null)
+            return submitted;
+
+        // WAS_STILL_DRAWING did not queue the flip. Keep the current back buffer
+        // intact and retry once without advancing DXR history or recording again.
+        RenderWoken = !WaitForPresentationSlot(_renderWake, long.MaxValue);
+        return !RenderWoken && PresentFrame();
+    }
+
     internal bool WaitForPresentationSlot(WaitHandle wake, long rebuildDeadline, bool retryReal = false)
     {
         // The first complete image binds the composition chain. Resizes similarly
@@ -71,7 +86,9 @@ internal sealed unsafe partial class GpuGraphics
             timeout = (int)Math.Ceiling(Math.Min(timeout, Stopwatch.GetElapsedTime(now, rebuildDeadline).TotalMilliseconds));
 
         _presentationWaits ??= [wake, latency];
+        long started = CaptureTimings ? Stopwatch.GetTimestamp() : 0;
         int ready = WaitHandle.WaitAny(_presentationWaits, timeout);
+        if (CaptureTimings) LastSlotWaitMilliseconds += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         if (ready == 0) return false;
 
         // Carry readiness through frames that only advance uploads. Present consumes it.

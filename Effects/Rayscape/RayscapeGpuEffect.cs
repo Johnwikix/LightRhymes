@@ -20,6 +20,13 @@ namespace WinExSpectrumTest.Effects.Rayscape;
 internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRenderEffect, IDlssGenerationSource, IBottomInsetAwareGpuEffect
 {
     public bool SupplyGenerationInputs { get; set; }
+    public double PreviousGenerationSeconds { get; set; }
+    public bool HasGenerationOverlay { get; private set; }
+    private WeatherSample _previousWeather, _currentWeather;
+    private bool _weatherConstantsCopied;
+
+    private readonly record struct WeatherSample(Matrix4x4 Camera, Matrix4x4 Basis, Matrix4x4 Hull,
+        Vector4 Weather, Vector4 Scene, Vector4 Board);
     private bool _generationCut;
     public DlssGenerationFrame GenerationFrame
     {
@@ -36,6 +43,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
 
     private const int Capacity = 32768;
     private const int LightConstantsOffset = 768;
+    private const int LightConstantsBytes = 4608;
     private const int MachiDepthPostIndex = 213, MachiSteamStart = MachiDepthPostIndex + 1;
     private const int MachiSteamCapacity = 2, MachiSteamStride = 5;
     private const int MachiSteamLighting = MachiSteamStart + MachiSteamCapacity * MachiSteamStride;
@@ -205,7 +213,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         _srv = _device.CreateDescriptorHeap(new(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView, 36, DescriptorHeapFlags.ShaderVisible));
         _rtv = _device.CreateDescriptorHeap(new(DescriptorHeapType.RenderTargetView, 2));
         _constants = _device.CreateCommittedResource(new HeapProperties(HeapType.Upload), HeapFlags.None,
-            ResourceDescription.Buffer(LightConstantsOffset + 4608), ResourceStates.GenericRead);
+            ResourceDescription.Buffer(LightConstantsOffset + 2 * LightConstantsBytes), ResourceStates.GenericRead);
         byte* constants = _constants.Map<byte>(0);
         _mappedFrame = (Vector4*)constants;
         _lightData = (Vector4*)(constants + LightConstantsOffset);
@@ -297,13 +305,17 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         var song = _song!;
         var clock = _playback.Clock;
         double position = clock.Now;
-        double delta = Math.Clamp(elapsedSeconds, 0, .1);
         _secondsSincePlaying = clock.Playing ? 0 : Math.Min(TrackPauseGraceSeconds, _secondsSincePlaying + Math.Max(0, elapsedSeconds));
         bool awaitingTrack = !_lyricsVisible || request.Song.LyricsPending && request.Song.Lines.Length == 0;
         bool ambientPlaying = clock.Playing || awaitingTrack && _secondsSincePlaying < TrackPauseGraceSeconds;
         bool songChanged = !ReferenceEquals(_song, previousSong);
         bool seek = Math.Abs(position - _lastPosition) > .5;
         bool motionReset = songChanged || seek || elapsedSeconds > .25;
+        // Low output limits with multi-frame generation can intentionally leave
+        // more than 100 ms between real frames. Preserve the stall guard on cuts.
+        double maxDelta = !motionReset && PreviousGenerationSeconds > .1
+            ? Math.Min(.25, PreviousGenerationSeconds + .005) : .1;
+        double delta = Math.Clamp(elapsedSeconds, 0, maxDelta);
         _generationCut = motionReset;
         _lastPosition = position;
 
@@ -364,7 +376,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         {
             int active = _atlas.Timeline.FindActive(anchor, position);
             int board = _machiPlan!.LyricTarget(active);
-            UpdateMachiFrame(song, position, anchor, board, resetLyrics: motionReset, features);
+            UpdateMachiFrame(song, position, anchor, board, resetLyrics: motionReset, features, (float)delta);
             // A new snapshot can clear translations while its glyphs are still being prepared.
             bool showTranslation = ReferenceEquals(_activeRequest.Song.Lines, request.Song.Lines);
             // Resizing can leave a new plan in flight. Keep the current text
@@ -420,7 +432,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             RecordMachi(commands, timing);
             SetStageState(commands);
             RecordFullStage(commands, target, _hdrOutput ? _copy : _machiSdrOutput!, 3);
-            if (_count > _nativeForegroundCount)
+            if (!HasGenerationOverlay && _count > _nativeForegroundCount)
                 DrawRange(commands, target, _nativeForegroundCount, _count - _nativeForegroundCount);
             return;
         }
@@ -855,10 +867,10 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         return (DateTimeOffset.Now, observer, standardOffset);
     }
 
-    private void UpdateMachiFrame(FoliaSong song, double position, int anchor, int board, bool resetLyrics, ReadOnlySpan<float> features)
+    private void UpdateMachiFrame(FoliaSong song, double position, int anchor, int board, bool resetLyrics,
+        ReadOnlySpan<float> features, float delta)
     {
         bool firstEnvironmentFrame = _machiEnvironment.TimeOfDay == null;
-        float delta = Math.Clamp(_data[1].W, 0, .1f);
         string timeOfDay = _settings.FoliaMachiTimeOfDay;
         bool cycling = timeOfDay == "cycle";
         bool timeChanged = _machiEnvironment.TimeOfDay != timeOfDay;
@@ -1036,16 +1048,67 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         SetStageState(commands);
         commands.ResourceBarrierTransition(_textures[3]!, ResourceStates.PixelShaderResource, ResourceStates.RenderTarget);
         RecordFullStage(commands, Rtv(0), _machiLens!, 1);
-        RecordMachiWeather(commands);
+        // Only a frame with valid FG inputs can defer the layer. On a cut
+        // NGX still receives the clean background, and the real output draws it once.
+        bool defer = SupplyGenerationInputs && GenerationFrame.Motion != 0 &&
+            _lightData[9].X + _lightData[9].Y > .001f;
+        if (defer != HasGenerationOverlay) _generationCut = true;
+        HasGenerationOverlay = defer;
+        if (defer)
+        {
+            _previousWeather = _currentWeather;
+            _currentWeather = new(_machiFrame.Camera.ViewProjection, _machiFrame.Camera.RayBasis,
+                *(Matrix4x4*)(_lightData + MachiSteamLighting + 3), _lightData[9], _lightData[10],
+                _lightData[MachiBoardLighting + 1]);
+            // Weather time wraps hourly. Never interpolate backwards through the entire cycle.
+            if (_currentWeather.Scene.Y < _previousWeather.Scene.Y) _generationCut = true;
+            _weatherConstantsCopied = false;
+        }
+        else
+            RecordMachiWeather(commands, _lightData[9]);
         commands.ResourceBarrierTransition(_textures[3]!, ResourceStates.RenderTarget, ResourceStates.PixelShaderResource);
         commands.ResourceBarrierTransition(depth, ResourceStates.PixelShaderResource, ResourceStates.NonPixelShaderResource);
         commands.ResourceBarrierTransition(neonPeak, ResourceStates.PixelShaderResource, ResourceStates.NonPixelShaderResource);
     }
 
-    private void RecordMachiWeather(ID3D12GraphicsCommandList commands)
+    public void RecordGenerationOverlay(ID3D12GraphicsCommandList commands, CpuDescriptorHandle target, float fraction)
+    {
+        var depth = _machiBackend!.SurfaceDepth;
+        commands.ResourceBarrierTransition(depth, ResourceStates.NonPixelShaderResource, ResourceStates.PixelShaderResource);
+        SetStageState(commands);
+        Bind(commands, 1);
+        commands.OMSetRenderTargets(target);
+        Vector4 weather = _currentWeather.Weather;
+        if (fraction < 1)
+        {
+            // Submissions are fenced individually. Keep the real constants untouched
+            // so even an interrupted NGX sequence can draw the retained frame.
+            Vector4* data = _lightData + LightConstantsBytes / sizeof(Vector4);
+            if (!_weatherConstantsCopied)
+            {
+                Buffer.MemoryCopy(_lightData, data, LightConstantsBytes, LightConstantsBytes);
+                _weatherConstantsCopied = true;
+            }
+            ref readonly var a = ref _previousWeather;
+            ref readonly var b = ref _currentWeather;
+            *(Matrix4x4*)data = Matrix4x4.Lerp(a.Camera, b.Camera, fraction);
+            *(Matrix4x4*)(data + 4) = Matrix4x4.Lerp(a.Basis, b.Basis, fraction);
+            weather = Vector4.Lerp(a.Weather, b.Weather, fraction);
+            data[9] = weather;
+            data[10] = Vector4.Lerp(a.Scene, b.Scene, fraction);
+            *(Matrix4x4*)(data + MachiSteamLighting + 3) = Matrix4x4.Lerp(a.Hull, b.Hull, fraction);
+            data[MachiBoardLighting + 1] = Vector4.Lerp(a.Board, b.Board, fraction);
+            commands.SetGraphicsRootConstantBufferView(2, _constants.GPUVirtualAddress + LightConstantsOffset + LightConstantsBytes);
+        }
+        RecordMachiWeather(commands, weather);
+        commands.ResourceBarrierTransition(depth, ResourceStates.PixelShaderResource, ResourceStates.NonPixelShaderResource);
+        DrawRange(commands, target, _nativeForegroundCount, _count - _nativeForegroundCount);
+    }
+
+    private void RecordMachiWeather(ID3D12GraphicsCommandList commands, Vector4 weather)
     {
         const int RainParticles = 3072, SnowParticles = 6144; // Matches Machi.hlsl.
-        float rain = _lightData[9].X, snow = _lightData[9].Y;
+        float rain = weather.X, snow = weather.Y;
         if (rain + snow <= .001f) return;
 
         int count = (rain > 0 ? RainParticles + _machiDrips : 0) + (snow > 0 ? SnowParticles : 0);
