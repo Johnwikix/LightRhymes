@@ -28,6 +28,9 @@ internal readonly record struct MachiDxrFrame(MachiCamera Camera, Vector3 Sky, V
     internal Vector4 ShelterHeights { get; init; }
     internal Vector2 RainSlope { get; init; }
     internal float Fog { get; init; }
+    internal Vector4 SkyWeather { get; init; }
+    internal float SkyFlash { get; init; }
+    internal float GroundY { get; init; }
     internal float AmbientTime { get; init; }
     internal float Rain { get; init; }
     internal bool NoVacancy { get; init; }
@@ -57,7 +60,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     private const int ResolveProxy = ResolveRawSource + 1;
     private const int ResolveOutput = ResolveProxy + 1;
     private const int DescriptorsPerFrame = ResolveOutput + 1;
-    private const int ConstantsStride = 3 * 256; // CBV addresses are 256-byte aligned.
+    private static readonly int ConstantsStride = (sizeof(Constants) + 255) & ~255;
     // Values are shared with ShadeScene's TraceGuideMode.
     private enum TraceGuides { Nrd, Raw, RawWithMotion, RayReconstruction, NrdWithSuperResolution }
     private enum ShadowSource : uint { None, Sun, Moon }
@@ -103,6 +106,9 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         public uint FogEmitterCount;
         public Vector4 ShelterHeights;
         public Vector2 RainSlope;
+        public float SkyFlash, SkyHalfPixel;
+        public Vector4 SkyWeather;
+        public float GroundY;
     }
 
     private int _width, _height;
@@ -153,13 +159,14 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     internal bool TraceReady => _tracePipeline != null;
     internal bool RayReconstructionAvailable { get; private set; }
     internal bool RayReconstructionActive { get; private set; }
+    internal bool AtmospherePrepared { get; private set; }
     internal ID3D12Resource SurfaceDepth => Signal(MachiDxrSignal.Depth);
     internal ID3D12Resource NeonPeak => Signal(MachiDxrSignal.NeonPeak);
     internal ID3D12Resource FogLight => Signal(MachiDxrSignal.FogLight);
     private uint FogWidth => (uint)(_width + 3) / 4;
     private uint FogHeight => (uint)(_height + 3) / 4;
-    internal Vector2 SurfaceDepthUvOffset => RayReconstructionActive || SuperResolutionActive >= ReconstructionMode.XeSS
-        ? new(-_previousJitter.X / _width, -_previousJitter.Y / _height) : Vector2.Zero;
+    // Match the ray grid even when ResolveScale replaces a failed SDK dispatch.
+    internal Vector2 SurfaceDepthUvOffset => new(-_previousJitter.X / _width, -_previousJitter.Y / _height);
     private ID3D12Resource Signal(MachiDxrSignal slot) => _signals[(int)slot];
 
     internal MachiDxrBackend(ID3D12Device device, int width, int height,
@@ -192,8 +199,8 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             {
                 RootSignature = _resolveRoot,
                 ComputeShader = ShaderCompiler.Compile(resolveShader, entry, "cs_6_0")
-            }, "Machi/Resolve/root-v12/celestial-v2/" + entry));
-            _constantBuffer = Buffer(FrameSlots * 2 * ConstantsStride);
+            }, "Machi/Resolve/root-v12/celestial-v4/scale-v2/" + entry));
+            _constantBuffer = Buffer((ulong)(FrameSlots * 2 * ConstantsStride));
             _mapped = _constantBuffer.Map<byte>(0);
             ReplaceScene(vertices, indices, signPixels, signWidth, signHeight, staticIndexCount, actors, lights, dynamicLights);
             Resize(new(outputWidth > 0 ? outputWidth : width, outputHeight > 0 ? outputHeight : height, width, height),
@@ -567,6 +574,9 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         }
         bool useNrd = !DenoisingDisabled && DenoiserAvailable;
         bool requestSuperResolution = !requestRayReconstruction && PrepareSuperResolution(list, useNrd);
+        // A failed dispatch can still present its prepared input via ResolveScale
+        // or a second NRD trace. Both use this frame's atmospheric constants.
+        AtmospherePrepared = requestRayReconstruction || requestSuperResolution;
         var guides = requestRayReconstruction ? TraceGuides.RayReconstruction
             : !useNrd ? (requestSuperResolution ? TraceGuides.RawWithMotion : TraceGuides.Raw)
             : requestSuperResolution ? TraceGuides.NrdWithSuperResolution : TraceGuides.Nrd;
@@ -624,6 +634,9 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             CabinInstance = _cabinInstance, CabinLightCount = _cabinLightCount, CabinPdfScale = _cabinPdfScale,
             FogAmount = frame.Fog, FogFocus = camera.FocusDistance, FogEmitterCount = _fogEmitterCount,
             ShelterHeights = frame.ShelterHeights, RainSlope = frame.RainSlope,
+            SkyFlash = frame.SkyFlash, SkyWeather = frame.SkyWeather, GroundY = frame.GroundY,
+            SkyHalfPixel = AtmospherePrepared
+                ? 1 / (camera.Projection.M22 * _renderSize.OutputHeight) : 0,
             ShadowLight = useNrd && !requestRayReconstruction ? SelectShadow(frame) : ShadowSource.None
         };
 
@@ -646,15 +659,26 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         {
             if (requestRayReconstruction) list.ResourceBarrierUnorderedAccessView(output);
             if (requestRayReconstruction && !_denoiserAttempted) InitializeDenoisers();
-            if (requestRayReconstruction && DenoiserAvailable)
+            if (requestRayReconstruction && (DenoiserAvailable || _resolveInput == null))
             {
-                // Preserve this frame's samples, motion and jitter. The first dispatch still reads its CBV.
-                constants.AnalyticLightControl.W = (int)TraceGuides.Nrd;
+                // Native-size RR can have no intermediate for ResolveScale.
+                // In that case regenerate a centered frame, including fog.
+                bool centerRays = _resolveInput == null;
+                if (centerRays)
+                {
+                    jitter = Vector2.Zero;
+                    constants.SizeJitter = new(_width, _height, 0, 0);
+                    constants.SkyHalfPixel = 0;
+                    AtmospherePrepared = false;
+                }
+                var fallbackGuides = DenoiserAvailable ? TraceGuides.Nrd : TraceGuides.Raw;
+                constants.AnalyticLightControl.W = (int)fallbackGuides;
                 constants.Lighting.W = 0;
+                // The first dispatch still reads its CBV.
                 offset += ConstantsStride;
                 *(Constants*)(_mapped + offset) = constants;
-                RecordTrace(list, frameSlot, offset, TraceGuides.Nrd, ShadowSource.None, constants.SamplesPerPixel,
-                    resample: false, fog: false); // Primary depth and its fog integral have not changed.
+                RecordTrace(list, frameSlot, offset, fallbackGuides, ShadowSource.None, constants.SamplesPerPixel,
+                    resample: false, fog: centerRays && frame.Fog > 0);
             }
             bool denoised = DenoiserAvailable &&
                 Denoise(list, frameSlot, camera, previous, reset || wasRayReconstruction, -jitter, frame.DeltaSeconds,
@@ -683,7 +707,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
                 if (!requestSuperResolution || !TrySuperResolution(list, output, camera, temporal, frame.DeltaSeconds, denoised, timing))
                 {
                     if (requestSuperResolution) list.ResourceBarrierUnorderedAccessView(output);
-                    Resolve(list, frameSlot, _resolveScale, ResolveOutput, _renderSize.OutputWidth, _renderSize.OutputHeight);
+                    Resolve(list, frameSlot, _resolveScale, ResolveOutput, _renderSize.OutputWidth, _renderSize.OutputHeight, offset);
                 }
             }
         }
@@ -801,7 +825,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         list.ResourceBarrier(barriers[..count]);
     }
 
-    private void Resolve(ID3D12GraphicsCommandList4 list, int frameSlot, ID3D12PipelineState pipeline, int output, int width, int height, int offset = 0)
+    private void Resolve(ID3D12GraphicsCommandList4 list, int frameSlot, ID3D12PipelineState pipeline, int output, int width, int height, int offset)
     {
         list.SetDescriptorHeaps(_descriptors);
         list.SetComputeRootSignature(_resolveRoot);
@@ -811,10 +835,8 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         else if (pipeline == _resolveRaw)
             list.SetComputeRootDescriptorTable(2, Gpu(frameSlot, ResolveRawSource));
         else
-        {
             list.SetComputeRootDescriptorTable(0, Gpu(frameSlot, ResolveStart));
-            list.SetComputeRootConstantBufferView(4, _constantBuffer.GPUVirtualAddress + (uint)offset);
-        }
+        list.SetComputeRootConstantBufferView(4, _constantBuffer.GPUVirtualAddress + (uint)offset);
         list.SetComputeRootDescriptorTable(3, Gpu(frameSlot, output));
         list.SetPipelineState(pipeline);
         list.Dispatch((uint)(width + 7) / 8, (uint)(height + 7) / 8, 1);

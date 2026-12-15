@@ -61,6 +61,7 @@ internal sealed partial class FoliaMachi
         private string? _puddleScene;
         internal (string? Title, string? Artist) WeatherSong;
         internal string? AutomaticWeather;
+        internal float PrecipitationFog;
         internal string? TimeOfDay;
         internal MachiAstronomy Astronomy;
         internal float Daylight, Rain, Snow, Fog, CloudCover, Wetness, PuddleFill, SnowCover;
@@ -95,8 +96,13 @@ internal sealed partial class FoliaMachi
         if (state.WeatherSong != weatherSong)
         {
             state.WeatherSong = weatherSong;
-            double roll = Hash01(Hash("machi-weather:", song.Title, song.Artist), 0, 0x3d);
+            uint seed = Hash("machi-weather:", song.Title, song.Artist);
+            double roll = Hash01(seed, 0, 0x3d);
             state.AutomaticWeather = roll < .35 ? "rain" : roll < .65 ? "clear" : roll < .85 ? "fog" : "snow";
+            // Preserve the existing song's weather. Two in five precipitation
+            // events also carry mist, with gentler extinction than pure fog.
+            float humidity = NextRandom(ref seed);
+            state.PrecipitationFog = humidity < .6f ? 0 : float.Lerp(.32f, .70f, (humidity - .6f) / .4f);
         }
         bool startCycle = timeOfDay == "cycle" && state.TimeOfDay != timeOfDay;
         state.TimeOfDay = timeOfDay;
@@ -132,7 +138,12 @@ internal sealed partial class FoliaMachi
         float rain = kind == "rain" ? 1 : 0;
         float snow = kind == "snow" ? 1 : 0;
         float fog = kind == "fog" ? 1 : 0;
-        float clouds = rain + snow + fog;
+        if (weather == "auto" && (rain > 0 || snow > 0))
+        {
+            // The long sight lines at sea and bright snow need less extra haze.
+            fog = state.PrecipitationFog * (sceneId == "cruise" ? .75f : 1) * (snow > 0 ? .85f : 1);
+        }
+        float clouds = Math.Max(rain + snow, fog);
         if (reset)
         {
             state.Rain = rain;

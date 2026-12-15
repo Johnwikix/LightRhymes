@@ -2,6 +2,21 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-15 光迹万象稳定超分雾光与动态歌词，自动天气加入雾雨和雾雪
+
+- MachiTrace.hlsl、Machi.hlsl 将超分后的雾光固定在无抖动相机网格，三盏邻近灯共享六次局部可见性采样，减轻灯带闪动与交界处暗斑。
+- MachiDxrBackend、MachiResolve.hlsl 在超分执行失败的回退帧校正采样偏移，使场景与后期深度重新对齐。
+- RayscapeGpuEffect.cs、MachiDxrBackend.Geometry.cs、Machi.hlsl、ShaderCatalog.cs 在超分后按原曲面绘制夜班街口主歌词与译文，保留反射、投影与雾光。
+- FoliaMachi.Environment.cs 保留按曲目选择的主天气，自动模式中约四成雨雪伴随薄雾，手动天气不变。
+- cyberpunk.py、cyberpunk.machi.br 抬高换电柜招牌以避开广角下的雨棚遮挡，修补缝改用可覆雪的平面沥青条。
+
+## 2026-12-15 光迹万象修正雾光描边与超分细线闪烁，细化路面和船浪
+
+- MachiTrace.hlsl、Machi.hlsl 交错采样体积光，按深度和重叠光程归一化滤波，减少遮挡边缘失光和运镜时的明暗跳变。
+- MachiDxrBackend、RayscapeGpuEffect.cs、MachiSky.hlsl、MachiResolve.hlsl 让天空和街景空气透视随场景一起重建，避免抖动的低分辨率深度反复覆盖电线。
+- Machi.hlsl、MachiTrace.hlsl 收窄近景虚化，减轻路面斑驳，按像素覆盖范围过滤积水细节，用连续积雪和深浅变化的车辙替代粗大雪粒。
+- MachiOcean.hlsl、MachiTrace.hlsl 沿邮轮吃水线补充碎浪，区分含气水、白色浪尖和船尾双股尾流。
+
 ## 2026-12-14 修复光迹万象在 Visual Studio 构建后渲染失败
 
 - WinExSpectrumTest.csproj 移除针对本机路径的排除项，恢复随构建和发布输出复制 Spectrum.FoliaText.dll 和 Spectrum.Reconstruction.dll，修复字形生成和 NRD 初始化失败。

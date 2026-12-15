@@ -54,6 +54,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
 
     private ID3D12PipelineState _copy = null!, _sprites = null!;
     private ID3D12PipelineState? _machiPanel, _machiAtmosphere, _machiLens, _machiWeather, _machiSteam, _machiSdrOutput;
+    private ID3D12PipelineState? _tidegateLyrics;
     private FoliaBloom? _bloom;
 
     private readonly ID3D12Resource?[] _textures = new ID3D12Resource?[7];
@@ -93,6 +94,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
     private (FoliaMachi? Asset, float Aspect, int FocalLengthMm) _machiStaticCameraKey;
     private MachiCamera _machiStaticCamera;
     private Matrix4x4[] _actorTransforms = [];
+    private int _tidegateLyricActor = -1;
     private FoliaMachi.EnvironmentState _machiEnvironment;
     private MachiObserver _machiObserver;
     private float _machiChorus, _machiVacancyChorus, _machiMotionWeight;
@@ -727,6 +729,18 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             }
 
             _actorTransforms = new Matrix4x4[asset.Actors.Length];
+            _tidegateLyricActor = -1;
+            if (asset.SceneId == FoliaMachi.CyberpunkSceneId)
+            {
+                _tidegateLyricActor = Array.FindIndex(asset.Actors, static actor => actor.Kind == 6);
+                if (_tidegateLyricActor < 0)
+                    throw new InvalidOperationException("Missing Tidegate lyric strips.");
+                // RGB is premultiplied. Add coverage above the atmosphere's
+                // neutral alpha so lens and weather can still locate the ink.
+                _tidegateLyrics ??= StagePipeline("Machi", "TidegateLyricsVS", "TidegateLyricsPS",
+                    new BlendDescription(Blend.One, Blend.InverseSourceAlpha, Blend.One, Blend.One),
+                    Format.R16G16B16A16_Float);
+            }
             _machiDoor = null;
             _machiSpectrumMotion.Reset(_analyzer.PublicationCount);
             _machiBuoys = default;
@@ -771,6 +785,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         _machiSpectrumMotion = default;
         _machiBuoys = default;
         _actorTransforms = [];
+        _tidegateLyricActor = -1;
         GpuGraphics.DisposeResource(_stageRtv);
         _panelTexture = null;
         _stageRtv = null;
@@ -898,6 +913,10 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         float boardDiffuseLimit = steadyBoardText ? float.Lerp(.40f, .82f, environment.Daylight) : 0;
         _lightData[MachiBoardLighting] = new(FoliaMachi.BoardWhiteRadiance * environment.Artificial,
             boardDiffuseLimit, boardFaces, asset.SceneId == FoliaMachi.CyberpunkSceneId ? 1 : 0);
+        // Tidegate has no planar boards. Its first plane slot carries the
+        // current strip pose and light gain for the output-resolution pass.
+        if (_tidegateLyricActor >= 0)
+            _lightData[MachiBoardLighting + 1] = new(_actorTransforms[_tidegateLyricActor].Translation, environment.Artificial);
         _data[38].Y = boardFaces > 0 ? 1 : 0;
         if (isCruise)
         {
@@ -925,6 +944,8 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             ShelterHeights = _lightData[13], RainSlope = new(_lightData[12].Y, _lightData[12].Z),
             // The light-volume pass samples the near set (see AtmospherePS).
             Fog = fog * (1 - environment.Daylight * (isCruise ? .78f : .64f)),
+            SkyWeather = new(environment.Rain, environment.Snow, fog, environment.Daylight),
+            SkyFlash = flash, GroundY = asset.Weather.GroundY,
             SkyBottom = environment.SkyBottom, Artificial = environment.Artificial,
             SnowCover = environment.SnowCover, Mist = environment.Mist, Haze = environment.Haze,
             SpectrumEnabled = spectrumStrength > 0, NeonPeakEnabled = neonPeakEnabled, CruiseNeonColorShift = neonColorShift,
@@ -955,6 +976,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         var depth = _machiBackend.SurfaceDepth;
         var neonPeak = _machiBackend.NeonPeak;
         var fogLight = _machiBackend.FogLight;
+        _lightData[MachiSteamLighting + 8].W = _machiBackend.AtmospherePrepared ? 1 : 0;
         _lightData[MachiDepthPostIndex] = new(_machiBackend.SurfaceDepthUvOffset,
             _settings.FoliaMachiChromaticAberration ? 1 : 0, _settings.FoliaMachiDepthOfField ? 1 : 0);
         SetStageState(commands);
@@ -969,6 +991,12 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         else
             commands.ResourceBarrierTransition(_textures[4]!, ResourceStates.PixelShaderResource, ResourceStates.RenderTarget);
         RecordFullStage(commands, atmosphere, _machiAtmosphere!, 2);
+        if (_tidegateLyricActor >= 0 && _machiBackend.AtmospherePrepared && _nativeForegroundCount > 0)
+        {
+            // Reuse table 2 and the atmosphere target before steam occludes the text.
+            commands.SetPipelineState(_tidegateLyrics!);
+            commands.DrawInstanced(32 * 6, 2, 0, 0);
+        }
         commands.ResourceBarrierTransition(fogLight, ResourceStates.PixelShaderResource, ResourceStates.NonPixelShaderResource);
         commands.SetPipelineState(_machiSteam!);
         commands.DrawInstanced(6, (uint)_machiSteamCount, 0, 0);
@@ -1068,8 +1096,8 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         string shader = FoliaShaderLibrary.Background(file);
         int pipelineVersion = ps switch
         {
-            "AtmospherePS" => 26,
-            "LensPS" => 23,
+            "AtmospherePS" => 30,
+            "LensPS" => 24,
             "MachiPanelPS" => 14,
             "CopyPS" or "SpritePS" => 12,
             _ => file == "Machi" ? 18 : 10
@@ -1097,7 +1125,8 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         bool mesh = multipleTargets && depth;
         int pipelineVersion = (file, vs) switch
         {
-            ("Machi", "WeatherVS") => 18,
+            ("Machi", "WeatherVS") => 19,
+            ("Machi", "TidegateLyricsVS") => 2,
             ("Machi", _) => 15,
             _ => 10
         };
@@ -1215,7 +1244,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             var shadow = _atlas!.IsShared ? _glyphAtlas.Shadow! : _textures[5]!;
             _device.CreateShaderResourceView(shadow, FoliaGpuGlyphAtlas.Srv(shadow),
                 _srv.GetCPUDescriptorHandleForHeapStart() + (table * 9 + 5) * _srvStride);
-            var modeAtlas = _machiActive && table == 1 ? _panelTexture : _textures[5];
+            var modeAtlas = _machiActive && table is 1 or 2 ? _panelTexture : _textures[5];
             _device.CreateShaderResourceView(modeAtlas ?? _textures[1]!, null,
                 _srv.GetCPUDescriptorHandleForHeapStart() + (table * 9 + 6) * _srvStride);
             var previous = (_machiActive && table is 1 or 2 ? _machiBackend?.NeonPeak : null) ?? _textures[1]!;
@@ -1250,6 +1279,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         GpuGraphics.DisposeResource(_machiPanel);
         GpuGraphics.DisposeResource(_machiWeather);
         GpuGraphics.DisposeResource(_machiSteam);
+        GpuGraphics.DisposeResource(_tidegateLyrics);
         GpuGraphics.DisposeResource(_machiAtmosphere);
         GpuGraphics.DisposeResource(_machiLens);
         GpuGraphics.DisposeResource(_machiSdrOutput);

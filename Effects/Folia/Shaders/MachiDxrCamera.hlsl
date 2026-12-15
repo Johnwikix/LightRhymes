@@ -36,13 +36,21 @@ cbuffer Camera : register(b0)
     uint FogEmitterCount;
     float4 ShelterHeights;
     float2 RainSlope;
+    float SkyFlash, SkyHalfPixel;
+    float4 SkyWeather;
+    float GroundY;
 }
 
 // MachiDxrBackend.TraceGuides also controls which UAVs are allocated and transitioned.
 static const uint NrdGuides = 0, RawMotionGuides = 2, RayReconstructionGuides = 3, NrdSuperResolutionGuides = 4;
 
+float3 WorldEyeRay(uint2 pixel, float2 offset)
+{
+    float2 ndc = (float2(pixel) + .5 + offset) / SizeJitter.xy * float2(2, -2) + float2(-1, 1);
+    return mul(float3(ndc, 1), (float3x3)RayBasis);
+}
+
 float3 WorldEyeRay(uint2 pixel)
 {
-    float2 ndc = (float2(pixel) + .5 + SizeJitter.zw) / SizeJitter.xy * float2(2, -2) + float2(-1, 1);
-    return mul(float3(ndc, 1), (float3x3)RayBasis);
+    return WorldEyeRay(pixel, SizeJitter.zw);
 }

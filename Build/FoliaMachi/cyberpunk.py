@@ -116,6 +116,7 @@ def palette():
     paint("Concrete", "282f43", 0.73, 0.04, 9)
     paint("Asphalt", "464653", 0.75, kind=22)
     paint("Resurfaced", "353742", 0.77, kind=22)
+    paint("Crack seal", "161b28", 0.70, kind=22)
     paint("Cast", "575559", 0.61, 0.46, 15)
     paint("Stucco", "786e69", 0.79, 0.03, 14)
     paint("Cement", "515465", 0.76, 0.02, 15)
@@ -475,10 +476,17 @@ def pavement():
     for x, z, w, h in [(-2.61, 7.15, 1.82, 3.2), (2.25, 14.7, 1.37, 2.5), (-2.0, -0.5, 1.84, 2.14)]:
         p.box((x, -0.008, z), (w, 0.019, h), "Resurfaced")
         for k in range(4):
-            start = Vector((x + w * rng.uniform(-0.49, 0.49), 0.004, z + h * rng.uniform(-0.49, 0.49)))
+            # Flat asphalt ribbons take the same snow cover as the patch.
+            # Stagger intersecting runs above the 3 mm road markings.
+            start = Vector((x + w * rng.uniform(-0.49, 0.49), 0.004 + 0.0005 * k, z + h * rng.uniform(-0.49, 0.49)))
+            edge = X * 0.0065
+            left, right = p.points((start - edge, start + edge))
             for j in range(11):
                 end = start + Vector((rng.uniform(-0.14, 0.14), 0, rng.uniform(0.04, 0.15)))
-                p.beam(start, end, 0.013, 0.003, "Gasket")
+                # Z advances monotonically. Shared X sections keep the bends watertight.
+                next_left, next_right = p.points((end - edge, end + edge))
+                p.face((left, next_left, next_right, right), "Crack seal")
+                left, right = next_left, next_right
                 start = end
     for j in range(56):
         x = rng.choice((-1, 1)) * rng.uniform(3.35, 4.2)
@@ -716,8 +724,8 @@ def diner():
 def exchange():
     p = Part("04 - Electric service", (6.67, 0, -0.27), -0.78)
     canopy(p, False)
-    label(p, "VOLT", (-1.29, 3.269, 0.374), 1.33, 0.341, "Aqua")
-    label(p, "24H", (-0.12, 3.267, 0.374), 0.706, 0.278, "Ivory")
+    label(p, "VOLT", (-1.29, 3.37, 0.374), 1.33, 0.284, "Aqua")
+    label(p, "24H", (-0.12, 3.368, 0.374), 0.706, 0.236, "Ivory")
     p.box((0, 1.4, -0.31), (4.35, 2.54, 0.72), "Enamel", 0.082)
     for j in range(6):
         for r in range(4):

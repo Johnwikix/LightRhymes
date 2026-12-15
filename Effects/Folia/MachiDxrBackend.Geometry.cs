@@ -10,11 +10,14 @@ namespace WinExSpectrumTest.Effects.Folia;
 
 internal sealed unsafe partial class MachiDxrBackend
 {
-    private sealed class Mesh(uint firstIndex, uint kind, ID3D12Resource blas, ID3D12Resource scratch,
+    private const uint TidegateLyricMask = 4;
+
+    private sealed class Mesh(uint firstIndex, uint kind, uint mask, ID3D12Resource blas, ID3D12Resource scratch,
         BuildRaytracingAccelerationStructureInputs inputs)
     {
         internal readonly uint FirstIndex = firstIndex;
         internal readonly uint Kind = kind;
+        internal readonly uint Mask = mask;
         internal readonly ID3D12Resource Blas = blas, Scratch = scratch;
         internal readonly BuildRaytracingAccelerationStructureInputs Inputs = inputs;
         internal Matrix4x4 Current = Matrix4x4.Identity;
@@ -175,7 +178,12 @@ internal sealed unsafe partial class MachiDxrBackend
             if (actor.FirstIndex != nextIndex || actor.IndexCount == 0 || actor.IndexCount % 3 != 0 ||
                 actor.IndexCount > indices.Length - (long)nextIndex)
                 throw new ArgumentException("Invalid Machi actor triangle range.", nameof(actors));
-            _instances[i + 1] = CreateMesh(actor.FirstIndex, actor.IndexCount, (uint)vertices.Length, actor.Kind, actor.Kind == 6);
+            // Kowloon also has a kind-6 cutout. Only Tidegate material 8 gets
+            // the out-of-UV-range tag from FoliaMachi.ReadVertices.
+            ref readonly var first = ref vertices[(int)indices[(int)actor.FirstIndex]];
+            bool tidegateLyrics = actor.Kind == 6 && first.PositionMaterial.W == 8 && first.UvY.Z == 6;
+            _instances[i + 1] = CreateMesh(actor.FirstIndex, actor.IndexCount, (uint)vertices.Length, actor.Kind,
+                actor.Kind == 6, tidegateLyrics: tidegateLyrics);
             nextIndex += actor.IndexCount;
         }
         if (nextIndex != indices.Length) throw new ArgumentException("Machi actor ranges do not cover the index buffer.", nameof(actors));
@@ -197,7 +205,8 @@ internal sealed unsafe partial class MachiDxrBackend
         InitializeEmitters(vertices, indices);
     }
 
-    private Mesh CreateMesh(uint firstIndex, uint count, uint vertexCount, uint kind, bool alphaGeometry, bool deformable = false)
+    private Mesh CreateMesh(uint firstIndex, uint count, uint vertexCount, uint kind, bool alphaGeometry,
+        bool deformable = false, bool tidegateLyrics = false)
     {
         var inputs = new BuildRaytracingAccelerationStructureInputs
         {
@@ -213,7 +222,10 @@ internal sealed unsafe partial class MachiDxrBackend
                 alphaGeometry ? RaytracingGeometryFlags.None : RaytracingGeometryFlags.Opaque)]
         };
         var (blas, scratch) = Acceleration(inputs);
-        return new(firstIndex, kind, blas, scratch, inputs);
+        // Ocean skylight tests only bit 0 (the ship). Ordinary secondary
+        // rays include all three bits, including the animated lettering.
+        uint mask = deformable ? 2u : tidegateLyrics ? TidegateLyricMask : 1u;
+        return new(firstIndex, kind, mask, blas, scratch, inputs);
     }
 
     private static float TidegateMeanGain(int meter)
@@ -414,9 +426,7 @@ internal sealed unsafe partial class MachiDxrBackend
                 FirstIndex = mesh.FirstIndex, Visible = visible ? 1u : 0u
             };
             mesh.Current = transform;
-            // The ocean volume's skylight rays only test the ship. Surface rays see both masks.
-            uint mask = i == 0 && _oceanVertexCount != 0 ? 2u : 1u;
-            WriteInstance(descriptors.Slice(i * 64, 64), i, transform, mesh.Blas.GPUVirtualAddress, visible ? mask : 0u);
+            WriteInstance(descriptors.Slice(i * 64, 64), i, transform, mesh.Blas.GPUVirtualAddress, visible ? mesh.Mask : 0u);
         }
         if (!_sceneBuilt)
         {

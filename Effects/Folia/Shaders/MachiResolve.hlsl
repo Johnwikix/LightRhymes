@@ -82,6 +82,9 @@ void Resolve(uint3 id : SV_DispatchThreadID)
         }
         color += optical;
     }
+    // Apply the primary segment once, after glass and shadow composition.
+    if (SkyHalfPixel>0 && OceanParams.z<=0)
+        color=lerp(MachiMist(SkyBottom.rgb,SkyWeather.w,SkyWeather.z,false),color,DiffuseFactor[p].a);
     Output[p] = float4(clamp(color, 0, NRD_FP16_MAX), 1);
 }
 
@@ -97,6 +100,9 @@ void ResolveScale(uint3 id : SV_DispatchThreadID)
     uint inputWidth, inputHeight;
     ResolvedInput.GetDimensions(inputWidth, inputHeight);
     float2 source = (float2(id.xy) + .5) / float2(width, height) * float2(inputWidth, inputHeight) - .5;
+    // Undo the actual ray offset on the one frame an SDK dispatch can
+    // fail after tracing. Ordinary spatial scaling has zero ray offset.
+    source -= SizeJitter.zw;
     int2 p = int2(floor(source));
     int2 edge = int2(inputWidth, inputHeight) - 1;
     float2 fraction = frac(source);

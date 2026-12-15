@@ -144,7 +144,17 @@ float2 Wake(float2 p, float pitch)
         * BandLimit(2.8*width,pitch);
     float bowFan = .16*KelvinBand(a,beam-.40,float2(.69,.724),pitch)
         * smoothstep(.5,4,a)*exp(-.036*a);
-    float foam = saturate(3.2 * bow + 1.35 * bowFan);
+    // A narrow crest breaks over a wider bed of entrained air.
+    float aeration = exp(-.46*u*u - .068*a) * smoothstep(-.5,1,behindBow) * BandLimit(4*width,pitch);
+    float foam = .31 * aeration + 2.48 * max(0,bow) + 1.34 * max(0,bowFan);
+    // Follow the loaded waterline from cruise.py (beam and hull_point).
+    // Intermittent contact with wind crests breaks the wash along the flank.
+    float entry = saturate((p.x + .73*smoothstep(7,13.2,p.x) - 5) / 8.2);
+    float stern = saturate((-p.x - 8) / 5.55);
+    float side = 2.75 * (1-entry*entry*(2.48-1.48*entry)) * sqrt(max(.07,1-stern*stern));
+    float contact = (beam - side - .05) / (.36 + .23 * stern);
+    foam += (.37 + .22 * stern) * exp(-contact*contact) * smoothstep(-13.8,-12,p.x)
+        * smoothstep(.1,2,a);
     float aft = max(0,-11.7-p.x);
     if (aft <= 0) return float2(bow + bowFan, foam);
     float gate = smoothstep(0,2.0,aft)*exp(-.034*aft);
@@ -156,7 +166,7 @@ float2 Wake(float2 p, float pitch)
     float envelope = exp(-track*track);
     float wash = .145*envelope*sin(phase + .53*sin(.53*phase + p.y))
         * BandLimit(Tau/2.72,pitch);
-    foam += gate * (.46 * envelope + 1.3 * max(0, fans) + 1.5 * wash);
+    foam += gate * (.64 * envelope + 1.43 * max(0, fans) + 1.80 * wash);
     return float2(bow + bowFan + gate*(fans + wash), foam);
 }
 
@@ -189,7 +199,7 @@ void Displace(uint id : SV_DispatchThreadID)
         float dx = (Wake(p+float2(h,0),pitch).x - Wake(p-float2(h,0),pitch).x)/(2*h);
         float dz = (Wake(p+float2(0,h),pitch).x - Wake(p-float2(0,h),pitch).x)/(2*h);
         float strength = saturate(ShipSpeed/3);
-        v.color.w = saturate(wake.y * (.72 + 2.5 * wind.x)) * strength;
+        v.color.w = saturate(wake.y * clamp(.90 + 1.45 * wind.x,.42,1.36)) * strength;
         wave += strength*float3(wake.x,dx,dz);
     }
     // Finish the fixed mesh on the same curved surface the distant rays see.
