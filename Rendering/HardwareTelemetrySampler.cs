@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
-using System.Globalization;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -33,11 +34,31 @@ internal readonly record struct HardwareTelemetrySnapshot(
 
 /// <summary>
 /// Background hardware telemetry sampler for the debug overlay. Pure NativeAOT P/Invoke &amp;
-/// dynamic NVML/PDH/DXGI/EMI queries with zero admin requirement. Owns all native handles on
-/// its single background worker and stops all activity when inactive.
+/// dynamic NVML/IGCL/ADLX/PDH/DXGI/EMI queries with zero admin requirement. Owns all native handles
+/// on its single background worker and stops all activity when inactive.
 /// </summary>
-internal sealed class HardwareTelemetrySampler : IDisposable
+internal sealed partial class HardwareTelemetrySampler : IDisposable
 {
+    private const uint VendorIdNvidia = 0x10DE;
+    private const uint VendorIdIntel = 0x8086;
+    private const uint VendorIdAmd = 0x1002;
+
+    internal readonly record struct GpuTelemetrySample(
+        string? DeviceName,
+        double? GpuUtilization,
+        double? GraphicsClockMhz,
+        double? PowerWatts,
+        double? TemperatureC,
+        ulong? MemoryUsedBytes,
+        ulong? MemoryTotalBytes,
+        bool PreferUtilizationOverPdh);
+
+    private interface IGpuTelemetryProbe : IDisposable
+    {
+        bool IsAvailable { get; }
+        void Prime();
+        bool TrySample(out GpuTelemetrySample sample);
+    }
     private readonly object _gate = new();
     private CancellationTokenSource? _cts;
     private Task? _worker;
@@ -141,14 +162,35 @@ internal sealed class HardwareTelemetrySampler : IDisposable
         private bool _hasCpuBaseline;
 
         private readonly DxgiAdapterProbe _dxgi = new();
-        private readonly NvmlProbe _nvml;
+        private readonly IGpuTelemetryProbe? _gpuProbe;
         private readonly PdhProbe _pdh;
         private readonly EmiPowerProbe _emi = new();
 
         internal SamplerSession()
         {
-            _nvml = new NvmlProbe(_dxgi.AdapterName);
-            _pdh = new PdhProbe(_dxgi.AdapterLuidTag, _pidTag);
+            _gpuProbe = CreateGpuProbe(_dxgi);
+            _pdh = new PdhProbe(_dxgi.AdapterLuidTag, _pidTag, enableEnergyMeterFallback: !_emi.IsAvailable);
+        }
+
+        private static IGpuTelemetryProbe? CreateGpuProbe(DxgiAdapterProbe dxgi)
+        {
+            if (dxgi.VendorId == VendorIdNvidia) return TryInit(new NvmlProbe(dxgi.AdapterName));
+            if (dxgi.VendorId == VendorIdIntel) return TryInit(new IgclProbe(dxgi.AdapterLuid, dxgi.DeviceId, dxgi.AdapterName));
+            if (dxgi.VendorId == VendorIdAmd) return TryInit(new AdlxProbe(dxgi.DeviceId, dxgi.SubsystemId, dxgi.AdapterName));
+            if (!dxgi.HasAdapter)
+            {
+                return TryInit(new NvmlProbe(dxgi.AdapterName))
+                    ?? TryInit(new IgclProbe(dxgi.AdapterLuid, dxgi.DeviceId, dxgi.AdapterName))
+                    ?? TryInit(new AdlxProbe(dxgi.DeviceId, dxgi.SubsystemId, dxgi.AdapterName));
+            }
+            return null;
+        }
+
+        private static IGpuTelemetryProbe? TryInit(IGpuTelemetryProbe probe)
+        {
+            if (probe.IsAvailable) return probe;
+            probe.Dispose();
+            return null;
         }
 
         internal void Prime()
@@ -157,6 +199,7 @@ internal sealed class HardwareTelemetrySampler : IDisposable
             _hasCpuBaseline = true;
             _pdh.Collect();
             _emi.SampleWatts(); // establish initial energy timestamp
+            _gpuProbe?.Prime();
         }
 
         internal HardwareTelemetrySnapshot Sample()
@@ -185,7 +228,7 @@ internal sealed class HardwareTelemetrySampler : IDisposable
             _pdh.Collect();
 
             double? cpuFreqMhz = ReadCpuFrequencyMhz(_pdh.ReadCpuPerformancePercent());
-            double? cpuPowerWatts = _emi.SampleWatts();
+            double? cpuPowerWatts = _emi.SampleWatts() ?? _pdh.ReadCpuPackagePowerWatts();
 
             _pdh.ReadGpuUtilization(out double? pdhGpuTotal, out double? pdhGpuProcess);
             _dxgi.ReadMemory(out ulong? dxgiProcessVram, out ulong? dxgiTotalVram);
@@ -198,15 +241,15 @@ internal sealed class HardwareTelemetrySampler : IDisposable
             ulong? gpuVramTotal = dxgiTotalVram;
             string? gpuName = _dxgi.AdapterName;
 
-            if (_nvml.TrySample(out var nvml))
+            if (_gpuProbe != null && _gpuProbe.TrySample(out var gpu))
             {
-                gpuTotal = nvml.GpuUtilization ?? gpuTotal;
-                gpuClock = nvml.GraphicsClockMhz;
-                gpuPower = nvml.PowerWatts;
-                gpuTemp = nvml.TemperatureC;
-                gpuVramUsed = nvml.MemoryUsedBytes;
-                gpuVramTotal = nvml.MemoryTotalBytes ?? gpuVramTotal;
-                if (!string.IsNullOrWhiteSpace(nvml.DeviceName)) gpuName = nvml.DeviceName;
+                gpuTotal = gpu.PreferUtilizationOverPdh ? (gpu.GpuUtilization ?? gpuTotal) : (gpuTotal ?? gpu.GpuUtilization);
+                gpuClock = gpu.GraphicsClockMhz;
+                gpuPower = gpu.PowerWatts;
+                gpuTemp = gpu.TemperatureC;
+                gpuVramUsed = gpu.MemoryUsedBytes;
+                gpuVramTotal = gpu.MemoryTotalBytes ?? gpuVramTotal;
+                if (!string.IsNullOrWhiteSpace(gpu.DeviceName)) gpuName = gpu.DeviceName;
             }
 
             ulong workingSet = ReadProcessWorkingSetBytes();
@@ -236,10 +279,10 @@ internal sealed class HardwareTelemetrySampler : IDisposable
 
         public void Dispose()
         {
-            _emi.Dispose();
-            _pdh.Dispose();
-            _nvml.Dispose();
-            _dxgi.Dispose();
+            try { _emi.Dispose(); } catch (Exception ex) { AppLog.Caught(ex); }
+            try { _pdh.Dispose(); } catch (Exception ex) { AppLog.Caught(ex); }
+            try { _gpuProbe?.Dispose(); } catch (Exception ex) { AppLog.Caught(ex); }
+            try { _dxgi.Dispose(); } catch (Exception ex) { AppLog.Caught(ex); }
         }
     }
 
@@ -263,6 +306,7 @@ internal sealed class HardwareTelemetrySampler : IDisposable
         int count = Math.Clamp(Environment.ProcessorCount, 1, 256);
         int bytes = count * sizeof(ProcessorPowerInformation);
         var info = stackalloc ProcessorPowerInformation[count];
+        new Span<ProcessorPowerInformation>(info, count).Clear();
         if (CallNtPowerInformation(11 /* ProcessorInformation */, null, 0, info, (uint)bytes) != 0)
             return null;
 
@@ -298,6 +342,11 @@ internal sealed class HardwareTelemetrySampler : IDisposable
         private readonly ulong _dedicatedTotal;
         internal string? AdapterName { get; }
         internal string? AdapterLuidTag { get; }
+        internal long AdapterLuid { get; }
+        internal uint VendorId { get; }
+        internal uint DeviceId { get; }
+        internal uint SubsystemId { get; }
+        internal bool HasAdapter { get; }
 
         internal DxgiAdapterProbe()
         {
@@ -313,6 +362,11 @@ internal sealed class HardwareTelemetrySampler : IDisposable
                         AdapterName = desc.Description?.Trim();
                         _dedicatedTotal = desc.DedicatedVideoMemory;
                         long luid = System.Runtime.CompilerServices.Unsafe.BitCast<Vortice.Luid, long>(desc.Luid);
+                        AdapterLuid = luid;
+                        VendorId = desc.VendorId;
+                        DeviceId = desc.DeviceId;
+                        SubsystemId = desc.SubsystemId;
+                        HasAdapter = true;
                         uint low = unchecked((uint)(luid & 0xFFFFFFFF));
                         uint high = unchecked((uint)((luid >> 32) & 0xFFFFFFFF));
                         AdapterLuidTag = $"luid_0x{high:X8}_0x{low:X8}";
@@ -347,21 +401,14 @@ internal sealed class HardwareTelemetrySampler : IDisposable
 
     // ---- NVIDIA NVML Dynamic Probe (no admin required) ----
 
-    private readonly record struct NvmlSample(
-        string? DeviceName,
-        double? GpuUtilization,
-        double? GraphicsClockMhz,
-        double? PowerWatts,
-        double? TemperatureC,
-        ulong? MemoryUsedBytes,
-        ulong? MemoryTotalBytes);
-
-    private sealed unsafe class NvmlProbe : IDisposable
+    private sealed unsafe class NvmlProbe : IGpuTelemetryProbe
     {
         private nint _library;
         private nint _device;
         private bool _initialized;
         private string? _deviceName;
+
+        public bool IsAvailable => _initialized && _device != 0;
 
         private delegate* unmanaged[Cdecl]<int> _shutdown;
         private delegate* unmanaged[Cdecl]<nint, NvmlUtilization*, int> _getUtil;
@@ -428,10 +475,12 @@ internal sealed class HardwareTelemetrySampler : IDisposable
             }
         }
 
-        internal bool TrySample(out NvmlSample sample)
+        public void Prime() { }
+
+        public bool TrySample(out GpuTelemetrySample sample)
         {
             sample = default;
-            if (!_initialized || _device == 0) return false;
+            if (!IsAvailable) return false;
 
             double? util = null, clock = null, power = null, temp = null;
             ulong? memUsed = null, memTotal = null;
@@ -466,8 +515,8 @@ internal sealed class HardwareTelemetrySampler : IDisposable
                 }
             }
 
-            sample = new NvmlSample(_deviceName, util, clock, power, temp, memUsed, memTotal);
-            return util.HasValue || clock.HasValue || power.HasValue || memUsed.HasValue;
+            sample = new GpuTelemetrySample(_deviceName, util, clock, power, temp, memUsed, memTotal, PreferUtilizationOverPdh: true);
+            return util.HasValue || clock.HasValue || power.HasValue || temp.HasValue || memUsed.HasValue;
         }
 
         private nint GetProc(string name) => NativeLibrary.TryGetExport(_library, name, out nint addr) ? addr : 0;
@@ -510,9 +559,11 @@ internal sealed class HardwareTelemetrySampler : IDisposable
         private nint _query;
         private nint _cpuPerfCounter;
         private nint _gpuEngineCounter;
+        private nint _energyMeterCounter;
         private byte[] _gpuBuffer = [];
+        private byte[] _energyBuffer = [];
 
-        internal PdhProbe(string? luidTag, string pidTag)
+        internal PdhProbe(string? luidTag, string pidTag, bool enableEnergyMeterFallback = false)
         {
             _luidTag = luidTag;
             _pidTag = pidTag;
@@ -525,6 +576,8 @@ internal sealed class HardwareTelemetrySampler : IDisposable
                 }
                 PdhAddEnglishCounterW(_query, @"\Processor Information(_Total)\% Processor Performance", 0, out _cpuPerfCounter);
                 PdhAddEnglishCounterW(_query, @"\GPU Engine(*)\Utilization Percentage", 0, out _gpuEngineCounter);
+                if (enableEnergyMeterFallback)
+                    PdhAddEnglishCounterW(_query, @"\Energy Meter(*)\Power", 0, out _energyMeterCounter);
             }
             catch (Exception ex)
             {
@@ -625,6 +678,55 @@ internal sealed class HardwareTelemetrySampler : IDisposable
             processPercent = Math.Clamp(Math.Max(proc3D, Math.Max(procCompute, procCopy)), 0.0, 100.0);
         }
 
+        internal double? ReadCpuPackagePowerWatts()
+        {
+            if (_energyMeterCounter == 0) return null;
+
+            uint bufferSize = (uint)_energyBuffer.Length;
+            uint itemCount = 0;
+            uint status;
+            if (bufferSize == 0)
+            {
+                status = PdhGetFormattedCounterArrayW(_energyMeterCounter, PdhFmtDouble, &bufferSize, &itemCount, null);
+                if (status != PdhMoreData || bufferSize == 0 || bufferSize > 16 * 1024 * 1024) return null;
+                _energyBuffer = new byte[bufferSize];
+            }
+
+            fixed (byte* ptr = _energyBuffer)
+            {
+                status = PdhGetFormattedCounterArrayW(_energyMeterCounter, PdhFmtDouble, &bufferSize, &itemCount, (PdhFmtCounterValueItem*)ptr);
+                if (status == PdhMoreData && bufferSize > 0 && bufferSize <= 16 * 1024 * 1024)
+                {
+                    _energyBuffer = new byte[bufferSize];
+                    fixed (byte* retry = _energyBuffer)
+                    {
+                        status = PdhGetFormattedCounterArrayW(_energyMeterCounter, PdhFmtDouble, &bufferSize, &itemCount, (PdhFmtCounterValueItem*)retry);
+                        return status == 0 ? AggregateCpuPackagePower((PdhFmtCounterValueItem*)retry, itemCount) : null;
+                    }
+                }
+                return status == 0 ? AggregateCpuPackagePower((PdhFmtCounterValueItem*)ptr, itemCount) : null;
+            }
+        }
+
+        private static double? AggregateCpuPackagePower(PdhFmtCounterValueItem* items, uint count)
+        {
+            if (count == 0) return null;
+            double totalWatts = 0;
+            bool anyValid = false;
+            for (uint i = 0; i < count; i++)
+            {
+                if (items[i].FmtValue.CStatus is not (0 or 1)) continue;
+                double mw = items[i].FmtValue.DoubleValue;
+                if (!double.IsFinite(mw) || mw <= 0) continue;
+                string? name = Marshal.PtrToStringUni((nint)items[i].SzName);
+                if (string.IsNullOrWhiteSpace(name) || !EmiPowerProbe.IsCpuPackageChannelName(name)) continue;
+                totalWatts += mw / 1000.0; // PDH Energy Meter reports milliwatts
+                anyValid = true;
+            }
+            if (!anyValid) return null;
+            return double.IsFinite(totalWatts) && totalWatts is >= 0.05 and < 2000.0 ? totalWatts : null;
+        }
+
         public void Dispose()
         {
             if (_query != 0)
@@ -632,14 +734,15 @@ internal sealed class HardwareTelemetrySampler : IDisposable
                 PdhCloseQuery(_query);
                 _query = 0;
             }
-            _cpuPerfCounter = _gpuEngineCounter = 0;
+            _cpuPerfCounter = _gpuEngineCounter = _energyMeterCounter = 0;
             _gpuBuffer = [];
+            _energyBuffer = [];
         }
     }
 
-    // ---- Windows Energy Metering Interface (EMI / RAPL CPU Package Power, when exposed) ----
+    // ---- Windows Energy Metering Interface (EMI / RAPL CPU Package Power, Intel & AMD) ----
 
-    private sealed unsafe class EmiPowerProbe : IDisposable
+    internal sealed unsafe class EmiPowerProbe : IDisposable
     {
         private static readonly Guid GuidDeviceEnergyMeter = new("45BD8344-7ED6-49CF-A440-C276C933B053");
         private const uint DigcfPresent = 0x02;
@@ -655,11 +758,14 @@ internal sealed class HardwareTelemetrySampler : IDisposable
         private const uint EmiMeasurementUnitPicowattHours = 0;
 
         private nint _deviceHandle = -1;
-        private int _channelIndex = -1;
         private int _channelCount;
-        private ulong _prevEnergy;
-        private ulong _prevTime;
+        private int[] _packageChannels = [];
+        private EmiChannelMeasurement[] _measurements = [];
+        private ulong[] _prevEnergy = [];
+        private ulong[] _prevTime = [];
         private bool _hasBaseline;
+
+        internal bool IsAvailable => _deviceHandle != -1 && _packageChannels.Length > 0 && _channelCount > 0;
 
         internal EmiPowerProbe()
         {
@@ -691,10 +797,13 @@ internal sealed class HardwareTelemetrySampler : IDisposable
 
                     try
                     {
-                        if (!TrySelectPackageChannel(handle, out int chIdx, out int chCount)) continue;
+                        if (!TrySelectPackageChannels(handle, out int[] channels, out int chCount)) continue;
                         _deviceHandle = handle;
-                        _channelIndex = chIdx;
+                        _packageChannels = channels;
                         _channelCount = chCount;
+                        _measurements = new EmiChannelMeasurement[chCount];
+                        _prevEnergy = new ulong[channels.Length];
+                        _prevTime = new ulong[channels.Length];
                         return;
                     }
                     finally
@@ -709,9 +818,9 @@ internal sealed class HardwareTelemetrySampler : IDisposable
             }
         }
 
-        private static bool TrySelectPackageChannel(nint handle, out int channelIndex, out int channelCount)
+        private static bool TrySelectPackageChannels(nint handle, out int[] packageChannels, out int channelCount)
         {
-            channelIndex = -1;
+            packageChannels = [];
             channelCount = 0;
             ushort version = 0;
             uint returned = 0;
@@ -721,7 +830,7 @@ internal sealed class HardwareTelemetrySampler : IDisposable
 
             uint metaSize = 0;
             if (DeviceIoControl(handle, IoctlEmiGetMetadataSize, null, 0, &metaSize, sizeof(uint), &returned, 0) == 0
-                || returned != sizeof(uint) || metaSize is 0 or > 256 * 1024)
+                || returned != sizeof(uint) || metaSize is 0 or > 1024 * 1024)
                 return false;
 
             byte[] metaBytes = new byte[metaSize];
@@ -730,13 +839,13 @@ internal sealed class HardwareTelemetrySampler : IDisposable
                 if (DeviceIoControl(handle, IoctlEmiGetMetadata, null, 0, meta, metaSize, &returned, 0) == 0
                     || returned > metaSize)
                     return false;
-                return TrySelectPackageChannel(metaBytes.AsSpan(0, (int)returned), version, out channelIndex, out channelCount);
+                return TrySelectPackageChannels(metaBytes.AsSpan(0, (int)returned), version, out packageChannels, out channelCount);
             }
         }
 
-        private static bool TrySelectPackageChannel(ReadOnlySpan<byte> metadata, ushort version, out int channelIndex, out int channelCount)
+        internal static bool TrySelectPackageChannels(ReadOnlySpan<byte> metadata, ushort version, out int[] packageChannels, out int channelCount)
         {
-            channelIndex = -1;
+            packageChannels = [];
             channelCount = 0;
             // EMI_METADATA_V1 carries one name after the unit, OEM, model and revision.
             const int EmiV1NameOffset = 72;
@@ -747,7 +856,7 @@ internal sealed class HardwareTelemetrySampler : IDisposable
                 if (nameSize > metadata.Length - EmiV1NameOffset
                     || !IsCpuPackageChannel(metadata.Slice(EmiV1NameOffset, nameSize), BinaryPrimitives.ReadUInt32LittleEndian(metadata)))
                     return false;
-                channelIndex = 0;
+                packageChannels = [0];
                 channelCount = 1;
                 return true;
             }
@@ -756,7 +865,8 @@ internal sealed class HardwareTelemetrySampler : IDisposable
             const int EmiV2ChannelsOffset = 68, EmiV2ChannelNameOffset = 6;
             if (version != 2 || metadata.Length < EmiV2ChannelsOffset) return false;
             int count = BinaryPrimitives.ReadUInt16LittleEndian(metadata[(EmiV2ChannelsOffset - sizeof(ushort))..]);
-            if (count is < 1 or > 64) return false;
+            if (count is < 1 or > 512) return false;
+            List<int>? matched = null;
             int offset = EmiV2ChannelsOffset;
             for (int i = 0; i < count; i++)
             {
@@ -769,13 +879,15 @@ internal sealed class HardwareTelemetrySampler : IDisposable
                     return false;
                 if (IsCpuPackageChannel(channel.Slice(EmiV2ChannelNameOffset, nameSize), unit))
                 {
-                    channelIndex = i;
-                    channelCount = count;
-                    return true;
+                    matched ??= [];
+                    matched.Add(i);
                 }
                 offset += EmiV2ChannelNameOffset + nameSize;
             }
-            return false;
+            if (matched == null || matched.Count == 0) return false;
+            packageChannels = matched.ToArray();
+            channelCount = count;
+            return true;
         }
 
         private static bool IsCpuPackageChannel(ReadOnlySpan<byte> nameBytes, uint unit)
@@ -783,45 +895,69 @@ internal sealed class HardwareTelemetrySampler : IDisposable
             if (unit != EmiMeasurementUnitPicowattHours || nameBytes.Length < sizeof(char) || nameBytes.Length % sizeof(char) != 0)
                 return false;
             ReadOnlySpan<char> name = MemoryMarshal.Cast<byte, char>(nameBytes);
-            // Some drivers include padding as part of the channel name field size.
+            // Some drivers include padding or omit a trailing NUL inside the declared byte size.
             int end = name.IndexOf('\0');
-            if (end < 0) return false;
-            name = name[..end].Trim();
+            if (end >= 0) name = name[..end];
+            return IsCpuPackageChannelName(name);
+        }
+
+        internal static bool IsCpuPackageChannelName(ReadOnlySpan<char> name)
+        {
+            name = name.Trim();
             const StringComparison compare = StringComparison.OrdinalIgnoreCase;
             // In a name like RAPL_Package0_PP0, Package0 identifies the socket, while PP0 identifies a core rail.
-            return name.StartsWith("RAPL_", compare) && name.EndsWith("_PKG", compare)
+            return (name.StartsWith("RAPL_", compare) && name.EndsWith("_PKG", compare))
                 || name.Equals("CPU Package", compare) || name.Equals("Processor Package", compare);
         }
 
         internal double? SampleWatts()
         {
-            if (_deviceHandle == -1 || _channelIndex < 0 || _channelCount <= 0) return null;
+            if (!IsAvailable) return null;
             int size = _channelCount * sizeof(EmiChannelMeasurement);
-            var data = stackalloc EmiChannelMeasurement[_channelCount];
-            uint returned = 0;
-            if (DeviceIoControl(_deviceHandle, IoctlEmiGetMeasurement, null, 0, data, (uint)size, &returned, 0) == 0
-                || returned != (uint)size)
-                return null;
-
-            ulong energy = data[_channelIndex].AbsoluteEnergy;
-            ulong time = data[_channelIndex].AbsoluteTime; // 100ns ticks
-            if (!_hasBaseline)
+            fixed (EmiChannelMeasurement* data = _measurements)
             {
-                _prevEnergy = energy;
-                _prevTime = time;
-                _hasBaseline = true;
-                return null;
-            }
-            ulong dEnergy = energy >= _prevEnergy ? energy - _prevEnergy : 0;
-            ulong dTime = time > _prevTime ? time - _prevTime : 0;
-            _prevEnergy = energy;
-            _prevTime = time;
-            if (dTime == 0 || dEnergy == 0) return null;
+                uint returned = 0;
+                if (DeviceIoControl(_deviceHandle, IoctlEmiGetMeasurement, null, 0, data, (uint)size, &returned, 0) == 0
+                    || returned != (uint)size)
+                    return null;
 
-            double seconds = dTime / 10_000_000.0;
-            // 1 picowatt-hour = 3600 * 1e-12 Joules = 3.6e-9 Joules
-            double watts = (dEnergy * 3.6e-9) / seconds;
-            return double.IsFinite(watts) && watts is > 0.05 and < 1000.0 ? watts : null;
+                if (!_hasBaseline)
+                {
+                    for (int i = 0; i < _packageChannels.Length; i++)
+                    {
+                        int ch = _packageChannels[i];
+                        _prevEnergy[i] = data[ch].AbsoluteEnergy;
+                        _prevTime[i] = data[ch].AbsoluteTime; // 100ns ticks
+                    }
+                    _hasBaseline = true;
+                    return null;
+                }
+
+                double totalWatts = 0;
+                bool anyValid = false;
+                for (int i = 0; i < _packageChannels.Length; i++)
+                {
+                    int ch = _packageChannels[i];
+                    ulong energy = data[ch].AbsoluteEnergy;
+                    ulong time = data[ch].AbsoluteTime;
+                    ulong dEnergy = energy >= _prevEnergy[i] ? energy - _prevEnergy[i] : 0;
+                    ulong dTime = time > _prevTime[i] ? time - _prevTime[i] : 0;
+                    _prevEnergy[i] = energy;
+                    _prevTime[i] = time;
+                    if (dTime == 0 || dEnergy == 0) continue;
+
+                    double seconds = dTime / 10_000_000.0;
+                    // 1 picowatt-hour = 3600 * 1e-12 Joules = 3.6e-9 Joules
+                    double watts = (dEnergy * 3.6e-9) / seconds;
+                    if (double.IsFinite(watts) && watts > 0)
+                    {
+                        totalWatts += watts;
+                        anyValid = true;
+                    }
+                }
+                if (!anyValid) return null;
+                return double.IsFinite(totalWatts) && totalWatts is >= 0.05 and < 2000.0 ? totalWatts : null;
+            }
         }
 
         public void Dispose()
@@ -831,8 +967,11 @@ internal sealed class HardwareTelemetrySampler : IDisposable
                 CloseHandle(_deviceHandle);
                 _deviceHandle = -1;
             }
-            _channelIndex = -1;
             _channelCount = 0;
+            _packageChannels = [];
+            _measurements = [];
+            _prevEnergy = [];
+            _prevTime = [];
             _hasBaseline = false;
         }
     }

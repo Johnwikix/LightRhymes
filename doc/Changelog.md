@@ -2,6 +2,10 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-16 调试覆盖层支持 Intel / AMD 硬件遥测
+
+- `Rendering/HardwareTelemetrySampler.cs`、`HardwareTelemetrySampler.Intel.cs`、`HardwareTelemetrySampler.Amd.cs`：按 DXGI 厂商分发 GPU 遥测，新增 Intel IGCL（`ControlLib.dll`）与 AMD ADLX（`amdadlx64.dll`）动态采样后端以读取频率、功耗、温度与显存；扩展 Windows EMI CPU 封装功耗通道解析（支持 >64 通道及多封装汇总）并增加 PDH `\Energy Meter(*)\Power` 封装功耗回退，改善 AMD/Intel 多核平台兼容性。
+
 ## 2026-12-15 光迹万象优化玻璃、海面和 NRD 的渲染吞吐
 
 - `Effects/Folia/MachiDxrBackend*.cs`、`MachiDxrShaders.cs`、`Shaders/MachiTrace.hlsl`、`Rendering/ShaderCatalog.cs` 在 1 SPP 内联追踪时集中处理玻璃和池水像素，为无需镂空测试的场景预编译 RR 和 NRD 超分着色器。保留原焦距、采样、反弹和高采样率路径。
