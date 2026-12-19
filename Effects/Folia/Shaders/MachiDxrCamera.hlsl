@@ -40,6 +40,8 @@ cbuffer Camera : register(b0)
     float4 SkyWeather;
     float GroundY;
     uint SnowShelters; // MachiSnowShelters: 0 none, 1 viaduct, 2 market.
+    uint FogTableCount, FogReuse;
+    uint FogCellOffset, SurfaceLayers, PropLayers;
 }
 
 // MachiDxrBackend.TraceGuides also controls which UAVs are allocated and transitioned.

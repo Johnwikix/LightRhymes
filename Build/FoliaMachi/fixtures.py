@@ -323,20 +323,44 @@ def _kowloon(kit):
     _wall_light(kit, "Kowloon/Passage lintel light", (5.59, 2.88, -2.30), (.71, .088), frame, indigo)
     _downlight(kit, "Kowloon/Stall awning light", (4.97, 2.025, 2.67), (1.50, .065), frame, stainless, lemon)
 
+    verdigris = kit.mat("Kowloon/Green oxide tank jacket", "#4b706c", .54, .24)
+    zinc = kit.mat("Kowloon/Matte zinc lagging", "#8f8b78", .53, .37)
+    oxide = kit.mat("Kowloon/Heat discolored steel", "#646f73", .43, .56)
     for index, (x, roof, z) in enumerate(_TANKS):
         name = f"Kowloon/Water tank {index + 1}"
         bottom = roof + .36
+        jacket = {2: oxide, 4: verdigris, 6: zinc}.get(index)
+        coat = jacket or (oxide if index == 1 else stainless)
         profile = [(bottom - .022, .321), (bottom - .016, .337), (bottom + .004, .348)]
-        for y in (.105, .235, .365, .495):
-            profile.extend((bottom + y + offset, radius) for offset, radius in
-                           ((-.031, .338), (-.013, .349), (.006, .359), (.020, .348), (.029, .337)))
+        if jacket:
+            profile.extend(((bottom+.018, .352), (bottom+.562, .352), (bottom+.585, .347)))
+            for k in range(8):
+                a = (k+.335)*pi/4
+                sx, sz = x+.351*cos(a), z+.351*sin(a)
+                kit.rod(f"{name}/Standing jacket seam", (sx, bottom+.012, sz),
+                        (sx, bottom+.59, sz), .009, coat, sides=8)
+        else:
+            for y in (.105, .235, .365, .495):
+                profile.extend((bottom + y + offset, radius) for offset, radius in
+                               ((-.031, .338), (-.013, .349), (.006, .359), (.020, .348), (.029, .337)))
         profile.extend([(bottom + .590, .338), (bottom + .609, .345), (bottom + .624, .337),
                         (bottom + .652, .309), (bottom + .678, .246), (bottom + .685, .175)])
-        _lathe(kit, f"{name}/Rolled and seamed shell", x, z, profile, stainless, sides=20)
-        for level in (.033, .563):
+        _lathe(kit, f"{name}/Rolled and seamed shell", x, z, profile, coat, sides=36)
+        radius = .363 if jacket else .349
+        levels = (.041, .293, .551) if jacket else (.033, .563)
+        for level in levels:
             y = bottom + level
-            _lathe(kit, f"{name}/Girth band", x, z, [(y - .013, .339), (y - .009, .349),
-                   (y + .009, .349), (y + .013, .339)], bright, sides=20, capped=False)
+            _lathe(kit, f"{name}/Girth band", x, z,
+                   [(y-.013, radius-.012), (y-.009, radius), (y+.009, radius), (y+.013, radius-.012)],
+                   frame if jacket else bright, sides=36, capped=False)
+        if index in (0, 3, 5, 6):
+            # The screened breather stands clear of the lifting hoop and ladder.
+            top = bottom + {0: .941, 3: .893, 5: 1.093, 6: .948}[index]
+            _lathe(kit, f"{name}/Screened breather", x+.157, z-.084,
+                   [(bottom+.618, .043), (bottom+.686, .043), (bottom+.696, .028),
+                    (top-.053, .028), (top-.048, .052), (top-.027, .052),
+                    (top-.023, .038), (top-.011, .038), (top, .066), (top+.021, .066),
+                    (top+.039, .022)], oxide, sides=16)
         _lathe(kit, f"{name}/Manway flange", x - .04, z + .025,
                [(bottom + .680, .116), (bottom + .692, .123), (bottom + .702, .123)], rubber, sides=12)
         _lathe(kit, f"{name}/Inspection cover", x - .04, z + .025,
@@ -392,33 +416,33 @@ def _kowloon(kit):
     shade = kit.mat("Kowloon/Stall lamp dark enamel", "#2d4a3f", .32, .38)
     white = kit.mat("Kowloon/Stall lamp white enamel", "#c5bca5", .47, .22)
     lens = kit.mat("Kowloon/Stall warm task diffuser", "#fff1d7", .46, emission=(7.2, 4.3, 2.5))
-    # The existing 7 cm globe remains the primary emitter below the shade.
+    # A rolled return shields the 70 mm lamp. Its low edge leaves a narrow
+    # glow visible from the street without intercepting light towards the wok.
     _lathe(kit, "Kowloon/Stall pendant reflector", 5.175, 2.6015,
-           [(1.758, .051), (1.749, .075), (1.719, .127), (1.678, .158),
-            (1.672, .165), (1.683, .168), (1.727, .138), (1.766, .078),
-            (1.784, .054), (1.758, .051)], white, sides=40, capped=False)
+           [(1.763, .052), (1.735, .082), (1.709, .106), (1.674, .131),
+            (1.629, .155), (1.601, .164), (1.591, .164), (1.587, .168),
+            (1.594, .169), (1.622, .161), (1.679, .134), (1.716, .107),
+            (1.750, .081), (1.770, .053), (1.763, .052)], white, sides=64, capped=False)
     _lathe(kit, "Kowloon/Stall pendant outer shell", 5.175, 2.6015,
-           [(1.672, .165), (1.683, .170), (1.727, .140), (1.769, .079),
-            (1.79, .049), (1.824, .044), (1.83, .040)], shade, sides=40, capped=False)
+           [(1.585, .168), (1.585, .173), (1.589, .177), (1.594, .177),
+            (1.598, .172), (1.601, .170), (1.631, .161), (1.683, .135),
+            (1.723, .105), (1.766, .071), (1.790, .049), (1.824, .044),
+            (1.83, .040)], shade, sides=64, capped=False)
+    _lathe(kit, "Kowloon/Stall lamp ferrule", 5.175, 2.6015,
+           [(1.824, .038), (1.842, .038), (1.848, .029), (1.868, .026),
+            (1.879, .020), (1.890, .012)], bright, sides=32)
+    kit.rod("Kowloon/Stall cord extension", (5.175,1.974,2.6015), (5.175,2.081,2.6015), .006, rubber, 12)
+    kit.rod("Kowloon/Stall cord hook", (5.175,2.081,2.6015), (5.175,2.081,2.67), .008, bright, 12)
+    kit.rod("Kowloon/Task light crossbar", (4,2.287,1.71), (5.95,2.287,1.71), .013, frame, 12)
     _downlight(kit, "Kowloon/Stall preparation light", (4.73, 2.163, 1.71), (.64, .072), shade, frame, lens)
     for x in (4.48, 4.98):
-        kit.rod("Kowloon/Stall lamp hanger", (x, 2.177, 1.71), (x, 2.251, 1.71),
+        kit.rod("Kowloon/Stall lamp hanger", (x, 2.177, 1.71), (x, 2.287, 1.71),
                 .014, frame, sides=10)
     _lathe(kit, "Kowloon/Stall stockpot lid", 5.4, 1.775,
-           [(1.4, .195), (1.407, .211), (1.420, .210), (1.426, .188),
+           [(1.403, .195), (1.41, .211), (1.420, .210), (1.426, .188),
             (1.45, .132), (1.459, .052)], bright, sides=36)
     kit.box("Kowloon/Stockpot lid grip", (5.4, 1.485, 1.775), (.124, .033, .033),
             rubber, bevel=.012)
-    for side in (-1, 1):
-        x = 5.4 + side * .232
-        kit.box("Kowloon/Stockpot handle mount", (x, 1.297, 1.775),
-                (.081, .031, .049), stainless, bevel=.009)
-        kit.box("Kowloon/Stockpot handle grip", (x + side * .049, 1.297, 1.775),
-                (.092, .038, .105), rubber, bevel=.016)
-    for side in (-1, 1):
-        z = 1.875 + side * .20
-        kit.rod("Kowloon/Wok handle", (4.58, 1.283, z),
-                (4.40, 1.30, z + side * .035), .022, frame, sides=14)
     for x in (4.16, 4.46, 4.76, 5.05, 5.35, 5.65, 5.85):
         kit.box("Kowloon/Tarp hem fastener", (x, 1.985, 2.985),
                 (.068, .035, .048), frame, bevel=.007)
@@ -430,11 +454,15 @@ def _pump(kit, x, z, name, steel, dark, rubber, nozzle, lamp):
             return (x + side * u, y, z + side * depth)
 
         start = hose_point(.270, 1.554, .074)
-        low = hose_point(.468, .483, .209)
+        drop = hose_point(.567, .611, .209)
         end = hose_point(.358, .888, .197)
-        path = [start] + _bezier(start, hose_point(.52, 1.55, .073), hose_point(.57, .493, .215), low, 10)
-        path += _bezier(low, hose_point(.338, .474, .207), hose_point(.332, .728, .197), end, 7)
-        _pipe(kit, f"{name}/Flexible hose", path, .027, rubber, sides=8)
+        path = [start] + _bezier(start, hose_point(.543, 1.552, .076), hose_point(.567, .98, .209), drop, 24)
+        # A constant bend radius keeps the thick hose clear of itself at the bight.
+        for step in range(1, 23):
+            angle = pi * step / 22
+            path.append(hose_point(.461 + .106*cos(angle), .611 - .106*sin(angle), .209))
+        path += _bezier(path[-1], hose_point(.355, .715, .209), hose_point(.350, .814, .197), end, 10)
+        _pipe(kit, f"{name}/Flexible hose", path, .027, rubber, sides=16)
         kit.rod(f"{name}/Hose coupling", start, hose_point(.317, 1.551, .077), .038, steel, sides=16)
         kit.rod(f"{name}/Nozzle swivel", end, hose_point(.363, .938, .197), .032, steel, sides=16)
         kit.box(f"{name}/Nozzle holster", hose_point(.303, 1.082, .13), (.088, .268, .153), dark, bevel=.025)
@@ -445,13 +473,13 @@ def _pump(kit, x, z, name, steel, dark, rubber, nozzle, lamp):
         guard_end = hose_point(.363, .927, .196)
         guard = [guard_start] + _bezier(guard_start, hose_point(.491, 1.104, .197),
                                         hose_point(.497, .942, .198), guard_end, 6)
-        _pipe(kit, f"{name}/Trigger guard", guard, .014, dark, sides=6)
+        _pipe(kit, f"{name}/Trigger guard", guard, .014, dark, sides=12)
         kit.rod(f"{name}/Trigger lever", hose_point(.415, 1.064, .196),
                 hose_point(.394, .999, .196), .010, steel, sides=10)
         spout = hose_point(.375, 1.15, .186)
         tip = hose_point(.293, 1.256, .133)
         path = [spout] + _bezier(spout, hose_point(.365, 1.23, .18), hose_point(.309, 1.260, .15), tip, 9)
-        _pipe(kit, f"{name}/Stainless spout", path, .016, steel, sides=6)
+        _pipe(kit, f"{name}/Stainless spout", path, .016, steel, sides=16)
         front = z + side * .185
         # The upstream display occupies y=1.21..1.41. Frame the console below it.
         kit.box(f"{name}/Payment face", (x, 1.063, front), (.382, .254, .051), dark, bevel=.018)
@@ -515,9 +543,15 @@ def _station(kit):
     for x in (2.05, 5.25):
         _wall_light(kit, "Station/Forecourt column light", (x, 2.57, -1.94), (.115, .83), seam, cyan)
 
+    # Low-level markers identify the pump kerb. Give the four short lenses
+    # their own output so the canopy strip cannot light the car from below.
+    markers = (
+        kit.mat("Station/Blue kerb marker", "#75bed8", .39, emission=(.047, .46, .66)),
+        kit.mat("Station/Amber kerb marker", "#e9a251", .39, emission=(.86, .39, .062)),
+    )
     for island, z in enumerate((-4.35, -2.75)):
-        _wall_light(kit, "Station/Island marker strip", (3.65, .21, z + .25), (2.12, .048), seam,
-                    cyan if island == 0 else gold)
+        for x in (2.84, 3.26, 4.04, 4.46):
+            _wall_light(kit, "Station/Island marker", (x, .21, z + .25), (.247, .032), seam, markers[island])
         for number, x in enumerate((3.05, 4.25)):
             _pump(kit, x, z, f"Station/Island {island + 1} pump {number + 1}", steel, dark, rubber,
                   nozzle_red if number == 0 else nozzle_blue, lamp)
@@ -554,9 +588,11 @@ def _street_lamps(scene_id, kit):
     # Lamps at pavement edges illuminate the visible façades and supply long
     # off-axis reflections in cars. Each diffuser emits only through its underside.
     sites = {
-        "konbini": [(-6.15, 1.94, 3.55, .60, .36), (5.79, -3.19, 3.7, -.62, .11)],
-        "kowloon": [(-5.90, 5.72, 3.3, .53, -.24), (6.52, 2.95, 3.0, -.53, -.20)],
-        "station": [(-6.16, 1.90, 3.82, .65, -.16), (8.46, 7.09, 3.55, .14, -.65)],
+        "konbini": [(-6.15, 1.94, 3.55, .60, .36), (5.79, -3.19, 3.7, -.62, .11),
+                    (14.43, 6.83, 3.87, -.43, .52)],
+        "kowloon": [(-5.90, 5.72, 3.3, .53, -.24), (6.62, 2.95, 3.0, -.63, -.20)],
+        "station": [(-6.16, 1.90, 3.82, .65, -.16), (8.46, 7.09, 3.55, .14, -.65),
+                    (8.02, -1.71, 3.669, -.64, 0)],
     }
     metal = kit.mat("Galvanized column and outreach", "#aab1b0", .33, .87)
     shoe = kit.mat("Cast iron column shoe", "#515858", .49, .84)
@@ -564,13 +600,13 @@ def _street_lamps(scene_id, kit):
     amber = kit.mat("Warm street luminaire", "#ede3ce", .33, emission=(54, 35, 18))
     pearl = kit.mat("Neutral street luminaire", "#e4e5dc", .33, emission=(41, 39, 32))
     for i, (x, z, height, dx, dz) in enumerate(sites[scene_id]):
-        kit.box("Footing", (x,.13,z), (.23,.25,.23), shoe, .018)
+        kit.box("Footing", (x,.122,z), (.23,.25,.23), shoe, .018)
         kit.rod("Column", (x,.22,z), (x,height,z), .046, metal, 16)
         cx, cz = x+dx, z+dz
         kit.rod("Upswept outreach", (x,height-.19,z), (cx,height+.035,cz), .033, metal)
         kit.box("Overhanging lamp hood", (cx,height,cz), (.61,.11,.32), reflector, .036, 3)
         _downlight(kit, "Street luminaire", (cx,height-.059,cz), (.50,.25),
-                   shoe, metal, amber if i == 0 else pearl)
+                   shoe, metal, pearl if i == 1 else amber)
 
 
 def build(scene_id, kit):

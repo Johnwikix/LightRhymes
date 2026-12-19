@@ -11,32 +11,15 @@ internal sealed partial class FoliaMachi
     internal sealed record WeatherLayout(float Half, float GroundY, float WindYaw, float WindSlant,
         WeatherRoof[] Roofs, WeatherDrip[] Drips, WeatherGlint[] Glints);
 
+    internal readonly record struct SteamProbe(Vector3 Radiance, Vector3 MeanDirection);
     internal readonly record struct SteamEmitter(Vector3 Position, float Height, float BaseRadius, float TipRadius,
         float Extinction, float WeatherResponse, Vector2 Drift, float Turbulence, float SunVisibility,
-        Vector3 LightPosition, Vector3 LightRadiance);
-
-    private static readonly SteamEmitter[] KonbiniSteam =
-    [
-        // The louver sits beneath the return hood. Exhaust escapes toward its cyan edge.
-        new(new(.98f, 2.16f, -4.32f), .24f, .12f, .22f, 2.1f, .48f,
-            new(.46f, .04f), .045f, .12f, new(1.33f, 2.435f, -4.32f), new(.018f, .13f, .20f)),
-        new(new(-2.4f, .02f, 4.15f), 1.18f, .13f, .40f, 2.55f, .46f,
-            new(.04f, .28f), .14f, 1, new(-1.9f, 1.5f, 1.3f), new(.36f, .24f, .14f))
-    ];
-
-    private static readonly SteamEmitter[] KowloonSteam =
-    [
-        // The sloped tarp reaches y=1.97 near its front hem. Steam stays below it
-        // and drifts from the wok at z=1.875 toward the open front of the stall.
-        new(new(4.60f, 1.34f, 1.875f), .60f, .14f, .34f, 2.8f, .1f,
-            new(-.025f, 1.15f), .075f, .06f, new(5.175f, 1.67f, 2.60f), new(.56f, .28f, .115f)),
-        new(new(1.60f, .04f, 4.10f), 1.04f, .12f, .36f, 2.4f, .46f,
-            new(.03f, .28f), .13f, 1, new(2.10f, 1.90f, -.50f), new(.32f, .13f, .26f))
-    ];
+        SteamProbe Base, SteamProbe Lower, SteamProbe Upper, SteamProbe Tip);
 
     private const float Dusk = .45f;
     private static readonly Vector3 NightDirection = Vector3.Normalize(new(-7, 13, 8));
-    private static readonly Vector3 CruiseNightDirection = Vector3.Normalize(new(9, 5, 6));
+    // A low backlight rakes the sea to starboard in the fixed night preset.
+    private static readonly Vector3 CruiseNightDirection = Vector3.Normalize(new(-.37f, .105f, -.93f));
     private static readonly Vector3 DuskDirection = Vector3.Normalize(new(-11, 3, 6));
     private static readonly Vector3 DayDirection = Vector3.Normalize(new(-6, 16, 8));
     private static readonly Vector3 NightSky = Color(0x0e1524), DaySky = Color(0x4d8bd4);
@@ -52,9 +35,9 @@ internal sealed partial class FoliaMachi
     private static readonly Vector3 KonbiniNightSky = Color(0x121a36), KonbiniNightHorizon = Color(0x29345c);
     private static readonly Vector3 StationNightSky = Color(0x18182e), StationNightHorizon = Color(0x443458);
     private static readonly Vector3 KowloonNightSky = Color(0x1a1734), KowloonNightHorizon = Color(0x423160);
-    private static readonly Vector3 CruiseNightSky = Color(0x0b1931), CruiseNightHorizon = Color(0x2b496d);
+    private static readonly Vector3 CruiseNightSky = Color(0x061128), CruiseNightHorizon = Color(0x35547e);
     private static readonly Vector3 KonbiniGlow = Color(0x3d5785), StationGlow = Color(0x5d467e),
-        KowloonGlow = Color(0x794d9f), CruiseGlow = Color(0x285a82);
+        KowloonGlow = Color(0x794d9f);
 
     internal record struct EnvironmentState
     {
@@ -120,7 +103,9 @@ internal sealed partial class FoliaMachi
                 break;
             case "night":
                 moonDirection = sceneId == "cruise" ? CruiseNightDirection : NightDirection;
-                sunDirection = -moonDirection;
+                // The fixed moon is an art-directed key. Its elevation must
+                // not drive the solar twilight curve as it crosses the horizon.
+                sunDirection = -Vector3.UnitY;
                 daylight = 0;
                 moonIllumination = 1;
                 break;
@@ -196,8 +181,11 @@ internal sealed partial class FoliaMachi
         float grayGain = .9f + .35f * d;
         // Three's hemisphere and ambient lights supply irradiance. A constant
         // environment emits radiance E / pi to deliver that same irradiance.
+        // A low cloud ceiling returns some of the street lighting back to
+        // the facades. There is no surrounding city over the open water.
+        float cloudReturn = sceneId == "cruise" ? 0 : .05f * overcast;
         float hemisphere = ((2.1f + .35f * d + .25f * overcast * d) * (1 - night)
-            + (.10f + .24f * clear) * night) / MathF.PI;
+            + (.10f + .24f * clear + cloudReturn) * night) / MathF.PI;
         Vector3 hemiSky = Vector3.Lerp(Vector3.Lerp(NightHemiSky, DayHemiSky, d), Vector3.Lerp(DuskHemiSky, DawnHemiSky, dawnWeight), .8f * twilight);
         hemiSky = Overcast(hemiSky, overcast * .7f, grayGain);
         Vector3 hemiGround = Vector3.Lerp(Vector3.Lerp(NightHemiGround, DayHemiGround, d), TwilightHemiGround, twilight);
@@ -208,7 +196,7 @@ internal sealed partial class FoliaMachi
             "konbini" => (KonbiniNightSky, KonbiniNightHorizon, KonbiniGlow * .14f),
             "station" => (StationNightSky, StationNightHorizon, StationGlow * .13f),
             "kowloon" => (KowloonNightSky, KowloonNightHorizon, KowloonGlow * .22f),
-            "cruise" => (CruiseNightSky, CruiseNightHorizon, CruiseGlow * .10f),
+            "cruise" => (CruiseNightSky, CruiseNightHorizon, Vector3.Zero),
             CyberpunkSceneId => (TidegateNightSky, TidegateNightHorizon, TidegateGlow * MathF.PI),
             _ => (NightSky, NightHorizon, Vector3.Zero)
         };
@@ -220,7 +208,7 @@ internal sealed partial class FoliaMachi
             "konbini" => new(.86f, 1.18f, 2.04f),
             "station" => new(.92f, 1.26f, 1.72f),
             "kowloon" => new(.70f, 1.05f, 1.58f),
-            "cruise" => new(1.42f, 2.18f, 2.95f),
+            "cruise" => new(1.62f, 2.34f, 3.22f),
             CyberpunkSceneId => new(1.48f, 1.97f, 2.54f),
             _ => Vector3.One
         };

@@ -14,7 +14,11 @@ internal sealed partial class FoliaMachi
 
         internal static CruiseSea At(double time, float haze, float rain, float snow)
         {
-            float strength = .88f - .38f * haze + .45f * rain + .24f * snow;
+            return SwellsAt(time, .88f - .38f * haze + .45f * rain + .24f * snow);
+        }
+
+        internal static CruiseSea SwellsAt(double time, float strength)
+        {
             // A quartering head sea and a weaker crossing swell.
             return new(Band(31, -.82f, -.572f, .43f, .75),
                 Band(16.7f, -.965f, .262f, .195f, 2.38), strength);

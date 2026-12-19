@@ -18,13 +18,8 @@ internal sealed partial class FoliaMachi
     private const uint SceneMagic = 0x3448434D;
     internal const byte CruiseWindowMaterial = 19;
     internal const int CruiseWindowIdBits = 9;
-    private const int MaximumIndices = 600_000 * 3;
     private const float HalfFrameHeightMm = 12;
-    private static readonly float DefaultHalfFov = MathF.Atan(HalfFrameHeightMm / AppSettings.MachiDefaultFocalLengthMm);
-    private const float SubtitleReserve = .05f;
-    private const float FramingLimit = .96f;
     private const float FullPortraitAspect = .62f;
-    private const float MovingFramingBlend = .15f;
     private static readonly ConcurrentDictionary<string, WeakReference<FoliaMachi>> DecodedScenes = new(StringComparer.Ordinal);
 
     [StructLayout(LayoutKind.Sequential, Pack = 1)]
@@ -37,15 +32,16 @@ internal sealed partial class FoliaMachi
 
     private readonly Vector3 _fitCenter;
     private readonly Vector3 _lyricBoardMin, _lyricBoardMax;
+    private readonly Vector3 _translationMin, _translationMax;
     private readonly FramingPoint[] _framingPoints;
     private readonly float _azimuth, _elevation, _zoom;
     private readonly uint _trafficSeed;
 
     internal readonly record struct Actor(uint FirstIndex, uint IndexCount, uint Kind, Vector3 Pivot, Vector3 Axis);
     internal readonly record struct Light(Vector3 Position, Vector3 Direction, Vector3 Color, float Intensity, float Range,
-        float CosInner, float CosOuter, uint Profile = 0, Vector2 Aperture = default);
+        float CosInner, float CosOuter, uint Profile = 0, int[]? LensFaces = null);
     internal readonly record struct DynamicLight(int ActorIndex, Vector3 LocalPosition, Vector3 LocalDirection, Vector3 Color,
-        float Intensity, float Range, float CosInner, float CosOuter, uint Profile, Vector2 Aperture = default);
+        float Intensity, float Range, float CosInner, float CosOuter, uint Profile, int[] LensFaces);
     internal Actor[] Actors { get; } = [];
     internal Light[] Lights { get; }
     internal DynamicLight[] DynamicLights { get; } = [];
@@ -69,8 +65,14 @@ internal sealed partial class FoliaMachi
         if (reader.ReadUInt32() != SceneMagic)
             throw new InvalidDataException("Unsupported Machi scene format.");
 
-        int vertexCount = ReadCount(reader, MaximumIndices);
-        int indexCount = ReadCount(reader, MaximumIndices);
+        // The upload buffers are addressed by byte offsets. Validate their
+        // representable sizes, including the geometry added by the loader.
+        bool isCruise = sceneId == "cruise";
+        var (spectrumVertices, spectrumIndices) = SpectrumDisplay.SizeForScene(sceneId);
+        int extraVertices = isCruise ? CruiseBuoys.VertexCount : spectrumVertices;
+        int extraIndices = isCruise ? CruiseBuoys.IndexCount : spectrumIndices;
+        int vertexCount = ReadCount(reader, int.MaxValue / System.Runtime.CompilerServices.Unsafe.SizeOf<Vertex>() - extraVertices);
+        int indexCount = ReadCount(reader, int.MaxValue / sizeof(uint) - extraIndices);
         if (indexCount % 3 != 0)
             throw new InvalidDataException("The Machi scene contains an incomplete triangle.");
         SignWidth = ReadCount(reader, 4096);
@@ -103,7 +105,6 @@ internal sealed partial class FoliaMachi
         for (int i = 0; i < points; i++)
             _framingPoints[i] = _framingPoints[i] with { Authored = _framingPoints[i].Authored - center };
 
-        bool isCruise = sceneId == "cruise";
         Actors = new Actor[actorCount + (isCruise ? CruiseBuoys.Count : 0)];
         uint nextIndex = (uint)StaticIndexCount;
         for (int i = 0; i < actorCount; i++)
@@ -111,10 +112,15 @@ internal sealed partial class FoliaMachi
             uint kind = reader.ReadUInt32();
             uint first = reader.ReadUInt32();
             uint count = reader.ReadUInt32();
-            if (kind is < 1 or > 7 || first != nextIndex || count == 0 || count % 3 != 0 || count > indexCount - (long)first)
+            if (kind is < 1 or CruiseBuoyActorKind or > RollingAxleKind || first != nextIndex || count == 0 || count % 3 != 0 || count > indexCount - (long)first)
                 throw new InvalidDataException("Invalid Machi actor range.");
             var pivot = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
             var axis = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+            if (kind == RollingAxleKind && (sceneId is not ("station" or "konbini") ||
+                i == 0 || Actors[i - 1].Kind is not (TrafficActorKind or RollingAxleKind) ||
+                axis.X != 0 || axis.Y != 0 || axis.Z is not (> .05f and < 2f) ||
+                !float.IsFinite(pivot.X) || !float.IsFinite(pivot.Y) || !float.IsFinite(pivot.Z)))
+                throw new InvalidDataException("Invalid vehicle axle or missing chassis.");
             Actors[i] = new(first, count, kind, pivot, axis);
             nextIndex += count;
         }
@@ -129,19 +135,18 @@ internal sealed partial class FoliaMachi
             Lights[i] = new Light(position, direction, color, reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
         }
 
-        var (spectrumVertices, spectrumIndices) = SpectrumDisplay.SizeForScene(sceneId);
-        Mesh = ReadVertices(reader.BaseStream, vertexCount, isCruise ? CruiseBuoys.VertexCount : spectrumVertices, sceneId, cancellationToken,
-            out var boardMin, out var boardMax);
+        Mesh = ReadVertices(reader.BaseStream, vertexCount, extraVertices, sceneId, cancellationToken,
+            out var boardMin, out var boardMax, out _translationMin, out _translationMax);
         _lyricBoardMin = float.IsFinite(boardMin.X) ? boardMin : _fitCenter;
         _lyricBoardMax = float.IsFinite(boardMax.X) ? boardMax : _fitCenter;
-        Indices = new uint[indexCount + (isCruise ? CruiseBuoys.IndexCount : spectrumIndices)];
+        Indices = new uint[indexCount + extraIndices];
         reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(Indices.AsSpan(0, indexCount)));
         foreach (uint index in Indices.AsSpan(0, indexCount))
             if (index >= vertexCount)
                 throw new InvalidDataException("A Machi scene index refers outside the vertex buffer.");
         if (spectrumIndices != 0)
         {
-            // Keep all scenery in the static BLAS and move only the packed actor ranges.
+            // Insert the new display at the end of the authored static range.
             Indices.AsSpan(StaticIndexCount, indexCount - StaticIndexCount).CopyTo(Indices.AsSpan(StaticIndexCount + spectrumIndices));
             SpectrumDisplay.Write(sceneId, Mesh.AsSpan(vertexCount), Indices.AsSpan(StaticIndexCount, spectrumIndices), (uint)vertexCount);
             for (int i = 0; i < Actors.Length; i++)
@@ -152,16 +157,63 @@ internal sealed partial class FoliaMachi
             CruiseBuoys.WriteMesh(Mesh.AsSpan(vertexCount), Indices.AsSpan(indexCount), Actors.AsSpan(actorCount),
                 (uint)vertexCount, (uint)indexCount);
         cancellationToken.ThrowIfCancellationRequested();
+        // Keep the ocean's deforming prefix untouched. Do the stable partition
+        // before collecting face references (notably the vehicle headlamps).
+        int panes = isCruise ? 0 : SplitGlazing(cancellationToken);
+        if (panes > 0)
+        {
+            StaticIndexCount -= panes;
+            Actors = [new Actor((uint)StaticIndexCount, (uint)panes, PaneActorKind, default, default), ..Actors];
+        }
         _boardFaces = sceneId == CyberpunkSceneId ? [] : BuildBoardFaces();
         SignPixels = new byte[checked(SignWidth * SignHeight * 4)];
         reader.BaseStream.ReadExactly(SignPixels);
         cancellationToken.ThrowIfCancellationRequested();
         if (!isCruise && sceneId != CyberpunkSceneId)
         {
-            BuildVehicleHeadlights(sceneId, Lights, out var combinedLights, out var dynamicLights);
+            BuildVehicleHeadlights(Lights, out var combinedLights, out var dynamicLights);
             Lights = combinedLights;
             DynamicLights = dynamicLights;
         }
+    }
+
+    // A runtime-only, stationary range. Zero is never a serialized actor kind.
+    // This lets shadow queries identify glass without changing the primitive
+    // numbers or hit lookup used by the other rays within each range.
+    internal const uint PaneActorKind = 0;
+
+    private int SplitGlazing(CancellationToken cancellationToken)
+    {
+        Span<uint> faces = Indices.AsSpan(0, StaticIndexCount);
+        int tail = 0;
+        for (int i = 0; i < faces.Length; i += 3)
+        {
+            if ((i & 0xffff) == 0) cancellationToken.ThrowIfCancellationRequested();
+            if (Mesh[faces[i]].PositionMaterial.W is 1 or 18) tail += 3;
+        }
+        if (tail == 0 || tail == faces.Length) return 0;
+        uint[] panes = ArrayPool<uint>.Shared.Rent(tail);
+        try
+        {
+            int solid = 0, glass = 0;
+            for (int i = 0; i < faces.Length; i += 3)
+            {
+                if ((i & 0xffff) == 0) cancellationToken.ThrowIfCancellationRequested();
+                if (Mesh[faces[i]].PositionMaterial.W is 1 or 18)
+                {
+                    faces.Slice(i, 3).CopyTo(panes.AsSpan(glass));
+                    glass += 3;
+                }
+                else
+                {
+                    if (i != solid) faces.Slice(i, 3).CopyTo(faces[solid..]);
+                    solid += 3;
+                }
+            }
+            panes.AsSpan(0, tail).CopyTo(faces[solid..]);
+        }
+        finally { ArrayPool<uint>.Shared.Return(panes); }
+        return tail;
     }
 
     internal static FoliaMachi Load(string sceneId, CancellationToken cancellationToken = default)
@@ -217,203 +269,77 @@ internal sealed partial class FoliaMachi
         return hash;
     }
 
+    // The aim is in world metres. Horizontal travel is measured in degrees
+    // about that point, independent of camera height and lens distance.
+    private readonly record struct StreetView(Vector3 Aim, float Height, float Heading, float Sweep,
+        float Seconds, float HalfHeight, float MinimumHalfWidth);
+
     internal MachiCamera CreateCamera(float aspect, double ambientTime = 0, float motionWeight = 0,
-        int focalLengthMm = AppSettings.MachiDefaultFocalLengthMm)
+        int focalLengthMm = AppSettings.MachiDefaultFocalLengthMm, bool classic = false)
     {
-        if (SceneId == "cruise") return CreateCruiseCamera(aspect, ambientTime, motionWeight, focalLengthMm);
-        if (SceneId == CyberpunkSceneId) return CreateTidegateCamera(aspect, ambientTime, motionWeight, focalLengthMm);
+        if (SceneId == "cruise") return CreateCruiseCamera(aspect, ambientTime, motionWeight, focalLengthMm, classic);
+        if (SceneId == CyberpunkSceneId) return CreateTidegateCamera(aspect, ambientTime, motionWeight, focalLengthMm, classic);
+        if (classic) return CreateClassicStreetCamera(aspect, ambientTime, motionWeight, focalLengthMm);
 
-        const float Degrees = MathF.PI / 180;
-        float portrait = 1 - FoliaPainter.Ease((aspect - FullPortraitAspect) / (1 - FullPortraitAspect));
-        Vector3 target = _fitCenter;
-        // Keep the original street axes. Lower the camera until the lit interiors
-        // clear their eaves, with more height over the crowded market courtyard.
-        bool hasSpectrumTower = SceneId == "konbini";
-        bool hasCanopyDisplay = SceneId == "station";
-        float azimuth = _azimuth + Degrees * (hasSpectrumTower ? -3 : hasCanopyDisplay ? -4 : 3);
-        float elevation = _elevation - Degrees * (hasSpectrumTower ? 8.5f : hasCanopyDisplay ? 7 : 5.5f);
-        float dolly = 1;
+        // Each street has a clear sightline through the opposite block. A lateral
+        // move across it produces parallax without circling behind the signs.
+        float narrow = 1 - FoliaPainter.Ease((aspect - FullPortraitAspect) / (1.55f - FullPortraitAspect));
+        (float wide, float tele) = LensWeights(focalLengthMm);
+        StreetView shot = SceneId switch
+        {
+            "konbini" => new(new(-1.14f, 3.26f, -1.48f), 1.82f + .34f * wide, 39, 7, 64, 4.98f, 3.84f),
+            "station" => new(new(-.48f, 2.72f, -1.75f), 4.12f, 17, 5, 72, 4.98f, 6.68f),
+            _ => new(new(.63f, 3.27f, -.37f), 2.12f, 18, -6, 78, 4.95f, 4.12f)
+        };
         float weight = motionWeight * motionWeight * (3 - 2 * motionWeight);
-        if (motionWeight > 0)
+        float slide = weight * Wave(ambientTime, shot.Seconds, 0);
+        float push = weight * Wave(ambientTime, shot.Seconds, Math.PI * .5);
+        float azimuth = (shot.Heading + shot.Sweep * slide) * (MathF.PI / 180);
+        Vector3 outward = OrbitDirection(azimuth, 0);
+        Vector3 right = Vector3.Cross(Vector3.UnitY, outward);
+        Vector3 board = (_lyricBoardMin + _lyricBoardMax) * .5f;
+        Vector3 target = shot.Aim + right * (.24f * slide);
+        float cameraHeight = shot.Height + .29f * slide - .24f * push;
+        if (SceneId == "station")
         {
-            // A single elliptical move per set. The inward pass descends to
-            // see under the canopy, then cranes out on the return journey.
-            double seconds = hasSpectrumTower ? 64 : hasCanopyDisplay ? 72 : 78;
-            float travel = weight * Wave(ambientTime, seconds, 0);
-            float approach = weight * Wave(ambientTime, seconds, Math.PI * .5);
-            azimuth += Degrees * (hasSpectrumTower ? 13 : hasCanopyDisplay ? 10 : -9) * travel;
-            elevation -= Degrees * (hasCanopyDisplay ? 2.25f : 3) * approach;
-            dolly -= .075f * approach;
-            var panRight = new Vector3(MathF.Cos(_azimuth), 0, -MathF.Sin(_azimuth));
-            target += panRight * ((hasCanopyDisplay ? .62f : .32f) * travel);
+            // The lyric truck and the pump canopy sit at different depths.
+            float left = Vector3.Dot(_lyricBoardMin - target, right);
+            float east = Vector3.Dot(SpectrumDisplay.StationCenter - target, right)
+                + right.X * SpectrumDisplay.StationSize.X * .5f;
+            target += right * ((left + east) * .5f * narrow);
+            target.Y += .80f * narrow;
+        }
+        else
+        {
+            // Keep the Kowloon projection beside the lyric board in a tall crop.
+            float centering = SceneId == "konbini" ? .80f * narrow : .11f * narrow;
+            target += right * (Vector3.Dot(board - target, right) * (centering + .15f * tele));
+            target.Y += .52f * tele;
         }
 
-        // The 24 mm height of a 35 mm frame sets the vertical angle at any aspect.
         float tanHalfFov = HalfFrameHeightMm / focalLengthMm;
-        float halfFov = MathF.Atan(tanHalfFov);
-        // A wider lens adds room below the set while keeping the top edge aimed
-        // into the modeled district, even at the shallowest point of the orbit.
-        elevation += MathF.Max(0, halfFov - DefaultHalfFov);
-        Vector3 lyricBoardCenter = (_lyricBoardMin + _lyricBoardMax) * .5f;
-        if (portrait > 0)
-        {
-            float zoomIn = FoliaPainter.Ease((focalLengthMm - AppSettings.MachiMinimumFocalLengthMm) /
-                (float)(AppSettings.MachiMaximumFocalLengthMm - AppSettings.MachiMinimumFocalLengthMm));
-            float boardPriority = float.Lerp(.07f, .64f, zoomIn);
-            target += (lyricBoardCenter - _fitCenter) * (portrait * boardPriority);
-        }
-        Vector3 back = OrbitDirection(azimuth, elevation);
-        Vector3 right = Vector3.Normalize(Vector3.Cross(Vector3.UnitY, back));
-        Vector3 up = Vector3.Cross(back, right);
-        if (hasSpectrumTower)
-        {
-            float closeUp = FoliaPainter.Ease((focalLengthMm - AppSettings.MachiDefaultFocalLengthMm) /
-                (float)(AppSettings.MachiMaximumFocalLengthMm - AppSettings.MachiDefaultFocalLengthMm));
-            target += up * (.52f * closeUp * (1 - portrait));
-        }
-        if (hasCanopyDisplay)
-        {
-            // The canopy and the truck's lyric board sit on opposite sides of this scene.
-            // Center between their outside edges as horizontal space runs out.
-            float narrow = 1 - FoliaPainter.Ease((aspect - FullPortraitAspect) / (1.5f - FullPortraitAspect));
-            float lyricEdge = Vector3.Dot(lyricBoardCenter - target, right)
-                - Vector3.Dot((_lyricBoardMax - _lyricBoardMin) * .5f, Vector3.Abs(right));
-            float canopyEdge = Vector3.Dot(SpectrumDisplay.StationCenter - target, right)
-                + MathF.Abs(right.X) * SpectrumDisplay.StationSize.X * .5f;
-            target += right * (.5f * (lyricEdge + canopyEdge) * narrow);
-        }
+        float halfHeight = shot.HalfHeight + 1.05f * wide - .86f * tele;
+        // Give the foreground crossing and pump island room in the street
+        // composition. Keep the original wide-lens coverage.
+        if (SceneId == "konbini") halfHeight += .33f * (1 - wide);
+        if (SceneId == "station") halfHeight += .19f * (1 - wide);
+        halfHeight *= 1 - .042f * push;
+        float distance = halfHeight / tanHalfFov;
+        float widthFit = shot.MinimumHalfWidth / (aspect * tanHalfFov);
+        // Smooth the crossover between lens and width constraints.
+        float d = MathF.Max(0, 1 - MathF.Abs(distance - widthFit));
+        distance = MathF.Min(Far - 20, MathF.Max(distance, widthFit) + .25f * d * d);
+        Vector3 eye = (target + outward * distance) with { Y = cameraHeight };
+        Vector3 back = Vector3.Normalize(eye - target);
+        return BuildCamera(eye, target, aspect, MathF.Atan(tanHalfFov), Vector3.Dot(eye - board, back));
+    }
 
-        // Fit the wide end to the actual portrait view. Increase the dolly distance
-        // more slowly than the focal length so a longer lens can frame a detail.
-        float framingTanHalfFov = HalfFrameHeightMm / MathF.Sqrt(AppSettings.MachiDefaultFocalLengthMm * focalLengthMm);
-        if (portrait > 0)
-            framingTanHalfFov = float.Lerp(framingTanHalfFov,
-                HalfFrameHeightMm / MathF.Sqrt(AppSettings.MachiMinimumFocalLengthMm * focalLengthMm), portrait);
-        float reserve = float.Lerp(SubtitleReserve, .025f, portrait);
-        float verticalFill = float.Lerp(FramingLimit, .84f, portrait);
-        float horizontalFill = float.Lerp(FramingLimit, .89f, portrait);
-        float zoom = float.Lerp(_zoom, 1, portrait);
-        float verticalFit = 1 / (framingTanHalfFov * (verticalFill - reserve) * zoom);
-        float horizontalFit = portrait == 0 ? verticalFit / aspect
-            : 1 / (framingTanHalfFov * float.Lerp(FramingLimit - SubtitleReserve, .89f, portrait) * zoom * aspect);
-        float horizontalLimit = 1 / (framingTanHalfFov * horizontalFill * aspect);
-        float minimumDistance = Near;
-        float baselineDistance = Near;
-        float blend = MovingFramingBlend * weight;
-        Span<float> constraints = blend > 0 ? stackalloc float[3 * _framingPoints.Length + 2] : [];
-        int constraintCount = 0;
-        foreach (ref readonly FramingPoint point in _framingPoints.AsSpan())
-        {
-            Vector3 offset = point.World - target;
-            var current = new Vector3(Vector3.Dot(offset, right), Vector3.Dot(offset, up), Vector3.Dot(offset, back));
-            Vector3 authored = portrait == 0 ? point.Authored : Vector3.Lerp(point.Authored, current, portrait);
-            float fitted = authored.Z + MathF.Max(MathF.Abs(authored.X) * horizontalFit, MathF.Abs(authored.Y) * verticalFit);
-            baselineDistance = MathF.Max(baselineDistance, fitted);
-            if (point.World.Y <= 0) continue;
-
-            float y = current.Y / framingTanHalfFov;
-            float horizontal = current.Z + MathF.Abs(current.X) * horizontalLimit;
-            float top = (current.Z * verticalFill + y) / (verticalFill - reserve);
-            float bottom = (current.Z * verticalFill - y) / (verticalFill + reserve);
-            minimumDistance = MathF.Max(minimumDistance, MathF.Max(horizontal, MathF.Max(top, bottom)));
-            if (blend > 0)
-            {
-                constraints[constraintCount++] = horizontal;
-                constraints[constraintCount++] = top;
-                constraints[constraintCount++] = bottom;
-            }
-        }
-
-        float authoredDistance = baselineDistance * dolly;
-        float distance = MathF.Max(authoredDistance, minimumDistance);
-        if (blend > 0)
-        {
-            constraints[constraintCount++] = authoredDistance;
-            constraints[constraintCount++] = Near;
-            // Smooth the winning constraint as the camera moves. Referencing the exact
-            // maximum keeps each exponential in range and the result keeps all margins.
-            // Even together, terms below this cutoff are smaller than float precision.
-            float cutoff = distance - 24 * blend;
-            float sum = 0;
-            foreach (float constraint in constraints[..constraintCount])
-                if (constraint >= cutoff)
-                    sum += MathF.Exp((constraint - distance) / blend);
-            distance += blend * MathF.Log(sum);
-        }
-        if (portrait > 0)
-        {
-            // Keep the physical screen inside the portrait at long focal lengths, including during the orbit.
-            float boardHorizontalLimit = 1 / (tanHalfFov * float.Lerp(1.15f, .84f, portrait) * aspect);
-            float boardVerticalFill = float.Lerp(1.15f, .75f, portrait);
-            float boardDistance = distance;
-            for (int corner = 0; corner < 8; corner++)
-            {
-                var point = new Vector3((corner & 1) == 0 ? _lyricBoardMin.X : _lyricBoardMax.X,
-                    (corner & 2) == 0 ? _lyricBoardMin.Y : _lyricBoardMax.Y,
-                    (corner & 4) == 0 ? _lyricBoardMin.Z : _lyricBoardMax.Z);
-                Vector3 offset = point - target;
-                float z = Vector3.Dot(offset, back);
-                float y = Vector3.Dot(offset, up) / tanHalfFov;
-                float horizontal = z + MathF.Abs(Vector3.Dot(offset, right)) * boardHorizontalLimit;
-                float top = (z * boardVerticalFill + y) / (boardVerticalFill - reserve);
-                float bottom = (z * boardVerticalFill - y) / (boardVerticalFill + reserve);
-                boardDistance = MathF.Max(boardDistance, MathF.Max(horizontal, MathF.Max(top, bottom)));
-            }
-            // Extremely narrow windows can run out of depth before the entire set fits.
-            distance = MathF.Min(float.Lerp(distance, boardDistance, portrait), Far - 20);
-        }
-        if (hasSpectrumTower || hasCanopyDisplay)
-        {
-            // Fit the physical display against the final focal length, which can
-            // frame a tighter shot than the district fit above.
-            const float edgeLimit = .94f;
-            float horizontal = 1 / (tanHalfFov * edgeLimit * aspect);
-            float upper = edgeLimit - reserve;
-            float lower = edgeLimit + reserve;
-            float displayDistance = Near;
-            if (hasSpectrumTower)
-            {
-                FitDisplayCorner(SpectrumDisplay.TowerA);
-                FitDisplayCorner(SpectrumDisplay.TowerB);
-                FitDisplayCorner(SpectrumDisplay.TowerC);
-                FitDisplayCorner(SpectrumDisplay.TowerA with { Y = SpectrumDisplay.TowerTop });
-                FitDisplayCorner(SpectrumDisplay.TowerB with { Y = SpectrumDisplay.TowerTop });
-                FitDisplayCorner(SpectrumDisplay.TowerC with { Y = SpectrumDisplay.TowerTop });
-            }
-            else
-            {
-                Vector3 canopy = SpectrumDisplay.StationCenter;
-                Vector3 half = SpectrumDisplay.StationSize * .5f;
-                for (int corner = 0; corner < 4; corner++)
-                    FitDisplayCorner(canopy + new Vector3((corner & 1) == 0 ? -half.X : half.X,
-                        (corner & 2) == 0 ? -half.Y : half.Y, 0));
-                for (int corner = 0; corner < 8; corner++)
-                    FitDisplayCorner(new Vector3((corner & 1) == 0 ? _lyricBoardMin.X : _lyricBoardMax.X,
-                        (corner & 2) == 0 ? _lyricBoardMin.Y : _lyricBoardMax.Y,
-                        (corner & 4) == 0 ? _lyricBoardMin.Z : _lyricBoardMax.Z));
-            }
-            // A quadratic transition avoids a visible change in dolly velocity
-            // where the display first meets the framing constraint.
-            const float transition = .4f;
-            float blendDistance = MathF.Max(0, transition - MathF.Abs(distance - displayDistance));
-            distance = MathF.Min(MathF.Max(distance, displayDistance) + blendDistance * blendDistance / (4 * transition), Far - 20);
-
-            void FitDisplayCorner(Vector3 corner)
-            {
-                Vector3 offset = corner - target;
-                float depth = Vector3.Dot(offset, back);
-                float y = Vector3.Dot(offset, up) / tanHalfFov;
-                float side = MathF.Abs(Vector3.Dot(offset, right)) * horizontal;
-                float top = (depth * edgeLimit + y) / upper;
-                float bottom = (depth * edgeLimit - y) / lower;
-                displayDistance = MathF.Max(displayDistance, MathF.Max(depth + side, MathF.Max(top, bottom)));
-            }
-        }
-        // Lower the optical axis so the set sits slightly above the subtitle area.
-        Vector3 lookAt = target - up * (distance * tanHalfFov * reserve);
-        Vector3 eye = lookAt + back * distance;
-        float focusDistance = float.Lerp(distance, Vector3.Dot(eye - lyricBoardCenter, back), float.Lerp(.48f, 1, portrait));
-        return BuildCamera(eye, lookAt, aspect, halfFov, focusDistance);
+    private static (float Wide, float Tele) LensWeights(int focalLengthMm)
+    {
+        const int normal = AppSettings.MachiDefaultFocalLengthMm;
+        float wide = (normal - focalLengthMm) / (float)(normal - AppSettings.MachiMinimumFocalLengthMm);
+        float tele = (focalLengthMm - normal) / (float)(AppSettings.MachiMaximumFocalLengthMm - normal);
+        return (FoliaPainter.Ease(wide), FoliaPainter.Ease(tele));
     }
 
     private static MachiCamera BuildCamera(Vector3 eye, Vector3 lookAt, float aspect, float halfFov, float focusDistance)
@@ -433,7 +359,7 @@ internal sealed partial class FoliaMachi
         return new(viewProjection, view, projection, rayBasis, verticalFieldOfView, focusDistance);
     }
 
-    private MachiCamera CreateCruiseCamera(float aspect, double ambientTime, float motionWeight, int focalLengthMm)
+    private MachiCamera CreateCruiseCamera(float aspect, double ambientTime, float motionWeight, int focalLengthMm, bool classic)
     {
         const float Degrees = MathF.PI / 180;
         const double OrbitSeconds = 88;
@@ -444,19 +370,28 @@ internal sealed partial class FoliaMachi
             float.Lerp(39, -46, bowToStern) * Degrees, weight);
         float lens = (focalLengthMm - AppSettings.MachiMinimumFocalLengthMm) /
             (float)(AppSettings.MachiMaximumFocalLengthMm - AppSettings.MachiMinimumFocalLengthMm);
-        float closeUp = FoliaPainter.Ease((focalLengthMm - AppSettings.MachiDefaultFocalLengthMm) /
-            (float)(AppSettings.MachiMaximumFocalLengthMm - AppSettings.MachiDefaultFocalLengthMm));
+        (float wide, float closeUp) = LensWeights(focalLengthMm);
         // Rise over the promenade on the outward pass and skim the waterline
         // on the return. The two views meet at each end of the orbit.
         float lift = weight * Wave(ambientTime, OrbitSeconds, 0);
-        float elevation = (float.Lerp(7.25f, 5.5f, closeUp) + lift * (3 - closeUp)) * Degrees;
+        // Close to the bow a wide lens magnifies the near rail. Maintain
+        // clearance over it even at the top of the rain-driven swell.
+        float elevation = classic
+            ? (float.Lerp(7.25f, 5.5f, closeUp) + lift * (3 - closeUp)) * Degrees
+            : (float.Lerp(2.16f, 3.8f, closeUp) + 3.54f * wide + lift * (1.36f + .40f * closeUp)) * Degrees;
         Vector3 back = OrbitDirection(azimuth, elevation);
         Vector3 right = Vector3.Normalize(Vector3.Cross(Vector3.UnitY, back));
         Vector3 up = Vector3.Cross(back, right);
         float tanHalfFov = HalfFrameHeightMm / focalLengthMm;
         // The long end is allowed to crop both ends of the hull in tall viewports.
-        float horizontalFill = .86f + .22f * lens + .22f * closeUp;
-        float verticalFill = .72f + .18f * lens;
+        float horizontalFill = classic
+            ? .86f + .22f * lens + .22f * closeUp
+            : .81f + .24f * lens + .21f * closeUp + .50f * portrait;
+        // Leave water beyond the stern and bow at 105 mm. Keep the tall
+        // viewport close-up and the original 28–55 mm framing unchanged.
+        float breathingRoom = 1 - .046f * closeUp * (1 - portrait);
+        horizontalFill *= breathingRoom;
+        float verticalFill = (.72f + .18f * lens) * breathingRoom;
         var frameSlope = new Vector2(aspect * horizontalFill, verticalFill) * tanHalfFov;
 
         Span<Vector3> localHull = stackalloc Vector3[_framingPoints.Length];
@@ -473,7 +408,7 @@ internal sealed partial class FoliaMachi
             maximum = Vector2.Max(maximum, projected + frameSlope * point.Z);
         }
         Vector2 fitDistance = (maximum - minimum) / (2 * frameSlope);
-        float distance = MathF.Max(34, MathF.Max(fitDistance.X, fitDistance.Y));
+        float distance = MathF.Max(classic ? 34 : 22, MathF.Max(fitDistance.X, fitDistance.Y));
         distance = MathF.Min(distance * (1 + .045f * bowToStern * weight), Far - 24);
         foreach (ref var point in localHull)
             point.Z = 1 / (distance - point.Z);
@@ -533,7 +468,7 @@ internal sealed partial class FoliaMachi
     }
 
     private static Vertex[] ReadVertices(Stream stream, int count, int extraVertices, string sceneId, CancellationToken cancellationToken,
-        out Vector3 boardMin, out Vector3 boardMax)
+        out Vector3 boardMin, out Vector3 boardMax, out Vector3 translationMin, out Vector3 translationMax)
     {
         const int BlockVertices = 2048;
         const int Stride = 32;
@@ -543,6 +478,8 @@ internal sealed partial class FoliaMachi
         bool isTidegate = sceneId == CyberpunkSceneId;
         boardMin = new(float.PositiveInfinity);
         boardMax = new(float.NegativeInfinity);
+        translationMin = boardMin;
+        translationMax = boardMax;
         Span<float> linear = stackalloc float[256];
         for (int i = 0; i < linear.Length; i++)
             linear[i] = ToLinear((byte)i);
@@ -559,11 +496,19 @@ internal sealed partial class FoliaMachi
                 for (int i = 0; i < vertices.Length; i++)
                 {
                     ref readonly PackedVertex source = ref vertices[i];
-                    if (source.Material == 2)
+                    // The triangular rooftop display has two additional faces
+                    // pointing away from the crossing. Focus on the face we see.
+                    if (source.Material == 2 && (!isKonbini || source.Nz > 0 && source.Nx > 0))
                     {
                         var point = new Vector3(source.X, source.Y, source.Z);
                         boardMin = Vector3.Min(boardMin, point);
                         boardMax = Vector3.Max(boardMax, point);
+                    }
+                    if (source.Material == 6)
+                    {
+                        var point = new Vector3(source.X, source.Y, source.Z);
+                        translationMin = Vector3.Min(translationMin, point);
+                        translationMax = Vector3.Max(translationMax, point);
                     }
                     if (isKowloon && IsKowloonLoudnessWindow(in source))
                     {

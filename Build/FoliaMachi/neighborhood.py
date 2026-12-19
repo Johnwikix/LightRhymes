@@ -8,6 +8,7 @@ the path tracer.
 from math import cos, pi, sin, sqrt
 from random import Random
 
+import set_dressing
 from wide_streets import build_streets, paving, surface as _surface
 
 
@@ -72,6 +73,20 @@ def _window(front, u, y, width, height, frame, sill, pane, curtains=None, divisi
     for division in range(1, divisions):
         x = u + width * (division / divisions - .5)
         front.box("Window mullion", x, y, depth + .066, .045, height + .045, .039, frame)
+    if front.name.startswith("Station/"):
+        front.box("Transom", u, y + .182 * height, depth + .083, width, .038, .044, frame)
+        for side in (-1, 1):
+            front.box("Sash track", u + side * (width / 2 - .011), y,
+                      depth + .075, .024, height, .033, frame)
+        # Blinds reveal different slices of light in each occupied room.
+        cut = (int(abs(11*u + 5*y)) % 4 + 1) if divisions < 3 else 6
+        for slat in range(cut):
+            front.box("Venetian slat", u, y + height * (.471 - slat*.049), depth+.09,
+                      width, .013, .041, sill)
+        if divisions > 2:
+            front.box("Bottom sash", u, y - .279*height, depth+.073, width, .029, .037, frame)
+            front.box("Glazed notice", u + .192*width, y-.122*height, depth+.093,
+                      .14*width, .191*height, .019, sill, .006)
     front.box("Window ledge", u, y - height / 2 - .056, depth + .09, width + .21, .09, .23, sill, .013)
 
 
@@ -202,6 +217,16 @@ def _planter(kit, label, x, z, width, depth, y, concrete, soil, foliage, seed):
         across = rng.uniform(-.032, .032)
         dx, dz = (along, across) if along_x else (across, along)
         _shrub(kit, label, x + dx, y + .323, z + dz, rng.uniform(.76, 1.0), foliage, rng)
+
+
+def _corner_planting(kit, soil, foliage):
+    # Plant both scanned troughs separately, staggered along their centreline.
+    rng = Random(2733)
+    for x,z,yaw in ((6.982,6.574,.021),(8.293,6.601,pi-.031)):
+        set_dressing.place(kit,"planter_box_02",(x,.121,z),yaw)
+        kit.box("Konbini/Rich soil", (x,.489,z), (1.133,.082,.347),soil,.012)
+        for u,v,scale in ((-.424,-.028,.663),(-.226,.058,.993),(.046,-.04,.837),(.295,.037,.745),(.482,-.063,.87)):
+            _shrub(kit,"Konbini/Corner planting", x+u,.525,z+v,scale*rng.uniform(.912,1.135),foliage,rng)
 
 
 def window_plant(kit):
@@ -384,8 +409,8 @@ def _konbini(kit, curb, paint):
     # The tall parts sit on the far side of the store. The corner across the
     # two traffic lanes stays open at eye level to preserve all three faces.
     houses = [
-        ("Corner sash shop", -6.55, -3.20, "right", 3.50, 3.35, 4.42, .63, "plaster"),
-        ("Cedar house", -6.65, .39, "right", 3.25, 3.45, 3.98, .84, "cedar"),
+        ("Corner sash shop", -6.55, -4.50, "right", 3.50, 3.35, 4.42, .63, "plaster"),
+        ("Cedar house", -6.65, -.91, "right", 3.25, 3.45, 3.98, .84, "cedar"),
         ("Tile-front shop", -.12, -6.66, "front", 3.80, 3.45, 4.34, .61, "tile"),
         ("Rear cedar house", -4.06, -6.73, "front", 3.54, 3.22, 3.98, .84, "cedar"),
         ("Second-row plaster house", -12.14, -.16, "front", 3.29, 3.74, 4.32, .58, "plaster"),
@@ -399,7 +424,6 @@ def _konbini(kit, curb, paint):
         ("East lane repair shop", 14.39, -6.96, "front", 4.52, 4.35, 4.67, .63, "cedar"),
         ("South lane clinic", -14.24, 15.85, "front", 5.38, 3.40, 4.25, .62, "plaster"),
         ("South lane row house", -8.54, 15.75, "front", 3.62, 2.92, 3.78, .64, "cedar"),
-        ("Locksmith by the east junction", 19.35, 12.68, "right", 4.20, 3.64, 4.02, .70, "tile"),
         ("Back lane post office", 16.20, -12.48, "front", 4.12, 3.46, 4.11, .63, "plaster"),
         ("West lane bathhouse annex", -15.12, -16.03, "front", 4.60, 2.52, 4.10, .73, "tile"),
     ]
@@ -407,7 +431,7 @@ def _konbini(kit, curb, paint):
         front = Facade(kit, f"Konbini/{label}", x, .122, z, facing)
         _japanese_house(front, width, depth, eave, rise, material, m, shopfronts.get(label))
 
-    cedar_return = Facade(kit, "Konbini/Cedar house road-facing gable", -8.375, .122, 2.015)
+    cedar_return = Facade(kit, "Konbini/Cedar house road-facing gable", -8.375, .122, .715)
     _japanese_return(cedar_return, 3.45, m | {"mahogany": persimmon, "warmWindow": rose_window, "porch": apricot}, "cedar")
     tile_return = Facade(kit, "Konbini/Tile shop outer gable", 1.78, .122, -8.385, "right")
     _japanese_return(tile_return, 3.45, m, "tile")
@@ -431,20 +455,16 @@ def _konbini(kit, curb, paint):
         _surface(kit, "Konbini/Small parking stall", x - .035, x + .035, 6.86, 9.2, .126, paint)
         kit.box("Konbini/Parking wheel stop", (x + .86, .18, 9.12), (.86, .12, .19), curb, .026)
     foliage = _foliage(kit, ("#2e4830", "#4c6336", "#647c44"))
-    _planter(kit, "Konbini/Corner planting", 7.65, 6.59, 2.6, .63, .122, curb, m["soil"], foliage, 3)
+    _corner_planting(kit,m["soil"],foliage)
     _planter(kit, "Konbini/Narrow sidewalk planting", 6.67, -.26, .62, 1.35, .122, curb, m["soil"], foliage, 4)
-    for x, z in [(-4.43, 6.45), (-3.24, 6.45), (6.29, 7.21), (6.29, 8.42)]:
-        _bollard(kit, "Konbini/Parking bollard", x, .122, z, m["ac"], m["gutter"])
+    for x, z in [(-4.43, 6.45), (-3.24, 6.45), (6.29, 6.90), (6.29, 8.42)]:
+        _bollard(kit, "Konbini/Parking bollard", x, .120, z, m["ac"], m["gutter"])
     _japanese_annex(Facade(kit, "Konbini/Opposite dry cleaner", -7.78, .122, 8.10, "right"), 3.65, 3.02,
                     m | {"edge": denim, "linen": denim, "porch": mint, "warmWindow": blue_window}, tinted=True, fascia=mint)
-    _japanese_annex(Facade(kit, "Konbini/Corner bicycle workshop", 10.86, .122, 7.52), 3.22, 1.14,
-                    m | {"edge": persimmon, "linen": persimmon, "porch": apricot, "warmWindow": rose_window}, fascia=apricot)
     _parking_pocket(kit, "Konbini/Roadside bicycle and car parking", 6.73, 11.86, -.53, 1.89, .128, 3,
                     m["plinth"], curb, paint)
     _japanese_annex(Facade(kit, "Konbini/Shop behind the parking court", -3.68, .122, 10.91, "rear"),
                     4.12, 3.59, m, tinted=True)
-    _japanese_annex(Facade(kit, "Konbini/Neighborhood delivery shop", 10.48, .122, 10.76, "rear"),
-                    4.61, 3.81, m)
     _japanese_annex(Facade(kit, "Konbini/East turn bicycle shed", 19.31, .122, 7.92, "right"),
                     3.30, 2.65, m | {"edge": denim, "porch": mint}, fascia=mint)
     _japanese_annex(Facade(kit, "Konbini/North back lane workshop", .05, .122, -17.71),
@@ -454,11 +474,6 @@ def _konbini(kit, curb, paint):
     for index, x in enumerate((-16.3, -12.1, 15.63)):
         z = 11.57 if x < 0 else 15.47
         _planter(kit, "Konbini/Side street planting bed", x, z, 1.91, .86, .122, curb, m["soil"], foliage, 20 + index)
-    _japanese_annex(Facade(kit, "Konbini/East lane stationers", 14.30, .122, 7.48, "rear"),
-                    2.63, 2.48, m | {"edge": jade, "porch": apricot}, tinted=True)
-    _outer_blocks(kit, "Konbini", .122, 2.50, (2, 2, 3, 2),
-                  (m["plaster"], m["tile"], m["cedar"]), m["gutter"], m["roofBlue"],
-                  m["glass"], m["curtains"], (m["warmWindow"], blue_window), "gable")
 
 
 def _window_cage(front, u, y, width, height, metal):
@@ -685,12 +700,6 @@ def _kowloon(kit, curb, paint):
         annex.box("Raised lettering stroke", -.28 + step * .23, 1.90, .128, .086, .093, .017, m["soffit"])
     _air_conditioner(annex, .96, 2.03, .20, m["casing"], m["iron"])
 
-    for i in range(10):
-        z = .85 + i * .71
-        _surface(kit, "Kowloon/Alley trench rim", 6.18, 6.42, z - .34, z + .34, .031, m["slab"])
-        for slot in range(4):
-            inset_z = z + (slot - 1.5) * .14
-            _surface(kit, "Kowloon/Alley grate slots", 6.24, 6.37, inset_z - .016, inset_z + .016, .032, m["iron"])
     for x, z in [(6.62, 4.75), (6.62, 5.90), (6.62, 7.04)]:
         _bollard(kit, "Kowloon/Delivery lane protection", x, .022, z, paint, m["iron"])
     _alley_shop(Facade(kit, "Kowloon/West frontage tool store", -8.51, .022, 8.40, "right"), 3.1, 2.67,
@@ -701,18 +710,12 @@ def _kowloon(kit, curb, paint):
                     m["stain"], curb, paint)
     _surface(kit, "Kowloon/Shopfront concrete apron", -6.38, 17.65, 9.64, 16.38, .041, m["slab"])
     for label, x, z, width, depth, wall, pane in [
-        ("Metal merchant", -3.62, 10.72, 4.48, 3.18, "blue", m["shop"]),
-        ("Shuttered market depot", 2.32, 11.80, 4.66, 3.77, "ochre", m["window"]),
-        ("Alley machine shop", 9.02, 10.55, 4.84, 3.86, "dust", m["shop"]),
         ("Market storage and deliveries", 14.64, 11.46, 4.79, 4.19, "salt", m["window"]),
     ]:
         workshop = Facade(kit, f"Kowloon/Opposite {label}", x, .041, z, "rear")
         _service_shed(workshop, width, depth, m[wall], m["iron"], m["slab"], m["shutter"], m["dark"],
                       pane, m["tube"])
         _flat_roof(workshop, width, depth, 2.46, m["slab"], m["tar"])
-    _outer_blocks(kit, "Kowloon", .022, 2.52, (4, 6, 5, 4, 7),
-                  (m["dust"], m["blue"], m["ochre"], m["salt"]), m["slab"], m["tar"],
-                  m["dark"], m["cloth"], (m["window"], m["shop"]), "flat")
     from kowloon_depth import build as build_kowloon_depth
 
     build_kowloon_depth(kit)
@@ -752,7 +755,9 @@ def _motel_wing(front, width, depth, rooms, floors, m, stair=None, fascia=None):
             bay_width = width / rooms
             u = (room + .5) * bay_width - width / 2
             front.box("Party wall pier", u - bay_width / 2 + .025, y + 1.12, .044, .112, 2.22, .153, m["brick"], .014)
-            door = m["teal"] if room % 2 == 0 else m["cedar"]
+            door = (m["teal"],m["cedar"],m["teal"],m["rail"],m["cedar"])[(room+storey*3)%5]
+            front.box("Storm sill", u - bay_width*.25, y+.115, .238, .75, .046, .397, m["aluminum"], .01)
+            front.box("Door mat", u - bay_width*.25, y+.132, .637, .664, .022, .382, m["rail"], .009)
             _door(front, u - bay_width * .25, y + .11, .67, 1.91, m["rail"], door)
             pane = m["dark"]
             if (room + storey) % 3 == 0:
@@ -836,7 +841,7 @@ def _station(kit, curb, paint):
     navy = kit.mat("Station/Marine blue workshop roofing", "#286787", .49, .30, kind=16)
     honey = kit.mat("Station/Honey motel fascia lens", "#ffc55a", .39, emission=(4.15, 2.32, .30))
     aqua = kit.mat("Station/Aqua workshop fascia lens", "#68e9f5", .39, emission=(.39, 2.52, 3.26))
-    pink_window = kit.mat("Station/Warm pink reception window", "#aa737f", .52, emission=(1.06, .47, .48))
+    pink_window = kit.mat("Station/Warm reception window", "#b99a80", .52, emission=(.83, .47, .29))
     main = Facade(kit, "Station/Two-storey motel", -4.45, .021, -7.38)
     _motel_wing(main, 12.8, 3.05, 6, 2, m | {"teal": teal}, stair=-5.66, fascia=honey)
     wing = Facade(kit, "Station/Setback motel wing", 5.64, .021, -8.05)
@@ -893,13 +898,7 @@ def _station(kit, curb, paint):
                     m["walk"], curb, paint)
     _parking_pocket(kit, "Station/East lay-by", 8.67, 14.51, 7.65, 10.17, .043, 3,
                     m["walk"], curb, paint)
-    ticket_office = Facade(kit, "Station/Opposite ticket office", -6.01, .037, 11.42, "rear")
-    _motel_wing(ticket_office, 4.48, 3.35, 2, 1, m)
-    _service_return(Facade(kit, ticket_office.name + " service return",
-                           *ticket_office.point(-2.24, 0, -1.675), "right"), 3.35, m, bright=True)
     for name, x, z, width, depth, roof, pane in [
-        ("Road maintenance garage", .76, 11.10, 4.88, 3.97, "saltbox", m["window"]),
-        ("Roadside electrical workshop", 7.86, 11.34, 5.30, 4.36, "gable", m["coolWindow"]),
         ("Highway delivery depot", 14.86, 12.51, 5.20, 4.27, "hip", m["window"]),
         ("Service turn caretaker", -20.03, 10.95, 4.12, 3.15, "hip", m["coolWindow"]),
         ("Forecourt corner diner", -14.62, 12.72, 5.43, 3.07, "saltbox", pink_window),
@@ -930,84 +929,6 @@ def _station(kit, curb, paint):
     shelter.panel("Shelter rear glass", 0, 1.37, -.97, 2.76, 1.12, m["dark"])
     for x, z in [(-6.76, -.97), (-6.76, -2.16), (7.15, -2.23), (7.13, -5.20)]:
         _bollard(kit, "Station/Apron corner bollard", x, .021, z, m["aluminum"], m["rail"])
-    _outer_blocks(kit, "Station", .021, 2.62, (2, 1, 3, 2, 2),
-                  (m["stucco"], m["brick"], m["walk"]), m["walk"], m["standing"],
-                  m["dark"], m["curtains"], (m["window"], m["coolWindow"]), "hip")
-
-
-def _outer_reveal(face, u, y, trim):
-    # The wall behind the reveal is continuous. Omit the buried back quad
-    # on both street elevations to fund detail closer to the camera.
-    corners = [(u + du, y + dy) for du, dy in ((-.605, -.555), (.605, -.555), (.605, .555), (-.605, .555))]
-    face.mesh("Window reveal", [(x, h, d) for d in (-.0075, .0595) for x, h in corners],
-              [(4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)], trim)
-
-
-def _outer_blocks(kit, district, ground, pitch, storeys, walls, trim, roofing, glass, shades, lit_glass, profile):
-    # Two street grids carry the far facades through the left and right margins of
-    # the orbit. Leave the original east-west and north-south streets as clear gaps.
-    west_streets = (-28.35 if district == "Station" else -26, -42, -63, -88)
-    north_streets = (-25, -41, -62, -86)
-    # Clear the motel highway, both loading lanes and the rear junction.
-    west_lots = (-64, -53, -41, -28, -14.9 if district == "Kowloon" else -16,
-                 -5, 11.4 if district == "Station" else 10, 22, 34)
-    north_lots = ((-17, -9, -.9, 6.75, 15, 32, 44, 56, 69, 83) if district == "Kowloon"
-                  else (-20, -9, -.9, 9.8, 20, 32, 44, 56, 69, 83))
-    window_width, window_height = 1.05, .94
-    warm, cool = lit_glass
-    for facing, streets, lots in (("right", west_streets, west_lots), ("front", north_streets, north_lots)):
-        for row, street in enumerate(streets):
-            for lot, along in enumerate(lots):
-                seed = row * 7 + lot * 3 + (5 if facing == "right" else 0)
-                if district == "Station" and seed % 11 == 1:
-                    continue
-                x, z = (street, along) if facing == "right" else (along, street)
-                name = f"{district}/Outer {facing} block {row + 1}-{lot + 1}"
-                front = Facade(kit, name, x, ground, z, facing)
-                width = 6.15 + .40 * (seed % 7)
-                if facing == "front" and lot == 2:
-                    width = min(width, 5.7)
-                depth = 7.15 + .68 * (seed % 5)
-                levels = storeys[seed % len(storeys)]
-                height = pitch * levels
-                body = walls[(seed // 2 + lot) % len(walls)]
-                front.span("Wall envelope", -width / 2, width / 2, -.02, height, -depth, 0, body)
-                if profile == "flat" or (district == "Station" and seed % 3 == 0):
-                    _flat_roof(front, width, depth, height, trim, roofing)
-                    if levels >= 4:
-                        front.span("Setback roof headhouse", -.82, 1.13, height, height + 1.48, -depth + .65,
-                                   -depth + 2.85, body)
-                else:
-                    _roof(front, width, depth, height, .80 + .14 * (seed % 5), roofing, trim, profile)
-                # The exposed return faces the other approach to the main set.
-                end = front.point(width / 2 if facing == "front" else -width / 2, 0, -depth / 2)
-                side = Facade(kit, name + " return", *end, "right" if facing == "front" else "front")
-                for face, span in ((front, width), (side, depth)):
-                    # Each exposed facade gets an occupied window even on a single storey.
-                    rooms = Random(face.name)
-                    occupied = rooms.sample(range(3 * levels), rooms.randint(1, (levels + 1) // 2))
-                    lit = {room: cool if rooms.randrange(5) == 0 else warm for room in occupied}
-                    for level in range(levels):
-                        floor = pitch * level
-                        face.box("Slab band", 0, floor + .12, .035, span, .16, .10, trim)
-                        for bay in range(3):
-                            u = (bay - 1) * span * .30
-                            y = floor + pitch * .59
-                            _outer_reveal(face, u, y, trim)
-                            pane = lit.get(3 * level + bay)
-                            if pane is None:
-                                pane = shades if (seed + 3 * level + bay) % 7 in (0, 1) else glass
-                                face.panel("Window inset", u, y, .063, window_width, window_height, pane)
-                                continue
-                            # Expose part of the glass so the far windows take a small share
-                            # of the path tracer's area-weighted direct light samples.
-                            opening = rooms.uniform(.20, .32)
-                            covered = window_width - opening
-                            open_side = rooms.choice((-1, 1))
-                            face.panel("Window inset", u + open_side * covered / 2, y, .063,
-                                       opening, window_height, pane)
-                            face.panel("Window curtain", u - open_side * opening / 2, y, .063,
-                                       covered, window_height, shades)
 
 
 def build(scene_id, kit):

@@ -8,6 +8,7 @@ internal sealed partial class FoliaMachi
 {
     private const double DoorCycle = 4.35;
     internal const uint TrafficActorKind = 5;
+    internal const uint RollingAxleKind = 9;
     internal const float TrafficSpeed = 8;
 
     internal void WriteActorTransforms(Span<Matrix4x4> output, Plan plan, double position, double ambientTime,
@@ -17,16 +18,24 @@ internal sealed partial class FoliaMachi
         if (previousDoor is float previous)
         {
             // Match the door's peak opening speed when a seek or track change moves its target.
-            float travel = 4 * delta;
-            door = Math.Clamp(door, previous - travel, previous + travel);
+            float doorTravel = 4 * delta;
+            door = Math.Clamp(door, previous - doorTravel, previous + doorTravel);
         }
         previousDoor = door;
         bool isCruise = plan.SceneId == "cruise";
         int fan = 0;
         int flag = 0;
+        Matrix4x4 vehicle = Matrix4x4.Identity;
+        double travel = 0;
         for (int i = 0; i < Actors.Length; i++)
         {
             ref readonly Actor actor = ref Actors[i];
+            if (actor.Kind == TrafficActorKind)
+            {
+                vehicle = TrafficPose(ambientTime, out travel);
+                output[i] = vehicle;
+                continue;
+            }
             output[i] = actor.Kind switch
             {
                 1 => Matrix4x4.CreateTranslation(-.86f * door, 0, 0),
@@ -34,7 +43,10 @@ internal sealed partial class FoliaMachi
                 3 when SceneId == CyberpunkSceneId => RotateAt(actor.Pivot, actor.Axis, (float)(-Math.Tau * (ambientTime % 2) / 2)),
                 3 => RotateAt(actor.Pivot, actor.Axis, (float)(-ambientTime * (plan.FanSpeed + fan++ * .37) * (Math.PI * 2) % (Math.PI * 2))) * swell,
                 4 => RotateAt(actor.Pivot, Vector3.UnitY, (isCruise ? .06f : .12f) * Wave(ambientTime, 1.7, flag++ * 1.9)) * swell,
-                TrafficActorKind => TrafficPose(ambientTime),
+                // Axles follow the preceding chassis. Rotate in local space before
+                // applying lane direction, including reverse and crossing traffic.
+                RollingAxleKind when vehicle != Matrix4x4.Identity =>
+                    Matrix4x4.CreateRotationZ((float)(-travel / actor.Axis.Z % Math.Tau), actor.Pivot) * vehicle,
                 6 when SceneId == CyberpunkSceneId => plan.TidegateLyricPose(lyricTarget, position),
                 7 => swell,
                 _ => Matrix4x4.Identity,
@@ -46,10 +58,11 @@ internal sealed partial class FoliaMachi
         Matrix4x4.CreateTranslation(-pivot) * Matrix4x4.CreateFromAxisAngle(axis, angle) * Matrix4x4.CreateTranslation(pivot);
 
     internal static bool IsActorVisible(uint kind, in Matrix4x4 transform) =>
-        (kind != TrafficActorKind && kind != CruiseBuoyActorKind) || transform != Matrix4x4.Identity;
+        kind is not (TrafficActorKind or RollingAxleKind or CruiseBuoyActorKind) || transform != Matrix4x4.Identity;
 
-    internal Matrix4x4 TrafficPose(double ambientTime)
+    private Matrix4x4 TrafficPose(double ambientTime, out double travel)
     {
+        travel = 0;
         if (SceneId == CyberpunkSceneId) return TidegateTrainPose(ambientTime);
 
         const double Window = 26;
@@ -63,6 +76,7 @@ internal sealed partial class FoliaMachi
         double distance = (ambientTime - start) * TrafficSpeed;
         if (distance < 0 || distance >= Reach * 2) return Matrix4x4.Identity;
 
+        travel = distance;
         bool station = SceneId == "station";
         int lane = (int)(Hash01(_trafficSeed, window, 0x33) * (station ? 2 : 4));
         float along = (float)(distance - Reach);

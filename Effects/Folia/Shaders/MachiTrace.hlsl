@@ -24,7 +24,7 @@ struct Hit { float t; uint primitive; float2 bary; uint instance; };
 struct Surface
 {
     float3 p, previousP, n, previousNormal, face, base, emission;
-    float roughness, metal, waterRoughness, wetCoverage, neonPeak, foam;
+    float roughness, metal, coatRoughness, waterRoughness, wetCoverage, neonPeak, foam;
     uint material, entering;
 };
 struct Plane
@@ -46,21 +46,38 @@ struct SceneInstance
     uint firstIndex;
     uint visible;
     uint2 padding;
+    float4 guardMin, guardMax;
 };
 struct SceneEmitter { uint instance, primitive, alias; float threshold, areaPdf; };
 static const uint AnalyticProfileMask = 3u;
-static const uint AnalyticDynamicFlag = 4u;
 struct AnalyticEmitter
 {
-    float4 positionRange, directionOuter, radianceInner, aperture;
+    float4 positionRange, directionOuter, radianceInner;
+    uint firstFace, faceCount;
+    float radius, area;
     uint alias;
     float threshold, probability;
     uint flags;
 };
 StructuredBuffer<SceneInstance> Instances : register(t5);
 StructuredBuffer<SceneEmitter> Emitters : register(t6);
-StructuredBuffer<float> EmitterPdf : register(t7);
+// Exactly one word per triangle. See InitializeEmitters. A non-negative
+// float is an area PDF. Tagged triangles are never selected as emitters.
+StructuredBuffer<uint> TriangleInfo : register(t7);
+static const uint GlassTag = 0x80000000u;
+static const uint PoolTag  = 0xc0000000u;
+static const uint OceanTag = 0xe0000000u;
 StructuredBuffer<AnalyticEmitter> AnalyticLights : register(t8);
+struct BeamFace
+{
+    float3 origin;
+    uint instance;
+    float3 u;
+    uint alias;
+    float3 v;
+    float threshold;
+};
+StructuredBuffer<BeamFace> BeamFaces : register(t11);
 SamplerState LinearClamp : register(s0);
 RWTexture2D<float4> Diffuse : register(u0);
 RWTexture2D<float4> DiffuseSh : register(u1);
@@ -177,19 +194,36 @@ float3 EnvironmentRadiance(float3 direction)
     // Keep below-horizon reflections distinct from the open sky.
     float skyline = saturate(1 - abs(direction.y));
     float3 sky = lerp(HemiGroundTime.rgb, HemiSkyRain.rgb, smoothstep(-.45, .84, direction.y));
+    if (OceanParams.z > 0)
+    {
+        float grazing = exp(-abs(direction.y) * 4.6);
+        return sky + grazing * HemiSkyRain.rgb * .77
+            + OceanMoonHalo(direction, MoonDirection.xyz, MoonRadiance.rgb, .046);
+    }
     return sky + CityGlow.rgb * (.48 + 1.18 * skyline * skyline);
 }
+float OvercastReflection(float3 direction, float radius)
+{
+    float overcast = max(max(SkyWeather.x, SkyWeather.y * .83), SkyWeather.z);
+    [branch] if (overcast <= .4 || direction.y <= .015) return 1;
+    float deck = CloudDeckLight(RayBasis[3].xyz, direction, HemiGroundTime.w, radius);
+    return lerp(1, deck, .68 * smoothstep(.4, 1, overcast));
+}
+
 float3 OceanSkyRadiance(float3 direction)
 {
     float3 sky = MachiSkyGradient(direction, SkyBottom.rgb, SkyWetness.rgb);
     if (direction.y < 0.0)
         sky *= lerp(OceanSkyFloor, 1.0, saturate(1.0 + direction.y / OceanSkyFalloff));
-    return sky + CityGlow.rgb * 0.25;
+    return sky * OvercastReflection(direction, 0)
+        + OceanMoonHalo(direction, MoonDirection.xyz, MoonRadiance.rgb, 0);
 }
 
-float3 FilteredOceanSkyRadiance(float elevation, float radius)
+float3 FilteredOceanSkyRadiance(float3 direction, float radius)
 {
-    return MachiOceanSkyLobe(elevation, radius, SkyBottom.rgb, SkyWetness.rgb) + CityGlow.rgb * .25;
+    return MachiOceanSkyLobe(direction.y, radius, SkyBottom.rgb, SkyWetness.rgb)
+        * OvercastReflection(direction, radius)
+        + OceanMoonHalo(direction, MoonDirection.xyz, MoonRadiance.rgb, radius);
 }
 
 float3 FromLocal(float3 position, float3 normal)
@@ -308,73 +342,34 @@ void AnyHit(inout Hit hit, BuiltInTriangleIntersectionAttributes attrs)
 
 uint TriangleOffset(Hit hit) { return Instances[hit.instance].firstIndex + hit.primitive * 3; }
 
+uint TriangleRecord(Hit hit)
+{
+    uint first = hit.instance == 0 ? 0 : Instances[hit.instance].firstIndex / 3;
+    return TriangleInfo[first + hit.primitive];
+}
+
+float EmissionPdf(Hit hit)
+{
+    uint info = TriangleRecord(hit);
+    return info < GlassTag ? asfloat(info) : 0;
+}
+
 static const uint StreetAsphaltMaterial = 22, TidegateLightMaterial = 23;
 
-bool GroundMaterial(uint material) { return material == 4 || material == 9 || material == StreetAsphaltMaterial; }
-
-float4 TileMip(float2 uv, uint tile, uint level, float2 dimensions)
-{
-    uint n = 256u >> level;
-    // Layout shared with Build/FoliaMachi/SurfaceAtlas.cs.
-    float2 origin = float2(tile * 390 + (level == 0 ? 0 : 258), dimensions.y - 258);
-    if (level > 0) origin.y += 256 - 2 * n + (level - 1) * 2;
-    return Sign.SampleLevel(LinearClamp, (origin + 1 + frac(uv) * n) / dimensions, 0);
-}
+static const uint RoadPaintMaterial = 39, BannerMaterial = 40;
+static const float FabricTransmission = .115;
+bool TownRoad(uint material) { return material == 4 || material == RoadPaintMaterial; }
+bool GroundMaterial(uint material) { return TownRoad(material) || material == 9 || material == StreetAsphaltMaterial; }
 
 float WorldPixelWidth(float3 position)
 {
     return abs(mul(float4(position, 1), WorldToView).z) * PixelWidthAtUnitDepth;
 }
 
+float PuddleHash(float2 cell);
 float PuddleNoise(float2 position);
 
-void SurfaceTexture(inout Surface s, float3 incident)
-{
-    uint width, height;
-    Sign.GetDimensions(width, height);
-    if (width != 2048 || height < 258) return;
-    uint tile = (s.material == 4 || s.material == StreetAsphaltMaterial) ? 0 : s.material == 9 ? 1 : s.material - 12;
-    float3 a = abs(s.face);
-    float3 u = a.x > max(a.y, a.z) ? float3(0,0,1) : float3(1,0,0);
-    float3 v = a.y >= max(a.x, a.z) ? float3(0,0,1) : float3(0,1,0);
-    float period = tile == 0 ? .92 : tile == 1 ? 2 : tile == 2 ? 1.2 : 2.6;
-    float2 uv = float2(dot(s.p, u), dot(s.p, v)) / period;
-    float pixelWidth = WorldPixelWidth(s.p);
-    float footprint = pixelWidth * 256 / (period * max(.18, abs(dot(normalize(incident), s.face))));
-    float level = clamp(log2(max(footprint, 1)), 0, 4);
-    uint mip = (uint)level;
-    float4 texel = TileMip(uv, tile, mip, float2(width,height));
-    if (mip < 4)
-        texel = lerp(texel, TileMip(uv, tile, mip + 1, float2(width,height)), frac(level));
-    // The atlas contains fine relief. Vary the longer wear pattern in
-    // metres so distant asphalt and concrete retain shape across mip levels.
-    float2 plane = uv * period;
-    bool paving = tile < 2;
-    float2 weatherScale = paving ? float2(1.32,.63) : float2(1.4,.46);
-    float wear = PuddleNoise(plane * weatherScale);
-    float streak = PuddleNoise(plane * (paving ? float2(4.5,1.3) : float2(6.7,.88)) + 9.13);
-    float patina = paving ? .50 + .14*(wear-.5) + .14*(streak-.5) : .57 * wear + .43 * streak;
-    float pigment = tile == 0 ? .92 + .48 * (texel.r - .53) : .38 + texel.r;
-    s.base *= pigment * (.61 + .68 * patina);
-    s.roughness = clamp(s.roughness + .42*(texel.a-.5) + .23*(patina-.5), .04, .98);
-    if (paving)
-    {
-        // Smoothed binder and worn pavers retain a broad, broken highlight
-        // on dry days. Rain and standing water add their own dielectric lobe.
-        float polished = 1 - smoothstep(.23,.74,patina);
-        s.roughness = lerp(s.roughness, tile == 0 ? .36 : .45, .18 + .28 * polished);
-        s.base *= 1 - .12 * polished;
-    }
-    else if (tile != 4)
-    {
-        float splash = 1 - smoothstep(.05,.63 + .25 * wear,s.p.y);
-        s.base *= 1 - splash * (.23 + .26 * SkyWetness.w);
-    }
-    float3 slope = u*(texel.g-.5) + v*(texel.b-.5);
-    if (paving) slope *= tile == 0 ? .38 : .68;
-    s.n = normalize(s.n - slope);
-    s.previousNormal = normalize(s.previousNormal - slope);
-}
+#include "MachiMaterials.hlsl"
 
 float PuddleHash(float2 cell)
 {
@@ -509,34 +504,50 @@ float2 RainRipple(float2 position, float scale, float time, float salt)
 void WetGround(inout Surface s, float exposed, float footprint)
 {
     bool asphalt = s.material == StreetAsphaltMaterial;
-    if (exposed <= 0 || s.face.y <= .5 || (!asphalt && max(SkyWetness.w, Puddles.w) <= 0)) return;
+    if (exposed <= 0 || s.face.y <= .5) return;
+    // In the hours after sunset, moisture persists in worn patches of
+    // asphalt and between flags. Ripples still require active rainfall.
+    float dew = (TownRoad(s.material) ? .684 : .54) * smoothstep(.78, 1.42, Lighting.z);
+    if (!asphalt && max(dew, max(SkyWetness.w, Puddles.w)) <= 0) return;
     float2 p = s.p.xz;
     float shelter = Shelter(s.p);
     // Residual water collects in ruts and against the kerb. The crown and
     // aggregate break up the reflection even at peak rainfall.
-    float fill = Puddles.w;
+    float fill = asphalt ? Puddles.w : max(Puddles.w, dew);
     float low = 0;
     if (asphalt)
     {
         float x = abs(p.x);
         float rut = min(abs(x - 1.14), abs(x - 2.63));
         low = 1 - smoothstep(.21, .83, min(rut, abs(x - 4.08)));
-        fill = saturate(lerp(.59, .90, fill) + .21 * low);
+        fill = saturate(lerp(.63, .91, fill) + .16 * low);
     }
     fill *= 1 - .94 * shelter;
     float film = max(SkyWetness.w, fill) * (1 - .82 * shelter);
     float basin = .61 * PuddleNoise(p * .34 + Puddles.xy) + .29 * PuddleNoise(p * .89 - Puddles.xy)
         + .10 * PuddleNoise(p * 2.7 + Puddles.xy);
-    float bank = lerp(.82, .40, fill) + .06 * (.5 - Puddles.z) + (s.material == 9 ? .07 : 0);
+    float2 flow = p * float2(1.54, .96);
+    float edge = PuddleNoise(flow * 5.3 + 1.3 * PuddleNoise(flow * 1.81));
+    float detail = 1 - smoothstep(.023, .16, footprint);
+    basin += .095 * (edge - .5) * detail;
+    float bank = lerp(.82, .40, fill) + .06 * (.5 - Puddles.z) + (s.material == 9 ? .009 : 0);
     // Gravel crests interrupt the shallow margin. Higher water joins the same fixed depressions.
     if (asphalt)
     {
         // Keep the fine aggregate in the margins, not across the entire road.
         float resolved = 1 - smoothstep(.025, .12, footprint);
         float grain = (PuddleNoise(p * float2(9.7, 5.3)) - .5) * resolved;
-        basin = .48 + .44 * (basin - .5) + .065 * grain + .15 * low;
+        basin = .50 + .60 * (basin - .5) + .085 * grain + .12 * low;
         basin += .10 * (PuddleNoise(p * float2(3.4, 1.6)) - .5);
         s.base *= .80 * (1 - .56 * film);
+    }
+    // Scattered shallow pools on the older town streets hug patches
+    // worn smooth by traffic. Keep sheltered forecourts mostly dry.
+    if (TownRoad(s.material))
+    {
+        float2 tracks = p * float2(.65, 2.78) + Puddles.xy;
+        basin += .13 * (PuddleNoise(tracks + .37 * edge) - .5);
+        s.base *= 1 - .26 * film;
     }
     float depth = basin - bank - .10 * length(s.n.xz);
     float edgeWidth = clamp(.48 * footprint, .012, .065);
@@ -544,9 +555,11 @@ void WetGround(inout Surface s, float exposed, float footprint)
     float dampBank = smoothstep(-.14, -.015, depth) * film;
     s.base *= 1 - .17 * dampBank;
     s.wetCoverage = lerp(film * (.26 + .23 * basin + .17 * dampBank), 1, pool) * exposed;
-    s.waterRoughness = lerp((asphalt ? .19 : .30) - .07 * dampBank, .045, pool);
+    float surfaceGloss = asphalt ? .19 : TownRoad(s.material) ? .22 : .266;
+    s.waterRoughness = lerp(surfaceGloss - .07 * dampBank, .058, pool);
     float2 wobble = float2(PuddleNoise(p * 2.7 + 3.1), PuddleNoise(p * 2.7 - 11.4)) - .5;
-    float2 slope = wobble * lerp(.014, .006, pool);
+    float2 micro = float2(edge, PuddleNoise(flow * 9.8 + .42 * wobble)) - .5;
+    float2 slope = wobble * lerp(.045, .014, pool) + micro * lerp(.067, .016, pool) * detail;
     if (HemiSkyRain.w > 0 && pool > 0 && shelter < 1)
     {
         float time = SkyBottom.w;
@@ -557,10 +570,10 @@ void WetGround(inout Surface s, float exposed, float footprint)
     float3 up = float3(0, 1, 0);
     float3 rippleNormal = float3(slope.x, 0, slope.y) * (film * exposed);
     float exposedPool = pool * exposed;
-    s.n = normalize(lerp(s.n, up, exposedPool) + rippleNormal);
+    s.n = normalize(lerp(s.n, up, .97 * exposedPool) + rippleNormal);
     // Reuse the small local perturbation for the prior rigid normal. The
     // moving ripple itself is stochastic shading, not geometric screen motion.
-    s.previousNormal = normalize(lerp(s.previousNormal, up, exposedPool) + rippleNormal);
+    s.previousNormal = normalize(lerp(s.previousNormal, up, .97 * exposedPool) + rippleNormal);
 }
 
 float PanelDots(float2 uv, uint material, Vertex a, Vertex b, Vertex c, SceneInstance instance, float3 position)
@@ -644,6 +657,12 @@ float3 TidegateLightEmission(Vertex lamp, out float core)
     float musicGain = blade ? .85 : 1.20;
     return gain * (color * baseGain + pulse * (musicGain * level));
 }
+bool OneSidedLight(uint m)
+{
+    return m == 2 || m == 11 || m == 12 || m == CruiseWindowMaterial
+        || m == KowloonWindowMaterial || m == SpectrumDisplayMaterial;
+}
+
 static const uint CruiseWindowIdBits = 9;
 static const uint SpectrumColumns = 19;
 // Linear colors normalized to unit Rec.709 luminance.
@@ -770,6 +789,65 @@ void EvaluatePoolWater(inout Surface s)
     s.roughness = 0.025;
 }
 
+float3 GlassTransmission(float4 finish)
+{
+    float clear = finish.a > 0 && finish.a < 1 ? finish.a : .93;
+    return lerp(clear, 1, sqrt(saturate(finish.rgb)));
+}
+
+// A luminous blind is seen by the camera, wet surfaces and next-event samples.
+// Evaluate all three against the same fabric in the plane of the window.
+// The bounds of either triangle of a rectangular insert give the same origin.
+float WindowDiffuser(float3 pointOnPane, float3 edgeNormal, float3 a, float3 b, float3 c)
+{
+    float area = length(edgeNormal);
+    float3 across = float3(-edgeNormal.z, 0, edgeNormal.x) / area;
+    float2 p0 = float2(dot(a, across), a.y);
+    float2 p1 = float2(dot(b, across), b.y);
+    float2 p2 = float2(dot(c, across), c.y);
+    float2 lo = min(p0, min(p1, p2));
+    float2 size = max(p0, max(p1, p2)) - lo;
+    // Preserve signs, moulded lenses, narrow bars and non-rectangular fixtures.
+    if (any(size < float2(.46, .41)) || any(size > float2(5.0, 2.2)) ||
+        abs(area - size.x * size.y) > .002 * area) return 1;
+
+    float2 pos = float2(dot(pointOnPane, across), pointOnPane.y) - lo;
+    float2 uv = pos / size;
+    float2 key = round((lo + .5 * size) * 32);
+    float style = PuddleHash(key);
+    float offset = PuddleHash(key + 37);
+    float bias = PuddleHash(key - 13);
+    float footprint = WorldPixelWidth(pointOnPane);
+
+    // A local pool of light behind a sheer curtain, with a heavier gathered
+    // panel at one jamb. Place a desk or floor source lower than a pendant.
+    float2 source = float2(.19 + .62 * offset, bias < .41 ? .21 : .85);
+    float2 delta = (uv - source) * size;
+    float distance2 = .11 + .42 * bias;
+    float diffused = .26 + .98 * distance2 / (distance2 + dot(delta, delta));
+    float edge = min(min(pos.x, size.x - pos.x), min(pos.y, size.y - pos.y));
+    diffused *= .54 + .46 * smoothstep(-.01, .122, edge);
+
+    float nearJamb = offset > .5 ? uv.x : 1 - uv.x;
+    if (style < .63)
+    {
+        float gather = .12 + style * .34 + .27 * (uv.y - .45) * (uv.y - .45);
+        float hem = (nearJamb - gather) * size.x;
+        float soft = .017 + footprint;
+        diffused *= .18 + .82 * smoothstep(-soft, soft, hem);
+        float fold = 7.4 * (pos.x + .054 * uv.y * uv.y) + PuddleNoise(pos * float2(3.8, .82));
+        diffused *= 1 + .19 * cos(6.2831853 * fold) * (1 - smoothstep(.029, .091, footprint));
+    }
+    else
+    {
+        // The half-lowered slats converge to their mean transmission in the distance.
+        float height = size.y * (.12 + bias * .72);
+        float slats = .54 + .26 * sin(pos.y * 112) * (1 - smoothstep(.011, .034, footprint));
+        diffused *= lerp(1, slats, smoothstep(height - .01 - footprint, height + .01 + footprint, pos.y));
+    }
+    return diffused;
+}
+
 Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint snowDetail = IndirectSnow)
 {
     uint offset = TriangleOffset(hit);
@@ -800,6 +878,7 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint snowDet
     s.base = saturate(color.rgb);
     s.emission = 0;
     s.neonPeak = 0;
+    s.coatRoughness = .09;
     s.waterRoughness = 0;
     s.wetCoverage = 0;
     s.foam = 0;
@@ -813,7 +892,10 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint snowDet
         if (s.material == PoolMaterial)
             EvaluatePoolWater(s);
         else
+        {
+            s.base = GlassTransmission(color);
             s.roughness = .035;
+        }
         return s;
     }
     if (group == OceanGroup || (group == AllGroups && IsOceanMaterial(s.material)))
@@ -837,25 +919,53 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint snowDet
             sea.y += spread * s.p.x * clamp(s.p.z,-1,1) + .28 * wash;
             float ribbon = (PuddleNoise(sea * float2(2.9,9.5)) - .5) * (1 - smoothstep(.04,.17,footprint));
             float bubbles = (PuddleNoise(sea * float2(12,24) + 3.7) - .5) * (1 - smoothstep(.014,.055,footprint));
-            foam = saturate(foam * (1.14 + .92 * wash + 1.44 * ribbon + .89 * bubbles));
-            // The top side of a breaking crest can have a smooth normal
-            // beyond grazing even though the ray struck its upward face.
-            // Bring it back to grazing instead of flipping to the underside.
-            if (s.face.y > 0 && s.n.y < 0)
+            // Stretch and shear the foam cells downstream. Collapse the
+            // smallest bubbles into the ribbon when viewed near grazing.
+            float2 cells = sea * float2(4.1, 8.7) + float2(.44, 1.87) * wash;
+            float pores = PuddleNoise(cells + .78 * ribbon) - .5;
+            float veins = .6 - smoothstep(.02,.19,abs(pores));
+            float details = 1 - smoothstep(.045,.23,footprint);
+            float gaps = smoothstep(.12, .49, abs(pores + .38 * ribbon));
+            float froth = .94 + 1.17 * wash + 1.61 * ribbon + 1.18 * bubbles;
+            float coverage = foam * (froth + details * (.92 * veins - .71 * gaps));
+            float flank = smoothstep(-13,-9,s.p.x) * (1 - smoothstep(5,10,s.p.x));
+            float washout = smoothstep(.025,.28,coverage + .053 * gaps);
+            // The alternating bow waves tear into clusters. Keep these large
+            // gaps even when individual bubbles are smaller than a pixel.
+            float bow = smoothstep(6.5, 10.4, s.p.x);
+            float2 drift = sea * float2(1.78, 3.23) + float2(1.13, .79) * wash;
+            float breakers = PuddleNoise(drift + .16 * ribbon);
+            float holes = smoothstep(.24, .57, breakers + .28 * wash);
+            float clumps = lerp(1, .27 + .91 * holes, bow);
+            foam = saturate(coverage * clumps) * lerp(1, washout, .84 * flank);
+        }
+        // The geometry face decides which side was hit, even if an
+        // interpolated crest passes through the horizon of the view ray.
+        float slopeVariance = dot(float3(a.v.w,b.v.w,c.v.w),weights);
+        if (s.face.y > 0)
+        {
+            if (s.n.y < 0)
             {
-                float3 view = -normalize(direction);
-                s.n = normalize(-s.n + view * (dot(s.n,view) + .01));
+                s.n = -s.n;
                 s.previousNormal = -s.previousNormal;
                 s.entering = 1;
             }
+            float3 ray = normalize(direction);
+            float2 sea = s.p.xz + float2(OceanParams.w * OceanParams.z, 0);
+            float3 ripples = OceanShortWaves(sea, OceanParams.w, OceanParams.y,
+                ray, s.face, WorldPixelWidth(s.p));
+            // Short waves are a shading normal. Preserve the displaced
+            // surface's actual depth and previous position for reprojection.
+            float3 shading = s.n - float3(ripples.x, 0, ripples.y) * s.n.y;
+            s.n = OceanFacingNormal(shading, ray);
+            slopeVariance += ripples.z;
         }
         s.foam = foam;
         // Submerged bubbles return blue-green light. Only the collapsing
         // crest holds enough air at the surface for a neutral whitecap.
         float whitecap = smoothstep(.19, .79, foam);
-        float3 froth = lerp(float3(.065,.26,.29), float3(.73,.83,.84), whitecap);
+        float3 froth = lerp(float3(.085,.36,.42), float3(.85,.91,.92), whitecap);
         s.base = lerp(OceanBodyColor, froth, foam);
-        float slopeVariance = dot(float3(a.v.w,b.v.w,c.v.w),weights);
         s.waterRoughness = lerp(OceanRoughness(slopeVariance, HemiSkyRain.w), .54, foam);
         s.roughness = s.waterRoughness;
         s.wetCoverage = 1;
@@ -892,12 +1002,19 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint snowDet
         float3 letters = max(Lyrics.SampleLevel(LinearClamp, uv, 0).rgb, 0) * 1.55;
         float peak = max(letters.r, max(letters.g, letters.b));
         letters *= min(1, 1.25 / max(peak, 1e-6));
-        s.emission = s.base * .06 + letters * PanelDots(uv, s.material, a, b, c, instance, s.p);
+        // The fleet cab uses a cool phosphor matrix under blue-green glass.
+        float3 phosphor = s.base.b > s.base.r ? float3(.49,1.08,1.63) : 1;
+        s.emission = s.base * .06 + letters * phosphor * PanelDots(uv, s.material, a, b, c, instance, s.p);
         s.base *= .14;
         s.roughness = .45;
     }
     if (s.material == 3)
+    {
         s.emission = s.base * color.w * Lighting.z;
+        if (hit.instance == 0 && abs(s.face.y) < .05 && min(a.positionMaterial.y, min(b.positionMaterial.y, c.positionMaterial.y)) > 2.9 &&
+            dot(crossNormal, crossNormal) > .035)
+            s.emission *= WindowDiffuser(s.p, crossNormal, a.positionMaterial.xyz, b.positionMaterial.xyz, c.positionMaterial.xyz);
+    }
     if (s.material == KowloonWindowMaterial)
     {
         if (frontFace)
@@ -917,17 +1034,9 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint snowDet
     {
         bool isHeadlight = s.material == 11 && a.v.z < -1.5;
         s.emission = float3(a.normalU.w, a.v.xy) * (isHeadlight ? HeadlightIntensity : Lighting.z);
-        // Large low-output vertical diffusers on the surrounding houses.
-        // Local variation stays on the pane for direct, reflected and sampled
-        // light. Leave the small fixtures and moving cruise windows untouched.
         if (hit.instance == 0 && s.material == 11 && abs(s.face.y) < .05 &&
-            dot(crossNormal, crossNormal) > .0576 && max(a.normalU.w, max(a.v.x,a.v.y)) < 1.4)
-        {
-            float u = dot(s.p.xz, float2(-s.face.z, s.face.x));
-            float fold = PuddleNoise(float2(u * 7.5, .61 * s.p.y));
-            float lit = PuddleNoise(float2(u, 1.6 * s.p.y));
-            s.emission *= .19 + .34 * fold + .42 * lit;
-        }
+            dot(crossNormal, crossNormal) > .035 && max(a.normalU.w, max(a.v.x, a.v.y)) < 1.4)
+            s.emission *= WindowDiffuser(s.p, crossNormal, a.positionMaterial.xyz, b.positionMaterial.xyz, c.positionMaterial.xyz);
         if (s.material == CruiseWindowMaterial)
         {
             uint fixture = (uint)a.v.z;
@@ -974,13 +1083,21 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint snowDet
         s.base = 0;
     }
     bool ground = GroundMaterial(s.material);
-    bool textured = ground || (s.material >= 14 && s.material <= 16);
-    float snow = (s.material == 0 || s.material == 13 || textured) ? SnowCoverage(s, direction, localPosition, snowDetail) : 0;
+    bool scannedProp = s.material >= 24 && s.material <= 38;
+    bool sheet = s.material == 16 || (s.material == 14 && OceanParams.z <= 0 && s.metal >= .05);
+    bool finish = sheet || s.material == 0 || s.material == 13 || (s.material == 15 && s.metal > .16);
+    bool textured = finish || scannedProp || ground || (s.material >= 14 && s.material <= 16);
+    float snow = textured ? SnowCoverage(s, direction, localPosition, snowDetail) : 0;
     if (textured)
     {
         float3 smoothNormal = s.n;
         float3 previousSmoothNormal = s.previousNormal;
-        SurfaceTexture(s, direction);
+        if (scannedProp)
+            PropSurface(s, a, b, c, uv, direction, crossNormal, orientation, instance);
+        else if (finish)
+            WeatherFinish(s, direction, localPosition, localNormal, normalize(crossNormal), orientation, instance);
+        else
+            SurfaceTexture(s, direction, localPosition, crossNormal, instance);
         if (ground)
         {
             // Fade both the film and its darkening before skipping buried pools.
@@ -996,7 +1113,7 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint snowDet
             s.previousNormal = normalize(lerp(s.previousNormal, previousSmoothNormal, .96 * snow));
         }
     }
-    if (s.material == 5 || s.material == 7 || s.material == 10)
+    if (s.material == 5 || s.material == 7 || s.material == 10 || s.material == BannerMaterial)
     {
         float2 alternateUv = a.v.yz * weights.x + b.v.yz * weights.y + c.v.yz * weights.z;
         if (s.material == 10 && NoVacancy > .5)
@@ -1013,8 +1130,12 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint snowDet
                 sign.a = sign.a * (1 - overlay.a) + overlay.a;
             }
         }
-        s.base = s.base * (1 - sign.a) + sign.rgb;
-        s.emission = sign.rgb * color.w * Lighting.z;
+        // Translucent acrylic reflects only part of the incident diffuse
+        // light. Broad white fascia panels have less output than neon tubes.
+        float backlight = saturate(color.w);
+        float diffuser = s.material == 7 ? .68 : 1;
+        s.base = s.base * (1 - sign.a) + sign.rgb * (1 - .59 * backlight);
+        s.emission = sign.rgb * (color.w * Lighting.z * diffuser);
         if (s.material == 5 && a.v.z >= 0 && frontFace && NeonPeakEnabled != 0)
         {
             // The convenience store uses the nearly white ink. In Kowloon only
@@ -1031,6 +1152,7 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint snowDet
         float powder = PuddleNoise(localPosition.xz*float2(6.7,3.4));
         s.base = lerp(s.base, float3(.71,.79,.89)*(.905+.14*powder), snow);
         s.roughness = lerp(s.roughness, .82, snow);
+        s.coatRoughness = lerp(s.coatRoughness, .82, snow);
         s.metal *= 1-snow;
     }
     return s;
@@ -1038,7 +1160,10 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint snowDet
 
 float3 Offset(Surface s, float3 direction)
 {
-    return s.p + s.face * (dot(direction, s.face) >= 0 ? Epsilon * 3 : -Epsilon * 3);
+    // Some moulded lens covers are only 1.7 mm thick. Together with
+    // RayDesc.TMin the normal offset must still leave their exit in range.
+    float bias = s.material == GlassMaterial ? .16 * Epsilon : 3 * Epsilon;
+    return s.p + s.face * (dot(direction, s.face) >= 0 ? bias : -bias);
 }
 float3 DryF0(Surface s)
 {
@@ -1046,11 +1171,9 @@ float3 DryF0(Surface s)
     // Its interface is weaker than an exposed dielectric/air boundary.
     return lerp(s.material == 13 ? .004 : .04, s.base, s.metal);
 }
-static const float CoatRoughness = .09;
 float3 F0(Surface s) { return s.material == 13 ? .04 + (.96 * .96) * DryF0(s) : lerp(DryF0(s), WaterF0, s.wetCoverage); }
-float GuideRoughness(Surface s) { return s.material == 13 ? CoatRoughness : lerp(s.roughness, s.waterRoughness, s.wetCoverage); }
+float GuideRoughness(Surface s) { return s.material == 13 ? s.coatRoughness : lerp(s.roughness, s.waterRoughness, s.wetCoverage); }
 float3 Fresnel(float3 f0, float cosine) { return f0 + (1 - f0) * pow(1 - saturate(cosine), 5); }
-float3 GlassTint(float3 baseColor) { return lerp(.93, 1, sqrt(max(baseColor, 0))); }
 float GlassFresnel(float cosine, float eta)
 {
     float sin2 = eta * eta * max(0, 1 - cosine * cosine);
@@ -1074,7 +1197,7 @@ void ContinueOpticalPath(Surface s, inout float3 direction, inout float3 through
     else
     {
         direction = refract(direction, s.n, eta);
-        throughput *= (1 - fresnel) * (s.material == 18 ? 1.0 : GlassTint(s.base));
+        throughput *= (1 - fresnel) * (s.material == 18 ? 1.0 : s.base);
     }
 }
 float GgxAlpha(Surface s) { return max(.0025, s.roughness * s.roughness); }
@@ -1160,6 +1283,7 @@ float2 EvaluateBsdf(Surface s, float3 view, float3 l, out float3 diffuse, out fl
     float vh = saturate(dot(view, h));
     bool oceanWater = IsOceanMaterial(s.material);
     float3 substrate = s.base * (1 - s.metal);
+    if (s.material == BannerMaterial) substrate *= 1 - FabricTransmission;
     float dryPdf = 0;
     if (s.wetCoverage < 1)
     {
@@ -1172,7 +1296,7 @@ float2 EvaluateBsdf(Surface s, float3 view, float3 l, out float3 diffuse, out fl
     float specularPdf = dryPdf;
     if (s.material == 13)
     {
-        float2 coat = EvaluateGgx(CoatRoughness * CoatRoughness, nh, nv, nl);
+        float2 coat = EvaluateGgx(s.coatRoughness * s.coatRoughness, nh, nv, nl);
         float transmission = (1 - Fresnel(.04, nv).x) * (1 - Fresnel(.04, nl).x);
         diffuse *= transmission;
         specular = specular * transmission + Fresnel(.04, vh).x * coat.x;
@@ -1193,20 +1317,42 @@ float2 EvaluateBsdf(Surface s, float3 view, float3 l, out float3 diffuse, out fl
     return float2(nl / Pi, specularPdf);
 }
 
+// Only the printed sail of a nobori transmits light. Split its diffuse
+// budget between reflection and transmission. The ink colours both sides.
+// The BSDF continuation sampler draws the front hemisphere only, so its
+// competing PDF for a direct connection behind the fabric must be zero.
+float2 DirectResponse(Surface s, float3 view, float3 l, out float cosine, out float3 diffuse, out float3 specular)
+{
+    cosine = dot(s.n, l);
+    if (s.material == BannerMaterial && cosine < 0 && dot(s.face, l) < 0)
+    {
+        cosine = -cosine;
+        diffuse = s.base * (FabricTransmission / Pi);
+        specular = 0;
+        return 0;
+    }
+    return EvaluateBsdf(s, view, l, diffuse, specular);
+}
+
 float3 SampleSpecular(Surface s, float3 view, float2 sample, float layerSample)
 {
     float alpha = layerSample < WaterSpecularProbability(s, saturate(dot(s.n, view))) ? WaterAlpha(s) : GgxAlpha(s);
     if (s.material == 13 && layerSample < CoatProbability(s, saturate(dot(s.n, view))))
-        alpha = CoatRoughness * CoatRoughness;
+        alpha = s.coatRoughness * s.coatRoughness;
     float3 micro = FromLocal(sampleGGX_VNDF(alpha, ToLocal(view, s.n), sample), s.n);
     return reflect(-view, micro);
 }
 
-float3 AnalyticVisibility(Surface s, float3 direction, float limit, uint instanceMask, out float blockerDistance)
+float3 PaneFilter(uint info)
+{
+    if (info == PoolTag) return float3(.95, .99, 1);
+    return .96 * GlassTransmission(Vertices[info & ~GlassTag].color);
+}
+
+float3 LightTransmission(float3 origin, float3 direction, float limit, uint instanceMask, out float blockerDistance)
 {
     blockerDistance = NRD_FP16_MAX;
     float traveled = 0;
-    float3 origin = Offset(s, direction);
     float3 transmission = 1;
     [loop]
     for (uint i = 0; i < 5 && limit > Epsilon; i++)
@@ -1215,21 +1361,25 @@ float3 AnalyticVisibility(Surface s, float3 direction, float limit, uint instanc
         // candidates can jump across an opaque occluder in front of a pane.
         Hit h = Trace(origin, direction, limit, instanceMask);
         if (h.primitive == 0xffffffff) return transmission;
-        Vertex blocker = Vertices[Indices[TriangleOffset(h)]];
-        uint mat = (uint)blocker.positionMaterial.w;
-        // Use the first pane for tinted shadows, or the opaque blocker behind it.
-        if (mat != 1 && mat != 18)
+        uint info = TriangleRecord(h);
+        if (info < GlassTag || info == OceanTag)
         {
             blockerDistance = traveled + h.t;
             return 0;
         }
         blockerDistance = min(blockerDistance, traveled + h.t);
-        traveled += h.t + Epsilon * 3;
-        limit -= h.t + Epsilon * 3;
-        origin += direction * (h.t + Epsilon * 3);
-        transmission *= mat == 18 ? float3(0.95, 0.99, 1.0) : .96 * GlassTint(saturate(blocker.color.rgb));
+        float stepLength = h.t + (info == PoolTag ? 3 : .16) * Epsilon;
+        traveled += stepLength;
+        limit -= stepLength;
+        origin += direction * stepLength;
+        transmission *= PaneFilter(info);
     }
     return limit <= Epsilon ? transmission : 0;
+}
+
+float3 AnalyticVisibility(Surface s, float3 direction, float limit, uint instanceMask, out float blockerDistance)
+{
+    return LightTransmission(Offset(s, direction), direction, limit, instanceMask, blockerDistance);
 }
 
 float3 AnalyticVisibility(Surface s, float3 direction, float limit, uint instanceMask = 0xff)
@@ -1238,19 +1388,63 @@ float3 AnalyticVisibility(Surface s, float3 direction, float limit, uint instanc
     return AnalyticVisibility(s, direction, limit, instanceMask, unused);
 }
 
-float3 OceanVolumeLight(Surface s, float3 view, float3 lightDirection, float3 irradiance)
+// Uniform solid angle on the apparent solar or lunar disc.
+float3 CelestialCap(float2 sample)
+{
+    float height = 2 * sin(.5 * MachiCelestialRadius) * sin(.5 * MachiCelestialRadius) * sample.x;
+    float radial = sqrt(height * (2 - height));
+    float phi = 2 * Pi * sample.y;
+    return float3(radial * cos(phi), radial * sin(phi), 1 - height);
+}
+
+// Integrate the projected source over a deterministic spiral. The volume
+// and far horizon are composed outside the stochastic denoiser.
+static const uint OceanLightSamples = 8;
+float3 OceanLightRay(float3 axis, uint i)
+{
+    float2 uv = float2((i + .5) / OceanLightSamples, frac(i * .618033989));
+    return FromLocal(CelestialCap(uv), axis);
+}
+
+float OceanLightWeight()
+{
+    float projection = cos(.5 * MachiCelestialRadius);
+    return rcp(OceanLightSamples * projection * projection);
+}
+
+float3 OceanVolumeLight(Surface s, float3 view, float3 axis, float3 irradiance)
 {
     [branch] if (!any(irradiance > 0)) return 0;
-    float height = saturate(lightDirection.y);
-    // The ship can only shadow surfaces within reach of the light's elevation.
-    float shadowReach = 14.0 + 9.0 / max(0.05, height);
-    if (height > 0.0 && dot(s.p.xz, s.p.xz) < shadowReach * shadowReach)
-        irradiance *= AnalyticVisibility(s, lightDirection, SunRadianceFar.w, 1);
-    float incidence = saturate(dot(s.n, lightDirection));
-    // Sloping wave shoulders transmit more light into the shallow side of the crest.
-    float forwardScatter = .35 + .65 * saturate(-dot(view, lightDirection));
-    float shoulder = smoothstep(-.24, .52, s.p.y) * saturate(.35 + 2.2 * (incidence - height));
-    return irradiance * (s.base * (.18 * incidence) + float3(.008, .051, .054) * (shoulder * forwardScatter));
+    float3 result = 0;
+    [loop] for (uint i = 0; i < OceanLightSamples; i++)
+    {
+        float3 l = OceanLightRay(axis, i);
+        float height = saturate(l.y);
+        float shadowReach = 14.0 + 9.0 / max(0.05, height);
+        float3 visibility = 1;
+        if (height > 0 && dot(s.p.xz, s.p.xz) < shadowReach * shadowReach)
+            visibility = AnalyticVisibility(s, l, SunRadianceFar.w, 1);
+        float incidence = saturate(dot(s.n, l));
+        // Sloping shoulders transmit more light into the shallow side of a crest.
+        float forwardScatter = .35 + .65 * saturate(-dot(view, l));
+        float shoulder = smoothstep(-.24, .52, s.p.y) * saturate(.35 + 2.2 * (incidence - height));
+        result += visibility * (s.base * (.18 * incidence)
+            + float3(.004, .054, .076) * (shoulder * forwardScatter));
+    }
+    return result * irradiance * OceanLightWeight();
+}
+
+float3 SubmergedLight(float3 n, float3 axis, float3 irradiance, float depth, float3 extinction)
+{
+    [branch] if (!any(irradiance > 0)) return 0;
+    float3 result = 0;
+    [loop] for (uint i = 0; i < OceanLightSamples; i++)
+    {
+        float3 l = OceanLightRay(axis, i);
+        float3 underwater = -refract(-l, float3(0,1,0), WaterEta);
+        result += saturate(dot(n, underwater)) * exp(-extinction * depth / max(.01, underwater.y));
+    }
+    return result * irradiance * (.45 * OceanLightWeight());
 }
 
 float3 OceanVolumeRadiance(Surface s, float3 view)
@@ -1266,6 +1460,9 @@ float3 OceanVolumeRadiance(Surface s, float3 view)
 float3 PrimaryOceanVolume(Surface s, float3 primary, float clearWater, float nearShipSq)
 {
     float3 volume = OceanVolumeRadiance(s, -primary);
+    // Aerated crests catch the near-horizontal rim light on both flanks.
+    float rim = saturate(1 - abs(dot(s.n, MoonDirection.xyz)));
+    volume += s.foam * s.base * (HemiSkyRain.rgb * .64 + MoonRadiance.rgb * (.44 + .63 * rim));
     // Refracted underwater hull, bulbous bow & bronze propellers.
     // Bubbles scatter light before it reaches the submerged hull.
     // Otherwise its dark plating replaces even pure white froth.
@@ -1283,23 +1480,12 @@ float3 PrimaryOceanVolume(Surface s, float3 primary, float clearWater, float nea
                 {
                     // Light crosses the surface twice on its way to and from the hull.
                     float depth = max(0, s.p.y - sub.p.y);
-                    bool hasSun = any(SunRadianceFar.rgb > 0);
-                    float3 keyDirection = hasSun ? SunDirectionFrame.xyz : MoonDirection.xyz;
-                    float3 keyRadiance = hasSun ? SunRadianceFar.rgb : MoonRadiance.rgb;
-                    float keyDepth = depth / max(.45, keyDirection.y);
                     const float3 extinction = float3(1.45, .36, .18);
-                    float3 atten = exp(-(subHit.t + keyDepth) * extinction);
-                    float3 subLight = HemiSkyRain.rgb * 0.56
-                        + keyRadiance * saturate(dot(sub.n, keyDirection)) * 0.45;
-                    // A submerged hit replaces light from beyond that depth with its own radiance.
-                    volume = lerp(volume, clearWater * sub.base * subLight, atten * openWater);
-                    [branch] if (hasSun && any(MoonRadiance.rgb > 0))
-                    {
-                        float moonDepth = depth / max(.45, MoonDirection.y);
-                        float3 moonAtten = exp(-(subHit.t + moonDepth) * extinction);
-                        float moonIncidence = saturate(dot(sub.n, MoonDirection.xyz));
-                        volume += openWater * clearWater * sub.base * MoonRadiance.rgb * (.45 * moonIncidence) * moonAtten;
-                    }
+                    float3 subLight = HemiSkyRain.rgb * .56 * exp(-depth * extinction)
+                        + SubmergedLight(sub.n, SunDirectionFrame.xyz, SunRadianceFar.rgb, depth, extinction)
+                        + SubmergedLight(sub.n, MoonDirection.xyz, MoonRadiance.rgb, depth, extinction);
+                    // Only the hit's return path is shared by all incident directions.
+                    volume = lerp(volume, clearWater * sub.base * subLight, exp(-subHit.t * extinction) * openWater);
                 }
             }
         }
@@ -1307,41 +1493,49 @@ float3 PrimaryOceanVolume(Surface s, float3 primary, float clearWater, float nea
     return volume;
 }
 
-float DistantOceanRoughness()
+float4 DistantOceanSurface(float2 position, float3 direction, float distance)
 {
-    return OceanRoughness(OceanWindSlopeVariance(OceanParams.y), HemiSkyRain.w);
+    float4 waves = OceanDistanceWaves(position, direction, distance, PixelWidthAtUnitDepth,
+        OceanParams.w, OceanParams.y, OceanParams.z);
+    return float4(waves.xyz, OceanRoughness(waves.w, HemiSkyRain.w));
 }
 
-float3 DistantOceanLight(Surface water, float3 view, float3 lightDirection, float3 irradiance, inout float3 illumination)
+float3 DistantOceanLight(Surface water, float3 view, float3 axis, float3 irradiance, inout float3 illumination)
 {
     [branch] if (!any(irradiance > 0)) return 0;
-    float incidence = saturate(dot(water.n, lightDirection));
-    float3 diffuse, specular;
-    EvaluateBsdf(water, view, lightDirection, diffuse, specular);
-    illumination += irradiance * (.18 * incidence);
-    return specular * irradiance * incidence;
+    float3 highlight = 0;
+    float projected = 0;
+    [loop] for (uint i = 0; i < OceanLightSamples; i++)
+    {
+        float3 l = OceanLightRay(axis, i);
+        float incidence = saturate(dot(water.n, l));
+        float3 diffuse, specular;
+        EvaluateBsdf(water, view, l, diffuse, specular);
+        projected += incidence;
+        highlight += specular * incidence;
+    }
+    illumination += irradiance * (.18 * projected * OceanLightWeight());
+    return highlight * irradiance * OceanLightWeight();
 }
 
-float3 DistantOceanRadiance(float3 normal, float3 direction)
+float3 DistantOceanRadiance(float4 surface, float3 direction)
 {
     Surface water = (Surface)0;
-    water.n = normal;
+    water.n = surface.xyz;
     water.wetCoverage = 1;
     water.material = OceanMaterial;
-    water.waterRoughness = water.roughness = DistantOceanRoughness();
+    water.waterRoughness = water.roughness = surface.w;
     float3 view = -direction;
     float3 reflected = reflect(direction, water.n);
     float fresnel = OceanSkyReflectance(water, saturate(dot(water.n, view)));
-    float3 sky = FilteredOceanSkyRadiance(reflected.y, 2 * WaterAlpha(water));
+    float3 sky = FilteredOceanSkyRadiance(reflected, 2 * WaterAlpha(water));
     float3 illumination = HemiSkyRain.rgb * .78;
     float3 highlights = DistantOceanLight(water, view, SunDirectionFrame.xyz, SunRadianceFar.rgb, illumination);
     highlights += DistantOceanLight(water, view, MoonDirection.xyz, MoonRadiance.rgb, illumination);
-    return lerp(OceanBodyColor * illumination, sky, fresnel) + highlights;
-}
-
-float3 DistantOceanNormal(float2 position, float3 direction, float distance)
-{
-    return OceanDistanceNormal(position, direction, distance, PixelWidthAtUnitDepth, OceanParams.w, OceanParams.y);
+    // At a shallow grazing angle intervening swells mask the lower facets
+    // along the return path. The mean surface alone has no such occluders.
+    float swellVisibility = lerp(.255, 1, smoothstep(.007, .095, -direction.y));
+    return lerp(OceanBodyColor * illumination, sky, fresnel) + highlights * swellVisibility;
 }
 
 bool DistantOceanEnvironment(float3 origin, float3 direction, out float3 color)
@@ -1352,8 +1546,8 @@ bool DistantOceanEnvironment(float3 origin, float3 direction, out float3 color)
     float3 position = origin + direction * distance;
     // Only extend the open water. Local interactions still trace the displaced mesh.
     if (dot(position.xz, position.xz) < OceanDetailEnd * OceanDetailEnd) return false;
-    float3 normal = DistantOceanNormal(position.xz, direction, distance);
-    color = lerp(SkyBottom.rgb, DistantOceanRadiance(normal, direction), OceanAirTransmittance(distance, OceanParams.x));
+    float4 surface = DistantOceanSurface(position.xz, direction, distance);
+    color = lerp(SkyBottom.rgb, DistantOceanRadiance(surface, direction), OceanAirTransmittance(distance, OceanParams.x));
     return true;
 }
 
@@ -1413,129 +1607,146 @@ float HeadlightAttenuation(float3 beamDir, float3 toSurface, uint profile)
     return (.42 * flood * upper + .58 * core + spill) * smoothstep(.15, .35, fwd);
 }
 
-float3 SampleHeadlightPosition(AnalyticEmitter light, float2 sampleUv, out float3 lampNormal)
+// Each source owns an area-weighted alias table over its mesh. Remap the
+// random variate after the discrete choice to keep the barycentrics uniform.
+float3 SampleAperture(AnalyticEmitter light, float2 uv, out float3 normal, out Hit hit)
 {
-    float3 beamDir = light.directionOuter.xyz;
-    float3 horiz = float3(beamDir.x, 0, beamDir.z);
-    float horizLenSq = dot(horiz, horiz);
-    float3 right, up;
-    if (horizLenSq > 1e-6)
-    {
-        lampNormal = horiz * rsqrt(horizLenSq);
-        right = normalize(cross(float3(0, 1, 0), lampNormal));
-        up = float3(0, 1, 0);
-    }
+    float column = uv.x * light.faceCount;
+    uint slot = min((uint)column, light.faceCount - 1);
+    SceneEmitter face = Emitters[light.firstFace + slot];
+    float x = column - slot;
+    if (x < face.threshold)
+        x /= max(face.threshold, 1e-8);
     else
     {
-        lampNormal = beamDir;
-        right = float3(1, 0, 0);
-        up = float3(0, 0, 1);
+        x = (x - face.threshold) / max(1 - face.threshold, 1e-8);
+        face = Emitters[face.alias];
     }
-    float2 offset = (sampleUv * 2 - 1) * light.aperture.xy;
-    return light.positionRange.xyz + right * offset.x + up * offset.y;
+    SceneInstance instance = Instances[face.instance];
+    uint index = instance.firstIndex + face.primitive * 3;
+    float3 origin = Vertices[Indices[index]].positionMaterial.xyz;
+    float3 u = Vertices[Indices[index + 1]].positionMaterial.xyz - origin;
+    float3 v = Vertices[Indices[index + 2]].positionMaterial.xyz - origin;
+    float root = sqrt(saturate(x));
+    hit.t = 0;
+    hit.primitive = face.primitive;
+    hit.instance = face.instance;
+    hit.bary = root * float2(1 - uv.y, uv.y);
+    float3 p = origin + root * lerp(u, v, uv.y);
+    normal = normalize(mul(float4(cross(u, v), 0), instance.current).xyz);
+    return mul(float4(p, 1), instance.current).xyz;
+}
+
+// Area sampling uses the same alias probabilities and barycentrics for
+// static panels and moving headlights. Only the latter need an instance read.
+float3 SampleBeam(AnalyticEmitter light, float2 uv, out float3 normal)
+{
+    float column = uv.x * light.faceCount;
+    uint slot = min((uint)column, light.faceCount - 1);
+    BeamFace face = BeamFaces[light.firstFace + slot];
+    float x = column - slot;
+    if (x < face.threshold)
+        x /= max(face.threshold, 1e-8);
+    else
+    {
+        x = (x - face.threshold) / max(1 - face.threshold, 1e-8);
+        face = BeamFaces[face.alias];
+    }
+    float3 p = face.origin + sqrt(saturate(x)) * lerp(face.u, face.v, uv.y);
+    normal = cross(face.u, face.v);
+    [branch] if (face.instance != 0)
+    {
+        SceneInstance instance = Instances[face.instance];
+        p = mul(float4(p, 1), instance.current).xyz;
+        normal = mul(float4(normal, 0), instance.current).xyz;
+    }
+    normal = normalize(normal);
+    return p;
+}
+
+// The authored intensity is for the complete fixture. Its area PDF cancels
+// the area in the radiance conversion. Keep the projected emitting cosine.
+float BeamProfile(AnalyticEmitter light, float3 normal, float3 outgoing, bool diffusePanel)
+{
+    float projected = saturate(dot(outgoing, normal));
+    if (diffusePanel) return projected;
+    uint profile = light.flags & AnalyticProfileMask;
+    if (profile != 0)
+        return projected * HeadlightAttenuation(light.directionOuter.xyz, outgoing, profile);
+    float cone = dot(outgoing, light.directionOuter.xyz);
+    return projected * smoothstep(light.directionOuter.w, light.radianceInner.w, cone);
 }
 
 void AnalyticLighting(Surface s, float3 view, AnalyticEmitter light, float2 apertureSample,
     out float3 diffuse, out float3 specular, out float3 lightDirection)
 {
     diffuse = specular = lightDirection = 0;
-    uint profile = light.flags & AnalyticProfileMask;
-    bool isHeadlight = profile != 0;
-    float lightScale = isHeadlight ? HeadlightIntensity : Lighting.z;
+    float lightScale = (light.flags & AnalyticProfileMask) != 0 ? HeadlightIntensity : Lighting.z;
     if (lightScale <= 0) return;
-
-    bool hasAperture = isHeadlight && any(light.aperture.xy > 0);
-    float maxRadius = hasAperture ? length(light.aperture.xy) : 0;
-    float3 toCenter = light.positionRange.xyz - s.p;
-    if (light.positionRange.w > 0 && dot(toCenter, toCenter) >= (light.positionRange.w + maxRadius) * (light.positionRange.w + maxRadius))
-        return;
-
-    float3 lampNormal = light.directionOuter.xyz;
-    float3 lightPos = hasAperture ? SampleHeadlightPosition(light, apertureSample, lampNormal) : light.positionRange.xyz;
-    float3 delta = lightPos - s.p;
+    float3 lampNormal;
+    float3 delta = SampleBeam(light, apertureSample, lampNormal) - s.p;
     float distanceSquared = dot(delta, delta);
     float distance = sqrt(distanceSquared);
-    if (distance < Epsilon * 8 || (light.positionRange.w > 0 && distance >= light.positionRange.w)) return;
+    if (distance < Epsilon * 8 || distance >= light.positionRange.w) return;
     float3 direction = delta / distance;
-    if (hasAperture && dot(-direction, lampNormal) <= 0) return;
-    float cosine = dot(s.n, direction);
-    if (cosine <= 0 || dot(s.face, direction) <= 0) return;
-
-    float minDistSq = hasAperture ? max(.04, dot(light.aperture.xy, light.aperture.xy) + .04) : (isHeadlight ? .12 : .015);
-    float attenuation = rcp(max(distanceSquared, minDistSq));
-    if (light.positionRange.w > 0)
-    {
-        float ratio = distance / light.positionRange.w;
-        float fade = saturate(1 - ratio * ratio * ratio * ratio);
-        attenuation *= fade * fade;
-    }
-    if (isHeadlight)
-        attenuation *= HeadlightAttenuation(light.directionOuter.xyz, -direction, profile);
-    else if (light.directionOuter.w >= 0)
-    {
-        float cone = dot(-direction, light.directionOuter.xyz);
-        attenuation *= smoothstep(light.directionOuter.w, max(light.directionOuter.w + .0001, light.radianceInner.w), cone);
-    }
-    if (attenuation <= 1e-4) return;
-    if (isHeadlight)
-    {
-        Surface shaded = s;
-        float apertureRadius = hasAperture ? max(length(light.aperture.xy), .06) : .08;
-        float lampRough = sqrt(clamp(apertureRadius / (2 * max(distance, .35)), .0025, .45));
-        shaded.waterRoughness = max(shaded.waterRoughness, lampRough);
-        shaded.roughness = max(shaded.roughness, lampRough);
-        EvaluateBsdf(shaded, view, direction, diffuse, specular);
-    }
-    else
-        EvaluateBsdf(s, view, direction, diffuse, specular);
+    float attenuation = BeamProfile(light, lampNormal, -direction, false);
+    if (attenuation <= 0) return;
+    float ratio = distance / light.positionRange.w;
+    float fade = saturate(1 - ratio * ratio * ratio * ratio);
+    attenuation *= fade * fade / max(distanceSquared, light.area * .012);
+    float cosine;
+    DirectResponse(s, view, direction, cosine, diffuse, specular);
     if (!any(diffuse + specular > 0)) return;
-    float3 energy = light.radianceInner.rgb * lightScale * attenuation * cosine * AnalyticVisibility(s, direction, distance - Epsilon * 7);
+    float3 energy = light.radianceInner.rgb * lightScale * attenuation * cosine
+        * AnalyticVisibility(s, direction, distance - Epsilon * 7);
     diffuse *= energy;
     specular *= energy;
-    if (isHeadlight)
-        specular = min(specular, 18);
     lightDirection = direction;
 }
 
-float3 TotalAnalyticLighting(Surface surface, float3 view)
-{
-    float3 total = 0;
-    [loop]
-    for (uint i = 0; i < (uint)AnalyticLightControl.x; i++)
-    {
-        AnalyticEmitter light = AnalyticLights[i];
-        if ((light.flags & AnalyticProfileMask) != 0) continue;
-        float3 d, r, dir;
-        AnalyticLighting(surface, view, light, .5, d, r, dir);
-        total += d + r;
-    }
-    return total;
-}
-
-void DirectHeadlights(Surface s, float3 view, uint3 path, uint vertex, bool accumulateMoments,
+// Keep soft shadows in the sampled lighting signals, including when seen
+// through glass. The emission of the visible lens stays deterministic.
+void DirectBeams(Surface s, float3 view, uint3 path, uint vertex, bool accumulateMoments,
     float3 dFactor, float3 sFactor, out float3 diffuse, out float3 specular, out float3 momentD, out float3 momentS)
 {
     diffuse = specular = momentD = momentS = 0;
-    if (HeadlightIntensity <= 0) return;
+    const uint strata = 8;
     [loop]
     for (uint i = 0; i < (uint)AnalyticLightControl.x; i++)
     {
         AnalyticEmitter light = AnalyticLights[i];
-        if ((light.flags & AnalyticProfileMask) == 0) continue;
         float3 toCenter = light.positionRange.xyz - s.p;
-        float maxRange = light.positionRange.w + length(light.aperture.xy);
-        if (light.positionRange.w > 0 && dot(toCenter, toCenter) >= maxRange * maxRange) continue;
-        float2 sampleUv = PathSample(path, vertex, 160 + i).xy;
-        float3 ld, lr, dir;
-        AnalyticLighting(s, view, light, sampleUv, ld, lr, dir);
-        diffuse += ld;
-        specular += lr;
-        if (accumulateMoments)
+        float maxRange = light.positionRange.w + light.radius;
+        if (dot(toCenter, toCenter) >= maxRange * maxRange ||
+            (s.material != BannerMaterial && s.material != OceanMaterial && dot(toCenter, s.face) < -light.radius - .0005)) continue;
+
+        // Bound the cone over the whole emitting mesh. The support
+        // function of the aperture sphere is its radius along any axis.
+        float minimumCos = (light.flags & AnalyticProfileMask) != 0 ? .15 : light.directionOuter.w;
+        float padding = light.radius + .0005;
+        if (minimumCos >= 0 && dot(-toCenter, light.directionOuter.xyz) + padding <
+            minimumCos * max(0, length(toCenter) - padding)) continue;
+        if (s.material != BannerMaterial && dot(toCenter, s.n) < -padding) continue;
+        float2 shift = PathSample(path, vertex, 160 + i).xy;
+        [loop]
+        for (uint j = 0; j < strata; j++)
         {
-            momentD += dir * _NRD_Luminance(ld / dFactor);
-            momentS += dir * _NRD_Luminance(lr / sFactor);
+            float2 uv = float2((j + shift.x) / strata, frac(shift.y + (5.0 / strata) * j));
+            float3 ld, lr, dir;
+            AnalyticLighting(s, view, light, uv, ld, lr, dir);
+            diffuse += ld;
+            specular += lr;
+            if (accumulateMoments)
+            {
+                momentD += dir * _NRD_Luminance(ld / dFactor);
+                momentS += dir * _NRD_Luminance(lr / sFactor);
+            }
         }
     }
+    diffuse /= strata;
+    specular /= strata;
+    momentD /= strata;
+    momentS /= strata;
 }
 
 struct CelestialShadow
@@ -1551,22 +1762,16 @@ void DirectCelestialLighting(Surface s, float3 view, float2 sample, bool accumul
     bool hasSun = any(SunRadianceFar.rgb > 0);
     bool hasMoon = any(MoonRadiance.rgb > 0);
     [branch] if (!hasSun && !hasMoon) return;
-    // Uniform solid angle on each cap. Reuse the 2D sample since the disks are integrated separately.
-    float height = 2 * sin(.5 * MachiCelestialRadius) * sin(.5 * MachiCelestialRadius) * sample.x;
-    float radial = sqrt(height * (2 - height));
-    float phi = 2 * Pi * sample.y;
-    float3 cap = float3(radial * cos(phi), radial * sin(phi), 1 - height);
+    float3 cap = CelestialCap(sample);
     [loop]
     for (uint source = hasSun ? 0 : 1; source < (hasMoon ? 2 : 1); source++)
     {
         float3 irradiance = source == 0 ? SunRadianceFar.rgb : MoonRadiance.rgb;
         float3 center = source == 0 ? SunDirectionFrame.xyz : MoonDirection.xyz;
         float3 lightDirection = FromLocal(cap, center);
-        float cosine = dot(s.n, lightDirection);
-        if (cosine <= 0) continue;
-
+        float cosine;
         float3 ds, rs;
-        EvaluateBsdf(s, view, lightDirection, ds, rs);
+        DirectResponse(s, view, lightDirection, cosine, ds, rs);
         if (!any(ds + rs > 0)) continue;
 
         float blocker;
@@ -1635,9 +1840,7 @@ void PresampleEmitter(uint index)
     Surface light = Evaluate(hit, 0, EmitterGroup);
     // Match the frontFace tests on emission in Evaluate. A receiver behind
     // a two-sided emitter can still sample it with the absolute cosine.
-    uint m = light.material;
-    bool oneSided = m == 2 || m == 11 || m == 12 || m == CruiseWindowMaterial
-        || m == KowloonWindowMaterial || m == SpectrumDisplayMaterial;
+    bool oneSided = OneSidedLight(light.material);
     uint address = LightAddress(index);
     PrimaryHits[address] = asuint(float4(light.p, emitter.areaPdf));
     PrimaryHits[address + 1] = asuint(float4(light.face, (float)oneSided));
@@ -1700,12 +1903,11 @@ void EvaluateEmitter(Surface s, float3 view, float3 lightSample, bool separated,
     float3 delta = position - s.p;
     float distance = length(delta);
     l = delta / max(distance, 1e-6);
-    cosine = dot(s.n, l);
     float lightCosine = abs(dot(face, -l));
-    if (cosine <= 0 || lightCosine <= 0 || distance < Epsilon * 8 || !any(emission > 0)) return;
+    if (lightCosine <= 0 || distance < Epsilon * 8 || !any(emission > 0)) return;
 
     float3 ds, rs;
-    float2 conditionalPdf = EvaluateBsdf(s, view, l, ds, rs);
+    float2 conditionalPdf = DirectResponse(s, view, l, cosine, ds, rs);
     if (!any(ds + rs > 0)) return;
     // A direct connection to an area light has no intervening dielectric.
     // The BSDF path samples refraction and receives full weight after a delta event.
@@ -1751,7 +1953,7 @@ bool Scatter(Surface s, float3 samples, inout float3 direction, inout float3 thr
         else
         {
             direction = refract(direction, s.n, eta);
-            if (s.material == 1) throughput *= GlassTint(s.base);
+            if (s.material == 1) throughput *= s.base;
         }
         return true;
     }
@@ -1810,7 +2012,7 @@ Plane FollowPath(float3 origin, float3 direction, float3 throughput, float bsdfP
         if (any(s.emission > 0))
         {
             float analyticChance = priorAnalytic ? 0 : AnalyticLightControl.y;
-            float emitterPdf = (1 - analyticChance) * EmitterPdf[TriangleOffset(hit) / 3]
+            float emitterPdf = (1 - analyticChance) * EmissionPdf(hit)
                 * hit.t * hit.t / max(abs(dot(s.face, direction)), 1e-6);
             uint lightSamples = step == 0 ? firstLightSamples : 1;
             if (step == 0 && cabin) emitterPdf *= CabinDensity(hit.instance, s.material);
@@ -1931,12 +2133,11 @@ Plane FollowOptical(float3 origin, float3 direction, float3 throughput, uint3 pa
         if (IsOceanMaterial(s.material) && s.entering)
             result.deterministic += throughput * OceanVolumeRadiance(s, -direction);
         if (depth == MaxBounces) return result;
-        result.deterministic += throughput * TotalAnalyticLighting(s, -direction);
-        float3 celestialD, celestialS, hlDiffuse, hlSpecular, unusedMomentD, unusedMomentS, unusedDirection;
+        float3 celestialD, celestialS, beamDiffuse, beamSpecular, unusedMomentD, unusedMomentS, unusedDirection;
         DirectCelestialLighting(s, -direction, PathSample(path, vertex, 4).xy, false, 1, 1,
             celestialD, celestialS, unusedMomentD, unusedMomentS);
-        DirectHeadlights(s, -direction, path, vertex, false, 1, 1, hlDiffuse, hlSpecular, unusedMomentD, unusedMomentS);
-        result.color += throughput * (celestialD + celestialS + hlDiffuse + hlSpecular);
+        DirectBeams(s, -direction, path, vertex, false, 1, 1, beamDiffuse, beamSpecular, unusedMomentD, unusedMomentS);
+        result.color += throughput * (celestialD + celestialS + beamDiffuse + beamSpecular);
         bool cabin = CabinLightCount != 0 && hit.instance == CabinInstance;
         // Stratify the triangle alias-table sample. Use the same number of
         // light samples in the matching BSDF-path MIS weight.
@@ -2043,6 +2244,70 @@ Hit TracePrimarySurface(float3 origin, float3 direction, float limit)
     return Trace(origin, direction, max(limit, meanDistance) + OceanDetailEnd, oceanInstanceMask);
 }
 
+
+// Two spatial phases are shared by every eye ray. Resolve each sample
+// on the real emitting mesh once, including its animated radiance.
+static const uint FogStrata = 24;
+static const uint FogSamples = FogStrata * 2;
+struct FogSample
+{
+    float3 p, normal, radiance;
+    bool twoSided;
+};
+
+FogSample SampleFogLight(AnalyticEmitter light, bool mesh, uint i, float phase)
+{
+    FogSample result;
+    float2 uv = frac(float2(.7548777, .5698403) * i + phase);
+    result.twoSided = false;
+    if (mesh)
+    {
+        Hit hit;
+        result.p = SampleAperture(light, uv, result.normal, hit);
+        Surface lamp = Evaluate(hit, 0, EmitterGroup);
+        result.radiance = lamp.emission * light.area;
+        result.twoSided = !OneSidedLight(lamp.material);
+    }
+    else
+    {
+        uint profile = light.flags & AnalyticProfileMask;
+        result.p = SampleBeam(light, uv, result.normal);
+        result.radiance = light.radianceInner.rgb * (profile != 0 ? HeadlightIntensity : Lighting.z);
+    }
+    return result;
+}
+
+#if MACHI_INLINE_TRACE
+void PresampleFog(uint index)
+{
+    uint fixture = index / FogSamples;
+    uint phaseSlot = index % FogSamples;
+    float phase = phaseSlot >= FogStrata ? .75 : .25;
+    FogSample s = SampleFogLight(AnalyticLights[fixture], fixture >= (uint)AnalyticLightControl.x, phaseSlot % FogStrata, phase);
+    uint address = LightAddress(2 * LightSampleCount + index);
+    PrimaryHits[address] = asuint(float4(s.p, 0));
+    PrimaryHits[address + 1] = asuint(float4(s.normal, (float)s.twoSided));
+    PrimaryHits[address + 2] = asuint(float4(s.radiance, 0));
+}
+#endif
+
+FogSample ReadFogSample(uint fixture, AnalyticEmitter light, bool mesh, uint i, float phase)
+{
+#if MACHI_INLINE_TRACE
+    if (fixture >= FogTableCount) return SampleFogLight(light, mesh, i, phase);
+    uint index = fixture * FogSamples + (phase > .5 ? FogStrata : 0) + i;
+    uint address = LightAddress(2 * LightSampleCount + index);
+    FogSample s;
+    s.p = asfloat(PrimaryHits[address].xyz);
+    float4 packed = asfloat(PrimaryHits[address + 1]);
+    s.normal = packed.xyz;
+    s.twoSided = packed.w != 0;
+    s.radiance = asfloat(PrimaryHits[address + 2].xyz);
+    return s;
+#else
+    return SampleFogLight(light, mesh, i, phase);
+#endif
+}
 #if MACHI_INLINE_TRACE
 [numthreads(8, 8, 1)]
 void TracePrimary(uint2 pixel : SV_DispatchThreadID)
@@ -2055,8 +2320,8 @@ void TracePrimary(uint2 pixel : SV_DispatchThreadID)
     uint group = SolidGroup;
     if (hit.primitive != 0xffffffff)
     {
-        uint material = (uint)Vertices[Indices[TriangleOffset(hit)]].positionMaterial.w;
-        group = material == OceanMaterial ? OceanGroup : IsOpticalMaterial(material) ? OpticalGroup : SolidGroup;
+        uint info = TriangleRecord(hit);
+        group = info == OceanTag ? OceanGroup : info >= GlassTag ? OpticalGroup : SolidGroup;
     }
     // DXR instance IDs occupy the lower 24 bits. Each pixel belongs to exactly one shading dispatch.
     uint index = pixel.y * (uint)SizeJitter.x + pixel.x;
@@ -2071,6 +2336,12 @@ void TracePrimary(uint2 pixel : SV_DispatchThreadID)
         OpticalPixels[1 + slot] = pixel.x | (pixel.y << 16);
     }
     if (index < 2 * LightSampleCount && Lighting.x > 0) PresampleEmitter(index);
+    if (FogAmount > 0)
+    {
+        uint total = FogTableCount * FogSamples;
+        [loop] for (uint i = index; i < total; i += (uint)SizeJitter.x * (uint)SizeJitter.y)
+            PresampleFog(i);
+    }
 }
 #endif
 
@@ -2178,16 +2449,16 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
         bool oceanSurface = group == OceanGroup || (group == AllGroups && s.material == OceanMaterial);
         float oceanBlend = oceanSurface ? OceanDistanceBlend(length(s.p.xz)) : 0;
         float oceanDistance = 0;
-        float3 distantNormal = s.n;
+        float4 distantWater = float4(s.n, s.roughness);
         if (oceanSurface)
         {
             oceanDistance = length(s.p - RayBasis[3].xyz);
-            if (oceanBlend > 0) distantNormal = DistantOceanNormal(s.p.xz, primary, oceanDistance);
+            if (oceanBlend > 0) distantWater = DistantOceanSurface(s.p.xz, primary, oceanDistance);
         }
         if (needsGeometryGuides)
         {
-            worldNormal = oceanBlend > 0 ? normalize(lerp(s.n, distantNormal, oceanBlend)) : s.n;
-            roughness = lerp(GuideRoughness(s), DistantOceanRoughness(), oceanBlend);
+            worldNormal = oceanBlend > 0 ? normalize(lerp(s.n, distantWater.xyz, oceanBlend)) : s.n;
+            roughness = lerp(GuideRoughness(s), distantWater.w, oceanBlend);
             rawAlbedo = opticalSurface ? 0 : s.base * (1 - s.metal);
             rawSpecular = F0(s);
             // Glass has no primary diffuse or specular lighting. Its reflection and transmission use their
@@ -2208,7 +2479,7 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
             float fresnel = GlassFresnel(saturate(dot(s.n, -primary)), eta);
             float3 transmissionDirection = fresnel < 1 ? refract(primary, s.n, eta) : primary;
             float3 transmissionOrigin = Offset(s, transmissionDirection);
-            float3 transmissionWeight = (1 - fresnel) * (s.material == 18 ? 1.0 : GlassTint(s.base));
+            float3 transmissionWeight = (1 - fresnel) * (s.material == 18 ? 1.0 : s.base);
             float3 reflectionWeight = fresnel;
             const float3 luma = float3(.2126, .7152, .0722);
             reflectionDominance = dot(reflectionWeight - transmissionWeight, luma);
@@ -2247,7 +2518,7 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
         }
         else if (oceanBlend >= 1)
         {
-            deterministic = DistantOceanRadiance(distantNormal, primary);
+            deterministic = DistantOceanRadiance(distantWater, primary);
             sDistance = SunRadianceFar.w;
         }
         else if (oceanSurface)
@@ -2261,7 +2532,7 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
             float3 reflected = reflect(primary, s.n);
             // A change in microfacet slope moves the reflection by twice that angle.
             float reflectionRadius = min(.5, 2 * WaterAlpha(s));
-            float3 skyReflection = FilteredOceanSkyRadiance(reflected.y, reflectionRadius) * waterF;
+            float3 skyReflection = FilteredOceanSkyRadiance(reflected, reflectionRadius) * waterF;
             // Keep traced sky misses and ship hits in the same denoiser signal.
             float reflectionWeight = CruiseReflectionWeight(s.p, reflected) * (1 - oceanBlend);
             float nearShipSq = dot(s.p.xz, s.p.xz);
@@ -2271,7 +2542,7 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
             deterministic += skyReflection * (1.0 - reflectionWeight);
             deterministic += volume;
             if (oceanBlend > 0)
-                deterministic = lerp(deterministic, DistantOceanRadiance(distantNormal, primary), oceanBlend);
+                deterministic = lerp(deterministic, DistantOceanRadiance(distantWater, primary), oceanBlend);
             float3 momentS = 0;
             uint specularRays = 0;
             if (writeDenoiser) sDistance = NRD_FrontEnd_SpecHitDistAveraging_Begin();
@@ -2372,7 +2643,6 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
             float3 view = -primary;
             bool wetRoad = s.wetCoverage > .02;
             float specularRate = clamp(SpecularProbability(s, view), .25, .75);
-            deterministic += TotalAnalyticLighting(s, view);
             bool reuse = resample && hit.instance == 0;
             if (reuse) InitializeReceiver(s, reservoirs);
             if (writeDenoiser) NRD_MaterialFactors(s.n, view, rawAlbedo, rawSpecular, roughness, dFactor, sFactor);
@@ -2388,7 +2658,7 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
             {
                 uint3 path = uint3(pixel, firstSample + i);
                 float3 sampleD, sampleS, celestialD, celestialS, celestialMomentD, celestialMomentS;
-                float3 lightDirection, hlD, hlS, hlMomentD, hlMomentS;
+                float3 lightDirection, beamD, beamS, beamMomentD, beamMomentS;
                 bool reuseSample = reuse && i == 0;
                 // Additional samples can cheaply compare two fresh points in the
                 // inline table. Only the first sample reads and writes history.
@@ -2404,11 +2674,11 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
                     DirectEmitters(s, view, PathSample(path, 0, 3), true, wetRoad ? -1 : specularRate, true, sampleD, sampleS, lightDirection, 1, resample);
                 DirectCelestialLighting(s, view, PathSample(path, 0, 4).xy, writeMoments, dFactor, sFactor,
                     celestialD, celestialS, celestialMomentD, celestialMomentS, ShadowLight, shadow);
-                DirectHeadlights(s, view, path, 0, writeMoments, dFactor, sFactor, hlD, hlS, hlMomentD, hlMomentS);
+                DirectBeams(s, view, path, 0, writeMoments, dFactor, sFactor, beamD, beamS, beamMomentD, beamMomentS);
                 if (writeMoments)
                 {
-                    momentD += lightDirection * _NRD_Luminance(sampleD / dFactor) + celestialMomentD + hlMomentD;
-                    momentS += lightDirection * _NRD_Luminance(sampleS / sFactor) + celestialMomentS + hlMomentS;
+                    momentD += lightDirection * _NRD_Luminance(sampleD / dFactor) + celestialMomentD + beamMomentD;
+                    momentS += lightDirection * _NRD_Luminance(sampleS / sFactor) + celestialMomentS + beamMomentS;
                 }
                 sampleD += celestialD;
                 sampleS += celestialS;
@@ -2458,8 +2728,8 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
                         diffuseRays++;
                     }
                 }
-                d += sampleD + hlD;
-                r += sampleS + hlS;
+                d += sampleD + beamD;
+                r += sampleS + beamS;
             }
 #ifdef MACHI_SOLID_RR
             // At 1 spp there is at most one specular ray, even on wet surfaces.
@@ -2509,9 +2779,10 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
         if (OceanParams.z > 0 && IntersectDistantOcean(eye, primary, oceanDistance))
         {
             float3 position = eye + primary * oceanDistance;
-            worldNormal = DistantOceanNormal(position.xz, primary, oceanDistance);
-            deterministic = lerp(SkyBottom.rgb, DistantOceanRadiance(worldNormal, primary), OceanAirTransmittance(oceanDistance, OceanParams.x));
-            roughness = DistantOceanRoughness();
+            float4 distantWater = DistantOceanSurface(position.xz, primary, oceanDistance);
+            worldNormal = distantWater.xyz;
+            deterministic = lerp(SkyBottom.rgb, DistantOceanRadiance(distantWater, primary), OceanAirTransmittance(oceanDistance, OceanParams.x));
+            roughness = distantWater.w;
             rawAlbedo = OceanBodyColor;
             rawSpecular = WaterF0;
             sDistance = SunRadianceFar.w;
@@ -2653,56 +2924,143 @@ float FogDensity(float height)
 
 float3 FogSun(float3 eye, float3 ray, float limit, float3 direction, float3 irradiance, float phase)
 {
-    if (!any(irradiance>0)) return 0;
-    // Beyond the set the mean sky is already included by AtmospherePS.
+    if (!any(irradiance > 0)) return 0;
     float reach = min(limit, FogFocus + 14);
-    float amount = 0;
-    [loop] for (uint i=0; i<2; i++)
+    float3 amount = 0;
+    const uint steps = 12;
+    [loop] for (uint i = 0; i < steps; i++)
     {
-        float t = reach*((i+phase)*.5);
-        float3 p = eye + ray*t;
+        float t = reach * (i + phase) / steps;
+        float3 p = eye + ray * t;
         float density = FogDensity(p.y);
-        if (!Occluded(p, direction, 90)) amount += density*exp(-density*t);
+        float2 uv = frac(float2(.7548777, .5698403) * i + phase);
+        float3 toDisk = FromLocal(CelestialCap(uv), direction);
+        float unused;
+        float3 light = LightTransmission(p, toDisk, 90, 0xff, unused);
+        amount += light * FogPhase(dot(ray, toDisk)) * density * exp(-density * t);
     }
-    return irradiance * (FogPhase(dot(ray,direction))*amount*reach*.5);
+    return irradiance * (amount * reach / steps);
 }
 
-float3 FogLocal(float3 eye, float3 ray, float limit, AnalyticEmitter light, bool mesh, float center, float halfChord, float phase)
+#if MACHI_INLINE_TRACE
+// If a light path can ever enter a moving instance's envelope, keep that
+// entire fixture live for this cell. The test is run only when filling
+// the cache. Bounds have a margin for nearly parallel intersections.
+bool MovingShadow(float3 p, float3 toLight, float distance, uint guards)
 {
-    uint profile = light.flags & AnalyticProfileMask;
-    float3 axis = light.directionOuter.xyz;
-    float range = light.positionRange.w;
-    float3 intensity = light.radianceInner.rgb * (profile != 0 ? HeadlightIntensity : Lighting.z);
-    float near = max(.1,center-halfChord);
-    float far = min(limit,center+halfChord);
-    float3 radial = light.positionRange.xyz-eye-center*ray;
-    // Equiangular quadrature concentrates taps at the closest approach.
-    // Finite source radius keeps the change of variables well-conditioned.
-    float width = sqrt(dot(radial,radial)+(mesh ? .15 : .044));
-    float a = atan((near-center)/width);
-    float stepAngle = (atan((far-center)/width)-a)*.5;
-    float energy = 0;
-    [loop] for (uint i=0;i<2;i++)
+    float3 safe = float3(abs(toLight.x) < 1e-7 ? 1e-7 : toLight.x,
+        abs(toLight.y) < 1e-7 ? 1e-7 : toLight.y, abs(toLight.z) < 1e-7 ? 1e-7 : toLight.z);
+    float3 inv = rcp(safe);
+    [loop] while (guards != 0)
     {
-        float along = center + width*tan(a+(i+phase)*stepAngle);
-        float3 p = eye + ray*along;
-        float3 delta = light.positionRange.xyz-p;
-        float r = length(delta);
-        if (r < .01) continue;
-        float3 toLight = delta/r;
-        float falloff = saturate(1-pow(r/range,4));
-        falloff *= falloff;
-        float cosine = dot(-toLight,axis);
-        if (mesh) falloff *= saturate(cosine);
-        else if (profile != 0) falloff *= HeadlightAttenuation(axis,-toLight,profile);
-        else if (light.directionOuter.w >= 0)
-            falloff *= smoothstep(light.directionOuter.w,max(light.directionOuter.w+.0001,light.radianceInner.w),cosine);
-        if (falloff < .001) continue;
-        if (Occluded(p,toLight,r-.008)) continue;
-        float density = FogDensity(p.y);
-        energy += falloff*FogPhase(dot(ray,toLight))*density*exp(-density*(along+r));
+        uint actor = firstbitlow(guards) + 1;
+        guards &= guards - 1;
+        float3 a = (Instances[actor].guardMin.xyz - p) * inv;
+        float3 b = (Instances[actor].guardMax.xyz - p) * inv;
+        float3 lo = min(a, b), hi = max(a, b);
+        float entry = max(max(lo.x, lo.y), max(lo.z, 0));
+        float exit = min(min(hi.x, hi.y), min(hi.z, distance));
+        if (entry <= exit) return true;
     }
-    return intensity*(energy*stepAngle/width);
+    return false;
+}
+#endif
+
+#ifdef MACHI_FOG_PANES
+// No blocker distance is required for scattering. A single opaque hit
+// blocks the segment. Accumulate up to two pane tints in traversal order,
+// with the ordinary sorted trace for thicker stacks or touching surfaces.
+float3 FogTransmittance(float3 origin, float3 direction, float limit)
+{
+    RayDesc ray = {origin, Epsilon, direction, limit};
+    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+    query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xff, ray);
+    uint count = 0, info = 0, second = 0;
+    float paneT = 0;
+    while (query.Proceed())
+    {
+        uint inst = query.CandidateInstanceID();
+        uint tri = query.CandidatePrimitiveIndex();
+        uint entry = TriangleInfo[(inst == 0 ? 0 : Instances[inst].firstIndex / 3) + tri];
+        if (entry >= GlassTag && entry != OceanTag)
+        {
+            float t = query.CandidateTriangleRayT();
+            if (count == 0)
+            {
+                info = entry;
+                paneT = t;
+            }
+            else if (abs(t - paneT) <= 5 * Epsilon)
+                count = 3;
+            else
+                second = entry;
+            count++;
+        }
+        else if (!IsTransparentLyric(inst, tri, query.CandidateTriangleBarycentrics()))
+            query.CommitNonOpaqueTriangleHit();
+    }
+    if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return 0;
+    if (count == 0) return 1;
+    if (count <= 2)
+    {
+        float3 filter = PaneFilter(info);
+        if (count == 2) filter *= PaneFilter(second);
+        return filter;
+    }
+    float unused;
+    return LightTransmission(origin, direction, limit, 0xff, unused);
+}
+#endif
+
+float3 FogLocal(float3 eye, float3 ray, float limit, uint fixture, AnalyticEmitter light, bool mesh,
+                float center, float halfChord, float phase, out bool live)
+{
+    live = (light.flags & 4u) != 0;
+    float range = light.positionRange.w;
+    float near = max(.1, center - halfChord);
+    float far = min(limit, center + halfChord);
+    if (far <= near) return 0;
+    float3 radial = light.positionRange.xyz - eye - center * ray;
+    // Integrate in angle around the fixture centre. The inverse-square
+    // falloff uses the sampled point, so retain the full change of variables.
+    const uint steps = FogStrata;
+    float width = sqrt(dot(radial, radial) + max(.0001, light.area / Pi));
+    float a = atan((near - center) / width);
+    float stepAngle = (atan((far - center) / width) - a) / steps;
+    float3 energy = 0;
+    [loop] for (uint i = 0; i < steps; i++)
+    {
+        float offset = width * tan(a + (i + phase) * stepAngle);
+        float along = center + offset;
+        float3 p = eye + ray * along;
+        FogSample lamp = ReadFogSample(fixture, light, mesh, i, phase);
+        float3 delta = lamp.p - p;
+        float r = length(delta);
+        if (r < .01 || r >= range) continue;
+        float3 toLight = delta / r;
+        float falloff = saturate(1 - pow(r / range, 4));
+        float3 normal = lamp.twoSided && dot(lamp.normal, -toLight) < 0 ? -lamp.normal : lamp.normal;
+        float3 source = lamp.radiance;
+        falloff *= falloff * BeamProfile(light, normal, -toLight, mesh);
+        if (falloff < .001 || !any(source)) continue;
+        float unused;
+#if MACHI_INLINE_TRACE
+        [branch] if (FogReuse == 1 && !live)
+            live = MovingShadow(p, toLight, r, light.flags >> 3);
+#endif
+#ifdef MACHI_FOG_PANES
+        float3 lightPath = FogTransmittance(p, toLight, r - Epsilon);
+#else
+        // Trace the same open segment from the emitter on the ocean. Adjacent
+        // samples share the origin and can traverse the ship together.
+        bool sea = OceanParams.z > 0;
+        float3 lightPath = LightTransmission(sea ? lamp.p : p, sea ? -toLight : toLight, r - Epsilon, 0xff, unused);
+#endif
+        float density = FogDensity(p.y);
+        float jacobian = (width * width + offset * offset) / max(r * r, light.area * .012);
+        energy += source * lightPath * jacobian * falloff * FogPhase(dot(ray, toLight)) * density * exp(-density * (along + r));
+    }
+    return energy * (stepAngle / width);
 }
 
 void IntegrateFog(uint2 cell)
@@ -2732,71 +3090,66 @@ void IntegrateFog(uint2 cell)
     float phase = ((cell.x ^ cell.y) & 1) ? .75 : .25;
     float3 sum = FogSun(eye,ray,limit,SunDirectionFrame.xyz,SunRadianceFar.rgb,phase);
     sum += FogSun(eye,ray,limit,MoonDirection.xyz,MoonRadiance.rgb,phase);
-    // Cull by light sphere and rank by estimated incident energy. The
-    // deterministic cap bounds visibility cost at six local rays per cell.
     uint analyticCount = (uint)AnalyticLightControl.x;
-    float3 score = 0, center = 0, extent = 0;
-    uint3 index = 0;
-    [loop] for (uint i=0;i<analyticCount+FogEmitterCount;i++)
+    float3 fixedLight = 0;
+#if MACHI_INLINE_TRACE
+    // One writer per cell. Every static value has an exact depth key.
+    // Motion, changing weather and moving emitters use fresh integration.
+    uint cellAddress = FogCellOffset + 2 * (cell.y * ((size.x + 3) / 4) + cell.x);
+    uint4 mask = 0;
+    bool reuse = false;
+    [branch] if (FogReuse == 2)
     {
+        uint4 entry = PrimaryHits[cellAddress];
+        reuse = entry.w == asuint(depth);
+        if (reuse)
+        {
+            fixedLight = asfloat(entry.xyz);
+            mask = PrimaryHits[cellAddress + 1];
+        }
+    }
+#endif
+    [loop] for (uint i = 0; i < analyticCount + FogEmitterCount; i++)
+    {
+#if MACHI_INLINE_TRACE
+        uint word = (i >> 5) & 3;
+        uint flag = 1u << (i & 31);
+        if (reuse && (mask[word] & flag) == 0) continue;
+#endif
         AnalyticEmitter light = AnalyticLights[i];
-        float radius = light.positionRange.w;
-        if (radius<=0) continue;
-        float3 delta = light.positionRange.xyz-eye;
-        float along = dot(delta,ray);
-        float3 side = delta-along*ray;
-        float d2 = dot(side,side);
-        if (d2 >= radius*radius) continue;
-        float chord = sqrt(radius*radius-d2);
-        float overlap = min(along+chord,limit)-max(along-chord,.1);
-        if (overlap<=0) continue;
-        float power = dot(light.radianceInner.xyz,float3(.2126,.7152,.0722));
-        float rank = power*saturate(overlap/radius)/(1+d2);
-        if (light.directionOuter.w>=0)
+#if MACHI_INLINE_TRACE
+        // A moving emitter might be completely outside its range on the fill frame.
+        if (FogReuse == 1 && (light.flags & 4u) != 0) mask[word] |= flag;
+#endif
+        float radius = light.positionRange.w + light.radius;
+        float3 delta = light.positionRange.xyz - eye;
+        float along = dot(delta, ray);
+        float3 side = delta - along * ray;
+        float d2 = dot(side, side);
+        if (d2 >= radius * radius) continue;
+        bool live;
+        float3 value = FogLocal(eye, ray, limit, i, light, i >= analyticCount, along, sqrt(radius * radius - d2), phase, live);
+#if MACHI_INLINE_TRACE
+        if (FogReuse == 1)
         {
-            // Project a point inside the beam onto the visible ray. Deprioritize
-            // lights aimed at the wall opposite the sample or behind its surface.
-            float3 axis = light.directionOuter.xyz;
-            float t = clamp(along+.27*radius*dot(ray,axis),0,limit);
-            float3 toSample = t*ray-delta;
-            float facing = dot(toSample,axis)*rsqrt(.0025+dot(toSample,toSample));
-            rank *= smoothstep(light.directionOuter.w-.42,light.directionOuter.w+.08,facing);
+            if (!live)
+            {
+                fixedLight += value;
+                continue;
+            }
+            mask[word] |= flag;
         }
-        if (rank<=score.z) continue;
-        if (rank>score.y)
-        {
-            score.z=score.y;
-            center.z=center.y;
-            extent.z=extent.y;
-            index.z=index.y;
-        }
-        if (rank>score.x)
-        {
-            score.y=score.x;
-            center.y=center.x;
-            extent.y=extent.x;
-            index.y=index.x;
-        }
-        uint slot = rank>score.x ? 0 : rank>score.y ? 1 : 2;
-        score[slot]=rank;
-        center[slot]=along;
-        extent[slot]=chord;
-        index[slot]=i;
+#endif
+        sum += value;
     }
-    // Crossfade the two leading lights into an equal three-way split at
-    // a tie. Dimming both against the third score carved dark wedges out
-    // of overlapping beams. The weights sum to two even at a triple tie.
-    float2 tie = smoothstep(.2, 1, score.z/max(score.xy,1e-6));
-    float3 weight;
-    weight.x = 1-tie.x/3;
-    weight.y = 1-.5*tie.y*weight.x;
-    weight.z = 2-weight.x-weight.y;
-    [loop] for (uint j=0;j<3;j++)
+#if MACHI_INLINE_TRACE
+    if (FogReuse == 1)
     {
-        if (score[j]<=0 || weight[j]<=0) break;
-        sum += weight[j]*FogLocal(eye,ray,limit,AnalyticLights[index[j]],index[j]>=analyticCount,center[j],extent[j],phase);
+        PrimaryHits[cellAddress] = asuint(float4(fixedLight, depth));
+        PrimaryHits[cellAddress + 1] = mask;
     }
-    FogLight[cell]=float4(min(sum,24),depth);
+#endif
+    FogLight[cell] = float4(min(sum + fixedLight, 24), depth);
 }
 
 #if MACHI_INLINE_TRACE

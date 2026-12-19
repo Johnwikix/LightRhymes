@@ -33,7 +33,7 @@
 | `kowloon` 九龙城寨酒吧 | 4.20 × 1.80 | 主区仍是实体屏。译文按 3 × 1.1 绘入末区，独立全息几何按笔画透明度测试。 |
 | `cruise` 海上邮轮 | 5.40 × 2.15 | 译文按 5.20 × 0.34 排版，艺人单独拉伸适配。船体运动和海面变形各有历史数据。 |
 
-共用纹理为 1024 × 560、`R16G16B16A16_Float`。按半开行区间依次为主区 [0,320)、译文 [320,400)、曲名 [400,440)、艺人 [440,480)、特殊区 [480,560)。`GlyphData.W` 选择分区。主区字形输出预乘 RGB 和覆盖率 alpha。
+逻辑坐标为 1024 × 560，实际共用纹理为 2048 × 2240、`R16G16B16A16_Float`。`Stage.hlsl` 在光栅化时将横纵坐标分别放大 2 倍和 4 倍。按逻辑半开行区间依次为主区 [0,320)、译文 [320,400)、曲名 [400,440)、艺人 [440,480)、特殊区 [480,560)。`GlyphData.W` 选择分区。主区字形输出预乘 RGB 和覆盖率 alpha。
 
 `RecordMachi` 将 `_panelTexture` 从 PixelShaderResource 转至 RenderTarget、清为透明黑、绘制，再转 NonPixelShaderResource。将 `_textures[3]` 转至 UAV，调用 `MachiDxrBackend.Record(commands, output, lyrics, 0, in frame, actorTransforms, timing)`。随后恢复这两张纹理为 PixelShaderResource，重新绑定图形堆，执行大气、蒸汽、可选 Bloom、镜头与天气。深度与 NeonPeak 在后处理结束时还原为非像素着色器读取状态。
 
@@ -52,9 +52,9 @@
 
 ## DXR 资源与绑定
 
-下列文件位于 `Effects/Folia/`。现有四包来自 `External/Folia/Machi/*.machi.br`，由主项目嵌入、Brotli 解压、弱引用缓存。`FoliaMachi.Assets.cs` 读取 MCH4，压缩包内顶点步长 32 字节，索引数量最多 1,800,000，打包 actor 最多 16 个、种类 1 至 7，静态段在前，actor 段连续覆盖剩余索引。也可在冷路径构造同等内存对象，保持 `Mesh`、`Indices`、`StaticIndexCount`、`Actors`、灯光、构图点和有效 Sign 纹理契约，避免改写四个原包。
+下列文件位于 `Effects/Folia/`。五个场景包来自 `External/Folia/Machi/*.machi.br`，由主项目嵌入、Brotli 解压、弱引用缓存。`FoliaMachi.Assets.cs` 读取 MCH4，压缩包内顶点步长 32 字节，索引数须为三的倍数，加载时按追加几何后的顶点和索引缓冲区字节数检查可寻址范围，打包 actor 最多 16 个。静态段在前，actor 段连续覆盖剩余索引。常规类型为 1 至 7，便利店和加油站还支持类型 9 的车轴。车轴段紧跟类型 5 的车身或同车前一根车轴，采用模型空间的轴心和以米为单位的滚动半径 `Axis.Z`。列车仍是独立的类型 5。运行时可将陆地场景的静态玻璃分入类型 0 的独立实例，类型 8 留给邮轮浮标。也可在冷路径构造同等内存对象，保持 `Mesh`、`Indices`、`StaticIndexCount`、`Actors`、灯光、构图点和有效 Sign 纹理契约。
 
-`FoliaMachi.cs` 的 GPU Vertex 为顺序布局四个 Vector4，共 64 字节。位置 xyz、材质 w，颜色与增益，法线与 U，V 与材质辅助数据。BLAS 取 R32G32B32_Float 位置及 R32_UInt 索引。`MachiDxrBackend.Geometry.cs` 首次录制上传并建立静态及各 actor 的 BLAS，写 UAV 屏障后构建 TLAS。可见性或变换变化时按需更新 TLAS，邮轮海面还需更新变形 BLAS。实例描述每项 64 字节，着色器实例数据另存当前与前一变换、首索引和可见性。首次提交所在槽安全复用后才释放上传与可回收的 scratch。
+`FoliaMachi.cs` 的 GPU Vertex 为顺序布局四个 Vector4，共 64 字节。位置 xyz、材质 w，颜色与增益，法线与 U，V 与材质辅助数据。BLAS 取 R32G32B32_Float 位置及 R32_UInt 索引。`MachiDxrBackend.Geometry.cs` 首次录制上传并建立静态及各 actor 的 BLAS，写 UAV 屏障后构建 TLAS。可见性、变换或 BLAS 地址变化时按需更新 TLAS，邮轮海面还需更新变形 BLAS。实例描述每项 64 字节，着色器实例数据另存当前与前一变换、首索引、可见性和运动包围盒。首次提交所在槽安全复用后才释放上传与可回收的 scratch。`MachiDxrBackend.Compaction.cs` 在显存预算充足时按 GPU 回报的尺寸压缩大型刚性 BLAS，更新实例地址并在复制所在槽完成后释放原结构。
 
 ### 根签名与描述符
 
@@ -64,28 +64,30 @@
 | --- | --- |
 | 0 | b0，Camera 常量 |
 | 1 至 3 | t0 TLAS、t1 顶点、t2 索引，均为根 SRV |
-| 4 | u0 至 u29，追踪信号表，顺序和分量由 `MachiDxrShaders.cs` 校验 |
+| 4 | u0 至 u30，追踪信号表，顺序和分量由 `MachiDxrShaders.cs` 校验 |
 | 5 | t3 Lyrics、t4 Sign 纹理表，静态 s0 线性钳位采样 |
-| 6 至 9 | t5 实例、t6 发光三角形、t7 发光采样 PDF、t8 解析光源 |
-| 10、11 | u30 内联 PrimaryHits、u31 ReSTIR 储存区 |
+| 6 至 9 | t5 实例、t6 发光三角形、t7 三角形采样 PDF 或玻璃标记、t8 解析光源 |
+| 10 至 12 | u31 内联 PrimaryHits、u32 ReSTIR 储存区、u33 光学像素队列 |
+| 13 | t9 表面和 t10 道具的 BC7 纹理数组，静态 s1 重复寻址、最大 8 倍各向异性过滤 |
+| 14 | t11 灯面三角形的采样数据，与 t6 共用缓冲的独立区间 |
 
-后端可见堆分两个帧槽，每槽 51 项。相对偏移 0 至 29 为信号 UAV，30、31 为歌词和标牌 SRV，32 至 46 为降噪合成输入，47、48 为缩放及原始输入，49、50 为中间与最终 UAV。Resolve 根参数 0 至 4 依次为 t0 至 t14 表、t15 表、t16 表、u0 表、b0。当前 Rayscape 调用固定传槽 0，不能仅凭有两个槽推定可并发覆盖资源。
+后端可见堆分两个帧槽，每槽 54 项。相对偏移 0 至 30 为信号 UAV（含雾光），31、32 为歌词和标牌 SRV，33、34 为表面和道具 SRV，35 至 49 为降噪合成输入，50、51 为缩放及原始输入，52、53 为中间与最终 UAV。Resolve 根参数 0 至 4 依次为 t0 至 t14 表、t15 表、t16 表、u0 表、b0。两个常规槽之后另有 31 项光线重建专用追踪 UAV 表，避免回退降噪时覆盖在途描述符。串行渲染选择第 0 槽，缓冲路径按宿主已回收的槽录制。`SurfaceLayers` 和 `PropLayers` 对应场景实际装入的 BC7 材质，数组按掩码中置位的原始层号升序排列，每层保留两张切片和完整的 mip 链。
 
-图形阶段在 `RayscapeGpuEffect.Initialize` 建独立 36 项可见堆，每表 9 项，根参数依次为 b0、像素 SRV 表、b1、b2 实例偏移和 t5 实例缓冲。光照常量起始偏移 768 字节。切换堆后重绑根签名及表，禁止把图形侧槽号当 DXR 的 t3。
+图形阶段在 `RayscapeGpuEffect.Initialize` 建独立 36 项可见堆，每表 9 项，根参数依次为 b0、像素 SRV 表、b1、b2 实例偏移和 t5 实例缓冲。光照常量起始偏移 768 字节。`MachiPost` 中每个蒸汽源占 11 个 float4，包含位置和流动参数、四组灯光辐亮度及四组平均方向，和 `MachiSteamStride` 配对。切换堆后重绑根签名及表，禁止把图形侧槽号当 DXR 的 t3。
 
 ### 常量与编译
 
 - `MachiDxrFrame` 是 CPU 输入，上传布局由 `MachiDxrBackend.Constants` 和 `Shaders/MachiDxrCamera.hlsl` 配对，每槽预留两段，步长由结构体大小向上对齐到 256 字节。保持 row_major 射线基、当前及前一视投影、世界到观察矩阵、内部尺寸、抖动、天光、采样数、反弹数、重建模式及历史标记一致。当前每像素采样默认 1、范围 1 至 16，反弹默认 8、范围 1 至 32。
-- DXR 1.1 且 SM 6.5 优先内联，`TracePrimary`、`ShadeSolid`、`ShadeOptical`、`ShadeOcean`、`ShadeResampled` 使用 cs_6_5。低一级能力或特定内联 PSO 不支持时走 lib_6_3，RayGen、Miss、MachiTriangles 在 SBT 的字节偏移为 0、64、128。命中组含 ClosestHit 和 AnyHit，最大递归深度 1，负载 20 字节、属性 8 字节。多次反弹由着色器循环负责。
+- DXR 1.1 且 SM 6.5 优先内联，`TracePrimary`、`ShadeSolid`、`ShadeOptical`、`ShadeOcean`、`ShadeResampled` 和 `TraceFog` 使用 cs_6_5。陆地静态玻璃的专用雾光管线可回退到通用 `TraceFog`。固定机位仅在眼射线、深度、光照条件和动态遮挡范围有效时复用静态散射，海面与移动光源保持实时求值。低一级能力或通用内联管线不可用时走 lib_6_3，RayGen、Miss、MachiTriangles、FogRayGen 在 SBT 的字节偏移为 0、64、128、192。命中组含 ClosestHit 和 AnyHit，最大递归深度 1，负载 20 字节、属性 8 字节。多次反弹由着色器循环负责。
 - `Rendering/ShaderCatalog.cs` 收录图形、双追踪路径及 cs_6_0 的 Resolve、ResolveRaw、ResolveScale 等入口。`WinExSpectrumTest.csproj` 引入 `Rendering/ShaderAssets.targets`，`Build/ShaderPrecompiler/ShaderPrecompiler.csproj` 与运行时共用 `ShaderCompiler`、拼接源码和嵌入资源。新增入口须同步目录及两边资源，若改根签名、资源布局或固定状态，要更新相应 `GpuPipelineCache` 版本键。复用材质 8 无需新增入口。
 
 ## 夜班街口的实现边界
 
-- [Blender 建模与导出脚本](../Build/FoliaMachi/cyberpunk.py)写出 501,427 个静态三角形，以及排风扇、列车和字形三个连续区间，共 514,835 个三角形。[打包与复现步骤](../External/Folia/Machi/README.md)使用 `pack-cyberpunk`。运行时只读取嵌入的 MCH4 压缩资源，无需安装 Blender 或 MCP。
-- `FoliaMachi.Cyberpunk.cs` 定义取景、列车时序、雨檐和蒸汽。`FoliaMachi.Actors.cs` 更新排风扇、列车和字带的实例变换。两条字带共用一个允许透明测试的 BLAS。进退场由播放时钟控制 TLAS 实例，词级回弹与扫色写入同帧字图，不重建 BLAS。跳播直接取目标姿态，暂停时冻结歌词动画。
+- [Blender 建模与导出脚本](../Build/FoliaMachi/cyberpunk.py)写出 1,189,303 个静态三角形，以及排风扇、列车和字形三个连续区间，共 1,260,315 个三角形。[打包与复现步骤](../External/Folia/Machi/README.md)使用 `pack-cyberpunk`。运行时读取嵌入的 MCH4 场景与 PBR1 材质数组，无需安装 Blender 或 MCP。
+- `FoliaMachi.Cyberpunk.cs` 定义取景、列车时序和雨檐。`FoliaMachi.SteamData.cs` 保存各高度的蒸汽光照。`FoliaMachi.Actors.cs` 更新排风扇、列车和字带的实例变换。两条字带共用一个允许透明测试的 BLAS。进退场由播放时钟控制 TLAS 实例，词级回弹与扫色写入同帧字图，不重建 BLAS。跳播直接取目标姿态，暂停时冻结歌词动画。
 - `Plan.WritePanel` 只写主区和译文区，前奏使用主区显示曲名和艺人。切歌时清空旧字，同一歌曲的视口改变时沿用现有排版直至新计划就绪。主区与译文共用材质 8，由辅助坐标 `UvY.Z = 6` 区分本景。字隙在主射线、遮挡和反射中都可穿透。此景不启用主板平面补光。
 - 超分或光线重建时，主射线与雾光相机射线排除字带实例掩码 4。反射、间接光和阴影继续读取同一张字图。`TidegateLyricsVS/PS` 在大气合成后、蒸汽和泛光前以输出分辨率绘制两条曲面，按场景深度遮挡，覆盖率供景深和降水使用。表 2 的 t6 绑定字图，`BoardFaces[0].Plane` 保存字带平移与灯光强度。修改建模脚本 `lyrics()` 的几何或图集布局时同步这两个入口和 `WeatherPS`。
-- `MachiTrace.hlsl` 中材质 22 使用 SurfaceAtlas 的沥青纹理，车辙与路缘汇水后走湿面反射，材质 23 读取现有频谱的 19 个频带。`BoardLighting.w` 供镜头控制本景的景深半径和焦内笔画保护。根签名、描述符、SBT 和最大递归深度保持原配置。
+- `MachiTrace.hlsl` 中材质 22 使用 `MachiMaterials.hlsl` 中以米为单位采样的沥青扫描纹理，车辙与路缘汇水后走湿面反射，材质 23 读取现有频谱的 19 个频带。`BoardLighting.w` 标记本景的焦内笔画保护。追踪管线键使用 `root-v15/materials-v2/area-lights-v1`，SBT 和最大递归深度保持不变。
 
 ### 四景的音乐映射与街口接入
 

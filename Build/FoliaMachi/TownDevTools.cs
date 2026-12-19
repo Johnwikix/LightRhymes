@@ -17,6 +17,7 @@ internal sealed class TownDevTools : IDisposable
     private readonly Process _browser;
     private string? _session;
     private int _request;
+    private bool _disposed;
 
     internal TownDevTools(string executable, string page, string directory)
     {
@@ -93,11 +94,24 @@ internal sealed class TownDevTools : IDisposable
         var wait = Stopwatch.StartNew();
         while (wait.Elapsed < TimeSpan.FromSeconds(30))
         {
-            if (_browser.HasExited)
-                throw new IOException($"Chromium exited before opening DevTools. {errors.GetAwaiter().GetResult()}");
+            // Edge can hand the isolated profile to a child and exit successfully
+            // before that child publishes the port. Its redirected pipes may stay open.
+            if (_browser.HasExited && _browser.ExitCode != 0)
+                throw new IOException($"Chromium exited with code {_browser.ExitCode} before opening DevTools. " +
+                    (errors.IsCompletedSuccessfully ? errors.Result : string.Empty));
             if (File.Exists(portFile))
             {
-                string[] endpoint = File.ReadAllLines(portFile);
+                // Chromium creates the file before releasing its exclusive write handle.
+                string[] endpoint;
+                try
+                {
+                    endpoint = File.ReadAllLines(portFile);
+                }
+                catch (IOException ex) when ((ex.HResult & 0xffff) == 32)
+                {
+                    Thread.Sleep(25);
+                    continue;
+                }
                 const string prefix = "/devtools/browser/";
                 if (endpoint.Length >= 2 && ushort.TryParse(endpoint[0], out ushort port) && port != 0 &&
                     endpoint[1].StartsWith(prefix, StringComparison.Ordinal) &&
@@ -194,10 +208,41 @@ internal sealed class TownDevTools : IDisposable
 
     public void Dispose()
     {
-        CloseConnection();
+        if (_disposed) return;
+        _disposed = true;
         try
         {
-            if (!_browser.HasExited)
+            RequestBrowserShutdown();
+        }
+        finally
+        {
+            CloseConnection();
+            StopLauncher();
+        }
+    }
+
+    private void RequestBrowserShutdown()
+    {
+        // The endpoint belongs to this export's fresh temporary profile.
+        // It remains usable if the original launcher has exited.
+        if (_socket.State != WebSocketState.Open) return;
+        _session = null;
+        _timeout.CancelAfter(TimeSpan.FromSeconds(2));
+        try
+        {
+            Command("Browser.close");
+        }
+        catch (IOException)
+        {
+            // Chromium can close the socket before acknowledging the request.
+        }
+    }
+
+    private void StopLauncher()
+    {
+        try
+        {
+            if (!_browser.WaitForExit(2000))
             {
                 _browser.Kill(entireProcessTree: true);
                 _browser.WaitForExit();

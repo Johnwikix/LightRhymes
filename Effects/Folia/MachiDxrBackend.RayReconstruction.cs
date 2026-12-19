@@ -51,7 +51,7 @@ internal sealed unsafe partial class MachiDxrBackend
     {
         int i = (int)signal;
         if (_signals[i] != null) return;
-        _signals[i] = Texture(SignalFormat(i));
+        _signals[i] = Texture(SignalFormat(i), signal == MachiDxrSignal.FogLight);
         for (int slot = 0; slot < FrameSlots; slot++) BindTraceOutput(slot, i);
     }
 
@@ -65,8 +65,11 @@ internal sealed unsafe partial class MachiDxrBackend
             try
             {
                 for (int i = 0; i < TraceOutputs; i++)
+                {
                     if (WritesTraceSignal(TraceGuides.RayReconstruction, (MachiDxrSignal)i))
                         EnsureTraceOutput((MachiDxrSignal)i);
+                    BindTraceOutput(RayReconstructionUavSlot, i);
+                }
                 RayReconstructionResult = CreateRayReconstruction(_device.NativePointer, commands.NativePointer,
                     6, 0, (uint)_renderSize.OutputWidth, (uint)_renderSize.OutputHeight, (uint)_width, (uint)_height, out _rayReconstruction);
             }
@@ -74,7 +77,13 @@ internal sealed unsafe partial class MachiDxrBackend
             {
                 RayReconstructionResult = exception.HResult;
             }
-            if (RayReconstructionResult != 0) RayReconstructionAvailable = false;
+            if (RayReconstructionResult != 0)
+            {
+                // The first trace hasn't been recorded. A failed allocation can
+                // leave a subset of the guides, even without a native context.
+                RayReconstructionAvailable = false;
+                ReleaseUnusedGuides(DirectionalNrd ? TraceGuides.NrdWithSuperResolution : TraceGuides.Nrd);
+            }
         }
         return RayReconstructionAvailable;
     }
@@ -122,6 +131,7 @@ internal sealed unsafe partial class MachiDxrBackend
                     EnsureTraceOutput(MachiDxrSignal.ReconstructionDepth);
                     EnsureTraceOutput(MachiDxrSignal.ReconstructionMotion);
                 }
+                else EnsureTraceOutput(MachiDxrSignal.Motion);
             }
             catch (ReconstructionSizeException) { SuperResolutionResult = -30; }
             catch (Exception error)

@@ -14,19 +14,19 @@ def z_up(p):
     return (p[0], -p[2], p[1])
 
 
-def linear(byte):
-    value = byte / 255
-    return value / 12.92 if value <= .04045 else ((value + .055) / 1.055) ** 2.4
-
-
 class Kit:
+    @staticmethod
+    def linear(byte):
+        value = byte / 255
+        return value / 12.92 if value <= .04045 else ((value + .055) / 1.055) ** 2.4
+
     def __init__(self, name):
         self.collection = bpy.data.collections.new(name)
         bpy.context.scene.collection.children.link(self.collection)
         self.materials = {}
 
     def mat(self, name, srgb_hex, roughness, metallic=0, emission=None, kind=0):
-        rgb = [linear(c) for c in bytes.fromhex(srgb_hex.lstrip("#"))]
+        rgb = [self.linear(c) for c in bytes.fromhex(srgb_hex.lstrip("#"))]
         key = (name, srgb_hex, roughness, metallic, tuple(emission or ()), kind)
         if key in self.materials:
             return self.materials[key]
@@ -118,11 +118,12 @@ def pack(collection):
             positions = [world @ v.co for v in mesh.vertices]
             normals = [(normal_matrix @ n.vector).normalized() for n in mesh.corner_normals]
             uv = mesh.uv_layers.active
+            axle = tuple(obj["rolling_axle"]) if "rolling_axle" in obj else None
             for face in mesh.loop_triangles:
                 if face.area < 1e-12:
                     continue
                 mat = mesh.materials[face.material_index]
-                batch = mat, uv is not None
+                batch = mat, uv is not None, axle
                 if batch not in batches:
                     batches[batch] = ({}, array('f'), array('I'))
                 lookup, vertices, indices = batches[batch]
@@ -142,17 +143,18 @@ def pack(collection):
         finally:
             evaluated.to_mesh_clear()
     return [dict(material=json.loads(mat["machi"]), vertices=encode(vertices),
-                 indices=encode(indices), hasUv=has_uv)
-            for (mat, has_uv), (_, vertices, indices) in batches.items()]
+                 indices=encode(indices), hasUv=has_uv, **({"rollingAxle": axle} if axle else {}))
+            for (mat, has_uv, axle), (_, vertices, indices) in batches.items()]
 
 
 SCENES = ("konbini", "station", "kowloon")
-VEHICLES = ("traffic", "sedan", "taxi", "kei", "ad-truck", "scooter")
+VEHICLES = ("traffic", "sedan", "taxi", "taxi-fleet", "kei", "ad-truck", "scooter")
 
 
 def export(model_id, directory):
     """Callable from Blender MCP. Only the newly created collection is exported."""
     import fixtures
+    import frontages
     import neighborhood
     import shops
     import vehicles
@@ -161,6 +163,7 @@ def export(model_id, directory):
     if model_id in SCENES:
         neighborhood.build(model_id, kit)
         fixtures.build(model_id, kit)
+        frontages.build(model_id, kit)
         {"konbini": shops.konbini, "kowloon": shops.kowloon, "station": shops.station}[model_id](kit)
     elif model_id == "window-plant":
         neighborhood.window_plant(kit)

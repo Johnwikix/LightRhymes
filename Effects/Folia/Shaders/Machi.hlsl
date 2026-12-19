@@ -3,7 +3,8 @@ struct SteamEmitter {
     float4 PositionHeight;
     float4 Profile; // base radius, tip radius, extinction per metre, weather response
     float4 Flow; // horizontal drift, turbulence, sunlight visibility
-    float4 LightPosition, LightRadiance;
+    float4 Radiance[4]; // Spherical mean at four heights, [0].w = daylight-dependent gain
+    float4 MeanDirection[4]; // Length encodes angular concentration, in the emitting set's coordinates
 };
 struct BoardFace {
     float4 Plane, U, V;
@@ -20,12 +21,14 @@ cbuffer MachiPost : register(b1) {
     SteamEmitter Steam[2];
     float3 SteamAmbient;
     float ShipSpeed;
-    float4 SteamSunDirection, SteamSunRadiance;
+    float4 SteamSunDirection, SteamSunRadiance; // W: local scattering density, cruise flag
     row_major float4x4 HullToWorld;
     float4 SteamMoonDirection, SteamMoonRadiance; // W: fog amount, sky reconstructed with scene.
     float4 BoardLighting; // white radiance, diffuse limit, face count, tidegate
     BoardFace BoardFaces[3];
     float4 GlintColors[3];
+    SeaMotion Water;
+    float4 WaterPrimary, WaterSecondary;
 };
 float SampleDeviceDepth(float2 uv) {
     return BackgroundHistoryTexture.SampleLevel(LinearClamp,uv+DepthUvOffset,0).x;
@@ -45,29 +48,7 @@ float SurfaceDepth(float2 position) {
     int2 texel=int2(floor((position/Screen.xy+DepthUvOffset)*size));
     return BackgroundHistoryTexture.Load(int3(clamp(texel,0,int2(size)-1),0)).x;
 }
-// Integrate a quadratic density profile through the illuminated section of
-// each rain volume. Clip the interval at the surface along this camera ray.
-float3 LampScatter(float3 eye, float3 direction, float distance, bool cruise) {
-    float3 scatter=0;
-    [unroll] for (int i=0;i<3;i++) {
-        float3 center=Glints[i].xyz;
-        if (cruise) center=mul(float4(center,1),HullToWorld).xyz;
-        float3 delta=center-eye;
-        float radius=Glints[i].w;
-        float along=dot(delta,direction);
-        float3 side=delta-along*direction;
-        float halfChord2=radius*radius-dot(side,side);
-        if (halfChord2<=0) continue;
-        float halfChord=sqrt(halfChord2);
-        float a=clamp(-along,-halfChord,halfChord);
-        float b=clamp(distance-along,-halfChord,halfChord);
-        float integral=(b-a)*(halfChord2-(a*a+a*b+b*b)/3);
-        scatter+=GlintColors[i].rgb*integral/max(.001,radius*radius);
-    }
-    return scatter;
-}
-// Color has already been reconstructed, but depth is still at trace resolution.
-// Reserve a one-texel margin around in-focus silhouettes before the lens gather.
+
 bool TidegateInFocus(float2 uv) {
     float2 p=uv+DepthUvOffset;
     float4 a=BackgroundHistoryTexture.GatherRed(LinearClamp,p,int2(-1,-1));
@@ -143,10 +124,10 @@ float4 AtmospherePS(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
     float daylight=Weather.w;
     float3 horizon=HorizonMist.rgb;
     float3 mist=MachiMist(horizon,daylight,fog,isCruise);
-    float scatter=(.009*rain+.005*snow)*(1-.90*daylight);
     float3 lampLight=0;
-    [branch] if (scatter>0) lampLight=scatter*LampScatter(eye,direction,reach,isCruise);
-    [branch] if (fog>0) lampLight+=FogScatter(uv,ViewDistance(sampledDepth));
+    // This grid contains the integrated rays through the true apertures.
+    // A second spherical halo would illuminate the back of every lamp.
+    [branch] if (SteamSunDirection.w>0) lampLight=FogScatter(uv,ViewDistance(sampledDepth));
     bool sky=depth>=1;
     if (isCruise) {
         float margin=OceanHorizonMargin(eye,direction);
@@ -249,9 +230,7 @@ float4 TidegateLyricsPS(TidegateVertex input):SV_Target {
         max(0,eye.y-Precipitation.x),max(0,eye.y+ray.y*distance-Precipitation.x),
         -1.8*Precipitation.yz*Scene.y,float4(Weather.xy,fog,Weather.w));
     float3 air=MachiMist(HorizonMist.rgb,Weather.w,fog,false)*(1-transmittance);
-    if (fog>0) air+=FogScatter(uv,distance);
-    float scatter=(.009*Weather.x+.005*Weather.y)*(1-.90*Weather.w);
-    if (scatter>0) air+=scatter*LampScatter(eye,direction,reach,false);
+    if (SteamSunDirection.w>0) air+=FogScatter(uv,distance);
     // MachiPanelPS has already multiplied the ink by glyph coverage.
     float daylight=1-smoothstep(.55,1.45,BoardFaces[0].Plane.w);
     float gain=input.uv.y<320.0/560 ? lerp(1.55,2.05,daylight) : 1.15;
@@ -259,26 +238,105 @@ float4 TidegateLyricsPS(TidegateVertex input):SV_Target {
     return float4(rgb*(1+.18*Scene.z),ink.a);
 }
 
-// A reconstructed pixel can straddle both a wire and the sky. Only
-// defocus it when the entire depth footprint lies on one side of focus.
-// Gather in device Z, which increases monotonically with view distance.
-float2 BlurRadii(float2 uv, float2 aperture) {
-    float4 z=BackgroundHistoryTexture.GatherRed(LinearClamp,uv+DepthUvOffset);
-    float nearest=min(min(z.x,z.y),min(z.z,z.w));
-    float farthest=max(max(z.x,z.y),max(z.z,z.w));
-    float2 bounds=float2(nearest,farthest);
-    if (SteamSunRadiance.w>.5) {
-        // On the wide ocean set, scale defocus by the inverse distance
-        // difference so changing the camera orbit keeps the hull resolved.
-        float2 relative=1-FocusDistance*((bounds+RayBasis[0].w)/RayBasis[1].w);
-        return aperture*smoothstep(.35,.95,relative*float2(1,-1));
-    }
-    float2 distance=RayBasis[1].w/(bounds+RayBasis[0].w);
-    float2 offset=(distance-FocusDistance)*float2(1,-1);
-    // Keep the resting lyric plane sharp. Let the near field roll off
-    // more slowly to retain detail across the street and shop entrances.
-    return aperture*smoothstep(3.4,float2(12.5,16),offset);
+// Radius of the thin-lens circle of confusion on a 24 mm high gate.
+// Positive values lie behind focus. Device Z is affine in reciprocal depth,
+// so there is no need to reconstruct a world position for every lens tap.
+float InfinityRadius()
+{
+    float focalMm = 12 / max(Scene.x, .001);
+    const float fNumber = 2.4;
+    return (Screen.y / 48) * focalMm * focalMm / (fNumber * max(1, 1000 * FocusDistance - focalMm));
 }
+
+float CoC(float z, float infinityRadius, float limit)
+{
+    float inverseDepth = (z + RayBasis[0].w) / RayBasis[1].w;
+    return clamp(infinityRadius * (1 - FocusDistance * inverseDepth), -limit, limit);
+}
+
+// Detect a near silhouette before the colour gather. The outer edge of its
+// disc can cover the sky or the focused street even when the centre is sharp.
+float ForegroundRadius(float2 uv, float infinityRadius, float limit)
+{
+    // CoC is monotone in device depth. Test only the closest
+    // silhouette on each ring, keeping all four texels per gather.
+    float3 closest = 1;
+    float2 direction = float2(1, 0);
+    [unroll] for (uint i = 0; i < 8; i++)
+    {
+        [unroll] for (uint j = 0; j < 3; j++)
+        {
+            float distance = limit * (.12 + .32 * j);
+            float4 z = BackgroundHistoryTexture.GatherRed(LinearClamp,
+                uv + DepthUvOffset + distance * direction / Screen.xy);
+            closest[j] = min(closest[j], min(min(z.x, z.y), min(z.z, z.w)));
+        }
+        direction = float2(direction.x - direction.y, direction.x + direction.y) * .70710678;
+    }
+    float extent = 0;
+    [unroll] for (uint ring = 0; ring < 3; ring++)
+    {
+        float radius = -CoC(closest[ring], infinityRadius, limit);
+        if (radius + 1 > limit * (.12 + .32 * ring)) extent = max(extent, radius);
+    }
+    return extent;
+}
+
+// Equal-area samples of a circular aperture. Integrate the far layer through
+// the centre's disc. A near sample instead scatters over its own disc with
+// inverse-area weighting, including on the far side of a silhouette.
+float3 LensDefocus(float2 uv, float3 centerColor, float centerAlpha, out float coreFocus)
+{
+    coreFocus = 1;
+    if (centerAlpha > 1) return centerColor;
+
+    float infinityRadius = InfinityRadius();
+    float limit = min(.014 * Screen.y, max(1, 5 * infinityRadius));
+    float mid = CoC(SurfaceDepth(uv * Screen.xy), infinityRadius, limit);
+    float nearExtent = max(-mid, ForegroundRadius(uv, infinityRadius, limit));
+    float extent = max(mid, nearExtent);
+    [branch] if (extent < .40) return centerColor;
+    float foreground = smoothstep(.38, 1.15, -mid);
+    float background = smoothstep(.38, 1.15, mid);
+    float4 nearLayer = 0, farLayer = 0, behind = 0;
+    const int pairs = 48;
+    float2 direction = float2(.92387953, .38268343);
+    float2 step = extent / Screen.xy;
+    [unroll] for (int i = 0; i < pairs; i++)
+    {
+        float ring = sqrt((i + .5) / pairs);
+        float r = ring * extent;
+        float2 delta = direction * ring * step;
+        direction = float2(-.73736888 * direction.x - .67549029 * direction.y,
+                            .67549029 * direction.x - .73736888 * direction.y);
+        [unroll] for (int side = -1; side <= 1; side += 2)
+        {
+            float2 coord = uv + delta * side;
+            float4 tap = LayerTexture.SampleLevel(LinearClamp, coord, 0);
+            float radius = CoC(SurfaceDepth(coord * Screen.xy), infinityRadius, limit);
+            if (tap.a > 1) radius = 0;
+            float4 sample = float4(tap.rgb, 1);
+            float nearRadius = max(0, -radius);
+            float nearWeight = smoothstep(.38, 1.15, nearRadius) * saturate(nearRadius - r + .5);
+            nearLayer += sample * (nearWeight / max(.56, nearRadius * nearRadius));
+            float farWeight = saturate(min(mid, radius) - r + .5) * smoothstep(0, .75, radius);
+            farLayer += sample * farWeight;
+            // Estimate the uncovered background at the near edge. Keep
+            // thin in-focus wires out of gathers for the distant skyline.
+            behind += sample * saturate(radius - mid - .8) * saturate(-mid - r + .5);
+        }
+    }
+    float3 back = centerColor;
+    if (farLayer.w > .001)
+        back = lerp(back, farLayer.rgb / farLayer.w, background);
+    if (behind.w > .001)
+        back = lerp(back, behind.rgb / behind.w, foreground);
+    float coverage = saturate(nearLayer.w * extent * extent / (2 * pairs));
+    if (behind.w < .001) coverage = max(coverage, foreground);
+    coreFocus = (1 - .75 * background) * (1 - .75 * coverage);
+    return nearLayer.w > .00001 ? lerp(back, nearLayer.rgb / nearLayer.w, coverage) : back;
+}
+
 float3 BoardRadiance(float2 uv) {
     float diffuser=PreviousStageTexture.SampleLevel(LinearClamp,uv+DepthUvOffset,0).y;
     if (diffuser<=0) return 0;
@@ -314,53 +372,15 @@ float4 LensPS(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
     bool tidegate=BoardLighting.w>0;
     float boardVisibility=tidegate ? 0 : max(0,atmosphere.a-1);
     [branch] if (ChromaticAberrationEnabled>.5) {
-        float2 shift=centered*dot(centered,centered)*.003;
+        float2 shift=centered*dot(centered,centered)*.00058;
         color.r=LayerTexture.SampleLevel(LinearClamp,uv+shift,0).r;
         color.b=LayerTexture.SampleLevel(LinearClamp,uv-shift,0).b;
     }
     [branch] if (DepthOfFieldEnabled>.5) {
-        // Far and near circle-of-confusion limits as fractions of image height.
-        float2 aperture=SteamSunRadiance.w>.5 ? float2(.00135,.00160)
-            : tidegate ? float2(.00072,.00090) : float2(.00245,.00165);
-        aperture*=Screen.y;
-        float radius=max(aperture.x,aperture.y);
-        float2 mid=BlurRadii(uv,aperture);
-        if (tidegate && atmosphere.a>1) mid=0;
-        float coreFocus=1-.65*saturate(max(mid.x,mid.y));
+        float coreFocus;
+        color=LensDefocus(uv,color,atmosphere.a,coreFocus);
         neonPeak*=coreFocus;
         boardVisibility*=coreFocus;
-        float2 dir=float2(1,0);
-        // The center anchors a barely defocused edge. Opposite taps enter the aperture
-        // together so changing focus cannot translate a straight pole sideways.
-        float4 nearSum=0,farSum=float4(color,1);
-        const int pairs=6;
-        [unroll] for(int i=0;i<pairs;i++) {
-            float ring=(i+.5)/pairs;
-            float r=ring*radius;
-            float area=2*ring;
-            float2 delta=dir*r/Screen.xy;
-            dir=float2(-.73736888*dir.x-.67549029*dir.y,.67549029*dir.x-.73736888*dir.y);
-            float2 plus=BlurRadii(uv+delta,aperture),minus=BlurRadii(uv-delta,aperture);
-            float4 a=LayerTexture.SampleLevel(LinearClamp,uv+delta,0);
-            float4 b=LayerTexture.SampleLevel(LinearClamp,uv-delta,0);
-            float farRadius=min(mid.x,min(plus.x,minus.x));
-            float farWeight=area*saturate(farRadius-r+.5)*saturate(farRadius);
-            if (tidegate && max(a.a,b.a)>1) farWeight=0;
-            farSum+=float4(a.rgb+b.rgb,2)*farWeight;
-            float2 nearRadius=float2(plus.y,minus.y);
-            float2 weight=saturate(nearRadius-r+.5)*smoothstep(0,1,nearRadius);
-            // Within a foreground surface preserve its centroid. At a silhouette
-            // the near tap alone can still spread over the background.
-            float inside=smoothstep(0,1,min(mid.y,min(plus.y,minus.y)));
-            weight=lerp(weight,min(weight.x,weight.y),inside);
-            nearSum+=area*float4(a.rgb*weight.x+b.rgb*weight.y,weight.x+weight.y);
-        }
-        color=lerp(color,farSum.rgb/farSum.a,saturate(mid.x));
-        // The paired rings already integrate the unit disk (sum of area
-        // weights = 2*pairs). A subpixel aperture keeps its sharp center.
-        float coverage=saturate(nearSum.a/(2*pairs));
-        if (atmosphere.a>1) coverage=0;
-        color=lerp(color,nearSum.rgb/max(nearSum.a,.0001),coverage);
     }
     [branch] if (boardVisibility>0)
         color+=BoardRadiance(uv)*boardVisibility;
@@ -368,7 +388,12 @@ float4 LensPS(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
     color*=1-.18*smoothstep(.35,1.15,length(v)*1.15);
     // Expose for the street after dusk. Keep the toe linear so low-reflectance
     // asphalt and dark lacquer retain detail under indirect illumination.
-    color=max(color,0)*lerp(1.65,1,Weather.w);
+    color=max(color,0)*lerp(1.56,1,Weather.w);
+    // Cool the fill in the shadows and gradually neutralize the colour
+    // cast at diffuse white. Preserve the radiance of HDR light sources.
+    float luminance=dot(color,float3(.2126,.7152,.0722));
+    float lowKey=(1-Weather.w)*(1-smoothstep(.018,.23,luminance));
+    color*=lerp(1,float3(.81,1.01,1.09),lowKey);
     return float4(color,1-neonPeak);
 }
 
@@ -427,7 +452,100 @@ float3 WeatherPosition(float3 seed, float3 motion, float centerDepth, out float 
     opacity = smoothstep(0, .65, min(margin.x, min(margin.y, margin.z)));
     return center + local;
 }
+float VolumeHash(float3 p) {
+    p = frac(p * .1031);
+    p += dot(p, p.yzx + 33.33);
+    return frac((p.x + p.y) * p.z);
+}
+
+float VolumeNoise(float3 p) {
+    float3 cell = floor(p), f = frac(p);
+    f = f * f * (3 - 2 * f);
+    float4 lower = float4(VolumeHash(cell), VolumeHash(cell + float3(1, 0, 0)),
+                          VolumeHash(cell + float3(0, 1, 0)), VolumeHash(cell + float3(1, 1, 0)));
+    cell.z++;
+    float4 upper = float4(VolumeHash(cell), VolumeHash(cell + float3(1, 0, 0)),
+                          VolumeHash(cell + float3(0, 1, 0)), VolumeHash(cell + float3(1, 1, 0)));
+    float4 z = lerp(lower, upper, f.z);
+    float2 x = lerp(z.xz, z.yw, f.x);
+    return lerp(x.x, x.y, f.y);
+}
+
+// Trace a ballistic droplet from the surface at birth, not the wave under it
+// now. A stable per-birth seed keeps the fine spray attached to each breaker.
+float4 EarlierBand(float4 band, float age)
+{
+    band.w -= age*(Water.speed*band.x - sqrt(Water.gravity*length(band.xy)));
+    return band;
+}
+
+float SprayRandom(uint x)
+{
+    x = (x ^ (x >> 16))*0x7feb352du;
+    x = (x ^ (x >> 15))*0x846ca68bu;
+    return ((x ^ (x >> 16)) & 0xffffffu) * (1.0/16777216.0);
+}
+
+Particle BowSpray(uint vertex, uint id)
+{
+    Particle o = (Particle)0;
+    float cycle = Water.time + SprayRandom(id + 71);
+    float age = frac(cycle);
+    if (age > .76) return o;
+    uint batch = id*461u + (uint)floor(cycle)*8273u;
+    float side = (id & 1) != 0 ? 1 : -1;
+    float aft = .53 + 3.62*SprayRandom(batch+1);
+    float offset = SprayRandom(batch+2) - .5;
+    float2 origin = float2(12.75-aft, side*(BowBeam(aft)+.38*offset));
+    SeaMotion launch = Water;
+    launch.time -= age;
+    // Matches the fine grid around the bow in cruise.py.
+    const float pitch = .055;
+    float4 wind;
+    float3 incident = IncidentWaves(launch,origin,pitch,EarlierBand(WaterPrimary,age),
+        EarlierBand(WaterSecondary,age),wind);
+    float2 wake = Wake(launch,origin,pitch);
+    float breaking = smoothstep(-.13,.16, .34*incident.x + .85*wind.x - .12*incident.y);
+    float crest = saturate(wake.y) * smoothstep(.48,1.1,aft)*(1-smoothstep(3.1,4.2,aft));
+    // Packets of entrained air are carried aft. The same packet drives
+    // neighbouring launches, leaving dark water between successive fans.
+    float air = VolumeNoise(float3(1.76*(aft-.60*launch.time), .93*launch.time, 7.36*side));
+    float pocket = smoothstep(.30,.63,air+.27*wind.x);
+    float energy = crest*(.11 + .89*breaking)*(.09+.91*pocket);
+    if (energy < .015) return o;
+
+    bool mist = SprayRandom(batch+3) < .83;
+    float up = (.55+1.04*SprayRandom(batch+4))*(.78+.34*energy);
+    if (mist) up *= .88;
+    float flight = 2*up / Water.gravity;
+    float fade = smoothstep(0,.09,age)*(1-smoothstep(.64,1.15,age/flight));
+    if (fade <= 0) return o;
+    float2 drift = float2(-Water.speed*(.32+.56*SprayRandom(batch+5)),side*(.56+.85*SprayRandom(batch+6)));
+    float2 p = origin + drift*age;
+    p += ApparentWind()*age*age*(mist?.32:.13);
+    float height = incident.x + saturate(Water.speed/3)*wake.x + age*(up-.5*Water.gravity*age);
+    float4 clipPos = mul(float4(p.x,height,p.y,1),Camera);
+    if (clipPos.w <= .5) return o;
+    float pixelsPerMeter = Screen.y/(2*Scene.x*clipPos.w);
+    float diameter = mist ? (.051+.12*age+.033*offset) : .016+.011*offset;
+    float width = max(1.38,pixelsPerMeter*diameter);
+    o.uv = float2(vertex < 2,vertex & 1);
+    o.pos = clipPos;
+    float2 span = (o.uv*2-1)*width;
+    if (mist)
+    {
+        float2 along = mul(float4(drift.x,up-Water.gravity*age,drift.y,0),Camera).xy*Screen.xy;
+        along *= rsqrt(max(.0001,dot(along,along)));
+        span += .65*along*dot(span,along);
+    }
+    o.pos.xy += span*o.pos.w/Screen.xy;
+    o.kind = mist ? 4 : 5;
+    o.strength = energy*fade*saturate(diameter*pixelsPerMeter/width);
+    return o;
+}
+
 Particle WeatherVS(uint vertex:SV_VertexID,uint id:SV_InstanceID) {
+    [branch] if (FirstSkippedParticle == 0xfffffffeu) return BowSpray(vertex,id);
     // Keep the original particle seeds and drip indices when either layer is absent.
     if (id >= FirstSkippedParticle) id += FirstSkippedParticle == 0 ? RainParticles : SnowParticles;
     Particle o=(Particle)0;
@@ -515,7 +633,21 @@ Particle WeatherVS(uint vertex:SV_VertexID,uint id:SV_InstanceID) {
     float diameter=clamp(pixelsPerMeter*lerp(.011,.026,seed),1.45,6)+4*blur;
     float width=snow ? diameter : clamp(1.18+.0025*pixelsPerMeter,1.3,3.2)+blur;
     float2 offset=(q.x-.5)*across*width;
-    o.pos=snow ? clipPos : lerp(clipPos,tail,q.y*min(1,.052*Screen.y/max(span,.001)));
+    float exposure=min(1,.052*Screen.y/max(span,.001));
+    if (cruise && !snow) {
+        // Foreground drops spread across a larger circle of confusion.
+        // Integrate a shorter shutter with a soft limit instead of cutting
+        // every close trail off at exactly the same screen-space length.
+        float coc=smoothstep(0,1,saturate((13-clipPos.w)/10));
+        float limit=Screen.y*lerp(.029,.049,Hash(float2(id,111)));
+        float shutter=lerp(.64,.87,seed);
+        float projected=span*shutter/limit;
+        exposure=shutter*rsqrt(1+projected*projected);
+        offset*=1+.91*coc;
+        float illumination=max(o.glint.r,max(o.glint.g,o.glint.b));
+        o.strength*=lerp(.65,1,saturate(illumination*3))*(1-.70*coc);
+    }
+    o.pos=snow ? clipPos : lerp(clipPos,tail,q.y*exposure);
     if(snow) offset+=(q.y-.5)*along*(diameter+min(.75*diameter,span));
     o.pos.xy+=offset*2*o.pos.w/Screen.xy;
     o.kind=snow?1:0;
@@ -539,6 +671,12 @@ float4 WeatherPS(Particle p):SV_Target {
         color=lerp(float3(.57,.70,.91),float3(.92,.96,1),Weather.w)+.69*lit;
     } else if(p.kind==3) {
         a=.46*(1-smoothstep(.04,.34,abs(q.y-.95*abs(q.x)+.57)))*(1-abs(q.x));
+    } else if (p.kind>=4) {
+        // The same cool sky and cloud attenuation as the whitewater below.
+        float3 sky=lerp(float3(.22,.36,.62),float3(.73,.83,.91),Weather.w);
+        color=sky*(1-.70*Weather.x-.23*Weather.z)+.62*Scene.z;
+        float radial=saturate(1-dot(q,q));
+        a=p.kind==4 ? .042*radial*radial : .54*radial;
     } else a=.43*(1-smoothstep(.1,1,dot(q,q)));
     // Soften particles as they meet the reconstructed surface, including
     // the actual displaced water rather than a horizontal sea-level plane.
@@ -626,25 +764,6 @@ SteamVertex SteamVS(uint vertex:SV_VertexID,uint id:SV_InstanceID) {
     return o;
 }
 
-float SteamHash(float3 p) {
-    p = frac(p * .1031);
-    p += dot(p, p.yzx + 33.33);
-    return frac((p.x + p.y) * p.z);
-}
-
-float SteamNoise(float3 p) {
-    float3 cell = floor(p), f = frac(p);
-    f = f * f * (3 - 2 * f);
-    float4 lower = float4(SteamHash(cell), SteamHash(cell + float3(1, 0, 0)),
-                          SteamHash(cell + float3(0, 1, 0)), SteamHash(cell + float3(1, 1, 0)));
-    cell.z++;
-    float4 upper = float4(SteamHash(cell), SteamHash(cell + float3(1, 0, 0)),
-                          SteamHash(cell + float3(0, 1, 0)), SteamHash(cell + float3(1, 1, 0)));
-    float4 z = lerp(lower, upper, f.z);
-    float2 x = lerp(z.xz, z.yw, f.x);
-    return lerp(x.x, x.y, f.y);
-}
-
 float CruiseSteamDensity(SteamEmitter source, float3 local, float3 settled, float extent, float seed) {
     // In this frame x is distance along the exhaust axis; y and z span a puff.
     // Recently emitted smoke follows the funnel. Older puffs mix into the moving air.
@@ -664,7 +783,7 @@ float CruiseSteamDensity(SteamEmitter source, float3 local, float3 settled, floa
     // Texture and emission pulses share a birth time, so features travel aft
     // together and remain recognisable across successive frames.
     float3 field=float3(crossSection*(1.6/radius),1.8*born+seed);
-    float eddies=.68*SteamNoise(field)+.32*SteamNoise(field*2.07+float3(7,3,11));
+    float eddies=.68*VolumeNoise(field)+.32*VolumeNoise(field*2.07+float3(7,3,11));
     float opacity=lerp(.24,1,pulse)*lerp(.24,1,smoothstep(.27,.75,eddies));
     // As the cross section expands the same exhaust mixes into more air.
     // This also keeps overlapping plumes from forming a bright cap downwind.
@@ -687,12 +806,26 @@ float SteamDensity(SteamEmitter source, float3 world, float2 drift) {
         // Noise advects through the plume in world space as the steam rises and dilutes.
         float3 field = float3(plume.x * 7.3, local.y * 4.4, plume.y * 7.3) + seed;
         field.y -= time * .86;
-        float noise = .68 * SteamNoise(field) + .32 * SteamNoise(field * 2.31 + float3(7, 3, 11));
+        float noise = .68 * VolumeNoise(field) + .32 * VolumeNoise(field * 2.31 + float3(7, 3, 11));
         float strands = lerp(.13, 1, smoothstep(.27, .77, noise));
         float dilution = smoothstep(0, .07, h) * (1 - smoothstep(.59, 1, h));
         density = source.Profile.z * dilution * core * core * strands;
     }
     return density;
+}
+
+// Integrate the phase function at each irradiance sample before interpolating
+// along the plume. The original mean already contains the isotropic 1/(4*pi).
+float3 SteamScattering(SteamEmitter source, float3 ray, float age) {
+    float t = saturate(age) * 3;
+    float3 value = 0;
+    [unroll] for (uint k = 0; k < 4; k++) {
+        float3 g = .38 * source.MeanDirection[k].xyz;
+        float gg = dot(g, g);
+        float phase = 1 + gg - 2 * dot(ray, g);
+        value += source.Radiance[k].rgb * ((1 - gg) * rsqrt(phase * phase * phase) * saturate(1 - abs(t - k)));
+    }
+    return value * source.Radiance[0].w;
 }
 
 float4 SteamPS(SteamVertex i):SV_Target {
@@ -727,7 +860,8 @@ float4 SteamPS(SteamVertex i):SV_Target {
     float3 densityPosition=densityOrigin+densityRay*(start+.5*stepLength);
     float moisture = max(Weather.x, max(Weather.y, Weather.z));
     float strength = 1 + source.Profile.w * moisture;
-    // Single scattering uses both celestial sources and one nearby practical light per emitter.
+    // Local scattering follows the plume. The liner's light field is in hull space.
+    float3 sourceRay = cruise ? mul((float3x3)HullToWorld, ray) : ray;
     const float g = .38;
     float2 angle = 1 + g*g - 2*g*float2(dot(ray, SteamSunDirection.xyz), dot(ray, SteamMoonDirection.xyz));
     float2 phase = ((1 - g*g) / 12.56637) * rsqrt(angle * angle * angle);
@@ -743,8 +877,8 @@ float4 SteamPS(SteamVertex i):SV_Target {
         else
             density=SteamDensity(source,samplePosition,volume.drift);
         [branch] if (density > .0001) {
-            float3 toLight = source.LightPosition.xyz - samplePosition;
-            float3 light = sky + source.LightRadiance.rgb / (.24 + 3 * dot(toLight, toLight));
+            float age = cruise ? densityPosition.x / volume.extent : densityPosition.y / source.PositionHeight.w;
+            float3 light = sky + SteamScattering(source, sourceRay, age);
             float segmentTransmission = exp(-density * strength * stepLength);
             scattering += transmission * (1 - segmentTransmission) * light;
             transmission *= segmentTransmission;

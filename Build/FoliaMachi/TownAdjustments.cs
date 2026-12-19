@@ -21,7 +21,6 @@ internal static partial class TownAdjustments
     private static readonly DonorOperation[] DonorOperations =
     [
         new("vending", @"^Vending[01]$"),
-        new("shelf", @"^Shelf\d+$"),
         new("fridgeRack", "^Fridge$", ["Rack"], Individual: true),
         new("fridgeHandle", "^Fridge$", ["Handle"], Individual: true),
         new("counter", "^Counter$"),
@@ -36,28 +35,73 @@ internal static partial class TownAdjustments
         if (scene.Id == "konbini")
             FitRainyCorner(scene, donorPath);
         if (scene.Id is "konbini" or "station")
+        {
             FitTraffic(scene.Root, models);
+            ShapeBanners(scene);
+        }
 
         switch (scene.Id)
         {
             case "konbini":
                 RemoveOriginalPoleHardware(scene);
+                FitCornerArtistSign(scene);
+                FitShopEntry(scene);
+                // Move the sign to the upstream corner of the crossing. The old
+                // position hides the shop fascia from across the intersection.
+                TownNode stop = scene.Root.Require("StopSign");
+                SetPosition(stop, stop.Local.Translation with { X = -.72f });
                 break;
             case "station":
                 FitStationVehicles(scene, models);
+                FitForecourtEquipment(scene.Root);
                 LowerForecourtLamp(scene.Root);
-                foreach (TownNode original in scene.Root.Descendants().Where(node => node.Name is "Pump/hose" or "Pump/nozzle" or "Manhole").ToArray())
+                TownNode canopy = scene.Root.Require("Canopy/sign0");
+                SetScale(canopy, new(.93f, .93f, 1));
+                SetPosition(canopy, canopy.Local.Translation - Vector3.UnitX * .44f);
+                // The arrow, animated chaser bulbs and sign textures live on
+                // separate nodes. Keep the complete sign outside the truck's
+                // sightline at the shallow end of the camera track.
+                foreach (string name in new[] { "MotelSign", "Motel/tall", "Motel/name", "Motel/vacancy", "Motel/bulbs", "Lights/motel" })
+                {
+                    var panel = scene.Root.Require(name);
+                    SetPosition(panel, panel.Local.Translation + new Vector3(-.98f, 0, .16f));
+                }
+                foreach (TownNode original in scene.Root.Descendants().Where(node => node.Name is "Pump/hose" or "Pump/nozzle" or "Manhole" or "WheelStop" or "Tire").ToArray())
                     original.Remove();
                 break;
             case "kowloon":
+                FitAlleyLamp(scene.Root);
                 FitScooters(scene.Root, models);
                 FitWindowPlants(scene.Root, models);
-                FitHandcart(scene);
+                ReplaceMarketProps(scene.Root);
+                // The low cross-street run cuts through the roof spectrum.
+                // The Blender service drops now connect both crossarms to the roof.
+                TownNode cables = scene.Root.Require("Cables");
+                foreach (TownNode run in cables.Children.ToArray())
+                {
+                    if (run.Bounds().Max.X > 5)
+                        run.Remove();
+                }
+                TownNode projection = scene.Root.Require("Hologram/panel");
+                SetPosition(projection, projection.Local.Translation + new Vector3(-.98f, -.245f, 0));
                 break;
             default:
                 throw new InvalidDataException($"Unknown Machi town {scene.Id}.");
         }
         scene.Root.Add(models.Create(scene.Id));
+    }
+
+    private static void FitCornerArtistSign(TownScene scene)
+    {
+        // Both flags and the timber screen hide the original window poster.
+        // Reuse its live UVs on the little lightbox above the store entrance.
+        const string face = "spectrum:corner-artist";
+        TownNode poster = scene.Root.Require("Poster0");
+        scene.Textures.Add(face, new(new PixelAtlas(1, 2, [17, 28, 42, 255, 26, 52, 57, 255]),
+            [1, 0, 0, 0, 1, 0, 0, 0, 1], 1001, 1001, true));
+        poster.Material = Material(poster) with { Texture = face };
+        poster.Local = Matrix4x4.CreateScale(2.20f / .56f, .34f / .80f, 1) *
+            Matrix4x4.CreateTranslation(-2.24f, 3.536f, .70f);
     }
 
     private static void FitTraffic(TownNode root, Models models)
@@ -71,6 +115,27 @@ internal static partial class TownAdjustments
         car.Add(model);
     }
 
+    private static void FitForecourtEquipment(TownNode root)
+    {
+        // The pylon and both live price surfaces have independent transforms.
+        // The enamel trim and 24-hour plate in roadside.fuel_pavilion share this pose.
+        TownNode pylon = root.Require("Pylon");
+        Vector3 offset = new Vector3(6.60f, 0, 1.12f) - pylon.Local.Translation;
+        SetPosition(pylon, pylon.Local.Translation + offset);
+        foreach (string name in new[] { "Pylon/face0", "Pylon/face1" })
+        {
+            TownNode face = root.Require(name);
+            SetPosition(face, face.Local.Translation + offset);
+        }
+
+        // Keep the air hose clear of the saloon's rear bumper.
+        foreach (string name in new[] { "AirPump", "AirPump/hose" })
+        {
+            TownNode part = root.Require(name);
+            SetPosition(part, part.Local.Translation - .09f * Vector3.UnitX);
+        }
+    }
+
     private static void LowerForecourtLamp(TownNode root)
     {
         // The original five-metre pole crosses the truck screen. Shorten the
@@ -82,9 +147,9 @@ internal static partial class TownAdjustments
         if (bounds.Max.X - bounds.Min.X > 2 || bounds.Max.Z - bounds.Min.Z > 1)
             throw new InvalidDataException("Cannot isolate the forecourt lamp.");
 
-        const float height = 2.55f;
+        const float height = 3.40f;
         // Swing the arm into the aisle to leave the taxi roof display visible.
-        var swivel = Matrix4x4.CreateRotationY(-MathF.PI / 3, new(.90f, 0, 1.85f));
+        var swivel = Matrix4x4.CreateRotationY(-MathF.PI * .73f, new(.90f, 0, 1.85f));
         // Record world poses before adjusting a possible parent of the head.
         var parts = lamp.Descendants().Where(node => node.Geometry is not null)
             .Select(node => (Node: node, node.World)).ToArray();
@@ -102,7 +167,19 @@ internal static partial class TownAdjustments
                 : Matrix4x4.CreateTranslation(0, height - 5, 0) * swivel;
             if (!Matrix4x4.Invert(part.Parent!.World, out var inverse))
                 throw new InvalidDataException("Cannot position the forecourt lamp.");
-            part.Local = world * adjustment * inverse;
+            part.Local = world * adjustment * Matrix4x4.CreateTranslation(.77f, 0, -.14f) * inverse;
+        }
+    }
+
+    private static void FitAlleyLamp(TownNode root)
+    {
+        // Swing the arm clear of the blade sign and of the portrait orbit.
+        // The shaft, transformer and overhead wires retain their fixings.
+        var swivel = Matrix4x4.CreateRotationY(.39f, new(5.55f, 0, -1.15f));
+        foreach (string name in new[] { "LampArm", "LampHead", "LampLens", "Lights/lamp" })
+        {
+            TownNode part = root.Require(name);
+            part.Local *= swivel;
         }
     }
 
@@ -114,13 +191,21 @@ internal static partial class TownAdjustments
         if (faces.Count > 0)
             scene.Textures.Add(VacancyTexture, ReadVacancyTexture());
 
+        int taxiNumber = 0;
         foreach (TownNode car in parked)
         {
+            // The longitudinal engine and boot need the remaining clearance from the rear air service pedestal.
+            if (car.Name == "PumpCar")
+                SetPosition(car, car.Local.Translation with { X = 3.82f });
+
             TownNode? andon = car.Children.FirstOrDefault(node => node.Name == "Taxi/andon");
-            string modelName = car.Name == "KeiTruck" ? "kei" : andon is null ? "sedan" : "taxi";
+            bool fleet = andon is not null && taxiNumber != 0;
+            string modelName = car.Name == "KeiTruck" ? "kei" : andon is null ? "sedan" : fleet ? "taxi-fleet" : "taxi";
             TownMaterial body = Material(car.RequireChild(modelName == "kei" ? "Kei/chassis" : "Car/body"));
-            TownNode model = ReplaceVehicle(models, modelName, (VehiclePaint, body.Color),
-                ("Taxi livery", andon?.Material?.Color));
+            TownNode model = ReplaceVehicle(models, modelName,
+                (VehiclePaint, fleet ? TownColors.LinearRgb(0x12615d) : body.Color),
+                ("Taxi livery", fleet ? TownColors.LinearRgb(0xeee2c1) : andon?.Material?.Color),
+                ("Woven upholstery", fleet ? TownColors.LinearRgb(0x34474a) : null));
             if (andon is not null)
             {
                 Vector3 center = andon.World.Translation;
@@ -131,6 +216,7 @@ internal static partial class TownAdjustments
                 TownNode vacant = car.RequireChild("Taxi/vacant");
                 vacant.Material = new("", Vector3.One, VacancyTexture, null, null, null, false, true, false, null, 0, 0);
                 SetScale(vacant, new(0.77f, 0.75f, 1));
+                FitTaxiDetails(car, model, taxiNumber++);
             }
             car.Keep("Shadow", "Taxi/vacant");
             car.Add(model);
@@ -146,14 +232,45 @@ internal static partial class TownAdjustments
             ("Truck cargo enamel", Material(box).Color));
         replacement.Local = Matrix4x4.CreateRotationY(MathF.PI / 2) *
             Matrix4x4.CreateTranslation(bounds.Min.X + 3.475f, 0, bounds.Center.Z);
+        // Raise the screen above both taxi roof translations. Move its
+        // bezel and running lights with the taller body in vehicles.py.
+        const float lift = .61f;
+        TownNode screen = root.Descendants().Single(node => node.Material?.Name == "machi:lyricScreen");
+        SetPosition(screen, screen.Local.Translation + Vector3.UnitY * lift);
         truck.Keep("Truck/bezel", "Marker", "Truck/shadow");
+        foreach (TownNode part in truck.Children)
+        {
+            if (part.Name == "Truck/bezel" || (part.Name == "Marker" && part.Local.Translation.Y > 2))
+                SetPosition(part, part.Local.Translation + Vector3.UnitY * lift);
+        }
         truck.Add(replacement);
+    }
+
+    private static void FitTaxiDetails(TownNode car, TownNode model, int number)
+    {
+        // The dynamic LED must be outside the front wall of the roof box.
+        TownNode face = model.Children.Single(part => part.Material?.Kind == 6);
+        var bounds = face.Bounds();
+        float front = model.Children.Where(part => part != face && part.Geometry is not null)
+            .SelectMany(part => Geometry(part).Positions)
+            .Where(point => point.Y >= bounds.Min.Y).Max(point => point.Z);
+        if (bounds.Min.Z <= front)
+            throw new InvalidDataException("Taxi LED is inside its roof housing.");
+
+        // Pose the whole vehicle after resolving its original world-space
+        // translation face. This keeps the decals, glass, lamps and LED aligned.
+        bool fleet = number != 0;
+        Vector3 translation = car.Local.Translation + (fleet
+            ? new Vector3(-.067f, 0, .159f)
+            : new Vector3(.026f, 0, -.11f));
+        car.Local = Matrix4x4.CreateRotationY(fleet ? -.044f : .13f) * car.Local;
+        SetPosition(car, translation);
     }
 
     private static void FitScooters(TownNode root, Models models)
     {
         TownNode[] scooters = root.Descendants().Where(node => node.Type == "Group" && node.Name == "Scooter").ToArray();
-        (float X, float Z, double Yaw)[] bays = [(-2.36f, 4.58f, Math.PI / 2 - 0.065), (-2.12f, 5.39f, Math.PI / 2 + 0.085)];
+        (float X, float Z, double Yaw)[] bays = [(-2.11f, 4.36f, Math.PI / 2 - .371), (-1.925f, 5.522f, Math.PI / 2 + .279)];
         if (scooters.Length != bays.Length)
             throw new InvalidDataException($"Expected two Kowloon scooters, found {scooters.Length}.");
 
@@ -223,12 +340,57 @@ internal static partial class TownAdjustments
 
                 if (operation.Category == "ac")
                     FitAcFan(scene, target, replacement);
+                if (operation.Category == "vending" && target.Name == "Vending1")
+                {
+                    TownNode shell = replacement.RequireChild("RainyCorner/vending/red");
+                    shell.Material = Material(shell) with { Color = scene.NamedMaterials["brand2"].Color };
+                }
                 foreach (TownNode child in original)
                     child.Remove();
                 target.Add(replacement);
+                if (operation.Category == "lamp")
+                {
+                    // Turn the outreach down the side street. The original
+                    // angle hid the shop's translated line on the high orbit.
+                    var post = new Vector3(5.595f, 0, -1.20f);
+                    if (!Matrix4x4.Invert(target.World, out var inverse))
+                        throw new InvalidDataException("Cannot position the corner street lamp.");
+                    replacement.Local = replacement.World * Matrix4x4.CreateRotationY(-1.09f, post) * inverse;
+                }
             }
         }
         scene.Root.Descendants().FirstOrDefault(node => node.Name == "SampleCans")?.Remove();
+    }
+
+    private static void FitShopEntry(TownScene scene)
+    {
+        // The Blender shelves and stock share the source glass doors, floor and
+        // cooler racks. Their retail packaging replaces the flat colour proxies.
+        foreach (string name in new[] { "Magazines", "Shelf0", "Shelf1", "Products", "Bottles", "UmbrellaStand" })
+            scene.Root.Require(name).Remove();
+        scene.Root.Descendants().FirstOrDefault(node => node.Name == "OpenUmbrella")?.Remove();
+        foreach ((string side, int sign) in new[] { ("left", -1), ("right", 1) })
+        {
+            TownNode jamb = scene.Root.Require("Jamb/" + side);
+            SetScale(jamb, new(1, 1, .54f));
+            SetPosition(jamb, jamb.Local.Translation with { Z = .347f });
+            TownNode door = scene.Root.Require("Door/" + side);
+            TownMaterial rubber = Material(door.RequireChild("Pull"));
+            TownMaterial frame = Material(door.Children.First(child => child.Name == "Stile"));
+            // Leave room at the meeting stile for the paired compression seals.
+            SetPosition(door, door.Local.Translation with { X = -.4f + sign * .462f });
+            door.Add(Mesh("Compression seal", TownPrimitives.Box(.006, 2.018, .035), rubber, new(-sign * .459f, 1.01f, 0)));
+            door.Add(Mesh("Sweep", TownPrimitives.Box(.914, .008, .039), rubber, new(0, -.002f, 0)));
+            door.Add(Mesh("Lower trim", TownPrimitives.Box(.869, .042, .006), rubber, new(0, .036f, .024f)));
+            for (int s = -1; s <= 1; s += 2)
+            {
+                door.Add(Mesh("Glazing bead", TownPrimitives.Box(.013, 1.884, .024), rubber, new(s * .408f, 1.03f, 0)));
+                door.Add(Mesh("Glazing bead", TownPrimitives.Box(.818, .012, .026), rubber, new(0, 1.03f + s * .938f, 0)));
+                door.Add(Mesh("Roller shoe", TownPrimitives.Box(.097, .026, .022), frame, new(s * .324f, 2.018f, 0)));
+                door.Add(Mesh("Lower rail lock", TownPrimitives.Cylinder(.009, .009, .007, 8, turn: true), frame,
+                    new(s * .389f, .036f, .03f)));
+            }
+        }
     }
 
     private static TownNode ReadDonor(TownScene scene, string category, JsonElement source)
@@ -244,6 +406,8 @@ internal static partial class TownAdjustments
         {
             string name = item.Name;
             JsonElement data = item.Value;
+            if (category == "vending" && name is "blue" or "green" or "orange")
+                continue;
             TownMaterial material = DonorMaterial(scene, category, name);
             bool requiresEmission = requiredEmitters.Contains(name);
             if (data.TryGetProperty("surface", out JsonElement surface))
@@ -262,6 +426,16 @@ internal static partial class TownAdjustments
                 throw new InvalidDataException($"RainyCorner {category}/{name} lacks physical light data.");
             var geometry = new TownGeometry(ReadVectors(data.GetProperty("positions")), ReadVectors(data.GetProperty("normals")),
                 null, null, data.GetProperty("indices").EnumerateArray().Select(index => index.GetInt32()).ToArray(), null, null);
+            if (category == "vending" && name == "red")
+            {
+                // The pinned donor shares one material between the housing and
+                // the first column of sample cans. The housing ends at -1.175 m
+                // and all four samples sit in front of -1.163 m.
+                int[] shell = geometry.Indices.Where(i => geometry.Positions[i].Z < -1.17f).ToArray();
+                if (shell.Length == 0 || shell.Length == geometry.Indices.Length || shell.Length % 3 != 0)
+                    throw new InvalidDataException("Unexpected RainyCorner sample-can geometry.");
+                geometry = geometry with { Indices = shell };
+            }
             template.Add(Mesh($"{template.Name}/{name}", geometry, material, Vector3.Zero));
         }
         foreach (string required in requiredEmitters)
@@ -275,7 +449,6 @@ internal static partial class TownAdjustments
         string? role = (category, key) switch
         {
             ("vending", "red") => "vendingBody",
-            ("vending", "green") => "brand2",
             ("counter", "white") => "counter",
             ("ac", "white") => "acUnit",
             _ => DonorRoles.GetValueOrDefault(key),
@@ -344,61 +517,20 @@ internal static partial class TownAdjustments
         }
     }
 
-    private static void FitHandcart(TownScene scene)
+    private static void ReplaceMarketProps(TownNode root)
     {
-        TownNode props = scene.Root.Require("Props");
-        TownNode surface = scene.Root.Require("Surface/alley");
-        TownNode[] parts = props.Children.Where(node => node.Name == "Cart").ToArray();
-        if (parts.Length != 8)
-            throw new InvalidDataException("Missing Kowloon handcart parts.");
-
-        TownNode bed = parts[0], firstHandle = parts[3], secondHandle = parts[4];
-        TownNode firstWheel = parts[5], secondWheel = parts[6], foot = parts[7];
-        TownMaterial bedMaterial = Material(bed);
-        TownMaterial steel = scene.NamedMaterials["darkMetal"];
-        TownMaterial hub = scene.NamedMaterials["chrome"];
-        float ground = surface.World.Translation.Y;
-        var (bedMin, bedMax) = bed.Bounds();
-        float railY = bedMin.Y - 0.025f;
-
-        TownGeometry wheelHub = TownPrimitives.Cylinder(0.071, 0.071, 0.084, 20, turn: true);
-        foreach (TownNode wheel in new[] { firstWheel, secondWheel })
-        {
-            Vector3 position = wheel.Local.Translation;
-            position.Y += ground - wheel.Bounds().Min.Y;
-            SetPosition(wheel, position);
-            AddCart("Hub", wheelHub, hub, position);
-        }
-
-        Vector3 first = firstWheel.Local.Translation;
-        float end = secondWheel.Local.Translation.Z;
-        AddCart("Axle", TownPrimitives.Cylinder(0.024, 0.024, (double)end - first.Z, 12, turn: true), steel,
-            new(first.X, first.Y, (first.Z + end) * 0.5f));
-        float hangerBottom = first.Y - 0.04f;
-        TownGeometry rail = TownPrimitives.Box((double)bedMax.X - bedMin.X - 0.06, 0.085, 0.065);
-        TownGeometry hanger = TownPrimitives.Box(0.092, (double)railY - hangerBottom, 0.05);
-        foreach (TownNode handle in new[] { firstHandle, secondHandle })
-        {
-            float z = handle.Local.Translation.Z;
-            AddCart("Frame rail", rail, bedMaterial, new(bed.Local.Translation.X, railY, z));
-            AddCart("Axle hanger", hanger, steel, new(first.X, (railY + hangerBottom) * 0.5f, z));
-        }
-
-        double width = (double)secondHandle.Local.Translation.Z - firstHandle.Local.Translation.Z + 0.065;
-        Vector3 footPosition = foot.Local.Translation;
-        AddCart("Foot crossmember", TownPrimitives.Box(0.095, 0.085, width), bedMaterial,
-            new(footPosition.X, railY, footPosition.Z));
-        float footTop = foot.Bounds().Max.Y;
-        double footHeight = Geometry(foot).Height ?? throw new InvalidDataException("Kowloon handcart foot has no height.");
-        float footBase = ground + 0.012f;
-        footPosition.Y = (footTop + footBase) * 0.5f;
-        Vector3 footScale = Decompose(foot).Scale with { Y = (float)((footTop - footBase) / footHeight) };
-        SetPosition(foot, footPosition);
-        SetScale(foot, footScale);
-        AddCart("Foot shoe", TownPrimitives.Box(0.098, 0.024, 0.107), steel, new(footPosition.X, footBase, footPosition.Z));
-
-        void AddCart(string name, TownGeometry geometry, TownMaterial material, Vector3 position) =>
-            props.Add(Mesh($"Cart/{name}", geometry, material, position));
+        // Retain the animated sign and light pivots. The new fabric, ironware,
+        // furniture and bottle stock share the counter and shelf datums.
+        TownNode props = root.Require("Props");
+        foreach (TownNode node in props.Children.Where(node => node.Name is "Cart" or "Crate").ToArray())
+            node.Remove();
+        TownNode stall = root.Require("Stall");
+        foreach (TownNode node in stall.Children.Where(node => node.Name is "Stool" or "TableLeg" or "Table"
+                     or "Wok" or "Burner" or "Pot" or "Tarp" or "Pole").ToArray())
+            node.Remove();
+        root.Require("Manhole").Remove();
+        root.Require("Bar/bottles").Remove();
+        root.Require("Backlight").Remove();
     }
 
     private static void RemoveOriginalPoleHardware(TownScene scene)
@@ -419,7 +551,7 @@ internal static partial class TownAdjustments
     {
         var copy = new TownNode(source.Name, source.Type)
         {
-            Local = source.Local, Geometry = source.Geometry, Material = source.Material,
+            Local = source.Local, Geometry = source.Geometry, Material = source.Material, RollingAxle = source.RollingAxle,
             Visible = source.Visible, Instances = source.Instances, InstanceColors = source.InstanceColors, InstanceCount = source.InstanceCount,
         };
         foreach (TownNode child in source.Children)
@@ -602,7 +734,13 @@ internal static partial class TownAdjustments
                 ? ReadRgb(emitted, label) : null;
             var surface = new TownMaterial(label, color, null, null, material.Number("roughness"), material.Number("metalness"),
                 false, false, false, cells, 0, 0, kind, emission);
-            return Mesh($"{name}/{label}", geometry, surface, Vector3.Zero);
+            if (!batch.TryGetProperty("rollingAxle", out JsonElement axle))
+                return Mesh($"{name}/{label}", geometry, surface, Vector3.Zero);
+
+            Vector3 center = axle.Vector();
+            if (name != "traffic" || center.X != 0 || !(center.Y is > .05f and < 2f) || !float.IsFinite(center.Z))
+                throw new InvalidDataException($"Invalid rolling axle in {name}/{label}.");
+            return new TownNode($"{name}/{label}", "Mesh") { Geometry = geometry, Material = surface, RollingAxle = center };
         }
     }
 }

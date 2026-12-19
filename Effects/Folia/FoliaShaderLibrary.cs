@@ -11,8 +11,12 @@ internal static class FoliaShaderLibrary
     {
         if (name == "GlyphGenerator") return Read(name) + "\n" + Read("GlyphCorrection");
         if (name == "MachiResolve") return Read("MachiSky") + "\n" + Read(name);
-        if (name is "Machi" or "MachiTrace") return Read("MachiSky") + "\n" + Read("MachiOceanHorizon") + "\n" + Read(name);
-        if (name == "MachiOcean") return Read("MachiOceanHorizon") + "\n" + Read(name);
+        if (name is "Machi" or "MachiOcean" or "MachiTrace")
+        {
+            string sky = name == "MachiOcean" ? "" : Read("MachiSky") + "\n";
+            string surface = name == "MachiTrace" ? "" : Read("MachiSeaSurface") + "\n";
+            return sky + Read("MachiOceanHorizon") + "\n" + surface + Read(name);
+        }
         return Read(name);
     }
 

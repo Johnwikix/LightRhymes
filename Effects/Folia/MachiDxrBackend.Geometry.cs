@@ -18,9 +18,12 @@ internal sealed unsafe partial class MachiDxrBackend
         internal readonly uint FirstIndex = firstIndex;
         internal readonly uint Kind = kind;
         internal readonly uint Mask = mask;
-        internal readonly ID3D12Resource Blas = blas, Scratch = scratch;
+        internal ID3D12Resource Blas = blas;
+        internal readonly ID3D12Resource Scratch = scratch;
         internal readonly BuildRaytracingAccelerationStructureInputs Inputs = inputs;
         internal Matrix4x4 Current = Matrix4x4.Identity;
+        internal Vector3 Center, HalfExtent;
+        internal Vector3 GuardMin = new(float.MaxValue), GuardMax = new(float.MinValue);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -28,6 +31,7 @@ internal sealed unsafe partial class MachiDxrBackend
     {
         public Matrix4x4 Current, Previous;
         public uint FirstIndex, Visible, Padding1, Padding2;
+        public Vector4 GuardMin, GuardMax;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -52,7 +56,7 @@ internal sealed unsafe partial class MachiDxrBackend
     private Mesh[] _instances = [];
     private uint _oceanVertexCount;
     private bool _hasOceanMaterial;
-    private bool _hasAlphaGeometry;
+    private bool _hasAlphaGeometry, _hasPaneRange;
     private ID3D12RootSignature? _oceanRoot;
     private ID3D12PipelineState? _oceanPipeline;
     private readonly List<IDisposable> _sceneOwned = [];
@@ -88,8 +92,10 @@ internal sealed unsafe partial class MachiDxrBackend
         ReleaseScene();
         try
         {
+            _staticLights = lights.ToArray();
+            _dynamicLights = dynamicLights.ToArray();
             InitializeGeometry(vertices, indices, staticIndexCount, actors);
-            InitializeAnalyticLights(lights, dynamicLights);
+            InitializeAnalyticLights();
             _sign = KeepScene(_device.CreateCommittedResource(new HeapProperties(HeapType.Default), HeapFlags.None,
                 ResourceDescription.Texture2D(Format.R8G8B8A8_UNorm_SRgb, (uint)signWidth, (uint)signHeight, 1, 1), ResourceStates.CopyDest));
             int pitch = checked((signWidth * 4 + 255) & ~255);
@@ -159,17 +165,20 @@ internal sealed unsafe partial class MachiDxrBackend
             {
                 RootSignature = _oceanRoot,
                 ComputeShader = ShaderCompiler.Compile(FoliaShaderLibrary.Load("MachiOcean"), "Displace", "cs_6_0")
-            }, "Machi/Ocean/root-v3/wave-packets/v3"));
+            }, "Machi/Ocean/root-v3/wave-packets/v4"));
         }
         _vertices = SceneBuffer((ulong)vertices.Length * (uint)sizeof(FoliaMachi.Vertex), HeapType.Default, ResourceStates.CopyDest,
             _oceanVertexCount > 0 ? ResourceFlags.AllowUnorderedAccess : ResourceFlags.None);
         _indices = SceneBuffer((ulong)indices.Length * sizeof(uint), HeapType.Default, ResourceStates.CopyDest);
         _instances = new Mesh[actors.Length + 1];
+        _hasPaneRange = _oceanVertexCount == 0 && !actors.IsEmpty && actors[0].Kind == FoliaMachi.PaneActorKind;
         bool alphaGeometry = false;
         uint lastStaticVertex = 0;
         for (int i = 0; i < staticIndexCount; i += 3)
         {
-            alphaGeometry |= vertices[(int)indices[i]].PositionMaterial.W == 8;
+            float material = vertices[(int)indices[i]].PositionMaterial.W;
+            alphaGeometry |= material == 8;
+            if (material is 1 or 18) _hasPaneRange = false;
             lastStaticVertex = Math.Max(lastStaticVertex, Math.Max(indices[i], Math.Max(indices[i + 1], indices[i + 2])));
         }
         _instances[0] = CreateMesh(0, (uint)staticIndexCount, lastStaticVertex + 1, 0, alphaGeometry, deformable: _oceanVertexCount > 0);
@@ -184,8 +193,20 @@ internal sealed unsafe partial class MachiDxrBackend
             // the out-of-UV-range tag from FoliaMachi.ReadVertices.
             ref readonly var first = ref vertices[(int)indices[(int)actor.FirstIndex]];
             bool tidegateLyrics = actor.Kind == 6 && first.PositionMaterial.W == 8 && first.UvY.Z == 6;
+            // A moving car or door can carry both glazing and opaque trim.
+            // Only ranges with panes or alpha tests need candidate callbacks.
+            bool pane = false;
+            if (_hasPaneRange)
+            {
+                for (uint j = actor.FirstIndex; j < actor.FirstIndex + actor.IndexCount; j += 3)
+                {
+                    if (vertices[(int)indices[(int)j]].PositionMaterial.W is not (1 or 18)) continue;
+                    pane = true;
+                    break;
+                }
+            }
             _instances[i + 1] = CreateMesh(actor.FirstIndex, actor.IndexCount, (uint)vertices.Length, actor.Kind,
-                actor.Kind == 6, tidegateLyrics: tidegateLyrics);
+                actor.Kind == 6, tidegateLyrics: tidegateLyrics, pane: pane);
             nextIndex += actor.IndexCount;
         }
         if (nextIndex != indices.Length) throw new ArgumentException("Machi actor ranges do not cover the index buffer.", nameof(actors));
@@ -204,11 +225,13 @@ internal sealed unsafe partial class MachiDxrBackend
             InstanceDescriptions = _instanceDescriptions.GPUVirtualAddress
         };
         (_tlas, _tlasScratch) = Acceleration(_tlasInputs);
+        InitializeBlasCompaction();
+        PrepareFogBounds(vertices, indices, alphaGeometry);
         InitializeEmitters(vertices, indices);
     }
 
     private Mesh CreateMesh(uint firstIndex, uint count, uint vertexCount, uint kind, bool alphaGeometry,
-        bool deformable = false, bool tidegateLyrics = false)
+        bool deformable = false, bool tidegateLyrics = false, bool pane = false)
     {
         // Use the BLAS flags for the whole scene, including any off-camera
         // cutouts that secondary paths and shadow rays can reach.
@@ -217,14 +240,14 @@ internal sealed unsafe partial class MachiDxrBackend
         {
             Type = RaytracingAccelerationStructureType.BottomLevel,
             Flags = RaytracingAccelerationStructureBuildFlags.PreferFastTrace
-                | (deformable ? RaytracingAccelerationStructureBuildFlags.AllowUpdate : RaytracingAccelerationStructureBuildFlags.None),
+                | (deformable ? RaytracingAccelerationStructureBuildFlags.AllowUpdate : RigidBlasFlags(count)),
             DescriptorsCount = 1,
             Layout = ElementsLayout.Array,
             GeometryDescriptions = [new RaytracingGeometryDescription(new RaytracingGeometryTrianglesDescription(
                 new GpuVirtualAddressAndStride(_vertices.GPUVirtualAddress, (ulong)sizeof(FoliaMachi.Vertex)),
                 Format.R32G32B32_Float, vertexCount, transform3x4: 0,
                 indexBuffer: _indices.GPUVirtualAddress + firstIndex * sizeof(uint), indexFormat: Format.R32_UInt, indexCount: count),
-                alphaGeometry ? RaytracingGeometryFlags.None : RaytracingGeometryFlags.Opaque)]
+                alphaGeometry || pane ? RaytracingGeometryFlags.None : RaytracingGeometryFlags.Opaque)]
         };
         var (blas, scratch) = Acceleration(inputs);
         // Ocean skylight tests only bit 0 (the ship). Ordinary secondary
@@ -256,8 +279,12 @@ internal sealed unsafe partial class MachiDxrBackend
         bool tidegate = false;
         _cabinInstance = _cabinLightCount = 0;
         _cabinPdfScale = 0;
-        _fogFixtureCount = 0;
-        var pdf = new float[indices.Length / 3];
+        var fogSources = new FogSources();
+        // A positive floating point PDF has a clear sign bit. Non-emissive
+        // glass and water use that spare tag so visibility queries need
+        // neither the triangle index buffer nor a material fetch.
+        var triangleInfo = new uint[indices.Length / 3];
+        ulong materials = 0;
         float total = 0;
         for (int instance = 0; instance < _instances.Length; instance++)
         {
@@ -267,6 +294,7 @@ internal sealed unsafe partial class MachiDxrBackend
             {
                 ref readonly var a = ref vertices[(int)indices[index]];
                 uint material = (uint)a.PositionMaterial.W;
+                materials |= 1UL << (int)material;
                 // Match TracePrimary's first indexed vertex across all instances, including non-deforming water.
                 _hasOceanMaterial |= material == 17;
                 if (instance == 0 && material == FoliaMachi.TidegateLightMaterial) tidegate = true;
@@ -292,18 +320,28 @@ internal sealed unsafe partial class MachiDxrBackend
                     3 or 5 or 7 or 10 => a.Color.W * Math.Max(.15f, .2126f * a.Color.X + .7152f * a.Color.Y + .0722f * a.Color.Z),
                     _ => 0
                 };
-                if (estimate <= 0) continue;
+                if (estimate <= 0)
+                {
+                    triangleInfo[index / 3] = material switch
+                    {
+                        1 => 0x80000000u | indices[index],
+                        18 => 0xc0000000u,
+                        17 => 0xe0000000u,
+                        _ => 0
+                    };
+                    continue;
+                }
                 Vector3 p = ToVector(a.PositionMaterial);
                 Vector3 u = ToVector(vertices[(int)indices[index + 1]].PositionMaterial) - p;
                 Vector3 v = ToVector(vertices[(int)indices[index + 2]].PositionMaterial) - p;
                 Vector3 normal = Vector3.Cross(u, v);
                 float area = .5f * normal.Length();
                 if (area <= 1e-8f) continue;
-                if (material is 11 or FoliaMachi.CruiseWindowMaterial && a.UvY.Z >= -1.5f)
-                {
-                    Vector3 radiance = new(a.NormalUvX.W, a.UvY.X, a.UvY.Y);
-                    ConsiderFogFixture(instance, p + (u + v) / 3, normal / (2 * area), radiance * area);
-                }
+                // Headlamps have dedicated moving beam profiles and lens tables.
+                if (material != 11 || a.UvY.Z >= -1.5f)
+                    fogSources.Add(instance, material, index, p,
+                        ToVector(vertices[(int)indices[index + 1]].PositionMaterial),
+                        ToVector(vertices[(int)indices[index + 2]].PositionMaterial), area, estimate);
                 // Kind 5 is also used by passing cars. Only Tidegate has the
                 // material-23 rail display in its static geometry.
                 if (tidegate && _instances[instance].Kind == FoliaMachi.TrafficActorKind && material == 11)
@@ -311,12 +349,20 @@ internal sealed unsafe partial class MachiDxrBackend
                     _cabinInstance = (uint)instance;
                     cabin.Add(emitters.Count);
                 }
+                // Hundreds of rooms line the distant streets. Keep their real
+                // radiance, but weight the sampling PDF by solid angle at the
+                // central set so they do not starve nearby lamps of samples.
+                if (instance == 0 && material == 11)
+                {
+                    Vector3 center = p + (u + v) / 3;
+                    estimate *= 144f / MathF.Max(144f, center.LengthSquared());
+                }
                 total += area * estimate;
                 emitters.Add(new((uint)instance, (uint)((index - first) / 3), 0, 0, estimate));
                 weights.Add(area * estimate);
-                pdf[index / 3] = estimate;
             }
         }
+        PrepareMaterialMaps(materials);
         _emitterCount = (uint)emitters.Count;
         _emitterWeight = total;
         if (emitters.Count == 0) emitters.Add(default);
@@ -329,7 +375,11 @@ internal sealed unsafe partial class MachiDxrBackend
                 {
                     Alias = entries[i].Alias, Threshold = entries[i].Threshold, AreaPdf = emitters[i].AreaPdf * reciprocal
                 };
-            for (int i = 0; i < pdf.Length; i++) pdf[i] *= reciprocal;
+            foreach (var emitter in emitters)
+            {
+                uint triangle = _instances[emitter.Instance].FirstIndex / 3 + emitter.Primitive;
+                triangleInfo[triangle] = BitConverter.SingleToUInt32Bits(emitter.AreaPdf);
+            }
             if (_cabinInstance != 0)
             {
                 // Append a conditional alias table, preserving global area PDFs
@@ -356,8 +406,10 @@ internal sealed unsafe partial class MachiDxrBackend
                 }
             }
         }
-        _emitters = Upload<Emitter>(CollectionsMarshal.AsSpan(emitters));
-        _emitterPdf = Upload<float>(pdf);
+        // Keep the global and cabin PDFs unchanged. Shaped beams have their
+        // own conditional area distributions after those two tables.
+        UploadLightSources(vertices, indices, emitters, fogSources);
+        _emitterPdf = Upload<uint>(triangleInfo);
         if (_tracePipeline?.UsesInlineTraversal == true) CreateInlineEmitterBuffers();
     }
 
@@ -402,7 +454,9 @@ internal sealed unsafe partial class MachiDxrBackend
         bool inlineTraversal = _tracePipeline!.UsesInlineTraversal;
         if (!actorTransforms.IsEmpty && actorTransforms.Length != _instances.Length - 1)
             throw new ArgumentException("Machi requires one transform for each scene actor.", nameof(actorTransforms));
-        bool changed = !_sceneBuilt || _oceanVertexCount > 0;
+        bool compacted = RecordBlasCompaction(commands, slot);
+        bool changed = !_sceneBuilt || _oceanVertexCount > 0 || compacted;
+        bool continuousTraffic = false;
         int baseIndex = slot * _instances.Length;
         var data = new Span<InstanceData>(_instanceDataMapped, _instances.Length * FrameSlots)[baseIndex..];
         var descriptors = new Span<byte>(_instanceDescriptionsMapped, _instances.Length * FrameSlots * 64)[(baseIndex * 64)..];
@@ -419,6 +473,9 @@ internal sealed unsafe partial class MachiDxrBackend
             {
                 FoliaMachi.TrafficActorKind => continuous && mesh.Current.M11 == transform.M11 && mesh.Current.M13 == transform.M13
                     && Vector3.DistanceSquared(mesh.Current.Translation, transform.Translation) <= maxTrafficStep * maxTrafficStep,
+                // A rolling transform changes its basis every frame. Use its
+                // chassis to distinguish normal rotation from a lane change.
+                FoliaMachi.RollingAxleKind => continuousTraffic && continuous,
                 // An anchor may jump to the opposite horizon between frames. The
                 // same anchor's ordinary heave and translation must still reproject.
                 FoliaMachi.CruiseBuoyActorKind => continuous
@@ -426,17 +483,26 @@ internal sealed unsafe partial class MachiDxrBackend
                     && mesh.Current.M43 == transform.M43,
                 _ => true
             });
+            if (mesh.Kind == FoliaMachi.TrafficActorKind)
+                continuousTraffic = usePrevious;
             changed |= mesh.Current != transform;
+            if (visible != FoliaMachi.IsActorVisible(mesh.Kind, mesh.Current))
+                _fogStored = false;
+            if (mesh.Kind != FoliaMachi.PaneActorKind && visible && _canCacheFog)
+                TrackFogOccluder(mesh, transform);
             data[i] = new InstanceData
             {
                 Current = transform, Previous = usePrevious ? mesh.Current : transform,
-                FirstIndex = mesh.FirstIndex, Visible = visible ? 1u : 0u
+                FirstIndex = mesh.FirstIndex, Visible = visible ? 1u : 0u,
+                GuardMin = new(mesh.GuardMin, 0), GuardMax = new(mesh.GuardMax, 0)
             };
             mesh.Current = transform;
             WriteInstance(descriptors.Slice(i * 64, 64), i, transform, mesh.Blas.GPUVirtualAddress, visible ? mesh.Mask : 0u);
         }
         if (!_sceneBuilt)
         {
+            _surfaces.Record(commands);
+            _setDressing.Record(commands);
             commands.CopyResource(_vertices, _verticesUpload);
             commands.CopyResource(_indices, _indicesUpload);
             commands.ResourceBarrierTransition(_vertices, ResourceStates.CopyDest, Read);
@@ -462,35 +528,28 @@ internal sealed unsafe partial class MachiDxrBackend
                 commands.BuildRaytracingAccelerationStructure(new(mesh.Blas.GPUVirtualAddress, mesh.Inputs, 0, mesh.Scratch.GPUVirtualAddress));
                 commands.ResourceBarrierUnorderedAccessView(mesh.Blas);
             }
+            RecordBlasSizes(commands);
             _initialUploadSlot = slot;
             SceneBuildCount++;
         }
         else if (_initialUploadSlot == slot)
         {
-            // The host has completed this frame slot's first submission before reuse.
-            ReleaseUpload(_verticesUpload);
-            ReleaseUpload(_indicesUpload);
-            if (inlineTraversal)
-            {
-                ReleaseUpload(_emittersUpload);
-                ReleaseUpload(_emitterPdfUpload);
-            }
-            ReleaseUpload(_signUpload);
-            for (int i = _oceanVertexCount > 0 ? 1 : 0; i < _instances.Length; i++)
-                ReleaseUpload(_instances[i].Scratch);
-            _initialUploadSlot = -1;
+            // Direct callers without a preparation step can retire staging
+            // without allocating compacted resources during recording.
+            RetireGeometryUploads(slot, prepareTargets: false);
         }
         if (changed)
         {
             var inputs = _tlasInputs;
             inputs.InstanceDescriptions = _instanceDescriptions.GPUVirtualAddress + (ulong)baseIndex * 64;
-            if (_sceneBuilt)
-            {
-                commands.ResourceBarrierUnorderedAccessView(_tlas);
-                inputs.Flags |= RaytracingAccelerationStructureBuildFlags.PerformUpdate;
-            }
+            if (_sceneBuilt) commands.ResourceBarrierUnorderedAccessView(_tlas);
+            // A single rigid instance has no update allocation. Rebuild its
+            // TLAS when the compact copy changes the only BLAS address.
+            bool update = _sceneBuilt && (inputs.Flags & RaytracingAccelerationStructureBuildFlags.AllowUpdate) != 0;
+            if (update) inputs.Flags |= RaytracingAccelerationStructureBuildFlags.PerformUpdate;
+            else inputs.Flags &= ~RaytracingAccelerationStructureBuildFlags.PerformUpdate;
             commands.BuildRaytracingAccelerationStructure(new(_tlas.GPUVirtualAddress, inputs,
-                _sceneBuilt ? _tlas.GPUVirtualAddress : 0, _tlasScratch.GPUVirtualAddress));
+                update ? _tlas.GPUVirtualAddress : 0, _tlasScratch.GPUVirtualAddress));
             commands.ResourceBarrierUnorderedAccessView(_tlas);
             _sceneBuilt = true;
         }
@@ -538,6 +597,23 @@ internal sealed unsafe partial class MachiDxrBackend
         commands.ResourceBarrierUnorderedAccessView(water.Blas);
     }
 
+    private void ReleaseInitialUploads()
+    {
+        ReleaseUpload(_verticesUpload);
+        ReleaseUpload(_indicesUpload);
+        if (_tracePipeline!.UsesInlineTraversal)
+        {
+            ReleaseUpload(_emittersUpload);
+            ReleaseUpload(_emitterPdfUpload);
+        }
+        ReleaseUpload(_signUpload);
+        _surfaces.ReleaseStaging();
+        _setDressing.ReleaseStaging();
+        for (int i = _oceanVertexCount > 0 ? 1 : 0; i < _instances.Length; i++)
+            ReleaseUpload(_instances[i].Scratch);
+        _initialUploadSlot = -1;
+    }
+
     private void ReleaseUpload(ID3D12Resource resource)
     {
         _sceneOwned.Remove(resource);
@@ -554,12 +630,16 @@ internal sealed unsafe partial class MachiDxrBackend
         _analyticLightsMapped = null;
         for (int i = _sceneOwned.Count - 1; i >= 0; i--) _sceneOwned[i].Dispose();
         _sceneOwned.Clear();
+        _blasCompaction = null;
         _instances = [];
         _oceanVertexCount = 0;
         _hasOceanMaterial = false;
-        _hasAlphaGeometry = false;
+        _hasAlphaGeometry = _hasPaneRange = false;
         _staticLights = [];
         _dynamicLights = [];
+        _staticApertures = [];
+        _dynamicApertures = [];
+        _fogFixtures = [];
         _initialUploadSlot = -1;
         _sceneBuilt = _historyValid = false;
         _frameIndex = 0;

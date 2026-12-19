@@ -33,7 +33,7 @@ internal sealed class TownSignAtlas
             rowHeight = Math.Max(height, rowHeight);
         }
 
-        Image = new(Width, top + rowHeight + 1 + SurfaceAtlas.Rows);
+        Image = new(Width, top + rowHeight + 1);
         string? pylon = scene.Id == "station" ? scene.Signs.String("pylon") : null;
         foreach ((string key, SignRectangle rectangle) in _rectangles)
         {
@@ -44,7 +44,7 @@ internal sealed class TownSignAtlas
                 BlankPylonPrices(source);
             Copy(source, rectangle);
         }
-        for (int offset = 0; offset < (Image.Height - SurfaceAtlas.Rows) * Width * 4; offset += 4)
+        for (int offset = 0; offset < Image.Height * Width * 4; offset += 4)
         {
             Span<byte> p = Image.Pixels.AsSpan(offset, 4);
             byte maximum = Math.Max(p[0], Math.Max(p[1], p[2]));
@@ -59,7 +59,6 @@ internal sealed class TownSignAtlas
         // This plaque is stored in its final atlas color space.
         if (_rectangles.TryGetValue(TownAdjustments.VacancyTexture, out SignRectangle vacancy))
             Copy(_textures[TownAdjustments.VacancyTexture].Image, vacancy);
-        SurfaceAtlas.Bake(Image);
         ReadOverlays(scene);
     }
 

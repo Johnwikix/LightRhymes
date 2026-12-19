@@ -167,6 +167,7 @@
   <Import Project="Rendering/ShaderAssets.targets" />
   <Import Project="Rendering/DxcAssets.targets" />
   <ItemGroup>
+    <EmbeddedResource Include="External/Folia/Machi/*.bc7" LogicalName="Spectrum.Folia.Machi.%(Filename)%(Extension)" WithCulture="false" />
     <EmbeddedResource Include="External/Folia/Machi/*.machi.br" LogicalName="Spectrum.Folia.Machi.%(Filename)%(Extension)" WithCulture="false" />
   </ItemGroup>
 </Project>

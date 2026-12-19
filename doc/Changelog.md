@@ -2,6 +2,33 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-19 光迹万象修复车轮、棕榈与五景远景，降低光追耗时和显存占用
+
+- `Build/FoliaMachi/wheels.py`、`TownPacker.cs`、`FoliaMachi.Actors.cs` 让便利店和加油站的过路车按行驶距离和轮胎半径滚动，卡钳随车身固定，四条行驶方向和前后轴共用车辆进出场时序。
+- `districts.py`、`frontages.py`、`city_blocks.py`、`cyberpunk.py`、`External/Folia/Machi` 调整加油站树池与棕榈间距，补齐街区窗洞和楼顶设施，修复夜班街口桥下的透天亮缝。
+- `FoliaMachi.Environment.cs`、`MachiSky.hlsl`、`MachiTrace.hlsl` 调整五景的云层、空气透视及海面天光，邮轮继续保留无岛海平线。
+- `FoliaMachi.Assets.cs`、`MachiDxrBackend.Apertures.cs`、`MachiDxrBackend.Fog.cs`、`MachiTrace.hlsl` 分开处理街区玻璃，复用灯面采样与固定视角下不受运动影响的雾光，运镜、动态遮挡与发光变化保留实时求值。
+- `MachiDxrBackend.Compaction.cs`、`MachiDxrBackend.Materials.cs`、`MachiDxrBackend.RayReconstruction.cs`、`RayscapeGpuEffect.cs` 按显存预算压缩刚性加速结构，按场景加载材质层，按降噪路径分配中间纹理。
+- `Machi.hlsl` 简化景深的前景轮廓判断，保持 96 次光圈采样。现有画质设置、镜头选择和模型精度不变。
+
+## 2026-12-19 光迹万象细化五景、面光源与镜头选择
+
+- `Build/FoliaMachi`、`External/Folia/Machi` 重建街角店铺、加油站车辆与灯具、九龙档口、邮轮甲板和夜班车厢，引入 Poly Haven 的 15 件道具和 9 组 CC0 材质。
+- `frontages.py`、`cyberpunk.py` 等保持五景无人，`streetlife.py` 与 `MachiTrace.hlsl` 细化纸灯笼和布旗透光。
+- `MachiDxrBackend.Materials.cs`、`MachiMaterials.hlsl` 分离标牌与 BC7 材质，按模型 UV 和实际尺度采样表面，修正沥青重复、车漆、金属与潮湿反光。
+- `MachiDxrBackend.Apertures.cs`、`FoliaMachi.Headlights.cs`、`MachiTrace.hlsl` 按发光网格采样灯罩、车灯及雾光，调整日月半影，`bake_steam.py` 烘焙蒸汽附近的灯面照明。
+- `MachiSeaSurface.hlsl`、`MachiOcean.hlsl` 和 `Machi.hlsl` 让船首飞沫随波面起落，细化海浪、泡沫和雨丝。
+- `cruise.py` 调整烟囱两侧徽牌与支座，修复翼根穿模。`MachiSky.hlsl`、`MachiTrace.hlsl` 移除远岛、岸灯及其反光，保留开阔海天线。
+- `FoliaBloom.cs`、`Bloom.hlsl`、`Machi.hlsl` 调整 HDR 泛光和前后景分层景深，`Stage.hlsl` 提高动态字图分辨率。
+- `FoliaMachi.ClassicCamera.cs`、`RayscapeGpuEffect.cs`、`WindowSettingsPage.xaml` 与设置读写链新增电影机位和经典机位下拉框，切换时清空时域历史。未保存镜头选择的窗口沿用电影机位，保留原有焦距与缓慢运镜设置。
+
+## 2026-12-19 光迹万象重构五个 DXR 场景
+
+- `Build/FoliaMachi/`、`External/Folia/Machi/` 重建便利店街角、加油站停车场、九龙城寨酒吧、海上邮轮与夜班街口，更新五个内嵌模型，保留原场景 ID。
+- `MachiFile.cs`、`FoliaMachi.Assets.cs` 取消每景 60 万三角形限制，保留数据布局、索引范围及上传缓冲区大小检查。
+- `FoliaMachi.*.cs` 重设各景构图和运镜，调整车灯、雨檐、歌词屏、译文和艺人招牌排版。
+- `MachiDxrBackend.Geometry.cs`、`Shaders/Machi*.hlsl` 调整远近灯光采样、路面水膜、立面风化、海浪、月光与景深。
+
 ## 2026-12-16 调试覆盖层支持 Intel / AMD 硬件遥测
 
 - `Rendering/HardwareTelemetrySampler.cs`、`HardwareTelemetrySampler.Intel.cs`、`HardwareTelemetrySampler.Amd.cs`：按 DXGI 厂商分发 GPU 遥测，新增 Intel IGCL（`ControlLib.dll`）与 AMD ADLX（`amdadlx64.dll`）动态采样后端以读取频率、功耗、温度与显存；扩展 Windows EMI CPU 封装功耗通道解析（支持 >64 通道及多封装汇总）并增加 PDH `\Energy Meter(*)\Power` 封装功耗回退，改善 AMD/Intel 多核平台兼容性。

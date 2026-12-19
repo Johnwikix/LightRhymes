@@ -2,6 +2,8 @@
 
 from math import cos, sin, tau
 
+from fabrication import Part, Y, Z
+from wheels import wheel
 from wide_streets import surface
 
 
@@ -14,6 +16,11 @@ def _delivery_van(kit, x, ground, z, paint, trim):
     tail = kit.mat("Van/Tail reflector", "#ad251c", .23, .15, kind=13)
     honey = kit.mat("Van/Indicator", "#f4962e", .26, kind=13)
     cloth = kit.mat("Van/Jersey", "#334553", .76)
+    steel = kit.mat("Van/Galvanised steel", "#757d82", .353, .736)
+    liner = kit.mat("Van/Wheelarch lining", "#141722", .89)
+    axle_paint = {"alloy":alloy.name,"steel":steel.name,"rubber":rubber.name,"liner":liner.name,
+                  "trim":trim.name,"brake":trim.name}
+    wheels = Part(kit.collection)
 
     def point(u, y, d):
         return x - u, ground + y, z - d
@@ -36,8 +43,14 @@ def _delivery_van(kit, x, ground, z, paint, trim):
         faces.extend([tuple(range(8)), tuple(range(start+7, start-1, -1))])
         kit.mesh("Van/" + name, verts, faces, material)
 
-    shell("Stamping", [(.186,.489,-1.108,1.122,.117), (.267,.531,-1.141,1.151,.09),
+    # Cut both wheel wells through the lower stamping. The body returns
+    # inboard over the real tread instead of occluding the upper sidewall.
+    shell("Stamping", [(.45,.544,-1.15,1.142,.107),
                        (.684,.551,-1.157,1.141,.108), (.794,.539,-1.148,1.098,.105)], paint)
+    part("Sill beam",0,.323,-.025,1.058,.274,1.037,paint,.018)
+    part("Front valance",0,.322,1.046,1.036,.270,.213,paint,.022)
+    part("Rear valance",0,.322,-1.073,1.036,.274,.161,paint,.021)
+    part("Engine cradle",0,.263,0,.787,.218,2.015,liner,.032)
     shell("Crowned roof", [(1.279,.521,-1.134,.889,.138), (1.323,.521,-1.134,.889,.138),
                            (1.373,.473,-1.113,.854,.145), (1.396,.398,-1.073,.816,.121)], paint)
     for u in (-.31, -.155, 0, .155, .31):
@@ -52,7 +65,7 @@ def _delivery_van(kit, x, ground, z, paint, trim):
         kit.mesh("Van/Screen", verts, faces, glass)
         for direction in (-1,1):
             kit.rod("Van/Pillar", point(.472*direction,.785,bottom-side*.044),
-                    point(.443*direction,1.32,top-side*.042), .071, paint, 8)
+                    point(.443*direction,1.32,top-side*.042), .071, paint, 24)
         part("Bumper", 0, .304, side*1.143, 1.015, .141, .117, rubber, .029)
         part("Plate", 0, .431, side*1.169, .261, .114, .034, honey, .007)
         part("Headlamp", side*.345, .591, 1.145, .197, .121, .03, lens, .012)
@@ -63,6 +76,12 @@ def _delivery_van(kit, x, ground, z, paint, trim):
         window = [point(side*u, h, d) for u in (.497, .514)
                   for h,d in ((.79,.164), (1.284,.164), (1.284,.834), (.79,1.037))]
         kit.mesh("Van/Side window", window, faces if side > 0 else [f[::-1] for f in faces], glass)
+        for rail in ((.777,.132,1.026), (1.292,.132,.812)):
+            y0,a,b=rail
+            kit.rod("Van/Glass run",point(side*.518,y0,a),point(side*.518,y0,b),.014,rubber,12)
+        for y0 in (.646,.711):
+            for d0 in (-.948,-.403,.104,.841):
+                part("Strip fixing",side*.564,y0,d0,.007,.012,.018,steel,.002)
         part("Door pillar", side*.51, 1.034, .138, .088, .498, .075, rubber)
         part("Cargo moulding", side*.495, 1.034, -.467, .1, .498, 1.162, paint, .028)
         part("Door stamp", side*.547, 1.054, -.437, .013, .317, .956, trim, .005)
@@ -74,6 +93,14 @@ def _delivery_van(kit, x, ground, z, paint, trim):
         part("Rain lip", side*.538, 1.292, -.122, .037, .032, 1.861, alloy)
         part("Mirror stem", side*.588, .887, .826, .16, .03, .038, rubber)
         part("Mirror", side*.656, .934, .826, .096, .14, .066, rubber, .017)
+        part("Side mirror glass",side*.656,.934,.792,.078,.115,.006,alloy,.002)
+        part("Mirror strip",side*.656,.918,.860,.073,.013,.009,honey,.003)
+        part("Sliding door runner",side*.562,.749,-.397,.019,.014,.913,steel,.003)
+        part("Latch escutcheon",side*.571,.747,-.198,.016,.064,.131,rubber,.008)
+        part("Sliding door handle",side*.582,.748,-.196,.016,.019,.121,alloy,.007)
+        part("Rocker moulding",side*.524,.213,-.024,.034,.054,.976,rubber,.011)
+        for y0 in (.408,.462,.517):
+            part("Tail lens diffuser",side*.396,y0,-1.184,.092,.004,.003,tail)
         part("Seat", side*.243, .932, .23, .384, .291, .118, cloth, .032)
         part("Headrest", side*.243, 1.112, .236, .206, .132, .088, cloth, .027)
         part("Rack rail", side*.392, 1.449, -.257, .039, .059, 1.287, alloy)
@@ -82,15 +109,25 @@ def _delivery_van(kit, x, ground, z, paint, trim):
             if side > 0:
                 part("Roof bar", 0, 1.473, d, .884, .057, .058, rubber)
         for d in (-.77, .72):
-            def axle(u):
-                return point(side*u, .214, d)
-            kit.rod("Van/Tyre", axle(.414), axle(.568), .214, rubber, 14)
-            kit.rod("Van/Alloy", axle(.567), axle(.581), .137, alloy, 12)
-            kit.rod("Van/Hub", axle(.58), axle(.589), .082, rubber, 10)
-            for k in range(8):
-                a = k * tau / 8
-                kit.rod("Van/Arch", point(side*.54, .222 + .24*sin(a/2), d + .24*cos(a/2)),
-                        point(side*.54, .222 + .24*sin(a/2+tau/16), d + .24*cos(a/2+tau/16)), .023, rubber, 5)
+            wheel(wheels,point(side*.497,.214,d),-side,.214,.148,"steel",axle_paint)
+            patch=[]
+            quads=[]
+            for i in range(41):
+                a=tau*(i/80-.25)
+                dy,dd=.228*cos(a),.235*sin(a)
+                patch.extend([point(side*.535,.214+dy,d+dd),point(side*.544,.458,d+dd)])
+                if i:
+                    k=i*2
+                    face=(k-2,k,k+1,k-1)
+                    quads.append(face if side<0 else face[::-1])
+            kit.mesh("Van/Wheelarch outer quarter",patch,quads,paint,smooth=True)
+            for r,offset,wire,mat in ((.228,.551,.010,liner),(.244,.553,.0065,alloy)):
+                arc=[point(side*offset,.214+r*cos(tau*(i/72-.25)),d+r*sin(tau*(i/72-.25))) for i in range(37)]
+                wheels.pipe(arc,wire,mat.name,9)
+            part("Mud flap",side*.493,.158,d-.246,.155,.156,.021,liner,.008)
+            for t in (-1,1):
+                part("Mud flap rivet",side*(.489+t*.041),.188,d-.258,.014,.014,.006,steel,.002)
+    wheels.finish("Commercial van • steel wheels, brake discs and swaged arch trim")
     part("Tailgate divider", 0, .845, -1.142, .032, .89, .057, paint)
     part("Rear sash", 0, .792, -1.154, .894, .046, .043, alloy)
     part("Tailgate latch", 0, .639, -1.162, .176, .064, .039, rubber)
@@ -99,11 +136,55 @@ def _delivery_van(kit, x, ground, z, paint, trim):
 
 
 def _rail(kit, start, end, y, z, steel, stripe):
-    for x in (start, (start+end)/2, end):
-        kit.box("Pavement railing post", (x, y+.33, z), (.075, .66, .075), steel)
-        kit.box("Reflective post collar", (x, y+.543, z), (.079, .075, .079), stripe)
-    for h in (.27, .65):
-        kit.box("Pedestrian rail", ((start+end)/2, y+h, z), (end-start+.09, .059, .063), steel)
+    """Two demountable bays of dark zinc pipe with bolted compression fittings."""
+    finish = kit.mat("Rail/Burnished duplex coating", "#354249", .43, .62).name
+    join = kit.mat("Rail/Cast galvanised iron", "#52616a", .53, .58).name
+    zinc = kit.mat("Rail/Polished socket edges", "#9da5a8", .29, .74).name
+    gasket = kit.mat("Rail/Expansion ring", "#22292a", .72).name
+    prism = kit.mat("Rail/Amber retroreflector", "#eca837", .25, .08, kind=13).name
+    p = Part(kit.collection, (0, y, z))
+    posts = (start, (start + end) / 2, end)
+    heights = ((.266, .022), (.616, .027))
+    for index, x in enumerate(posts):
+        foot = (x, 0, 0)
+        p.lathe(foot, Y, [(-.003,.101),(.006,.101),(.008,.098)],gasket,36)
+        p.lathe(foot, Y, [(.006,.098),(.018,.098),(.022,.094),(.022,.061),(.027,.058),
+                           (.061,.046),(.071,.044),(.074,.036)], join,36)
+        for dx in (-.055,.055):
+            for dz in (-.055,.055):
+                p.lathe((x+dx,.022,dz),Y,[(-.001,.015),(.003,.015)],steel.name,18)
+                p.bolt((x+dx,.025,dz),Y,.011,zinc)
+                p.rod((x+dx,.033,dz),(x+dx,.036,dz),.006,steel.name,12)
+        p.rod((x,.042,0),(x,.659,0),.037,finish,26)
+        p.lathe(foot,Y,[(.651,.037),(.655,.042),(.666,.042),(.673,.036),(.678,.019),(.679,.006)],join,32)
+        p.lathe(foot,Y,[(.649,.038),(.652,.039),(.656,.038)],zinc,32)
+
+        # Each sleeve shoulders the tube against a short black compression seal.
+        for h,radius in heights:
+            centre=(x,h,0)
+            p.lathe(centre,Y,[(-.037,.038),(-.034,.043),(-.028,.045),(.028,.045),(.034,.043),(.037,.038)],join,30)
+            for side in (-1,1):
+                if (index == 0 and side < 0) or (index == 2 and side > 0):
+                    continue
+                axis=(side,0,0)
+                p.lathe(centre,axis,[(.023,radius+.012),(.041,radius+.008),(.082,radius+.006),
+                                     (.088,radius+.008),(.092,radius+.006)],join,24)
+                p.lathe(centre,axis,[(.089,radius+.003),(.094,radius+.004),(.099,radius+.002)],gasket,22)
+                p.bolt((x+side*.061,h,radius+.005),Z,.008,zinc)
+                p.bolt((x+side*.061,h,-radius-.005),-Z,.008,steel.name)
+            p.bolt((x,h,.044),Z,.009,zinc)
+        # Stamped end markers have a backing shoe, two screws and an amber lens.
+        p.lathe(foot,Y,[(.455,.037),(.459,.041),(.517,.041),(.521,.037)],join,24)
+        for side in (-1,1):
+            p.box((x,.488,side*.045),(.103,.069,.018),steel.name,.011,bevel=.004)
+            p.box((x,.488,side*.056),(.084,.054,.009),stripe.name,.008,bevel=.002)
+            p.box((x,.489,side*.061),(.069,.043,.005),prism,.007,bevel=.001)
+            for u in (-.044,.044):
+                p.bolt((x+u,.488,side*.054),Z*side,.0046,zinc)
+    for left,right in zip(posts, posts[1:]):
+        for h,radius in heights:
+            p.rod((left+.081,h,0),(right-.081,h,0),radius,finish,28)
+    p.finish("Pedestrian barrier • sockets, reflector shoes and ground anchors")
 
 
 def _drain(kit, x, y, z, length, frame, iron):
@@ -242,8 +323,6 @@ def _kowloon(kit, steel, casing, amber, iron):
     # Keep the delivery entrance and the continuous trench at x=6.3 clear.
     _stall(kit, -5.12, 7.55, jade, cotton, wood, iron, glow)
     _stall(kit, 12.94, 6.42, ochre, cotton, wood, iron, glow)
-    _drain(kit, -.11, .0215, 6.37, 5.94, steel, iron)
-    _drain(kit, 2.13, .022, -.65, 3.28, steel, iron)
     # Coursed paving in the bar forecourt. Keep the manhole and handcart clear.
     for row in range(4):
         for i in range(7):

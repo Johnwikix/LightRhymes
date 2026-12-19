@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Numerics;
 
 namespace WinExSpectrumTest.Effects.Folia;
@@ -9,10 +10,7 @@ internal sealed partial class FoliaMachi
     internal const uint StandardLightProfile = 0;
     internal const uint CarHeadlightProfile = 1;
     internal const uint ScooterHeadlightProfile = 2;
-    internal const float HeadlightEmitterTag = -2f;
-    private static readonly Vector2 CarHeadlightAperture = new(.22f, .08f);
-    private static readonly Vector2 TruckHeadlightAperture = new(.30f, .11f);
-    private static readonly Vector2 ScooterHeadlightAperture = new(.12f, .055f);
+    internal const int HeadlightEmitterTag = -2;
 
     private sealed class LampCluster
     {
@@ -26,23 +24,12 @@ internal sealed partial class FoliaMachi
         internal Vector3 Normal => Vector3.Normalize(NormalSum);
     }
 
-    private sealed class LensCluster
-    {
-        internal Vector3 PositionSum;
-        internal float Area;
-        internal readonly List<int> Triangles = [];
-        internal readonly HashSet<uint> Vertices = [];
-
-        internal Vector3 Centroid => PositionSum / Area;
-    }
-
-    private void BuildVehicleHeadlights(string sceneId, Light[] existingLights, out Light[] combinedLights, out DynamicLight[] dynamicLights)
+    private void BuildVehicleHeadlights(Light[] existingLights, out Light[] combinedLights, out DynamicLight[] dynamicLights)
     {
         var staticLights = new List<Light>(existingLights);
         var dynamicList = new List<DynamicLight>();
 
         var lampClusters = ExtractEmissiveHeadlightClusters();
-        bool hasScooterEmitter = false;
         bool[] paired = new bool[lampClusters.Count];
         var upgradedVertices = new HashSet<uint>();
 
@@ -77,13 +64,9 @@ internal sealed partial class FoliaMachi
             else
             {
                 paired[i] = true;
-                hasScooterEmitter = true;
                 EmitUnpairedHeadlight(first, staticLights, dynamicList, upgradedVertices);
             }
         }
-
-        if (sceneId == "kowloon" && !hasScooterEmitter)
-            UpgradeAndEmitKowloonScooterHeadlights(staticLights);
 
         combinedLights = staticLights.ToArray();
         dynamicLights = dynamicList.ToArray();
@@ -98,6 +81,14 @@ internal sealed partial class FoliaMachi
             ref readonly var actor = ref Actors[actorIndex];
             ScanRange(actorIndex, (int)actor.FirstIndex, (int)(actor.FirstIndex + actor.IndexCount), clusters);
         }
+        foreach (var cluster in clusters)
+        {
+            // A closed emitter has zero vector area. Normalising its floating
+            // point residual would send the beam in an arbitrary direction.
+            float projected = .5f * cluster.NormalSum.Length();
+            if (!float.IsFinite(projected) || projected <= .01f * cluster.Area)
+                throw new InvalidDataException($"A headlamp at {cluster.Centroid} has no outward aperture.");
+        }
         return clusters;
     }
 
@@ -106,11 +97,7 @@ internal sealed partial class FoliaMachi
         for (int t = firstIndex; t < endIndex; t += 3)
         {
             ref readonly var a = ref Mesh[Indices[t]];
-            if ((uint)a.PositionMaterial.W != 11) continue;
-            if (MathF.Abs(a.NormalUvX.W - 2.3f) >= .15f ||
-                MathF.Abs(a.UvY.X - 2.14f) >= .15f ||
-                MathF.Abs(a.UvY.Y - 1.83f) >= .15f)
-                continue;
+            if (a.PositionMaterial.W != 11 || a.UvY.Z != HeadlightEmitterTag) continue;
 
             Vector3 p0 = ToVector3(a.PositionMaterial);
             Vector3 p1 = ToVector3(Mesh[Indices[t + 1]].PositionMaterial);
@@ -158,56 +145,56 @@ internal sealed partial class FoliaMachi
         bool isTraffic = first.ActorIndex >= 0 && Actors[first.ActorIndex].Kind == 5;
         bool isTruck = first.ActorIndex < 0 && MathF.Max(first.Area, second.Area) > .011f;
 
-        Vector3 color;
-        float intensity, range, pitchDeg, forwardOffset;
+        float projectorGain, range, pitchDeg;
         Vector3 lensEmission;
         if (isTraffic)
         {
-            color = new(1.00f, .93f, .80f);
-            intensity = 82f;
+            projectorGain = 44;
             range = 24f;
             pitchDeg = -6.2f;
-            forwardOffset = .06f;
             lensEmission = new(24f, 22.0f, 19.0f);
         }
         else if (isTruck)
         {
-            color = new(1.00f, .88f, .67f);
-            intensity = 82f;
+            projectorGain = 26;
             range = 22f;
             pitchDeg = -8.2f;
-            forwardOffset = .07f;
             lensEmission = new(22f, 19.0f, 14.0f);
         }
         else
         {
-            color = new(1.00f, .90f, .72f);
-            intensity = 62f;
-            range = 20f;
-            pitchDeg = -7.2f;
-            forwardOffset = .06f;
-            lensEmission = new(20f, 17.5f, 13.5f);
+            // Parked cars run dipped beams. The lower cutoff keeps the
+            // foreground road markings readable in specular reflections.
+            projectorGain = 17.5f;
+            range = 13f;
+            pitchDeg = -10.8f;
+            lensEmission = new(13f, 11.6f, 8.7f);
         }
 
         float pitch = pitchDeg * (MathF.PI / 180f);
         float cosInner = MathF.Cos(16f * (MathF.PI / 180f));
         const float cosOuter = .90f;
         float tanToe = MathF.Tan(1.5f * (MathF.PI / 180f));
-        Vector2 aperture = isTruck ? TruckHeadlightAperture : CarHeadlightAperture;
 
+        // The visible diffuser supplies the broad lobe. The projector adds
+        // directional radiance through that same aperture. Integrate over
+        // the real lens area so a smaller projector casts less total light
+        // at equal radiance. BeamProfile applies each sampled face's cosine.
+        Vector3 color = lensEmission / lensEmission.X;
         Span<LampCluster> pair = [first, second];
         foreach (var lamp in pair)
         {
+            float intensity = lamp.Area * lensEmission.X * projectorGain;
             Vector3 center = lamp.Centroid;
             float sideSign = Vector3.Dot(center - pairMid, right) >= 0 ? 1f : -1f;
             Vector3 yawDir = Vector3.Normalize(forward + right * (sideSign * tanToe));
             Vector3 aimDir = Vector3.Normalize(yawDir * MathF.Cos(pitch) + Vector3.UnitY * MathF.Sin(pitch));
-            Vector3 pos = center + forward * forwardOffset;
+            int[] faces = lamp.Triangles.ToArray();
 
             if (lamp.ActorIndex >= 0)
-                dynamicLights.Add(new(lamp.ActorIndex, pos, aimDir, color, intensity, range, cosInner, cosOuter, CarHeadlightProfile, aperture));
+                dynamicLights.Add(new(lamp.ActorIndex, center, aimDir, color, intensity, range, cosInner, cosOuter, CarHeadlightProfile, faces));
             else
-                staticLights.Add(new(pos, aimDir, color, intensity, range, cosInner, cosOuter, CarHeadlightProfile, aperture));
+                staticLights.Add(new(center, aimDir, color, intensity, range, cosInner, cosOuter, CarHeadlightProfile, faces));
 
             UpgradeEmitterCluster(lamp, lensEmission, upgradedVertices);
         }
@@ -222,14 +209,17 @@ internal sealed partial class FoliaMachi
         Vector3 forward = Vector3.Normalize(horiz);
         float pitch = -9.0f * (MathF.PI / 180f);
         Vector3 aimDir = Vector3.Normalize(forward * MathF.Cos(pitch) + Vector3.UnitY * MathF.Sin(pitch));
-        Vector3 pos = lamp.Centroid + forward * .05f;
-        Vector3 color = new(1.00f, .86f, .60f);
+        Vector3 pos = lamp.Centroid;
+        int[] faces = lamp.Triangles.ToArray();
+        Vector3 lensEmission = new(19f, 16f, 11f);
+        Vector3 color = lensEmission / lensEmission.X;
+        float intensity = lamp.Area * lensEmission.X * 32;
         float cosInner = MathF.Cos(14f * (MathF.PI / 180f));
         if (lamp.ActorIndex >= 0)
-            dynamicLights.Add(new(lamp.ActorIndex, pos, aimDir, color, 56f, 16f, cosInner, .92f, ScooterHeadlightProfile, ScooterHeadlightAperture));
+            dynamicLights.Add(new(lamp.ActorIndex, pos, aimDir, color, intensity, 16f, cosInner, .92f, ScooterHeadlightProfile, faces));
         else
-            staticLights.Add(new(pos, aimDir, color, 56f, 16f, cosInner, .92f, ScooterHeadlightProfile, ScooterHeadlightAperture));
-        UpgradeEmitterCluster(lamp, new(19f, 16f, 11f), upgradedVertices);
+            staticLights.Add(new(pos, aimDir, color, intensity, 16f, cosInner, .92f, ScooterHeadlightProfile, faces));
+        UpgradeEmitterCluster(lamp, lensEmission, upgradedVertices);
     }
 
     private void UpgradeEmitterCluster(LampCluster cluster, Vector3 lensEmission, HashSet<uint> upgradedVertices)
@@ -249,173 +239,6 @@ internal sealed partial class FoliaMachi
             }
         }
     }
-
-    private void UpgradeAndEmitKowloonScooterHeadlights(List<Light> staticLights)
-    {
-        float targetR = ToLinear(206), targetG = ToLinear(217), targetB = ToLinear(221);
-        var clusters = new List<LensCluster>();
-        for (int t = 0; t < StaticIndexCount; t += 3)
-        {
-            uint ia = Indices[t], ib = Indices[t + 1], ic = Indices[t + 2];
-            ref readonly var a = ref Mesh[ia];
-            if ((uint)a.PositionMaterial.W != 0 || (uint)a.UvY.W != 50) continue;
-            if (MathF.Abs(a.Color.X - targetR) >= .005f ||
-                MathF.Abs(a.Color.Y - targetG) >= .005f ||
-                MathF.Abs(a.Color.Z - targetB) >= .005f)
-                continue;
-
-            Vector3 p0 = ToVector3(a.PositionMaterial);
-            Vector3 p1 = ToVector3(Mesh[ib].PositionMaterial);
-            Vector3 p2 = ToVector3(Mesh[ic].PositionMaterial);
-            Vector3 cross = Vector3.Cross(p1 - p0, p2 - p0);
-            float twiceArea = cross.Length();
-            if (twiceArea <= 1e-10f) continue;
-
-            float area = twiceArea * .5f;
-            Vector3 triCenter = (p0 + p1 + p2) * (1f / 3f);
-
-            LensCluster? target = null;
-            foreach (var existing in clusters)
-            {
-                if (Vector3.DistanceSquared(existing.Centroid, triCenter) < .35f * .35f)
-                {
-                    target = existing;
-                    break;
-                }
-            }
-            if (target == null)
-            {
-                target = new LensCluster();
-                clusters.Add(target);
-            }
-            target.PositionSum += triCenter * area;
-            target.Area += area;
-            target.Triangles.Add(t);
-            target.Vertices.Add(ia);
-            target.Vertices.Add(ib);
-            target.Vertices.Add(ic);
-        }
-
-        if (clusters.Count == 0) return;
-
-        var extraVertices = new List<Vertex>();
-        var remap = new Dictionary<uint, uint>();
-        var usedByNonDipped = new HashSet<uint>();
-        var dippedTriangles = new List<int>();
-        var nonDippedTriangles = new List<int>();
-        Vector4 dippedColor = new(ToLinear(241), ToLinear(242), ToLinear(229), 1f);
-
-        foreach (var cluster in clusters)
-        {
-            Vector3 center = cluster.Centroid;
-            float cxx = 0, czz = 0, cxz = 0;
-            foreach (uint vi in cluster.Vertices)
-            {
-                Vector4 pos = Mesh[vi].PositionMaterial;
-                float dx = pos.X - center.X, dz = pos.Z - center.Z;
-                cxx += dx * dx;
-                czz += dz * dz;
-                cxz += dx * dz;
-            }
-            float trace = cxx + czz;
-            float diff = cxx - czz;
-            float disc = MathF.Sqrt(diff * diff + 4f * cxz * cxz);
-            float lambdaMin = (trace - disc) * .5f;
-            Vector2 ev1 = new(cxz, lambdaMin - cxx);
-            Vector2 ev2 = new(lambdaMin - czz, cxz);
-            Vector2 ev = ev1.LengthSquared() >= ev2.LengthSquared() ? ev1 : ev2;
-            Vector3 forward = ev.LengthSquared() > 1e-12f ? Vector3.Normalize(new(ev.X, 0, ev.Y)) : Vector3.UnitX;
-            Vector3 lateralAxis = Vector3.Cross(Vector3.UnitY, forward);
-
-            float dirScore = 0;
-            foreach (uint vi in cluster.Vertices)
-            {
-                Vector3 p = ToVector3(Mesh[vi].PositionMaterial) - center;
-                if (MathF.Abs(p.Y) < .016f && MathF.Abs(Vector3.Dot(p, lateralAxis)) < .052f)
-                    dirScore += Vector3.Dot(p, forward);
-            }
-            if (dirScore < -1e-5f || (MathF.Abs(dirScore) <= 1e-5f && forward.X < 0))
-                forward = -forward;
-
-            float maxFwd = float.NegativeInfinity;
-            foreach (uint vi in cluster.Vertices)
-                maxFwd = MathF.Max(maxFwd, Vector3.Dot(ToVector3(Mesh[vi].PositionMaterial) - center, forward));
-
-            dippedTriangles.Clear();
-            nonDippedTriangles.Clear();
-            usedByNonDipped.Clear();
-            remap.Clear();
-
-            foreach (int t in cluster.Triangles)
-            {
-                Vector3 p0 = ToVector3(Mesh[Indices[t]].PositionMaterial);
-                Vector3 p1 = ToVector3(Mesh[Indices[t + 1]].PositionMaterial);
-                Vector3 p2 = ToVector3(Mesh[Indices[t + 2]].PositionMaterial);
-                Vector3 triCenter = (p0 + p1 + p2) * (1f / 3f);
-                Vector3 cross = Vector3.Cross(p1 - p0, p2 - p0);
-                Vector3 triNormal = Vector3.Normalize(cross);
-                Vector3 rel = triCenter - center;
-                bool isDipped = Vector3.Dot(rel, forward) > maxFwd - .0045f
-                    && MathF.Abs(rel.Y) < .016f
-                    && Vector3.Dot(triNormal, forward) > .60f;
-                if (isDipped)
-                    dippedTriangles.Add(t);
-                else
-                    nonDippedTriangles.Add(t);
-            }
-
-            foreach (int t in nonDippedTriangles)
-            {
-                usedByNonDipped.Add(Indices[t]);
-                usedByNonDipped.Add(Indices[t + 1]);
-                usedByNonDipped.Add(Indices[t + 2]);
-            }
-
-            foreach (int t in dippedTriangles)
-            {
-                for (int k = 0; k < 3; k++)
-                {
-                    uint vi = Indices[t + k];
-                    uint targetVi = vi;
-                    if (usedByNonDipped.Contains(vi))
-                    {
-                        if (!remap.TryGetValue(vi, out targetVi))
-                        {
-                            targetVi = (uint)(Mesh.Length + extraVertices.Count);
-                            remap[vi] = targetVi;
-                            extraVertices.Add(UpgradeScooterVertex(in Mesh[vi], dippedColor));
-                        }
-                        Indices[t + k] = targetVi;
-                    }
-                    else
-                    {
-                        Mesh[vi] = UpgradeScooterVertex(in Mesh[vi], dippedColor);
-                    }
-                }
-            }
-
-            float pitch = -9.0f * (MathF.PI / 180f);
-            Vector3 aimDir = Vector3.Normalize(forward * MathF.Cos(pitch) + Vector3.UnitY * MathF.Sin(pitch));
-            Vector3 lightPos = center + forward * (maxFwd + .05f);
-            staticLights.Add(new(lightPos, aimDir, new(1.00f, .86f, .60f), 56f, 16f,
-                MathF.Cos(14f * (MathF.PI / 180f)), .92f, ScooterHeadlightProfile, ScooterHeadlightAperture));
-        }
-
-        if (extraVertices.Count > 0)
-        {
-            int originalLength = Mesh.Length;
-            var expanded = new Vertex[originalLength + extraVertices.Count];
-            Array.Copy(Mesh, expanded, originalLength);
-            extraVertices.CopyTo(expanded, originalLength);
-            Mesh = expanded;
-        }
-    }
-
-    private static Vertex UpgradeScooterVertex(in Vertex v, Vector4 dippedColor) => new(
-        new(v.PositionMaterial.X, v.PositionMaterial.Y, v.PositionMaterial.Z, 11f),
-        dippedColor,
-        new(v.NormalUvX.X, v.NormalUvX.Y, v.NormalUvX.Z, 19f),
-        new(16f, 11f, HeadlightEmitterTag, 65f));
 
     private static Vector3 ToVector3(Vector4 value) => new(value.X, value.Y, value.Z);
 }

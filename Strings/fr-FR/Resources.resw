@@ -404,6 +404,9 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaMachiWeather_snow.Content" xml:space="preserve"><value>Neige</value></data>
   <data name="FoliaMachiWeather_fog.Content" xml:space="preserve"><value>Brume</value></data>
   <data name="FoliaMachiScene.Header" xml:space="preserve"><value>Scène</value></data>
+  <data name="FoliaMachiCamera.Header" xml:space="preserve"><value>Style de caméra</value></data>
+  <data name="FoliaMachiCameraCinematic.Content" xml:space="preserve"><value>Cinéma</value></data>
+  <data name="FoliaMachiCameraClassic.Content" xml:space="preserve"><value>Classique</value></data>
   <data name="FoliaMachiMotion.Header" xml:space="preserve"><value>Drift de la caméra</value></data>
   <data name="FoliaMachiFocalLength.Header" xml:space="preserve"><value>Longueur focale (mm)</value></data>
   <data name="FoliaMachiFocalLength.Description" xml:space="preserve"><value>Équivalent full-frame de 35 mm basé sur la hauteur de 24 mm. Les longueurs focales plus longues donnent une vision plus restreinte.</value></data>

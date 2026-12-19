@@ -57,12 +57,16 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     internal const int FrameSlots = GpuGraphics.PipelineDepth;
     private const int TraceOutputs = (int)MachiDxrSignal.Count;
     private const int ResolveDenoiserInputs = 15;
-    private const int ResolveStart = TraceOutputs + 2;
+    private const int MaterialStart = TraceOutputs + 2;
+    private const int ResolveStart = MaterialStart + 2;
     private const int ResolveScaledSource = ResolveStart + ResolveDenoiserInputs;
     private const int ResolveRawSource = ResolveScaledSource + 1;
     private const int ResolveProxy = ResolveRawSource + 1;
     private const int ResolveOutput = ResolveProxy + 1;
     private const int DescriptorsPerFrame = ResolveOutput + 1;
+    // Only the UAV table is shared by RR frames. The trace may already be in
+    // flight when a failed dispatch needs to populate the ordinary NRD tables.
+    private const int RayReconstructionUavSlot = FrameSlots;
     private static readonly int ConstantsStride = (sizeof(Constants) + 255) & ~255;
     // Values are shared with ShadeScene's TraceGuideMode.
     private enum TraceGuides { Nrd, Raw, RawWithMotion, RayReconstruction, NrdWithSuperResolution }
@@ -113,6 +117,9 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         public Vector4 SkyWeather;
         public float GroundY;
         public MachiSnowShelters SnowShelters;
+        public uint FogTableCount;
+        public FogMode FogReuse;
+        public uint FogCellOffset, SurfaceLayers, PropLayers;
     }
 
     private int _width, _height;
@@ -188,7 +195,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         {
             _stride = (int)device.GetDescriptorHandleIncrementSize(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView);
             _descriptors = Keep(device.CreateDescriptorHeap(new(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView,
-                FrameSlots * DescriptorsPerFrame, DescriptorHeapFlags.ShaderVisible)));
+                FrameSlots * DescriptorsPerFrame + TraceOutputs, DescriptorHeapFlags.ShaderVisible)));
             _tracePipeline = tracePipeline;
             _dispatch = tracePipeline?.Dispatch ?? default;
             _resolveRoot = Keep(device.CreateRootSignature(new RootSignatureDescription1(RootSignatureFlags.None,
@@ -234,13 +241,20 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         _tracePipeline = pipeline;
     }
 
+    // TracePrimary resolves two 24-sample phases per fixture. Larger rigs
+    // use the same sampling function directly for any remaining fixtures.
+    private const uint FogTableCapacity = 128;
+    private const uint FogSamplesPerLight = 2 * 24;
+
     private ID3D12Resource CreatePrimaryHits()
     {
-        // Non-overlapping root UAVs in one allocation. Reserve both light
-        // tables even when resampling is off, then a count and one uint per pixel.
+        // The hit buffer holds visibility, both ReSTIR tables and fog
+        // samples. The optical pixel queue has its own disjoint view.
         ulong pixels = (ulong)_width * (uint)_height;
         _lightSampleCount = DenoisingDisabled ? 0 : (uint)Math.Min(32768UL, pixels / 2);
-        _opticalQueueOffset = checked(pixels * 16 + 2 * _lightSampleCount * 48);
+        ulong samples = 2 * _lightSampleCount + FogTableCapacity * FogSamplesPerLight;
+        _fogCellOffset = checked((uint)(pixels + samples * 3));
+        _opticalQueueOffset = checked(_fogCellOffset * 16UL + FogWidth * (ulong)FogHeight * 32);
         ulong bytes = checked(_opticalQueueOffset + (pixels + 1) * sizeof(uint));
         return CreateBuffer(bytes, HeapType.Default, Write, ResourceFlags.AllowUnorderedAccess);
     }
@@ -270,7 +284,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         {
             if (DirectionalNrd != (mode >= ReconstructionMode.XeSS)) ReleaseDenoisers();
             if (!reuseSuperResolution) DisposeSuperResolution();
-            if (outputChanged || rayReconstructionChanged || !RayReconstructionAvailable)
+            if (outputChanged || rayReconstructionChanged || !preferRayReconstruction || !RayReconstructionAvailable)
             {
                 DisposeRayReconstruction();
                 RayReconstructionAvailable = RayReconstructionActive = _rayReconstructionChecked = false;
@@ -295,13 +309,28 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         try
         {
             if (_tracePipeline?.UsesInlineTraversal == true) _primaryHits ??= CreatePrimaryHits();
+            if (!disableDenoising && _preferRayReconstruction && !_rayReconstructionChecked)
+            {
+                if (rayReconstructionSupported && width >= 32 && height >= 32)
+                    _rayReconstructionChecked = RayReconstructionAvailable = true;
+                else InitializeRayReconstruction();
+            }
+            bool prepareRr = !disableDenoising && _preferRayReconstruction && RayReconstructionAvailable;
+            if (prepareRr)
+            {
+                if (_denoiserAttempted) ReleaseDenoisers();
+                if (reuseSuperResolution) DisposeSuperResolution();
+                ReleaseReservoirs();
+            }
+            // A new RR provider creates its own guides inside the same failure
+            // boundary as the SDK context. Retain any reused upscaler's inputs.
+            var guides = disableDenoising ? (mode >= ReconstructionMode.XeSS ? TraceGuides.RawWithMotion : TraceGuides.Raw)
+                : prepareRr ? (_rayReconstruction != 0 ? TraceGuides.RayReconstruction : TraceGuides.Raw)
+                : reuseSuperResolution ? TraceGuides.NrdWithSuperResolution : TraceGuides.Nrd;
             for (int i = 0; i < _signals.Length; i++)
             {
                 var signal = (MachiDxrSignal)i;
-                if (AllocateTraceSignal(signal, mode) ||
-                    (_rayReconstruction != 0 && WritesTraceSignal(TraceGuides.RayReconstruction, signal)) ||
-                    (!disableDenoising && reuseSuperResolution &&
-                        signal is MachiDxrSignal.ReconstructionDepth or MachiDxrSignal.ReconstructionMotion))
+                if (AllocateTraceSignal(signal, guides))
                 {
                     _signals[i] ??= Texture(SignalFormat(i), signal == MachiDxrSignal.FogLight);
                 }
@@ -329,20 +358,11 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
                 if (_resolveInput != null)
                     _device.CreateUnorderedAccessView(_resolveInput, null, null, Cpu(slot, ResolveProxy));
             }
-            if (!DenoisingDisabled)
+            if (!disableDenoising && !prepareRr && !DenoiserAvailable)
             {
-                if (_preferRayReconstruction && !_rayReconstructionChecked)
-                {
-                    if (rayReconstructionSupported && _width >= 32 && _height >= 32)
-                        _rayReconstructionChecked = RayReconstructionAvailable = true;
-                    else InitializeRayReconstruction();
-                }
-                if ((!_preferRayReconstruction || !RayReconstructionAvailable) && !DenoiserAvailable)
-                {
-                    if (_denoiserAttempted) ReleaseDenoisers();
-                    InitializeDenoisers();
-                    if (DenoiserAvailable) InitializeShadows();
-                }
+                if (_denoiserAttempted) ReleaseDenoisers();
+                InitializeDenoisers();
+                if (DenoiserAvailable) InitializeShadows();
             }
             if (!DenoisingDisabled && _reservoirs == null && DenoiserAvailable)
             {
@@ -367,15 +387,30 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         }
     }
 
-    private bool AllocateTraceSignal(MachiDxrSignal signal, ReconstructionMode mode)
+    private bool AllocateTraceSignal(MachiDxrSignal signal, TraceGuides guides)
     {
-        if (signal is MachiDxrSignal.DiffuseSh or MachiDxrSignal.SpecularSh)
-            return !DenoisingDisabled && DirectionalNrd;
-        if (signal is MachiDxrSignal.Unshadowed or MachiDxrSignal.Penumbra or MachiDxrSignal.ShadowTranslucency)
-            return _shadow != 0;
-        var guides = !DenoisingDisabled ? TraceGuides.Nrd
-            : mode >= ReconstructionMode.XeSS ? TraceGuides.RawWithMotion : TraceGuides.Raw;
-        return WritesTraceSignal(guides, signal);
+        if (!WritesTraceSignal(guides, signal)) return false;
+        return signal switch
+        {
+            MachiDxrSignal.DiffuseSh or MachiDxrSignal.SpecularSh => DirectionalNrd,
+            MachiDxrSignal.Unshadowed or MachiDxrSignal.Penumbra or MachiDxrSignal.ShadowTranslucency => _shadow != 0,
+            _ => true
+        };
+    }
+
+    // A provider change runs after retirement. If NRD setup fails while RR
+    // is still in flight, retain the entire RR layout until the next frame.
+    private void ReleaseUnusedGuides(TraceGuides guides)
+    {
+        for (int i = 0; i < TraceOutputs; i++)
+        {
+            if (_signals[i] is not { } texture || AllocateTraceSignal((MachiDxrSignal)i, guides)) continue;
+            texture.Dispose();
+            _signals[i] = null!;
+            for (int slot = 0; slot < FrameSlots; slot++) BindTraceOutput(slot, i);
+        }
+        for (int slot = 0; slot < FrameSlots; slot++) BindResolveInputs(slot);
+        Array.Clear(_nrdBound);
     }
 
     private void BindResolveInputs(int slot)
@@ -402,15 +437,20 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         }
     }
 
+    private void ReleaseReservoirs()
+    {
+        _reservoirs?.Dispose();
+        _reservoirs = null;
+        _reservoirsValid = false;
+    }
+
     private void ReleaseSizeResources()
     {
         _sizeReady = false;
         DisposeRayReconstruction();
         DisposeSuperResolution();
         ReleaseDenoisers();
-        _reservoirs?.Dispose();
-        _reservoirs = null;
-        _reservoirsValid = false;
+        ReleaseReservoirs();
         _primaryHits?.Dispose();
         _primaryHits = null;
         _lightSampleCount = 0;
@@ -435,6 +475,15 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         _denoiserAttempted = true;
         try
         {
+            // After RR fails, only its dedicated UAV table and the immutable
+            // scene SRVs can still be referenced by the first trace.
+            for (int i = 0; i < TraceOutputs; i++)
+            {
+                var signal = (MachiDxrSignal)i;
+                if (AllocateTraceSignal(signal, TraceGuides.Nrd)) EnsureTraceOutput(signal);
+            }
+            for (int slot = 0; slot < FrameSlots; slot++) BindResolveInputs(slot);
+            Array.Clear(_nrdBound);
             for (int i = 0; i < _denoised.Length; i++)
             {
                 if (!DirectionalNrd && i is 1 or 3) continue;
@@ -455,11 +504,13 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             DestroyDenoisers();
             foreach (var texture in _denoised) texture?.Dispose();
             Array.Clear(_denoised);
+            ReleaseUnusedGuides(_rayReconstruction != 0 ? TraceGuides.RayReconstruction
+                : DirectionalNrd ? TraceGuides.RawWithMotion : TraceGuides.Raw);
         }
     }
 
-    // A failed RR dispatch already references the trace descriptor table. Defer new UAVs
-    // until the next frame and keep this frame's celestial lighting in the combined pass.
+    // The replacement trace keeps the failed RR frame's combined celestial lighting.
+    // Separate shadow signals are enabled on the next drained frame.
     private void InitializeShadows()
     {
         try
@@ -543,7 +594,8 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
 
     private void BindTraceOutput(int slot, int index)
     {
-        if (_signals[index] is { } resource)
+        if (_signals[index] is { } resource && (slot != RayReconstructionUavSlot ||
+            WritesTraceSignal(TraceGuides.RayReconstruction, (MachiDxrSignal)index)))
             _device.CreateUnorderedAccessView(resource, null, null, Cpu(slot, index));
         else
             _device.CreateUnorderedAccessView(null, null, new UnorderedAccessViewDescription
@@ -570,16 +622,28 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         }
         RecordGeometry(list, frameSlot, actorTransforms, frame);
         float headlights = frame.Artificial <= 0 ? 0f : Math.Max(0f, frame.Headlights ?? frame.Artificial);
-        UpdateAnalyticLights(frameSlot, actorTransforms, headlights, frame.Fog > 0);
+        bool collectGuards = _canCacheFog && !_fogStored && frame.Fog > 0 && frame.Camera.RayBasis == _fogInputs.Rays;
+        UpdateAnalyticLights(frameSlot, actorTransforms, headlights, frame.Fog > 0, collectGuards);
         GenerationFrame = default;
         bool wasRayReconstruction = RayReconstructionActive;
         bool requestRayReconstruction = !DenoisingDisabled && PrepareRayReconstruction(list, frame.RequestRayReconstruction);
         // Provider changes run only on the drained, single-frame path.
         if (_shadow != 0 && (requestRayReconstruction || !DenoiserAvailable || ShadowResult != 0))
             ReleaseShadows();
+        if (requestRayReconstruction && _denoiserAttempted)
+        {
+            ReleaseDenoisers();
+            DisposeSuperResolution();
+            ReleaseReservoirs();
+            ReleaseUnusedGuides(TraceGuides.RayReconstruction);
+        }
         if (!requestRayReconstruction)
         {
-            DisposeRayReconstruction();
+            if (_rayReconstruction != 0)
+            {
+                DisposeRayReconstruction();
+                ReleaseUnusedGuides(DirectionalNrd ? TraceGuides.NrdWithSuperResolution : TraceGuides.Nrd);
+            }
             if (!DenoisingDisabled && !_denoiserAttempted) InitializeDenoisers();
             if (DenoiserAvailable && _shadow == 0 && ShadowResult == 0) InitializeShadows();
         }
@@ -644,6 +708,10 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             PreviousRayJitter = _previousJitter,
             CabinInstance = _cabinInstance, CabinLightCount = _cabinLightCount, CabinPdfScale = _cabinPdfScale,
             FogAmount = frame.Fog, FogFocus = camera.FocusDistance, FogEmitterCount = _fogEmitterCount,
+            FogTableCount = Math.Min(FogTableCapacity, (uint)_analyticCount + _fogEmitterCount),
+            FogReuse = SelectFogMode(frame, headlights, reset),
+            FogCellOffset = _fogCellOffset,
+            SurfaceLayers = _surfaces.Layers, PropLayers = _setDressing.Layers,
             ShelterHeights = frame.ShelterHeights, RainSlope = frame.RainSlope,
             SkyFlash = frame.SkyFlash, SkyWeather = frame.SkyWeather, GroundY = frame.GroundY,
             SnowShelters = frame.SnowShelters,
@@ -689,6 +757,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
                 var fallbackGuides = DenoiserAvailable ? TraceGuides.Nrd : TraceGuides.Raw;
                 constants.AnalyticLightControl.W = (int)fallbackGuides;
                 constants.Lighting.W = 0;
+                constants.FogReuse = FogMode.Full;
                 // The first dispatch still reads its CBV.
                 offset += ConstantsStride;
                 *(Constants*)(_mapped + offset) = constants;
@@ -725,14 +794,6 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
                     Resolve(list, frameSlot, _resolveScale, ResolveOutput, _renderSize.OutputWidth, _renderSize.OutputHeight, offset);
                 }
             }
-        }
-        else if (_denoiserAttempted)
-        {
-            // The previous frame has completed and this frame only uses RR. Restore
-            // the source descriptors before releasing NRD's textures and contexts.
-            for (int slot = 0; slot < FrameSlots; slot++)
-                if (_nrdBound[slot]) BindResolveInputs(slot);
-            ReleaseDenoisers();
         }
         // RR can re-trace in another mode on failure. Never pair that color with the
         // first trace's optical motion, or use an unwritten Motion UAV on raw frames.
@@ -788,10 +849,13 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         list.SetComputeRootShaderResourceView(1, _tlas.GPUVirtualAddress);
         list.SetComputeRootShaderResourceView(2, _vertices.GPUVirtualAddress);
         list.SetComputeRootShaderResourceView(3, _indices.GPUVirtualAddress);
-        list.SetComputeRootDescriptorTable(4, Gpu(frameSlot, 0));
+        int uavSlot = guides == TraceGuides.RayReconstruction ? RayReconstructionUavSlot : frameSlot;
+        list.SetComputeRootDescriptorTable(4, Gpu(uavSlot, 0));
         list.SetComputeRootDescriptorTable(5, Gpu(frameSlot, TraceOutputs));
+        list.SetComputeRootDescriptorTable(13, Gpu(frameSlot, MaterialStart));
         list.SetComputeRootShaderResourceView(6, _instanceData.GPUVirtualAddress + (ulong)(frameSlot * _instances.Length * sizeof(InstanceData)));
         list.SetComputeRootShaderResourceView(7, _emitters.GPUVirtualAddress);
+        list.SetComputeRootShaderResourceView(14, _emitters.GPUVirtualAddress + _beamOffset);
         list.SetComputeRootShaderResourceView(8, _emitterPdf.GPUVirtualAddress);
         list.SetComputeRootShaderResourceView(9, _analyticLights.GPUVirtualAddress + (ulong)(frameSlot * _analyticSlotBytes));
         if (resample) list.ResourceBarrierUnorderedAccessView(_reservoirs!);
@@ -860,7 +924,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             list.ResourceBarrierTransition(FogLight, Read, Write);
             if (tracePipeline.InlineTrace is { } fogPasses)
             {
-                list.SetPipelineState(fogPasses[MachiDxrShaders.FogPass]);
+                list.SetPipelineState(fogPasses[_hasPaneRange ? MachiDxrShaders.PaneFogPass : MachiDxrShaders.FogPass]);
                 list.Dispatch((FogWidth + 7) / 8, (FogHeight + 7) / 8, 1);
             }
             else
@@ -1008,6 +1072,8 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         ReleaseSizeResources();
         if (_mapped != null) _constantBuffer.Unmap(0);
         ReleaseScene();
+        _surfaces?.Dispose();
+        _setDressing?.Dispose();
         foreach (var commands in _commandLists) commands?.Dispose();
         for (int i = _owned.Count - 1; i >= 0; i--) _owned[i].Dispose();
         _device.Dispose();

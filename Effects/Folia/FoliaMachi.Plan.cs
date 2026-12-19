@@ -131,19 +131,15 @@ internal sealed partial class FoliaMachi
             // Limit the diffuse LED field before DXR and bloom while preserving its cover hue.
             Vector3 boardSurface = LinearInk(background);
             float luminance = Vector3.Dot(boardSurface, lumaWeights);
-            const float Knee = .003f;
+            const float Knee = .000135f;
             if (luminance > Knee)
             {
                 float excess = luminance - Knee;
-                boardSurface *= (Knee + excess / (1 + excess / .004f)) / luminance;
-                _pendingInk = boardSurface * .19f;
-                _pendingCueInk = boardSurface * .33f;
+                boardSurface *= (Knee + excess / (1 + excess / .00022f)) / luminance;
             }
-            else
-            {
-                _pendingInk = new Vector3(.008f) + hue * .006f;
-                _pendingCueInk = _pendingInk + hue * .004f;
-            }
+            // Unlit diodes need their own legible level against smoked glass.
+            _pendingInk = new Vector3(.007f) + hue * .006f;
+            _pendingCueInk = _pendingInk + hue * .004f;
             _boardBackground = EncodeInk(boardSurface);
 
             // Lift the complementary stroke through the LED diffuser without bleaching its hue.
@@ -239,11 +235,7 @@ internal sealed partial class FoliaMachi
             WriteTitleSign(ref painter, output);
             int endTitle = painter.Count;
             MarkBand(output, endTranslation, endTitle, 2);
-            if (SceneId == "cruise")
-                WriteStretchedMetadata(ref painter, output, _atlas.Artist, _atlas.ArtistWidth, 461.5f, 3.40f * .92f / .44f, new(.94f, .78f, .48f));
-            else
-                WriteMetadata(ref painter, _atlas.Artist, _atlas.ArtistWidth, BoardHeight + TranslationHeight + MetadataHeight,
-                    SceneId == "station" ? new(.012f, .017f, .022f) : new(.06f, .025f, .018f), hologram);
+            WriteArtistSign(ref painter, output);
             int endArtist = painter.Count;
             MarkBand(output, endTitle, endArtist, 3);
             if (hologram && showTranslation)
@@ -440,7 +432,7 @@ internal sealed partial class FoliaMachi
                 // The exporter maps the full text band to the usable width inside the side artwork.
                 "konbini" => (4.55f / .44f, new Vector3(.012f, .017f, .022f)),
                 "kowloon" => (2.95f / .46f, _lit),
-                "station" => (2.1f * .92f / .62f, new Vector3(.29f, .67f, 1)),
+                "station" => (2.00f * .92f / .52f, new Vector3(.29f, .67f, 1)),
                 _ => (4.40f * .92f / .56f, new Vector3(.97f, .92f, .78f))
             };
             WriteStretchedMetadata(ref painter, output, _atlas.Title, _titleSignBounds.Width, 421.5f, aspect, ink, _titleSignBounds.Left);
@@ -468,25 +460,44 @@ internal sealed partial class FoliaMachi
             }
         }
 
-        private static void WriteMetadata(ref FoliaPainter painter, ReadOnlySpan<FoliaPreparedGlyph> glyphs, float width,
-            float y, Vector3 ink, bool vertical)
+        private void WriteArtistSign(ref FoliaPainter painter, Span<FoliaInstance> output)
         {
-            if (glyphs.IsEmpty) return;
-            const float FontLimit = 22;
-            float center = y + MetadataHeight * .5f;
-            if (vertical)
+            ReadOnlySpan<FoliaPreparedGlyph> artist = _atlas.Artist;
+            if (artist.IsEmpty) return;
+            if (SceneId != "kowloon")
             {
-                float advance = Math.Min(100, PanelWidth / Math.Max(1, glyphs.Length));
-                float x = (PanelWidth - advance * (glyphs.Length - 1)) * .5f;
-                foreach (ref readonly FoliaPreparedGlyph glyph in glyphs)
+                // Allow for the artwork at both ends of each plaque.
+                var (aspect, ink) = SceneId switch
                 {
-                    painter.GlyphCentered(glyph.Glyph, x, center, FontLimit, ink, 1, rotation: -MathF.PI / 2);
-                    x += advance;
-                }
+                    "konbini" => (2.20f * .92f / .34f, new Vector3(.95f, .76f, .47f)),
+                    "station" => ((2.30f - 3.36f * .34f) / .34f, new Vector3(.012f, .017f, .022f)),
+                    _ => (3.40f * .92f / .44f, new Vector3(.94f, .78f, .48f))
+                };
+                WriteStretchedMetadata(ref painter, output, artist, _atlas.ArtistWidth,
+                    SceneId == "cruise" ? 461.5f : 460, aspect, ink);
                 return;
             }
-            float font = Fit(width, FontLimit);
-            PaintCentered(ref painter, glyphs, width, center, font, ink);
+
+            // The vertical blade maps 1024 atlas columns onto 1.72 m, and
+            // only 38 rows onto .72 m. Compensate along the rotated height
+            // of each glyph, keeping its own centre on the vertical baseline.
+            const float stretch = PanelWidth / (38 * (1.72f / .72f));
+            float advance = Math.Min(25 * stretch, .90f * PanelWidth / artist.Length);
+            float font = Math.Min(22, advance / stretch);
+            float x = (PanelWidth - advance * (artist.Length - 1)) * .5f;
+            foreach (ref readonly FoliaPreparedGlyph glyph in artist)
+            {
+                int start = painter.Count;
+                painter.GlyphCentered(glyph.Glyph, x, 460, font, new(.033f, .016f, .014f), 1, rotation: -MathF.PI / 2);
+                if (painter.Count > start)
+                {
+                    ref Vector4 rect = ref output[start].Rect;
+                    rect.X += (rect.X + rect.Z * .5f - x) * (stretch - 1);
+                    rect.Y -= rect.W * (stretch - 1) * .5f;
+                    rect.W *= stretch;
+                }
+                x += advance;
+            }
         }
 
         private static void PaintCentered(ref FoliaPainter painter, ReadOnlySpan<FoliaPreparedGlyph> glyphs, float width,
@@ -611,9 +622,9 @@ internal sealed partial class FoliaMachi
             const float DigitWidth = PanelWidth * .135f;
             const float Gap = DigitWidth * .32f;
             const float Half = DigitWidth * .5f;
-            const float DigitHeight = 8.07f;
-            const float ThicknessX = DigitWidth * .16f;
-            const float ThicknessY = .72f;
+            const float DigitHeight = 7.6f;
+            const float ThicknessX = DigitWidth * .19f;
+            const float ThicknessY = .55f;
             Vector3 on = new(.98f, .11f, .035f);
             Vector3 off = new(.027f, .029f, .037f);
             float width = 0;
@@ -630,8 +641,10 @@ internal sealed partial class FoliaMachi
                 if (i > 0 && digit != -3 && digits[i - 1] != -3) x += Gap;
                 if (digit == -3)
                 {
-                    painter.Shape(3, x + Half * .4f, y + DigitHeight * .28f, ThicknessX * .45f, ThicknessY, on, 1);
-                    painter.Shape(3, x + Half * .4f, y + DigitHeight * .68f, ThicknessX * .45f, ThicknessY, on, 1);
+                    const float dotWidth = ThicknessX * .95f;
+                    float dotX = x + .5f * (Half - dotWidth);
+                    painter.Shape(3, dotX, y + DigitHeight * .28f, dotWidth, ThicknessY * 1.35f, on, 1);
+                    painter.Shape(3, dotX, y + DigitHeight * .68f, dotWidth, ThicknessY * 1.35f, on, 1);
                     x += Half;
                     continue;
                 }

@@ -163,6 +163,12 @@ namespace WinExSpectrumTest.Model
         public int FoliaMachiSamplesPerPixel { get => _foliaMachiSamplesPerPixel; set => Set(ref _foliaMachiSamplesPerPixel, Math.Clamp(value, 1, MachiSamplesPerPixelLimit)); }
         public int FoliaMachiMaxBounces { get => _foliaMachiMaxBounces; set => Set(ref _foliaMachiMaxBounces, Math.Clamp(value, 1, MachiBounceLimit)); }
         public string FoliaMachiScene { get => _foliaMachiScene; set => Set(ref _foliaMachiScene, value is "konbini" or "station" or "kowloon" or "cruise" or "cyberpunk" ? value : "auto"); }
+        private string _foliaMachiCamera = "cinematic";
+        public string FoliaMachiCamera
+        {
+            get => _foliaMachiCamera;
+            set => Set(ref _foliaMachiCamera, value is "classic" ? "classic" : "cinematic");
+        }
         public bool FoliaMachiMotion { get => _foliaMachiMotion; set => Set(ref _foliaMachiMotion, value); }
         public string FoliaMachiDenoiser { get => _foliaMachiDenoiser; set => Set(ref _foliaMachiDenoiser, value is "dlss-rr" or "none" or "nrd" ? value : "auto"); }
         private bool _machiDlssFrameGeneration;

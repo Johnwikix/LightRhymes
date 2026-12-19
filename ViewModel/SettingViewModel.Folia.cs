@@ -456,6 +456,16 @@ public partial class SettingViewModel
         OnPropertyChanged(nameof(GpuDlssSelected));
     }
 
+    public int FoliaMachiCameraIndex
+    {
+        get => _settings.FoliaMachiCamera == "classic" ? 1 : 0;
+        set
+        {
+            if (_isInitialized && value is 0 or 1)
+                _settings.FoliaMachiCamera = value == 1 ? "classic" : "cinematic";
+        }
+    }
+
     public bool FoliaMachiMotion
     {
         get => _settings.FoliaMachiMotion;
@@ -588,6 +598,7 @@ public partial class SettingViewModel
         OnPropertyChanged(nameof(FoliaMachiWeatherIndex));
         OnPropertyChanged(nameof(FoliaMachiScene));
         OnPropertyChanged(nameof(FoliaMachiSceneIndex));
+        OnPropertyChanged(nameof(FoliaMachiCameraIndex));
         OnPropertyChanged(nameof(FoliaMachiMotion));
         OnPropertyChanged(nameof(FoliaMachiFocalLengthMm));
         OnPropertyChanged(nameof(FoliaMachiDenoiserIndex));

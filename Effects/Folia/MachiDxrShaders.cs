@@ -34,9 +34,10 @@ internal static class MachiDxrShaders
         new("ShadeSolidRR", SolidRr + Opaque + Land, SolidRrPass),
         new("ShadeOptical", OpaqueRr, OpticalPass), new("ShadeOcean", OpaqueRr, OceanPass),
         new("ShadeResampled", OpaqueNrdSr + Land, ResampledPass),
-        new("ShadeOptical", OpaqueNrdSr, OpticalPass), new("ShadeOcean", OpaqueNrdSr, OceanPass)
+        new("ShadeOptical", OpaqueNrdSr, OpticalPass), new("ShadeOcean", OpaqueNrdSr, OceanPass),
+        new("TraceFog", "#define MACHI_FOG_PANES 1\n", FogPass)
     ];
-    internal const int FogPass = 5;
+    internal const int FogPass = 5, PaneFogPass = 14;
     internal const int SolidPass = 1, ResampledPass = 4;
     internal const int OpticalPass = 2;
     internal const int OceanPass = 3;
@@ -67,6 +68,7 @@ internal static class MachiDxrShaders
         ValidateTraceBindings(source);
         string microfacet = Resource("RTXPT", "Microfacet").Replace("#include \"BxDFConfig.hlsli\"", Resource("RTXPT", "BxDFConfig"));
         return ExpandSharedIncludes(source)
+            .Replace("#include \"MachiMaterials.hlsl\"", FoliaShaderLibrary.Load("MachiMaterials"))
             .Replace("#include \"MachiRestir.hlsl\"", FoliaShaderLibrary.Load("MachiRestir"))
             .Replace("#include \"Microfacet.hlsli\"", microfacet)
             .Replace("#include \"NoiseAndSequences.hlsli\"", Resource("RTXPT", "NoiseAndSequences"));

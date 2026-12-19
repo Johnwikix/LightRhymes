@@ -1,8 +1,10 @@
 """Street-facing retail fittings in the pinned town sets, Y-up metres."""
 
-from math import pi, sin
+from math import pi
 
 from fixtures import _lathe, _wall_light
+from fabrication import Part, Y, label
+import retail
 
 
 def _light(kit, name, x, y, z, width, depth, mat):
@@ -12,14 +14,69 @@ def _light(kit, name, x, y, z, width, depth, mat):
                     (x + w, y, z + d), (x - w, y, z + d)], [(0, 1, 2, 3)], mat)
 
 
-def _bottle(kit, x, y, z, h, coat, label, cap):
-    r = h * .178
-    _lathe(kit, "Drink/shoulder and neck", x, z,
-           [(y, r * .94), (y + h * .68, r), (y + h * .79, r * .48), (y + h, r * .48)],
-           coat, sides=8)
-    _lathe(kit, "Drink/paper band", x, z, [(y + h * .18, r * 1.015), (y + h * .51, r * 1.015)],
-           label, sides=8, capped=False)
-    kit.rod("Drink/cap", (x, y + h * .927, z), (x, y + h * 1.01, z), r * .576, cap, 8)
+def _cooler_header(kit, enamel, zinc, case):
+    # Five kick-out grilles align with the existing 720 mm mullion pitch.
+    p = Part(kit.collection, origin=(-3.12, 2.10, -4.58))
+    for bay in range(5):
+        x = (bay-2)*.72
+        p.box((x, 0, .006), (.714, .213, .016), enamel.name, .008, bevel=.003)
+        p.box((x, .023, .015), (.676, .112, .008), zinc.name, .006, bevel=.002)
+        p.box((x-.053, .023, .020), (.547, .096, .003), case.name, .006)
+        for offset in (-.138, .132):
+            for row in range(5):
+                p.box((x+offset-.051, .057-.017*row, .024), (.253, .007, .014),
+                      zinc.name, .002, bevel=.0015)
+        p.box((x+.272, .019, .023), (.094, .048, .014), case.name, .006, bevel=.002)
+        label(p, ("03", "04", "04", "05", "03")[bay], (x+.271, .020, .0306), .053, .028, "Aquamarine")
+        p.box((x, -.075, .018), (.685, .038, .009), case.name, .002)
+        if bay in (1, 3):
+            label(p, "COLD", (x, -.075, .0234), .152, .026, "Linen")
+        for dx in (-.340,.340):
+            p.bolt((x+dx, .084, .014), (0,0,1), .006, zinc.name)
+    p.box((0, -.102, .009), (3.62, .017, .023), zinc.name)
+    p.finish("Cooler • intake slats, thermometers and sill")
+    p = Part(kit.collection, origin=(-3.12, 2.21, -5.2))
+    # A clipped raceway on the return, with a printed aisle marker on each
+    # side. Leave the header unobstructed for servicing from the shop floor.
+    p.box((.17, .258, .019), (4.4, .041, .038), "Salt", .007, bevel=.004)
+    for k in range(9):
+        p.box((-1.89+.51*k, .258, .023), (.026, .083, .044), zinc.name, .004)
+    for x, color, text in [(-.97,"Dye","お茶"),(.92,"Indigo","冷蔵")]:
+        p.box((x, .119, .006), (.438, .193, .009), "Pulp", .003)
+        p.box((x, .119, .011), (.413, .165, .004), color)
+        p.box((x-.137, .119, .014), (.051, .16, .002), "Linen")
+        label(p, text, (x+.042, .119, .014), .196, .084, "Linen")
+        for s in (-1,1):
+            p.rod((x+s*.154, .214, .012), (x+s*.154, .214, .020), .008, zinc.name, 10)
+    p.finish("Cooler • overhead raceway and aisle marks")
+
+
+def _checkout(kit, case, aluminium):
+    # This reader faces the customer across the counter. Keep the scanner
+    # path clear between the reader and the back of the coffee machine.
+    lcd = kit.mat("Checkout/blue glass", "143341", .28, emission=(.011, .044, .068))
+    ink = kit.mat("Checkout/total", "bce3de", .36, emission=(.66, .96, .98))
+    confirm = kit.mat("Checkout/status", "e49437", .33, emission=(1.9, .74, .17))
+    p = Part(kit.collection, origin=(-.29, 1.09, -1.276))
+    p.lathe((0, 0, 0), Y, [(0, .063), (.006, .063), (.012, .059), (.015, .047)], case.name, 36)
+    p.lathe((0, .015, 0), Y, [(0, .027), (.015, .023), (.143, .017), (.198, .017)], aluminium.name, 24)
+    p.pipe([(.016, .189, 0), (.032, .164, 0), (.027, .071, 0), (.043, .043, -.032),
+            (.062, .016, -.068), (.079, .005, -.097)], .0036, case.name, 10)
+    p.rod((-.052, .191, .001), (.052, .191, .001), .021, case.name, 24)
+    p.box((0, .221, .027), (.151, .155, .034), case.name, .012, bevel=.005)
+    p.box((0, .224, .044), (.135, .131, .003), aluminium.name, .006)
+    p.box((0, .224, .046), (.129, .125, .003), case.name, .006)
+    for i in range(12):
+        p.box(((i-5.5)*.0083, .163, .0093), (.003, .014, .0024), aluminium.name)
+    def segment(x, y, w, h, depth, shade):
+        strip = p.points((x+u*w, y+v*h, depth) for u,v in ((-.5,-.5),(.5,-.5),(.5,.5),(-.5,.5)))
+        p.face(strip, shade.name)
+    segment(0, .224, .12, .116, .0477, lcd)
+    segment(0, .216, .10, .002, .0482, ink)
+    segment(-.021, .196, .058, .009, .0482, confirm)
+    segment(.033, .196, .029, .004, .0482, ink)
+    label(p, "¥480", (0, .246, .0482), .104, .031, ink.name)
+    p.finish("Checkout • swivel terminal and sales total")
 
 
 def konbini(kit):
@@ -41,7 +98,7 @@ def konbini(kit):
     kit.box("Chiller/hood", (.476, 1.524, -1.751), (.386, .163, 1.397), zinc, .026)
     _wall_light(kit, "Chiller/header", (.670, 1.524, -1.306), (.404, .086), carbon, ice, right=True)
     kit.box("Chiller/header insert", (.672, 1.524, -1.98), (.011, .125, .885), teal)
-    wraps = (lemon, vermilion, teal, cedar)
+    products = Part(kit.collection, yaw=pi / 2)
     for row, top in enumerate((.352, .718, 1.083)):
         kit.box("Chiller/shelf", (.496, top - .022, -1.751), (.307, .044, 1.304), zinc)
         kit.box("Chiller/ticket rail", (.653, top - .021, -1.751), (.021, .065, 1.312), carbon)
@@ -50,13 +107,15 @@ def konbini(kit):
             z = -2.312 + k * .124
             if (k, row) in ((4, 0), (8, 1), (2, 2)):
                 continue
-            body = wraps[(k // 3 + row) % 4]
             if row == 2:
-                _bottle(kit, .532, top, z, .275 if k < 6 else .24, body, cream, vermilion)
+                retail.drink(products, (-z,top,.567), (3,5,6,7)[k//3], .275 if k < 6 else .24, .043)
             else:
-                h = .221 if k < 5 else .261
-                kit.box("Chiller/carton", (.524, top + h / 2, z), (.157, h, .112), body)
-                kit.box("Chiller/carton label", (.604, top + .138, z), (.006, .067, .10), cream)
+                retail.carton(products, (-z,top,.564), row+k//3, .221 if k<5 else .261, .106)
+        for k in range(5):
+            retail.price(products, (2.216-.237*k,top-.019,.665), 105+40*row+7*k, "Aka")
+    products.finish("Chiller • gable cartons, chilled bottles and label channels")
+    _cooler_header(kit, teal, zinc, carbon)
+    _checkout(kit, carbon, zinc)
     # The visible checkout end is a slatted cabinet. Leave the full sweep
     # of both sliding doors clear, including the return behind the right jamb.
     for i in range(6):
@@ -77,6 +136,11 @@ def konbini(kit):
     for k in range(19):
         x = -4.357 + k * .144
         kit.box("Bookshop/slat", (x, .684, .302), (.125, .574, .026), cedar if k % 3 else teal)
+    kit.box("Bookshop/base panel", (-3.055, .284, .331), (2.756, .227, .017), zinc, .011)
+    for k in range(4):
+        kit.box("Bookshop/vent", (-3.055, .222+.043*k, .342), (2.673, .019, .009), carbon, .004)
+    for x in (-4.397,-3.504,-2.613,-1.72):
+        kit.box("Bookshop/upright",(x,.67,.327),(.033,.635,.018),zinc,.005)
     kit.box("Bookshop/drip", (-3.052, .981, .304), (2.815, .043, .041), zinc)
     for group in range(3):
         x = -4.055 + group * 1.063
@@ -98,7 +162,7 @@ def konbini(kit):
     # cap. Stay outside the three runtime display faces, including in profile.
     corners = ((-3.04517, .50422), (.95422, -3.49517), (-4.50905, -4.95905))
     for a, b in zip(corners, corners[1:] + corners[:1]):
-        for y, radius, mat in ((3.923, .049, zinc), (6.449, .038, carbon), (7.24, .043, zinc)):
+        for y, radius, mat in ((3.923, .049, zinc), (6.441, .026, carbon), (7.24, .043, zinc)):
             kit.rod("Tower/folded edge", (a[0], y, a[1]), (b[0], y, b[1]), radius, mat, 8)
         kit.rod("Tower/end post", (a[0], 3.904, a[1]), (a[0], 7.24, a[1]), .041, zinc, 8)
     # Support the front of the tower above the roof on a recessed steel truss.
@@ -122,7 +186,7 @@ def station(kit):
     amber = kit.mat("Station/warm header", "#ffd596", .41, emission=(2.11, 1.03, .24))
     # A deep fascia, notched in behind the live meter, returns around the corner.
     kit.box("Canopy/visor", (3.65, 5.254, -1.406), (4.644, .079, .314), marine, .019, 1)
-    kit.box("Canopy/rolled sill", (3.65, 4.299, -1.333), (4.63, .069, .217), silver, .013, 1)
+    kit.box("Canopy/rolled sill", (3.65, 4.277, -1.374), (4.63, .038, .134), silver, .008, 1)
     for s in (-1, 1):
         x = 3.65 + s * 2.294
         kit.box("Canopy/end cap", (x, 4.761, -1.41), (.069, .98, .258), marine, .016, 1)
@@ -168,15 +232,18 @@ def station(kit):
         kit.box("Forecourt/edge marking", (x, .102, -2.755), (.064, .004, 5.86), safety)
     for i in range(3):
         x = -4.75 + i * 1.9
-        kit.box("Parking/wheel stop", (x, .105, -2.048), (1.316, .164, .195), black, .039, 1)
+        kit.box("Parking/wheel stop", (x, .068, -1.816), (1.476, .136, .195), black, .029, 3)
         for side in (-1, 1):
-            kit.box("Parking/reflective block", (x + side * .428, .107, -2.048), (.193, .168, .201),
-                    porcelain if i == 0 else safety, .024, 1)
+            kit.box("Parking/reflective block", (x + side * .526, .068, -1.816), (.168, .138, .201),
+                    porcelain if i == 0 else safety, .026, 3)
+            kit.rod("Parking/anchor socket", (x+side*.305, .132, -1.816),
+                    (x+side*.305, .14, -1.816), .031, silver, sides=18)
+            kit.rod("Parking/hex anchor", (x+side*.305, .139, -1.816),
+                    (x+side*.305, .146, -1.816), .017, marine, sides=6)
 
 
 def kowloon(kit):
     lacquer = kit.mat("Market/oxblood", "#8d2630", .34, .12, kind=13)
-    celery = kit.mat("Market/vegetable skin", "#879830", .58)
     bamboo = kit.mat("Market/bamboo", "#cb9650", .59)
     brass = kit.mat("Market/brass", "#cd9960", .29, .78)
     teal = kit.mat("Market/bottle green", "#1d5a4e", .37, .17, kind=13)
@@ -184,9 +251,7 @@ def kowloon(kit):
     iron = kit.mat("Market/iron", "#25343a", .58, .53)
     bowl = kit.mat("Market/glazed ceramic", "#faebd4", .27)
     linen = kit.mat("Market/canvas", "#ebcdaf", .72)
-    ruby = kit.mat("Market/red canvas", "#b32a42", .67)
     opal = kit.mat("Market/opal", "#ffdeb0", .36, emission=(5.4, 2.73, .761))
-    silk = kit.mat("Market/red silk", "#ff6833", .55, emission=(2.3, .322, .059))
     # The left walk-ups have shallow openings above the gutter, not deep
     # rooms. Set out the dispensary merchandise on thin, glazed ledges.
     pane = kit.mat("Market/display glass", "#c3dfdb", .08, kind=1)
@@ -219,11 +284,8 @@ def kowloon(kit):
     for x in (.521, 1.601, 2.681):
         kit.rod("Bar/pendant", (x, 1.928, -2.175), (x, 2.141, -2.175), .024, brass, 8)
         _lathe(kit, "Bar/brass pendant", x, -2.175,
-               [(1.721, .154), (1.763, .158), (1.887, .093), (1.939, .036)], brass, 12, capped=False)
-        _lathe(kit, "Bar/opal insert", x, -2.175, [(1.675, .092), (1.731, .147)], opal, 12)
-    # The bottles and tap bridge break the silhouette against the lit bar.
-    for k, x in enumerate((.337, .482, .632, 1.182, 1.333, 2.341, 2.494, 2.67, 2.816)):
-        _bottle(kit, x, 1.05, -3.004, (.257, .28, .322)[k % 3], (teal, indigo, lacquer)[k % 3], linen, brass)
+               [(1.721, .154), (1.763, .158), (1.887, .093), (1.939, .036)], brass, 36, capped=False)
+        _lathe(kit, "Bar/opal insert", x, -2.175, [(1.675, .092), (1.731, .147)], opal, 32)
     for x in (1.67, 2.054):
         kit.rod("Bar/font post", (x, 1.05, -2.971), (x, 1.479, -2.971), .036, brass, 8)
     kit.rod("Bar/tap head", (1.578, 1.459, -2.971), (2.146, 1.459, -2.971), .058, brass, 10)
@@ -232,48 +294,3 @@ def kowloon(kit):
     for i in range(15):
         kit.box("Bar/ribbed oak", (.297 + i * .186, .566, -2.828), (.162, .736, .044), bamboo, .009, 1)
     kit.box("Bar/toe beam", (1.596, .351, -1.586), (3.409, .109, .155), brass, .013, 1)
-    # Suspended paper lanterns, each hung from a rigid cantilever.
-    for x, z, top in ((.054, -1.087, 2.481), (3.286, -1.087, 2.481),
-                      (4.027, 3.038, 1.903), (5.942, 3.038, 1.903)):
-        kit.rod("Lantern/bracket", (x, top + .065, z - .412), (x, top + .065, z), .027, iron, 8)
-        kit.rod("Lantern/finial", (x, top - .015, z), (x, top + .077, z), .063, iron, 8)
-        _lathe(kit, "Lantern/silk shade", x, z,
-               [(top + y, r) for y, r in ((-.424, .095), (-.38, .157), (-.31, .185),
-                                          (-.114, .185), (-.044, .157), (0, .095))], silk, 12, capped=False)
-        for y, r in ((-.404, .133), (-.324, .183), (-.223, .189), (-.122, .189), (-.02, .132)):
-            _lathe(kit, "Lantern/hoop", x, z, [(top + y - .009, r), (top + y + .009, r)],
-                   lacquer, 12, capped=False)
-        kit.rod("Lantern/ring", (x, top - .46, z), (x, top - .417, z), .098, iron, 10)
-        kit.rod("Lantern/tassel", (x, top - .584, z), (x, top - .457, z), .024, ruby, 6)
-
-    # Scalloped valance sewn to the end of the original eight fabric panels.
-    for i in range(8):
-        points = []
-        for k in range(7):
-            x = 3.95 + (i + k / 6) * 2.05 / 8
-            low = 1.868 - .082 * sin(k * pi / 6)
-            points.extend([(x, 1.986, 3.012), (x, low, 3.031 + .018 * sin(k * pi / 3))])
-        kit.mesh("Food stall/scallop", points, [(j, j + 1, j + 3, j + 2) for j in range(0, 12, 2)],
-                 linen if i % 2 else ruby)
-    for i in range(7):
-        _bottle(kit, 4.337 + .195 * i, 1.58, 1.475, .25 if i % 2 else .281, teal, linen, lacquer)
-    for x, z in ((4.624, 3.263), (5.078, 3.146), (4.902, 3.515)):
-        _lathe(kit, "Food stall/noodle bowl", x, z,
-               [(.74, .049), (.762, .071), (.842, .118), (.851, .109), (.771, .064)], bowl, 12, capped=False)
-        kit.rod("Food stall/broth", (x, .807, z), (x, .818, z), .091, bamboo, 12)
-        for dx in (-.015, .015):
-            kit.rod("Food stall/chopstick", (x + dx - .066, .861, z - .137),
-                    (x + dx + .066, .861, z + .137), .007, lacquer, 5)
-    # A pair of vented crates rests on the original handcart bed.
-    for a, x in enumerate((3.012, 3.483)):
-        wood = bamboo if a else teal
-        kit.box("Cart/crate bottom", (x, .634, 3.549), (.444, .048, .46), wood)
-        for side in (-1, 1):
-            kit.box("Cart/end", (x + side * .204, .795, 3.55), (.036, .346, .45), wood)
-            for level in range(3):
-                kit.box("Cart/slat", (x, .697 + level * .116, 3.55 + side * .221), (.422, .079, .021), wood)
-        for k in range(6):
-            u = x - .116 + .116 * (k % 3)
-            _lathe(kit, "Cart/produce", u, 3.455 + .177 * (k // 3),
-                   [(.651, .05), (.911, .057), (1.011 - (k % 2) * .053, .075), (1.051, .037)],
-                   celery if (k + a) % 3 else bamboo, 7)

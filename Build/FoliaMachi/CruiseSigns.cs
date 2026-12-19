@@ -38,7 +38,7 @@ internal static class CruiseSigns
             rowHeight = Math.Max(rowHeight, image.Height);
         }
 
-        var atlas = new PixelAtlas(AtlasWidth, top + rowHeight + 1 + Rows);
+        var atlas = new PixelAtlas(AtlasWidth, top + rowHeight + 1);
         foreach ((PixelAtlas image, Slot slot) in placements)
         {
             for (int y = 0; y < slot.Height; y++)
@@ -50,7 +50,6 @@ internal static class CruiseSigns
                 source[^4..].CopyTo(atlas.Pixels.AsSpan(destination + source.Length));
             }
         }
-        Bake(atlas);
         return (atlas, slots);
     }
 

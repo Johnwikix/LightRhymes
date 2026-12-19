@@ -729,7 +729,9 @@ float4 MachiPanelPS(SpriteOutput input) : SV_Target {
     float band=glyph.glyphData.w;
     float lower=band==0 ? 0 : (band==1 ? 320 : 320+40*band);
     float upper=band==0 ? 320 : (band==1 ? 400 : (band==4 ? 560 : lower+40));
-    clip(min(input.position.y-lower,upper-input.position.y));
+    // The physical target supersamples the logical 1024 x 560 layout.
+    float designY = input.pixel.y * 560;
+    clip(min(designY - lower, upper - designY));
     if (band==0 && glyph.glyphData.y>0) {
         float2 glyphUV;
         float range;

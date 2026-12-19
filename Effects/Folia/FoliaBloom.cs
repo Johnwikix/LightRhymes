@@ -172,8 +172,8 @@ internal sealed unsafe class FoliaBloom : IDisposable
         commands.SetDescriptorHeaps(_srv);
         commands.SetGraphicsRootSignature(_pipelines.Root);
         commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
-        float threshold = linearHdr ? .85f : hanabiScreen ? .5f : text ? .12f : .42f;
-        float knee = text ? .2f : .3f, spread = hanabiScreen ? .85f : text ? .95f : .9f;
+        float threshold = linearHdr ? .61f : hanabiScreen ? .5f : text ? .12f : .42f;
+        float knee = linearHdr ? .48f : text ? .2f : .3f, spread = hanabiScreen ? .85f : text ? .95f : .9f;
         int count = strength <= 0 ? 0 : text || hanabiScreen ? 5 : 6;
         while (count > 1 && Math.Min(_width >> count, _height >> count) < 2)
             count--;
@@ -182,7 +182,7 @@ internal sealed unsafe class FoliaBloom : IDisposable
         for (int i = 0; i < count; i++)
         {
             Bind(commands, source, source);
-            Constants(commands, source, threshold, knee, i == 0 ? 1 : 0, spread, 0, 0);
+            Constants(commands, source, threshold, knee, i == 0 ? 1 : 0, spread, 0, linearHdr ? 1 : 0);
             Draw(commands, i + 1);
             source = i + 1;
         }
@@ -190,7 +190,10 @@ internal sealed unsafe class FoliaBloom : IDisposable
         for (int i = count - 2; i >= 0; i--)
         {
             Bind(commands, source, i + 1);
-            Constants(commands, source, threshold, knee, 0, spread, 0, 0);
+            // Integrate a long, low-energy tail in units of sensor height.
+            // Each octave keeps its own fraction and passes the rest down.
+            float fraction = linearHdr ? (_heights[source] + 165f) / (_heights[source] + 330f) : spread;
+            Constants(commands, source, threshold, knee, 0, fraction, 0, linearHdr ? 1 : 0);
             Draw(commands, 7 + i);
             source = 7 + i;
         }

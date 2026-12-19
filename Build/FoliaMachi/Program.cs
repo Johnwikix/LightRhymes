@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using FoliaMachiAssets;
 
 try
@@ -12,13 +11,7 @@ try
             var layout = MachiFile.Layout.Parse(scene);
             if (layout.Width != 1 || layout.Height != 1)
                 throw new InvalidDataException("Expected the Blender export with its placeholder texture.");
-            // Reuse the towns' filtered aggregate, tile and masonry surfaces.
-            var atlas = new PixelAtlas(2048, SurfaceAtlas.Rows);
-            SurfaceAtlas.Bake(atlas);
-            Array.Resize(ref scene, layout.AtlasOffset + atlas.Pixels.Length);
-            BinaryPrimitives.WriteInt32LittleEndian(scene.AsSpan(12), atlas.Width);
-            BinaryPrimitives.WriteInt32LittleEndian(scene.AsSpan(16), atlas.Height);
-            atlas.Pixels.CopyTo(scene, layout.AtlasOffset);
+            // Scanned materials live in the shared BC7 arrays. Night Shift has no sign artwork.
             MachiFile.Write(packed, scene);
             Console.WriteLine($"Packed Night Shift to {packed} ({new FileInfo(packed).Length:N0} bytes).");
             return 0;

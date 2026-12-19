@@ -51,6 +51,7 @@ namespace WinExSpectrumTest.Model
         public bool FoliaSonnetPostProcess { get; set; } = true;
         /// <summary>Whether Metaphor uses light ink on dark paper.</summary>
         public string FoliaMachiScene { get; set; } = "auto";
+        public string FoliaMachiCamera { get; set; } = "cinematic";
         public bool FoliaMachiMotion { get; set; }
         public int FoliaMachiFocalLengthMm { get; set; } = AppSettings.MachiDefaultFocalLengthMm;
         public string FoliaMachiTimeOfDay { get; set; } = "cycle";

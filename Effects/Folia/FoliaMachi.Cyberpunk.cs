@@ -44,14 +44,6 @@ internal sealed partial class FoliaMachi
             new(new(-4.13f, 4.72f, 8.11f), 1.53f)
         ]);
 
-    private static readonly SteamEmitter[] TidegateSteam =
-    [
-        new(new(-5.96f, 4.32f, .43f), 1.08f, .19f, .42f, .82f, .35f,
-            new(.12f, .54f), .12f, 1, new(-5.05f, 4.34f, 2.92f), new(.28f, .102f, .044f)),
-        new(new(-5.89f, 1.20f, .88f), .83f, .075f, .21f, 1.06f, .46f,
-            new(.14f, .04f), .075f, 1, new(-4.98f, 2.68f, 2.48f), new(.35f, .184f, .095f))
-    ];
-
     private static Matrix4x4 TidegateTrainPose(double ambientTime)
     {
         // The train's yaw is baked into the mesh. Identity masks the whole
@@ -61,21 +53,22 @@ internal sealed partial class FoliaMachi
             : Matrix4x4.CreateTranslation(new Vector3(0, 6.98f, -12) + TidegateRail * along);
     }
 
-    private static MachiCamera CreateTidegateCamera(float aspect, double time, float motionWeight, int focalLengthMm)
+    private static MachiCamera CreateTidegateCamera(float aspect, double time, float motionWeight, int focalLengthMm, bool classic)
     {
         // Leave clearance for the top meter at maximum dolly and the two
         // outermost peak columns during lateral travel in portrait windows.
         const int normal = AppSettings.MachiDefaultFocalLengthMm;
         const int wide = AppSettings.MachiMinimumFocalLengthMm;
         const int tele = AppSettings.MachiMaximumFocalLengthMm;
+        float normalHeight = classic ? 4.93f : 5.53f;
         float halfHeight = focalLengthMm <= normal
-            ? float.Lerp(5.60f, 4.93f, (float)(focalLengthMm - wide) / (normal - wide))
-            : float.Lerp(4.93f, 4.88f, (float)(focalLengthMm - normal) / (tele - normal));
+            ? float.Lerp(classic ? 5.60f : 5.98f, normalHeight, (float)(focalLengthMm - wide) / (normal - wide))
+            : float.Lerp(normalHeight, classic ? 4.88f : 4.94f, (float)(focalLengthMm - normal) / (tele - normal));
         float tanHalfFov = HalfFrameHeightMm / focalLengthMm;
         float distance = MathF.Min(132, MathF.Max(halfHeight, 6.05f / aspect) / tanHalfFov);
         // Just above the wet road, with enough headroom for the carriages
         // above the bridge on the long end of the lens.
-        Vector3 eye = new(-.18f, 1.16f, distance);
+        Vector3 eye = classic ? new(-.18f, 1.16f, distance) : new(-.78f, 1.38f, distance);
         if (motionWeight > 0)
         {
             float weight = motionWeight * motionWeight * (3 - 2 * motionWeight);
@@ -88,7 +81,9 @@ internal sealed partial class FoliaMachi
             eye.Z = MathF.Min(132, distance * (1 - .041f * push));
         }
         float rise = MathF.Max(0, (float)(focalLengthMm - normal) / (tele - normal));
-        Vector3 target = new(.09f * eye.X, 1.56f + .53f * rise + .28f * (eye.Y - 1.16f), 0);
+        Vector3 target = classic
+            ? new(.09f * eye.X, 1.56f + .53f * rise + .28f * (eye.Y - 1.16f), 0)
+            : new(.08f * eye.X, 2.53f + .24f * rise + .28f * (eye.Y - 1.38f), 0);
         // Focus on the resting plane, independent of the phrase animation.
         Vector3 lyricCentre = new(0, 2.42f, 0);
         float focus = Vector3.Dot(lyricCentre - eye, Vector3.Normalize(target - eye));

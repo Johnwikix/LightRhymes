@@ -55,6 +55,7 @@ internal sealed class TownNode(string name, string type)
     internal Matrix4x4 World => Parent is null ? Local : Local * Parent.World;
     internal TownGeometry? Geometry { get; set; }
     internal TownMaterial? Material { get; set; }
+    internal Vector3? RollingAxle { get; init; }
     internal TownLight? Light { get; init; }
     internal Matrix4x4[]? Instances { get; init; }
     internal Vector3[]? InstanceColors { get; init; }

@@ -2,6 +2,10 @@
 
 from math import cos, hypot, pi, sin, sqrt, tau
 
+from coachwork import Saloon, plate, spline as sample_profile
+from fabrication import Part, Y
+from wheels import wheel
+
 
 def mix(a, b, t):
     return a + (b - a) * t
@@ -27,34 +31,6 @@ def unit(a):
     return scaled(a, 1 / hypot(*a))
 
 
-def sample_profile(rows, position):
-    """Interpolate measured sections with monotone cubic tangents."""
-    if position <= rows[0][0]:
-        return rows[0][1:]
-    if position >= rows[-1][0]:
-        return rows[-1][1:]
-    for index, (start, *left) in enumerate(rows[:-1]):
-        end, *right = rows[index + 1]
-        if position > end:
-            continue
-        previous, *before = rows[max(index - 1, 0)]
-        following, *after = rows[min(index + 2, len(rows) - 1)]
-        span = end - start
-        t = (position - start) / span
-        values = []
-        for a, b, c, d in zip(before, left, right, after):
-            slope = (c - b) / span
-            left_slope = (c - a) / (end - previous)
-            right_slope = (d - b) / (following - start)
-            if slope == 0:
-                values.append(b)
-                continue
-            m = span * slope * max(0, min(2, left_slope / slope))
-            n = span * slope * max(0, min(2, right_slope / slope))
-            values.append(mix(b, c, t * t * (3 - 2 * t)) + t * (1 - t) * (m * (1 - t) - n * t))
-        return values
-
-
 def patch(kit, name, material, point, columns, rows, flip=False, depth=None):
     """Tessellate a surface, optionally closing it with an offset inner skin."""
     stride = columns + 1
@@ -75,15 +51,25 @@ def patch(kit, name, material, point, columns, rows, flip=False, depth=None):
             faces.append((b, a, a + size, b + size))
     if flip:
         faces = [tuple(reversed(face)) for face in faces]
-    kit.mesh(name, vertices, faces, material, True)
+    obj = kit.mesh(name, vertices, faces, material, True)
+    if depth:
+        # Keep a welded, closed glass solid while separating the normals
+        # on its front/back surfaces from those on the narrow edge returns.
+        for face in list(obj.data.polygons)[2 * rows * columns:]:
+            face.use_smooth = False
 
 
 def pipe(kit, name, path, radius, material, sides=6):
     vertices = []
     for index, center in enumerate(path):
         tangent = unit(sub(path[min(index + 1, len(path) - 1)], path[max(0, index - 1)]))
-        reference = (0, 1, 0) if abs(tangent[0]) > .8 else (1, 0, 0)
-        normal = unit(cross(tangent, reference))
+        # Project the preceding ring onto the new section. Re-selecting an
+        # axis at every bend can turn a weatherstrip through 180 degrees.
+        previous = cross(bitangent, tangent) if index else (0, 0, 0)
+        if hypot(*previous) < 1e-6:
+            reference = (0, 1, 0) if abs(tangent[0]) > .8 else (1, 0, 0)
+            previous = cross(tangent, reference)
+        normal = unit(previous)
         bitangent = cross(tangent, normal)
         for step in range(sides):
             angle = tau * step / sides
@@ -120,17 +106,20 @@ def materials(kit):
         ('paint', 'Vehicle paint', '#7e929f', .24, .38, None, 13),
         ('livery', 'Taxi livery', '#c69434', .32, .05, None, 13),
         ('cargo', 'Truck cargo enamel', '#c6ced1', .43, .48, None, 0),
-        ('glass', 'Laminated vehicle glass', '#93a8b6', .12, 0, None, 1),
+        ('glass', 'Laminated vehicle glass', '#7c93a4', .12, 0, None, 1),
         ('rubber', 'Road tyre rubber', '#1d2225', .86, 0, None, 0),
         ('trim', 'Moulded black trim', '#252b2e', .51, 0, None, 0),
         ('liner', 'Wheel well liner', '#181c20', .91, 0, None, 0),
         ('seal', 'Rubber seals and panel gaps', '#151a1e', .63, 0, None, 0),
         ('alloy', 'Machined alloy', '#a3aeb4', .28, .73, None, 0),
-        ('steel', 'Dull pressed steel', '#596169', .55, .76, None, 0),
+        ('steel', 'Dull pressed steel', '#596169', .42, .72, None, 0),
+        ('brake', 'Cast brake caliper', '#9d5132', .44, .57, None, 0),
         ('chrome', 'Polished trim', '#d1d6d7', .22, .86, None, 0),
         ('seat', 'Woven upholstery', '#575550', .84, 0, None, 0),
         ('seam', 'Upholstery piping', '#717066', .76, 0, None, 0),
         ('plate', 'Registration plate', '#dce1d7', .5, .05, None, 0),
+        ('digit', 'Taxi registration dies', '#dce1d7', .46, .11, None, 0),
+        ('permit', 'Registration enamel', '#1e452f', .41, .14, None, 0),
         ('head', 'Headlight lens', '#ced9dd', .19, .15, None, 0),
         ('tail', 'Tail lamp lens', '#9e263c', .24, .1, None, 0),
         ('amber', 'Indicator lens', '#ba7023', .23, .08, None, 0),
@@ -142,57 +131,29 @@ def materials(kit):
             for key, name, color, roughness, metal, emission, kind in specifications}
 
 
-def wheel(kit, m, side, x, y, z, radius, width, style):
-    tread = width * .5
-    lip = radius * (.65 if style == 'alloy' else .61)
-    crown = [(u * tread, r * radius) for u, r in (
-        (-.94, .65), (-1, .81), (-.90, .96), (-.64, 1),
-        (-.44, 1), (-.41, .979), (-.34, .979), (-.31, 1),
-        (.31, 1), (.34, .979), (.41, .979), (.44, 1), (.64, 1),
-        (.90, .96), (1, .81), (.94, .65), (-.94, .65),
-    )]
-    count = 24 if style == 'small' else 28
-    arc(kit, 'Tyre with two tread channels', x, y, z, crown, m['rubber'], count)
-    rim_x = side * (tread - .015)
-    rim = [(side * (-.045), lip * .93), (rim_x - side * .025, lip), (rim_x, lip),
-           (rim_x + side * .008, lip * .94), (rim_x - side * .017, lip * .88)]
-    arc(kit, 'Turned rim flange', x, y, z, rim if side > 0 else rim[::-1], m['alloy'], count)
-    disc_x = x + side * (tread - .046)
-    kit.rod('Brake rotor', (disc_x - .012, y, z), (disc_x + .012, y, z), lip * .77, m['steel'], 20)
-    if style == 'alloy':
-        for spoke in range(5):
-            angle = tau * spoke / 5
-            for branch in (-1, 1):
-                inner = angle + branch * .07
-                outer = angle + branch * .114
-                a = (disc_x + side * .027, y + lip * .31 * cos(inner), z + lip * .31 * sin(inner))
-                b = (x + rim_x - side * .010, y + lip * .9 * cos(outer), z + lip * .9 * sin(outer))
-                kit.rod('Split alloy spoke', a, b, lip * .062, m['alloy'], 6)
-    else:
-        dish = [(rim_x - side * .025, lip * .92), (rim_x - side * .01, lip * .64),
-                (rim_x + side * .006, lip * .45), (rim_x + side * .01, lip * .34)]
-        arc(kit, 'Pressed wheel dish', x, y, z, dish if side > 0 else dish[::-1], m['steel'], count)
-        for slot in range(6):
-            angle = tau * slot / 6
-            yy = y + lip * .72 * cos(angle)
-            zz = z + lip * .72 * sin(angle)
-            kit.rod('Pressed wheel vent', (x + rim_x - side * .021, yy, zz),
-                    (x + rim_x - side * .009, yy, zz), lip * .095, m['liner'], 6)
-    hub = x + rim_x + side * .009
-    kit.rod('Hub cap', (disc_x, y, z), (hub, y, z), lip * .37, m['alloy'], 14)
-    for stud in range(5):
-        angle = tau * stud / 5
-        yy = y + lip * .24 * cos(angle)
-        zz = z + lip * .24 * sin(angle)
-        kit.rod('Wheel nut', (hub, yy, zz), (hub + side * .009, yy, zz), lip * .047, m['steel'], 6)
-
-
-def write_wheels(kit, m, half_width, axles, radius, width, style):
-    wheel_x = half_width - width * .46
+def write_wheels(kit, m, half_width, axles, radius, width, style, steering=0, *, rolling=False):
+    wheel_x = half_width - width * .53 - .009
+    finishes = {key: mat.name for key, mat in m.items()}
+    fixed = Part(kit.collection) if rolling else None
     for z in axles:
-        kit.rod('Axle and suspension cross tube', (-wheel_x, radius, z), (wheel_x, radius, z), radius * .24, m['steel'], 12)
+        kit.rod('Axle and suspension cross tube', (-wheel_x, radius, z), (wheel_x, radius, z), radius * .24, m['steel'], 20)
         for side in (-1, 1):
-            wheel(kit, m, side, side * wheel_x, radius, z, radius, width, style)
+            # Steer each complete front hub about its kingpin. The loaded
+            # footprint stays at the same height as the axle turns.
+            if z == axles[-1] and steering:
+                p = Part(kit.collection, (side * wheel_x, radius, z), steering)
+                center = (0, 0, 0)
+            else:
+                p = Part(kit.collection)
+                center = (side * wheel_x, radius, z)
+            wheel(p, center, side, radius, width, style, finishes, fixed=fixed)
+            if rolling:
+                obj = p.finish('Running gear • rolling wheel and brake rotor')
+                obj['rolling_axle'] = (0.0, radius, z)
+            else:
+                p.finish('Running gear • wheel, rotor and caliper')
+    if fixed is not None:
+        fixed.finish('Running gear • fixed brake calipers')
 
 
 def shell(kit, m, sections, axles, radius, floor, cabin_opening):
@@ -228,7 +189,7 @@ def shell(kit, m, sections, axles, radius, floor, cabin_opening):
         kit.mesh('Formed outer quarter panels', vertices, faces, m['paint'], True)
         for axle in axles:
             path = [add(flank(side, z, 0), (side * .008, .005, 0))
-                    for z in edge if abs(z - axle) <= reach + .00001]
+                    for z in (axle - reach*cos(pi*i/32) for i in range(33))]
             pipe(kit, 'Rolled fender opening lip', path, .011, m['paint'])
             tucked = [add(point, (-side * .11, -.018, 0)) for point in path]
             faces = [(i, i + 1, len(path) + i + 1, len(path) + i) for i in range(len(path) - 1)]
@@ -388,11 +349,8 @@ def fascia(kit, m, half, width, truck=False):
                   lambda u, v: (*point(u, v), end * (half + .02 + .02 * sin(pi * v) - .16 * abs(u * 2 - 1) ** 4)),
                   14, 3, end < 0, (0, 0, -end * .045))
         plate_y = .41 if not truck else .697
-        kit.box('Registration plate carrier', (0, plate_y, end * (half + .038)), (.269, .122, .021), m['trim'], .007)
-        kit.box('Registration plate', (0, plate_y, end * (half + .051)), (.226, .096, .009), m['plate'], .005)
-        for index in (-2, -1, 1, 2):
-            kit.box('Registration character insert', (index * .034, plate_y - .012, end * (half + .056)),
-                    (.013, .038, .002), m['steel'], .001, 1)
+        plate(kit.collection, {key: mat.name for key, mat in m.items()}, end*(half+.064),
+              plate_y, '51-62' if truck else '47-50')
     grille_y = .562 if not truck else 1.114
     kit.box('Recessed grille well', (0, grille_y, half + .009), (width * 1.05, .165 if not truck else .31, .035), m['liner'], .022)
     slats = 7 if truck else 4
@@ -403,10 +361,23 @@ def fascia(kit, m, half, width, truck=False):
 
 def taxi_roof_display(kit, m):
     width, height = 1.22, .37
-    y, z = 1.585, .111
-    kit.box("Taxi roof mount", (0, 1.355, -.04), (.94, .07, .30), m['trim'], .019, 3)
-    kit.box("Taxi display enclosure", (0, y, -.04), (1.30, .40, .292), m['livery'], .026, 3)
+    y, rearward, depth = 1.585, -.04, .292
+
+    p = Part(kit.collection)
+    for side in (-1, 1):
+        p.box((side*.426,1.311,-.04),(.144,.059,.249),m['trim'].name,.014,bevel=.012)
+        p.box((side*.426,1.355,-.04),(.086,.087,.202),m['alloy'].name,.012,bevel=.008)
+        p.box((side*.643,y,-.04),(.026,.337,.262),m['steel'].name,.013,bevel=.009)
+        for bolt_z in (-.124,.044):
+            p.bolt((side*.473,1.339,bolt_z),Y,.011,m['steel'].name)
+        for k in range(4):
+            p.box((side*.43,1.459+.03*k,-.187),(.282,.013,.008),m['trim'].name,.006)
+    p.box((0,1.382,-.04),(1.13,.025,.252),m['trim'].name,.009,bevel=.004)
+    p.pipe([(.023,1.32,-.24),(.023,1.378,-.244),(.023,1.419,-.183)],.008,m['rubber'].name,10,bend=.034)
+    p.finish('Roof display • clamps, feed cable and louvres')
+    kit.box("Taxi display enclosure", (0, y, rearward), (1.30, .40, depth), m['livery'], .026, 3)
     face = kit.mat("Taxi roof display", "#201c1a", .30, kind=6)
+    z = rearward + depth / 2 + .005
     panel = kit.mesh("Taxi roof display", [(-width / 2, y - height / 2, z),
                      (width / 2, y - height / 2, z), (width / 2, y + height / 2, z),
                      (-width / 2, y + height / 2, z)], [(0, 1, 2, 3)], face)
@@ -416,62 +387,22 @@ def taxi_roof_display(kit, m):
 
 
 def passenger_car(kit, m, kind):
-    taxi = kind == 'taxi'
-    traffic = kind == 'traffic'
-    half, width = (1.65, .73) if traffic else (1.6, .71)
-    radius = .27
-    axles = (-1.05, 1.05) if traffic else (-.98, .98)
-    cab_rear = -.98 if taxi else -.91 if traffic else -.97
-    cab_front = .69 if taxi else .72 if traffic else .72
-    shoulder = .776 if taxi else .77 if traffic else .767
-    sections = (
-        (-half, width - .154, .638), (-half + .12, width - .054, .72),
-        (-1.24, width - .003, .755), (-.84, width, shoulder), (-.43, width - .023, shoulder),
-        (.40, width - .022, shoulder - .008), (.86, width + .002, .752),
-        (1.25, width - .006, .707), (half - .11, width - .053, .649), (half, width - .151, .60),
-    )
-    flank, _ = shell(kit, m, sections, axles, radius, .205, (cab_rear + .025, cab_front - .026, width - .114))
-    kit.box('Underbody and floor pan', (0, .31, 0), (1.01, .16, half * 1.83), m['liner'], .034)
-    kit.box('Exhaust silencer', (-.30, .221, -1.3), (.26, .085, .29), m['steel'], .035)
-    kit.rod('Recessed exhaust tailpipe', (-.3, .248, -half + .2), (-.3, .248, -half - .017), .033, m['steel'], 18)
-    write_wheels(kit, m, width, axles, radius, .19, 'steel' if taxi else 'alloy')
-    roof_y = 1.285 if taxi else 1.289 if traffic else 1.266
-    roof_rear, roof_front = (-.728, .386) if taxi else (-.669, .37) if traffic else (-.644, .327)
-    car_cabin(kit, m, shoulder + .025, roof_y, cab_rear, cab_front, roof_rear, roof_front, width - .085, .52)
-    if taxi:
+    if kind == 'sedan':
+        m['sidewall'] = kit.mat('Vulcanised casing', '#36383a', .72)
+        m['raised'] = kit.mat('Raised tyre lettering', '#505151', .66)
+    car = Saloon(kit.collection, {key: mat.name for key, mat in m.items()}, kind)
+    car.body()
+    car.greenhouse()
+    if kind == 'sedan':
+        car.undertray()
+    car.details()
+    car.lamps()
+    saloon_cab = kind == 'taxi'
+    write_wheels(kit, m, car.width, car.axles, car.radius, .19, 'steel' if saloon_cab else 'alloy',
+                 steering=-.117 if saloon_cab else 0, rolling=car.traffic)
+    seats(kit, m, .17, -.555, car.width * .412, .35, .602, .562)
+    if car.taxi:
         taxi_roof_display(kit, m)
-    seats(kit, m, .17, -.555, width * .412, .35, .644, .54)
-    fascia(kit, m, half, width)
-    lamps(kit, m, width, half - .006, -half + .003, .595, .624)
-    for side in (-1, 1):
-        for line, start, end in (('Rear door shut line', -.65, -.72), ('Centre door shut line', -.12, -.22),
-                                 ('Front door shut line', .67, .58)):
-            path = [add(flank(side, mix(start, end, i / 7), mix(.965, .12, i / 7)), (side * .002, 0, 0))
-                    for i in range(8)]
-            pipe(kit, line, path, .006, m['seal'], 6)
-        pipe(kit, 'Sill break under the doors', [add(flank(side, mix(-.725, .583, i / 13), .12), (side * .002, 0, 0))
-                                                for i in range(14)], .005, m['seal'], 6)
-        if taxi:
-            patch(kit, 'Taxi painted belt stripe', m['livery'],
-                  lambda u, v: add(flank(side, mix(-1.37, 1.33, u), mix(.66, .795, v)), (side * .003, 0, 0)),
-                  22, 2, side > 0)
-        for z in (-.52, .062):
-            x, y, _ = flank(side, z, .84)
-            kit.box('Flush door handle recess', (x, y, z), (.017, .03, .122), m['seal'], .009)
-            kit.box('Door pull', (x + side * .01, y + .004, z), (.016, .012, .113), m['chrome'], .005)
-        kit.rod('Mirror stalk', (side * (width - .08), .864, .56), (side * (width + .04), .93, .57), .022, m['trim'])
-        kit.box('Door mirror shell', (side * (width + .051), .943, .57), (.136, .07, .11), m['paint'], .031, 3)
-        kit.box('Mirror glass', (side * (width + .052), .943, .518), (.108, .050, .008), m['chrome'], .012)
-    for end, z0, z1 in ((1, .75, 1.53), (-1, -1.04, -1.53)):
-        for side in (-1, 1):
-            path = []
-            for index in range(10):
-                t = index / 9
-                z = mix(z0, z1, t)
-                section_width, y = sample_profile(sections, z)
-                u = mix(.82, .9, t)
-                path.append((side * u * section_width, y + .062 * (1 - u * u) + .001, z))
-            pipe(kit, 'Bonnet and boot shut line', path, .005 if end > 0 else .006, m['seal'], 6)
 
 
 def kei_truck(kit, m):
@@ -509,7 +440,8 @@ def kei_truck(kit, m):
 
 
 def advertising_truck(kit, m):
-    # These dimensions keep the cargo screen and running lights at their existing world planes.
+    # Taller box body. FitStationVehicles moves the fascia and upper lamps by the same rise.
+    rise = .61
     half, width = 3.475, 1.05
     front_axle = 2.575
     sections = ((1.812, .864, 1.562), (1.841, .951, 1.59), (2.23, .977, 1.59),
@@ -551,18 +483,18 @@ def advertising_truck(kit, m):
     pipe(kit, 'Exhaust route', [(-.845, .597, .887), (-.845, .61, 1.6), (-.845, .785, 1.724),
                                 (-.845, 3.1, 1.724)], .059, m['steel'], 18)
     kit.rod('Heat shield', (-.845, 1.011, 1.724), (-.845, 2.42, 1.724), .072, m['chrome'], 18)
-    kit.box('Cargo enclosure', (0, 2.2, -.900), (2.086, 2.394, 5.137), m['cargo'], .064, 4)
-    for y in (1.038, 3.363):
+    kit.box('Cargo enclosure', (0, 2.2 + rise / 2, -.900), (2.086, 2.394 + rise, 5.137), m['cargo'], .064, 4)
+    for y in (1.038, 3.363 + rise):
         kit.box('Cargo lower and upper rubrails', (0, y, -.9), (2.104, .073, 5.133), m['alloy'], .019, 3)
     for side in (-1, 1):
-        kit.box('Rear door panel', (side * .512, 2.18, -3.484), (.994, 2.19, .043), m['cargo'], .024, 3)
-        kit.rod('Cargo door lock bar', (side * .33, 1.211, -3.53), (side * .33, 3.206, -3.53), .021, m['steel'], 16)
-        for y in (1.31, 2.176, 3.051):
+        kit.box('Rear door panel', (side * .512, 2.18 + rise / 2, -3.484), (.994, 2.19 + rise, .043), m['cargo'], .024, 3)
+        kit.rod('Cargo door lock bar', (side * .33, 1.211, -3.53), (side * .33, 3.206 + rise, -3.53), .021, m['steel'], 16)
+        for y in (1.31, 2.176, 3.051 + rise):
             kit.box('Rear cargo door hinge', (side * .977, y, -3.513), (.132, .078, .062), m['steel'], .012)
         kit.box('Lock bar handle', (side * .23, 1.485, -3.568), (.219, .039, .026), m['alloy'], .011)
     for index in range(18):
         z = mix(-3.26, 1.462, index / 17)
-        kit.box('Cargo roof stiffener', (0, 3.406, z), (1.943, .031, .035), m['cargo'], .011, 2)
+        kit.box('Cargo roof stiffener', (0, 3.406 + rise, z), (1.943, .031, .035), m['cargo'], .011, 2)
 
 
 def scooter_shell(kit, name, material, sections, columns=34, rings=30):
@@ -587,28 +519,34 @@ def scooter_shell(kit, name, material, sections, columns=34, rings=30):
 
 def scooter(kit, m):
     rear, front, radius = -.38, .5, .157
+    m["saddle"] = kit.mat("Scooter/Chestnut saddle", "#834429", .53)
+    m["thread"] = kit.mat("Scooter/Tan cord", "#ba884b", .71)
     def fairing(name, key, profile, rings=26):
-        scooter_shell(kit, name, m[key], profile, 24, rings)
+        scooter_shell(kit, name, m[key], profile, 48, rings*2)
+        return profile
 
-    fairing('Rear moulded fairing', 'paint', ((-.576, .028, .381, .034), (-.545, .103, .393, .091),
+    fairing_profile = fairing('Rear moulded fairing', 'paint', ((-.576, .028, .381, .034), (-.545, .103, .393, .091),
             (-.464, .146, .389, .145), (-.305, .161, .384, .156), (-.14, .144, .381, .129),
             (.001, .117, .375, .102), (.075, .048, .349, .05), (.088, .012, .345, .016)))
-    fairing('Padded saddle', 'seat', ((-.49, .024, .532, .011), (-.456, .094, .55, .028),
+    saddle_profile = fairing('Padded saddle', 'saddle', ((-.49, .024, .532, .011), (-.456, .094, .55, .028),
             (-.335, .125, .559, .033), (-.144, .118, .572, .033), (.019, .088, .564, .022), (.06, .026, .55, .009)))
     fairing('Floor and frame covers', 'paint', ((-.19, .049, .235, .014), (-.131, .145, .23, .06),
             (.18, .137, .229, .057), (.33, .133, .23, .061), (.406, .10, .24, .057), (.444, .032, .242, .02)), 20)
     kit.box('Non-slip step-through floor', (0, .278, .136), (.252, .031, .518), m['rubber'], .013, 3)
-    for n in range(7):
-        kit.box('Floor grip rib', (0, .295, -.046 + n * .058), (.197, .008, .015), m['trim'], .003, 1)
-    fairing('Compound curved leg shield', 'paint', ((.225, .007, .511, .083), (.262, .085, .511, .222),
+    for n in range(13):
+        kit.box("Floor grip rib",(0,.295,-.046+n*.024),(.197,.005,.009),m["trim"],.002,2)
+    shield_profile = fairing('Compound curved leg shield', 'paint', ((.225, .007, .511, .083), (.262, .085, .511, .222),
             (.344, .14, .505, .278), (.404, .152, .51, .286), (.456, .12, .536, .217),
             (.512, .061, .623, .116), (.535, .017, .648, .052)))
     fairing('Handlebar nacelle', 'paint', ((.279, .035, .794, .029), (.31, .088, .796, .047),
             (.401, .109, .795, .059), (.493, .094, .789, .052), (.525, .025, .789, .026)), 20)
     for z in (rear, front):
         kit.rod('Wheel axle', (-.071, radius, z), (.071, radius, z), .028, m['steel'], 16)
-        wheel(kit, m, 1, 0, radius, z, radius, .078, 'small')
-        kit.rod('Inboard wheel hub', (-.041, radius, z), (-.003, radius, z), .05, m['alloy'], 24)
+        p = Part(kit.collection)
+        wheel(p, (0, radius, z), -1, radius, .078, 'scooter', {key: mat.name for key, mat in m.items()})
+        p.finish('Scooter • wheel, rotor and tyre')
+        for side in (-1,1):
+            kit.rod("Spindle nut",(side*.061,radius,z),(side*.079,radius,z),.015,m["chrome"],8)
     arc(kit, 'Front wheel mudguard', 0, radius, front,
         [(-.079, .169), (-.063, .188), (-.029, .197), (.029, .197), (.063, .188), (.079, .169)],
         m['paint'], 28, (-1.49, 1.07), False)
@@ -626,13 +564,58 @@ def scooter(kit, m):
         kit.rod('Mirror stalk', (side * .105, .817, .384), (side * .204, .961, .402), .007, m['chrome'], 12)
         kit.box('Scooter mirror shell', (side * .207, .963, .408), (.106, .053, .023), m['trim'], .011, 3)
         kit.box('Scooter mirror glass', (side * .207, .963, .394), (.084, .041, .006), m['chrome'], .002)
+    def contour(profile,side,z,angle,clearance):
+        width,center,height=sample_profile(profile,z)
+        return side*(width+clearance)*cos(angle),center+(height+clearance)*sin(angle),z
+    for side in (-1,1):
+        # Saddle piping and stitch row run over the changing transverse curvature.
+        edge=[contour(saddle_profile,side,-.483+i*.008,.16,.001) for i in range(68)]
+        pipe(kit,"Saddle welt",edge,.003,m["thread"],10)
+        for j in range(30):
+            z=-.44+j*.016
+            kit.rod("Saddle stitch",contour(saddle_profile,side,z,.574,.001),
+                    contour(saddle_profile,side,z+.009,.574,.001),.00083,m["thread"],6)
+        for j in range(6):
+            z=-.423+j*.021
+            pipe(kit,"Scalloped engine cover vent",
+                 [contour(fairing_profile,side,z+i*.002,-.31+i*.074,.002) for i in range(8)],.004,m["liner"],8)
+        path=[contour(fairing_profile,side,-.527+j*.011,.412,.002) for j in range(53)]
+        pipe(kit,"Rear stamping reveal",path,.0029,m["seam"],8)
+        pipe(kit,"Pressed side trim",[(x,y-.019,z) for x,y,z in path],.0047,m["chrome"],9)
+        pipe(kit,"Leg shield binding",
+             [contour(shield_profile,side,.31+j*.005,.78,.002) for j in range(39)],.003,m["liner"],8)
+        for j in range(4):
+            x=side*(.184+j*.014)
+            kit.rod("Moulded grip", (x,.812,.372-j*.0043),
+                    (x+side*.006,.812,.37-j*.0043),.021,m["liner"],18)
+        kit.box("Front indicator",(side*.141,.79,.398),(.054,.033,.033),m["amber"],.013,3)
+        kit.rod("Folded pillion rest",(side*.142,.267,-.212),(side*.142,.267,-.108),.016,m["trim"],12)
+        kit.rod("Silver foot rail",(side*.131,.252,-.023),(side*.131,.252,.258),.006,m["alloy"],10)
+        pipe(kit,"Carrier rail",[(side*.084,.488,-.389),(side*.134,.523,-.452),
+                                  (side*.126,.528,-.538),(side*.089,.533,-.562),(0,.533,-.566)],.009,m["chrome"],12)
+        pipe(kit,"Brake hose",[(side*.16,.801,.4),(side*.159,.75,.418),(side*.156,.68,.386),
+                                 (side*.11,.471,.429),(side*.074,.287,.46),(side*.062,.189,.455)],.0036,m["liner"],8)
+    spring=[(.074+.037*i/146+.028*cos(tau*i/14), .167+.237*i/146+.017*sin(tau*i/14),
+             -.363+.163*i/146-.022*sin(tau*i/14)) for i in range(147)]
+    pipe(kit,"Rear spring",spring,.004,m["alloy"],8)
+    kit.box("Side stand foot",(-.192,.009,-.074),(.053,.019,.038),m["steel"],.006,2)
     kit.rod('Rear suspension spring carrier', (.074, .167, -.363), (.111, .404, -.20), .023, m['steel'], 16)
     kit.box('Transmission cover', (-.085, .181, -.252), (.143, .143, .388), m['steel'], .053, 3)
     kit.box('Exhaust heat shield', (.095, .177, -.312), (.105, .098, .32), m['alloy'], .041, 3)
     kit.rod('Side stand', (-.062, .211, -.02), (-.192, .017, -.074), .013, m['steel'], 14)
     kit.box('Instrument lens', (0, .847, .397), (.117, .017, .084), m['seal'], .007, 3)
     kit.box('Scooter headlamp lens', (0, .788, .508), (.143, .065, .035), m['head'], .017, 3)
-    kit.box('Scooter dipped beam', (0, .788, .527), (.104, .027, .008), m['low'], .004, 2)
+    # DXR derives the beam direction from the area-weighted triangle normals.
+    # The metal surround has thickness, while only its front aperture radiates.
+    kit.box('Scooter dipped beam bezel', (0, .788, .527), (.112, .035, .008), m['chrome'], .0037, 4)
+    aperture = [(0, .788, .5313)]
+    for corner, (dx, dy) in enumerate(((1, 1), (-1, 1), (-1, -1), (1, -1))):
+        for step in range(7):
+            angle = (corner + step / 6) * pi / 2
+            aperture.append((dx * .045 + .007 * cos(angle), .788 + dy * .0065 + .007 * sin(angle), .5313))
+    outline = len(aperture) - 1
+    fan = [(0, i + 1, (i + 1) % outline + 1) for i in range(outline)]
+    kit.mesh('Scooter dipped beam', aperture, fan, m['low'])
     kit.box('Scooter rear light', (0, .428, -.554), (.167, .055, .041), m['tail'], .018, 3)
     kit.box('Scooter rear wheel number plate', (0, .331, -.565), (.128, .079, .015), m['plate'], .006, 2)
     for side in (-1, 1):
@@ -641,7 +624,7 @@ def scooter(kit, m):
 
 def build(model_id, kit):
     m = materials(kit)
-    if model_id in ('sedan', 'taxi', 'traffic'):
+    if model_id in ('sedan', 'taxi', 'taxi-fleet', 'traffic'):
         passenger_car(kit, m, model_id)
     elif model_id == 'kei':
         kei_truck(kit, m)

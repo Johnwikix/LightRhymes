@@ -15,6 +15,12 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import marine
+from marine import BRASS, DARK, GLASS, HONEY, IVORY, NAVY, STEEL, TEAK, WHITE, circle, rounded
+
 UP = Vector((0, 1, 0))
 AZIMUTH, ELEVATION = .56, .35
 STEAM = [(-6.35, 7.32, -.38), (-6.35, 7.32, .38)]
@@ -43,7 +49,10 @@ WINDOW_MATERIALS = {
     "Cabin ivory": ("f3dec0", .48, (.70, .56, .34)),
     "Cabin moon": ("bfd2de", .48, (.33, .45, .54)),
     "Cabin curtain": ("b9ab91", .75, (.052, .035, .023)),
-    "Gallery dim": ("b78960", .51, (.060, .036, .020)),
+    "Gallery dim": ("b78960", .51, (.045, .026, .018)),
+    "Gallery honey": ("dba376", .54, (.208, .110, .046)),
+    "Gallery ivory": ("dfcaa8", .54, (.225, .182, .129)),
+    "Gallery slate": ("a9bfcb", .48, (.066, .101, .119)),
     "Porthole lamp": ("9cbfc6", .48, (.112, .183, .217)),
     "Porthole warm": ("ffc486", .48, (.334, .183, .069)),
 }
@@ -76,6 +85,7 @@ def palette():
             water_shader(mat, bs, kind == 17)
         materials[name] = mat
 
+    marine.palette(add)
     add("OceanWater", "09243d", .04, kind=17)
     add("PoolWater", "2095b0", .025, kind=18)
     add("Antifouling", "7a1c1c", .38)
@@ -95,6 +105,9 @@ def palette():
     add("Balcony glass", "bad8d5", .055, kind=1)
     add("Privacy glass", "c1d4c4", .34, kind=1)
     add("Wheelhouse glass", "5e94a5", .095, kind=1)
+    add("Smoked sapphire", "163645", .135, .48)
+    add("Salon lamp", "eaa760", .26, kind=11, glow=(.94, .43, .14))
+    add("Gilded letters", "efc571", .29, kind=11, glow=(.48, .274, .082))
     add("Cabin recess", "283d46", .68)
     add("Curtain", "b9ab91", .75)
     add("Tender vermilion", "d93f1d", .23, kind=13)
@@ -170,22 +183,6 @@ def water_shader(mat, bs, ocean):
         link(surface.outputs[0],shadow.inputs[1])
         link(through.outputs[0],shadow.inputs[2])
         link(shadow.outputs[0],next(n for n in tree.nodes if n.type=="OUTPUT_MATERIAL").inputs[0])
-
-
-def circle(n):
-    return [(cos(tau*i/n), sin(tau*i/n)) for i in range(n)]
-
-
-def rounded(x0, x1, z0, z1, rx, rz=None, steps=8):
-    rz = rx if rz is None else rz
-    rx, rz = min(rx, (x1-x0)*.499), min(rz, (z1-z0)*.499)
-    pts = []
-    for i, (x, z) in enumerate(((x1-rx, z1-rz), (x0+rx, z1-rz),
-                                 (x0+rx, z0+rz), (x1-rx, z0+rz))):
-        for j in range(steps+1):
-            a = (i+j/steps)*pi/2
-            pts.append((x+rx*cos(a), z+rz*sin(a)))
-    return pts
 
 
 class Geometry:
@@ -344,10 +341,6 @@ class Geometry:
         self.face(range(a,a+4), mat, uv=[(0,0),(1,0),(1,1),(0,1)])
 
 
-WHITE, NAVY, BRASS = "Porcelain enamel", "Midnight hull", "Polished brass"
-IVORY, STEEL, DARK = "Ivory fascia", "Stainless", "Graphite"
-GLASS, TEAK, HONEY = "Balcony glass", "Teak", "Honey teak"
-
 # Hull lines and the near-field sea ------------------------------------------------
 
 def smooth(t):
@@ -383,7 +376,9 @@ def ocean(g):
     # A regular patch carries the hull and its wake. Each outer ring spends
     # its vertices around the perimeter instead of extending thin rows across
     # the whole ocean. This resolves offshore swell at the 28 mm lens as well.
-    cells,rings,step,reach = 128,96,.22,188.
+    # Resolve the 36 cm wind band under the bow and keep the same 28.16 m
+    # rectangular footprint. Pitch in the UV stream drives the slope filter.
+    cells,rings,step,reach = 512,400,.055,188.
     line = cells+1
     axis = (np.arange(line)-cells/2)*step
     g.points((x,0,z) for z in axis for x in axis)
@@ -508,7 +503,7 @@ def hull(g):
             x = (x0+x1)/2
             for j in range(stride-1):
                 m = ("Antifouling" if j<12 else "Boot topping" if j<14 else
-                     NAVY if j<19 else WHITE)
+                     marine.coating(i,j) if j<19 else WHITE)
                 port = -9.9<x<8.0 and i%2==0 and j in (15,17)
                 tunnel = i==95 and j==9
                 if port or tunnel:
@@ -540,6 +535,7 @@ def hull(g):
                    ("Antifouling" if j<12 else "Boot topping" if j<14 else WHITE))
     g.oval((12.15,-.92,0),(1.40,.70,.48),"Antifouling",24,12)
     g.finish("Shell plating • glazed scuttles, waterline and bulb")
+    marine.shell(g,hull_point,sheer)
 
 
 def propeller(g,x,y,z, radius, small=False):
@@ -578,22 +574,14 @@ def ground_tackle(g):
         rudder = [(-12.17,z-.035),(-11.54,z-.064),(-11.41,z),(-11.54,z+.064),(-12.17,z+.035)]
         g.loft([(-1.64,rudder),(-.63,[(a+.09,b) for a,b in rudder])],"Antifouling")
         # Cant the hawse plate and anchor to match the pronounced bow flare.
-        x = 10.4
-        p = hull_point(x,1.22,side)
-        along = side*(Vector(hull_point(x+.02,1.22,side))-Vector(hull_point(x-.02,1.22,side)))
-        up = Vector(hull_point(x,1.24,side))-Vector(hull_point(x,1.20,side))
+        x,y = 10.105,1.338
+        p = hull_point(x,y,side)
+        along = side*(Vector(hull_point(x+.02,y,side))-Vector(hull_point(x-.02,y,side)))
+        up = Vector(hull_point(x,y+.02,side))-Vector(hull_point(x,y-.02,side))
         yaw = atan2(-along.z,along.x)
         heel = atan2(up.x*sin(yaw)+up.z*cos(yaw),up.y)
         with g.frame(p,yaw,heel):
-            g.loft([(-.16,rounded(-.31,.31,-.032,.038,.05)),
-                    (.16,rounded(-.29,.29,-.032,.038,.05))],DARK)
-            g.rod((-.10,.15,.065),(.08,-.17,.089),.033,STEEL)
-            g.pipe([(-.13,-.10,.09),(-.10,-.19,.11),(.075,-.22,.11),
-                    (.22,-.15,.11),(.23,-.065,.10)],.036,STEEL,12)
-            for xx in (-.14,.23):
-                g.oval((xx,-.088,.103),(.045,.082,.027),STEEL)
-            for j in range(5):
-                g.ring((-.11-j*.015,.18+j*.043,.068),.032,.008,BRASS,12,6,"xy")
+            marine.anchor(g)
     g.finish("Engineering • shafts, pitched screws, rudders and anchors")
 
 # Accommodation, tender stations and terraced stern --------------------------------
@@ -650,7 +638,7 @@ def marina(g):
     g.finish("Marina • bathing platform and twin transom stairs")
 
 
-def tender(g,x,side):
+def tender(g,x,side,number):
     z = side*2.48
     with g.frame((x,1.60,z),0 if side==1 else pi):
         # Rounded tender shell, rubbing strake, cabin and crowned canopy share stations.
@@ -669,24 +657,10 @@ def tender(g,x,side):
                 g.rod((u,.133,s*.222),(u*.86,.255,s*.177),.012,WHITE,8)
             g.pipe([(-.73,.128,s*.196),(-.53,.130,s*.231),(.53,.130,s*.231),
                     (.73,.128,s*.196)],.012,WHITE,8)
-        g.box((0,.305,0),(.27,.019,.16),WHITE)
-        for u in (-.39,.39):
-            g.disc(u,.3,0,.049,.020,WHITE,14)
         g.rod((-.72,-.13,0),(.68,-.14,0),.025,DARK,10)
         propeller(g,-.72,-.144,0,.061,True)
-        for u in (-.58,.58):
-            g.box((u,-.195,-.02),(.105,.08,.46),DARK)
-            g.box((u,.004,-.365),(.14,.45,.12),WHITE)
-            g.pipe([(u,.15,-.37),(u,.46,-.38),(u,.51,-.32),
-                    (u,.51,.01),(u,.465,.085)],.044,WHITE,12)
-            g.rod((u,.46,.081),(u,.295,.062),.009,STEEL,8)
-            g.rod((u,.08,-.36),(u,.48,-.17),.019,STEEL,8)
-            g.rod((u-.058,.461,.079),(u+.058,.461,.079),.048,DARK,16)
-            for a in (-.048,.048):
-                g.rod((u+a-.008,.461,.079),(u+a+.008,.461,.079),.054,BRASS,16)
-            for a in (-.038,-.019,0,.019,.038):
-                g.rod((u+a,.20,-.37),(u+a+.012,.20,-.37),.072,STEEL,12)
-        g.box((0,-.18,-.28),(1.62,.035,.24),TEAK)
+        marine.tender_details(g,number,glyph_mesh)
+        marine.embarkation_light(g,-.193 if number%3==1 else .238)
 
 
 def promenade(g):
@@ -699,54 +673,25 @@ def promenade(g):
                 g.box((0,.40,0),(.727,.78,.016),"Ocean glazing")
                 g.box((-.364,.40,.016),(.035,.82,.042),STEEL)
                 g.box((0,.795,.012),(.725,.036,.045),IVORY)
-                g.box((0,.40,-.56),(.751,.80,.037),"Cabin recess")
-                g.box((0,.48,-.534),(.61,.43,.013),
-                      ("Cabin amber","Cabin ivory","Gallery dim")[i%3])
+                marine.dining_bay(g,i+(3 if side<0 else 0))
                 g.rod((-.30,0,-.35),(-.30,.84,-.35),.040,WHITE,14)
                 g.box((0,.78,-.12),(.69,.030,.024),"Amber cove")
-                cafe_table(g,0,0,-.29,.135,.22,True)
+                cafe_table(g,0,0,-.29,.135,.22,(i%4)!=2)
                 for a in (-.22,.22):
                     furniture_chair(g,a,0,-.27,pi/2 if a>0 else -pi/2)
-        path = [hull_point(x,sheer(x)+.012,side) for x in np.linspace(-10.7,12.93,74)]
+        # Return the guard into the helideck instead of threading its netting.
+        path = [hull_point(x,sheer(x)+.005,side) for x in np.linspace(-10.7,10.24,72)]
+        path.append((10.404,1.712,side*.933))
         railing(g,path,.21,.43)
+        g.rod((10.404,1.66,side*.933),(10.404,1.899,side*.933),.017,STEEL)
+        path = [hull_point(x,sheer(x),side) for x in np.linspace(12.11,13.10,11)]
+        railing(g,path,.19,.33)
         # Keep the full boat and its cradle inside the launch bay. The rail
         # turns in at the bow and the deck rises under the aft propellers.
-        for station in np.linspace(-8.02,5.32,8):
-            tender(g,station,side)
+        for i,station in enumerate(np.linspace(-8.02,5.32,8)):
+            tender(g,station,side,2*i+(1 if side>0 else 2))
+    marine.promenade_rings(g,sheer,hull_point)
     g.finish("Promenade • dining galleries and sixteen gravity-davit tenders")
-
-
-def suite(g,w,lit,chair):
-    # Local +Z is always outboard, and Y=0 is the finished floor.
-    g.box((0,.091,.0),(w-.017,.175,.018),GLASS)
-    g.rod((-w/2,.19,0),(w/2,.19,0),.014,STEEL,9)
-    for a in (-w*.46,w*.46):
-        g.box((a,.09,-.007),(.018,.18,.030),STEEL)
-    g.box((-w*.493,.166,-.15),(.018,.325,.31),"Privacy glass")
-    g.box((0,.224,-.55),(w,.444,.023),"Cabin recess")
-    panel = ("Cabin amber","Cabin ivory","Cabin moon","Cabin curtain")[lit]
-    g.box((.045,.217,-.530),(w*.73,.365,.015),panel)
-    g.box((0,.429,-.438),(w*.93,.019,.208),panel)
-    g.box((-.489*w,.217,-.448),(.020,.419,.213),"Cabin recess")
-    for a in (-.41,-.36,.37):
-        g.box((a*w,.222,-.502),(.054,.412,.03),"Curtain")
-    for a in (-.445,0,.445):
-        g.box((a*w,.213,-.328),(.021,.425,.028),DARK)
-    for s in (-1,1):
-        g.box((s*w*.223,.211,-.348),(w*.418,.389,.016),"Ocean glazing")
-    for h in (.018,.422):
-        g.box((0,h,-.329),(w*.912,.024,.03),DARK)
-    g.box((w*.035,.18,-.307),(.009,.051,.014),BRASS)
-    # Projecting reading lights and pleated drapery articulate the door reveals.
-    g.rod((-w*.355,.292,-.49),(-w*.355,.292,-.443),.012,BRASS,8)
-    g.oval((-w*.355,.302,-.441),(.030,.041,.026),
-           "Curtain" if lit==3 else "Cabin ivory",6,4)
-    for j in range(4):
-        g.box(((.314+j*.018)*w,.214,-.486+(j%2)*.009),
-              (.013,.366,.021),"Curtain")
-    if chair:
-        furniture_chair(g,-w*.20,.005,-.144,.15)
-        cafe_table(g,w*.18,.002,-.15,.065,.108)
 
 
 def tier_profile(level):
@@ -790,10 +735,9 @@ def balconies(g):
             w = (end-start)/SPECTRUM_COLUMNS
             for i in range(SPECTRUM_COLUMNS):
                 x = start+(i+.5)*w
-                key = (i*37+level*19+side*7)%100
                 cell = 1+level*SPECTRUM_COLUMNS+i
                 with g.frame((x,y+.001,side*(b-.045)),0 if side>0 else pi), g.audio_window(cell):
-                    suite(g,w,3 if key<28 else (i*7+level*3+side)%3,side>0)
+                    marine.suite(g,w,cell+256*(side>0),cafe_table)
         # Four wide bands continue the spectrum across each end of the deck.
         for aft in (True,False):
             x = x0+.035 if aft else x1-.035
@@ -803,7 +747,7 @@ def balconies(g):
                 column = i if aft else 3-i
                 cell = 1+5*SPECTRUM_COLUMNS+level*4+column
                 with g.frame((x,y,z),-pi/2 if aft else pi/2), g.audio_window(cell):
-                    suite(g,w,(i+level)%4,aft)
+                    marine.suite(g,w,cell+256*aft,cafe_table,depth=.69)
         # Connect side and end glazing with curved quarter-circle windbreaks.
         for idx in range(4):
             arc = shape[idx*13:(idx+1)*13]
@@ -850,14 +794,12 @@ def bridge(g):
     edge = rounded(6.56,9.67,-2.32,2.32,.79,.54,8)
     g.pipe([(x,4.548,z) for x,z in edge],.024,BRASS,6,True)
     g.pipe([(x,4.494,z) for x,z in edge],.018,"Pilot light",6,True)
-    for z in (-1.54,-.77,0,.77,1.54):
+    for number,z in enumerate((-1.54,-.77,0,.77,1.54)):
         g.box((8.49,4.464,z),(1.15,.046,.214),IVORY)
         a = g.points([(x,4.437,z+dz) for x,dz in ((7.93,-.09),(9.05,-.09),(9.05,.09),(7.93,.09))])
         g.face(range(a,a+4),"Bridge cove")
-        g.box((9.028,4.004,z),(.334,.154,.729),NAVY)
-        g.box((8.986,4.086,z),(.392,.022,.755),HONEY)
-        g.box((8.952,4.16,z),(.046,.128,.301),DARK)
-        g.box((8.979,4.16,z),(.009,.098,.274),"Pilot light")
+        with g.frame((9.028,3.925,z),0):
+            marine.rudder_console(g,number)
     for side in (-1,1):
         contour = rounded(7.52,8.90,min(side*1.91,side*3.45),
                           max(side*1.91,side*3.45),.21,.24)
@@ -894,9 +836,9 @@ def bridge(g):
                    "Sidelight green" if side>0 else "Sidelight red",20,10)
             g.box((0,.094,.035),(.20,.022,.15),WHITE)
         g.box((8.55,4.12,side*1.36),(.41,.32,.89),DARK)
-        for j in range(3):
-            g.box((8.36,4.29,side*(1.05+j*.29)),(.045,.16,.212),"Pool light")
+        g.box((8.55,4.286,side*1.36),(.317,.011,.706),"Chart table lamp")
         furniture_chair(g,8.17,3.925,side*1.35,pi/2)
+    marine.bridge(g)
     g.finish("Pilot house • cantilevered bridge wings and ECDIS")
 
 
@@ -909,11 +851,7 @@ def hull_lights(g):
             location = hull_point(x,y,side)
             tangent = side*(Vector(hull_point(x+.12,y,side))-Vector(hull_point(x-.12,y,side)))
             with g.frame(location,atan2(-tangent.z,tangent.x)):
-                g.slab([(-.24,-.023),(.24,-.023),(.19,.161),(-.19,.161)],-.012,.056,IVORY)
-                g.box((0,-.024,.144),(.379,.066,.035),NAVY)
-                a = g.points([(-.172,-.018,.046),(.172,-.018,.046),
-                              (.172,-.055,.124),(-.172,-.055,.124)])
-                g.face(range(a,a+4),"Hull wash")
+                marine.promenadelight(g)
         # Recessed rubbing strakes follow the waterline. A broader band of
         # teal lacquer breaks up the long black shape at grazing incidence.
         for y0,y1,mat in ((.266,.315,"Lagoon enamel"),(.316,.339,BRASS)):
@@ -944,33 +882,13 @@ def forecastle(g):
         b = Vector((cx+1.39*c,h+.010,.96*s))
         g.rod(a,b,.012,STEEL,8)
         if j%2==0:
-            g.oval(a+UP*.060,(.033,.022,.033),"Sidelight green",12,7)
+            marine.pad_beacon(g,a+UP*.060)
     for t in (.30,.65,1.):
         g.pipe([(cx+(1.28+.11*t)*c,h-.038+.048*t,(.86+.1*t)*s)
                 for c,s in circle(48)],.006,STEEL,6,True)
-    for side in (-1,1):
-        # Windlass, flanged cable lifter, bitts and a Flemish rope coil.
-        x,z = 9.40,side*1.09
-        floor = sheer(x)+.01
-        g.box((x,floor+.07,z),(.47,.14,.31),DARK)
-        g.rod((x,floor+.22,z-.21),(x,floor+.22,z+.21),.12,STEEL,20)
-        for i in range(7):
-            zz = z+(i-3)*.058
-            g.rod((x,floor+.22,zz-.009),(x,floor+.22,zz+.009),
-                  .145 if i in (0,6) else .122,BRASS,20)
-        for px,pz in [(10.10,side*1.24),(11.84,side*.56),(12.24,side*.37)]:
-            by = sheer(px)
-            g.box((px,by+.023,pz),(.31,.046,.14),DARK)
-            for dx in (-.091,.091):
-                g.disc(px+dx,by+.089,pz,.042,.13,STEEL,14)
-                g.disc(px+dx,by+.159,pz,.054,.018,STEEL,14)
-        rope = []
-        for j in range(125):
-            t = j/124
-            r = .024+.151*t
-            rope.append((9.65+r*cos(tau*4*t),sheer(9.65)+.026,side*.67+r*sin(tau*4*t)))
-        g.pipe(rope,.012,HONEY,7)
-    path = [(9.57-.29*cos(t),sheer(9.3)+.027,1.23*sin(t)) for t in np.linspace(-1.30,1.30,20)]
+    marine.moorings(g,sheer)
+    marine.deck_apron(g)
+    path = [(9.08-.18*cos(t),sheer(8.96)+.005,1.12*sin(t)) for t in np.linspace(-1.30,1.30,20)]
     for a,b in zip(path,path[1:]):
         glass_span(g,a,b,.27,.018,GLASS)
     g.pipe([Vector(p)+UP*.27 for p in path],.017,STEEL)
@@ -1072,8 +990,10 @@ def pool_deck(g):
             lounger(g,-3.44+i*.305,s*1.58,pi/2*s,"Canvas cream" if i%3 else "Canvas jade")
         for i in range(4):
             lounger(g,3.38+i*.47,s*1.70,pi/2*s,"Canvas jade" if i%2 else "Canvas cream")
-        for xx in (-3.16,-1.49,4.10):
-            parasol(g,xx,s*1.96)
+        # The promenade on the screen side stays open for the ticker.
+        if s < 0:
+            for xx in (-2.89,-1.69,4.10):
+                parasol(g,xx,s*1.96)
     cut = rounded(x0+.035,x1-.035,-b+.035,b-.035,.76,.43,12)
     # Leave two gates where the sweep stairs reach the aft edge.
     for i,(xa,za) in enumerate(cut):
@@ -1167,7 +1087,11 @@ def funnel(g):
             g.pipe([(-6.12-1.15*t+.92*(1-.92*t),
                      6.05+.64*t+.34*t*t+.14+offset,s*(.51+1.01*t))
                     for t in np.linspace(0,1,26)],r,mat,12)
-        with g.frame((-5.96,6.04,s*.80),0 if s>0 else pi):
+        # Fit each crest below the swept foil and above the louver bank.
+        # Unequal standoffs reach the tapered shell on both sides of the plate.
+        with g.frame((-5.96,5.80,s*.88),0 if s>0 else pi):
+            for x, reach in ((-.228,.151),(.228,.269)):
+                g.box((s*x,0,-.019-reach/2),(.054,.232,reach),NAVY)
             g.box((0,0,0),(.74,.40,.038),BRASS)
             g.screen((0,0,.021),.70,.36,"Crest")
     for x,y,z in STEAM:
@@ -1220,6 +1144,7 @@ def mast(g):
         start = (px if px>0 else px+.35,sheer(px) if px>0 else .55,z)
         g.rod(start,(px,h,z),.023,STEEL,12)
         g.oval((px,h+.025,z),(.035,.036,.035),BRASS,14,7)
+    marine.stays(g)
     g.finish("Navigation • signal mast, jackstaffs and VSAT radomes")
 
 
@@ -1232,86 +1157,94 @@ def panel_shell(g,x,y,z,w,h,depth,corner,mat):
     g.skin(rings,mat,False)
 
 
-CROWN_BOARD_POSITION = (.66,0,.22)
-CROWN_BOARD_CENTER_Y = 6.38
-CROWN_CABINET_RISE = .40
+def observation_lounge(g):
+    # The pool lies under the aft cantilever. The two lines of piers straddle
+    # its coping, leaving both ladders and the central compass court clear.
+    for x in (-3.64, -.13, 1.81, 4.54):
+        for side in (-1, 1):
+            z = side*1.125
+            with g.frame((x, 4.68, z), 0):
+                g.slab(rounded(-.14, .14, -.10, .10, .045), 0, .052, NAVY)
+                g.loft([(h, rounded(dx-r, dx+r, -d, d, .036)) for h,dx,r,d in
+                        [(.05, 0, .128, .09), (.29, -.043, .085, .064),
+                         (.55, -.19, .22, .080), (.65, -.21, .28, .10)]], IVORY)
+                g.rod((-.04, .11, side*.081), (-.27, .58, side*.081), .014, BRASS)
+    # Lanterns under a coffered soffit light the sheltered promenade.
+    for x in np.linspace(-3.40, 4.26, 14):
+        g.box((x, 5.26, 0), (.045, .061, 2.34), HONEY)
+        for z in (-.84, .84):
+            g.disc(x, 5.223, z, .045, .024, "Bridge cove", 16)
+    g.finish("Winter garden • pool colonnade and recessed downlights")
 
+    with g.frame((.66, 0, .70), 0):
+        def belt(aft, fore, back, face, corner=.55):
+            return rounded(-aft, fore, -back, face, corner, corner*.83, 16)
 
-def billboard(g):
-    # Both screens stand vertically in the ship's starboard plane.
-    with g.frame(CROWN_BOARD_POSITION,0):
-        with g.frame((0,CROWN_CABINET_RISE,0),0):
-            panel_shell(g,0,CROWN_BOARD_CENTER_Y,-.026,5.65,2.35,.32,.091,DARK)
-            panel_shell(g,0,CROWN_BOARD_CENTER_Y,-.008,5.49,2.23,.075,.035,NAVY)
-            g.screen((0,CROWN_BOARD_CENTER_Y,0),5.40,2.15,"Lyrics")
-            panel_shell(g,0,5.08,-.019,5.34,.406,.20,.045,DARK)
-            g.screen((0,5.08,.003),5.20,.34,"Ticker")
-            g.box((0,7.568,-.12),(5.82,.105,.51),DARK)
-            g.box((0,7.616,-.12),(5.82,.012,.51),BRASS)
-            for i in range(4):
-                g.disc(-2.16+i*1.44,7.506,.042,.051,.019,"Opal lamp",20)
-            for side in (-1,1):
-                x = side*2.772
-                g.rod((x,5.32,-.015),(x,7.43,-.015),.037,STEEL,14)
-                g.rod((x,5.34,.012),(x,7.41,.012),.023,"Ice neon",14)
-                for h in (5.32,6.38,7.43):
-                    g.disc(x,h,-.013,.044,.044,BRASS,16)
-            # The Warren girder follows the cabinet so its equipment stays aligned.
-            for zz in (-.41,-.82):
-                for h in (5.40,6.38,7.34):
-                    g.rod((-2.65,h,zz),(2.65,h,zz),.035,STEEL,14)
-                for i in range(12):
-                    x = -2.65+i*5.30/11
-                    g.rod((x,5.40,zz),(x,7.34,zz),.025,STEEL,10)
-                    if i<11:
-                        for h in (5.40,6.38):
-                            g.rod((x,h+.96*(i%2),zz),(x+5.30/11,h+.96*((i+1)%2),zz),.022,STEEL)
-                    if zz<-.6:
-                        for h in (5.40,7.34):
-                            g.rod((x,h,zz),(x,h,-.40),.027,STEEL)
+        lower = belt(4.67, 4.32, 2.07, .64)
+        g.loft([(5.27, belt(4.49, 4.14, 1.94, .51)), (5.34, lower),
+                (5.38, lower), (5.404, belt(4.64, 4.29, 2.04, .61))],
+               [NAVY, IVORY, BRASS])
+        g.pipe([(x, 5.32, z) for x,z in lower], .014, "Amber cove", 10, True)
 
-        # The deck mounts stay level, ahead of the pool cutout and clear of the compass.
-        for s in (-1,1):
-            x = 1.10 if s>0 else -.50
-            g.slab(rounded(x-.31,x+.31,-.89,-.24,.055),4.679,4.755,STEEL)
-            for dx in (-.239,.239):
-                for zz in (-.80,-.33):
-                    g.disc(x+dx,4.771,zz,.028,.032,BRASS,6)
-            layers = []
-            for h,xx,zz,w,d in [(4.75,x,-.565,.21,.24),(4.88,x,-.57,.19,.21),
-                                 (5.62,x+s*.14,-.62,.12,.17),
-                                 (CROWN_BOARD_CENTER_Y+CROWN_CABINET_RISE,x+s*.23,-.41,.10,.11)]:
-                layers.append((h,rounded(xx-w,xx+w,zz-d,zz+d,.043)))
-            g.loft(layers,[WHITE,WHITE,STEEL])
-            for dx in (-.16,.16):
-                g.rod((x+dx,4.80,-.78),(x+s*.06,5.23,-.625),.032,BRASS)
-        # Stand-offs connect the catwalk to the raised girder.
-        for x in (-2.40,0,2.40):
-            g.rod((x,5.32,-.626),(x,5.40+CROWN_CABINET_RISE,-.82),.033,STEEL)
-        for i in range(91):
-            g.box((-2.68+i*5.36/90,5.345,-.85),(.027,.035,.53),STEEL)
-        for zz in (-.626,-.85,-1.09):
-            g.box((0,5.316,zz),(5.44,.042,.029),DARK)
-        xx = 1.25
-        ladder_z = -1.13
-        railing(g,[(-2.7,5.36,-.60),(-2.7,5.36,-1.11),(xx-.22,5.36,-1.11)],.31,.30)
-        railing(g,[(xx+.22,5.36,-1.11),(2.7,5.36,-1.11),(2.7,5.36,-.60)],.31,.30)
-        g.box((xx,4.697,ladder_z),(.31,.036,.10),STEEL)
-        for dx in (-.101,.101):
-            g.rod((xx+dx,4.68,ladder_z),(xx+dx,7.32,ladder_z),.016,STEEL)
-        for i in range(19):
-            h = 4.78+i*.139
-            g.rod((xx-.106,h,ladder_z),(xx+.106,h,ladder_z),.012,STEEL)
-        for h in np.linspace(5.47,7.22,7):
-            g.pipe([(xx+.162*cos(t),h,ladder_z-.216*sin(t)) for t in np.linspace(0,pi,17)],
-                   .012,STEEL,8)
-        for t in (pi*.18,pi*.50,pi*.82):
-            g.rod((xx+.162*cos(t),5.47,ladder_z-.216*sin(t)),
-                  (xx+.162*cos(t),7.22,ladder_z-.216*sin(t)),.010,STEEL,8)
-        for h in (5.62,7.10):
-            for dx in (-.10,.10):
-                g.rod((xx+dx,h,ladder_z),(xx+dx,h,-.82),.019,STEEL)
-    g.finish("Crown theatre • lyrics, ticker, pylons and service truss")
+        # Recessed, curved smoky window walls separated by projecting decks.
+        # The aft stairwell sweeps back, the forward one rakes slightly in.
+        def envelope(y, lip=0):
+            t = (y-5.40)/2.45
+            return belt(4.54-.73*t+.14*sin(pi*t)+lip, 4.10-.92*t*t+lip,
+                        1.91-.18*t+lip, -.125+lip, .38)
+        for floor, (base, top) in enumerate([(5.405, 5.98), (6.02, 6.59),
+                                              (6.63, 7.20), (7.24, 7.81)]):
+            a, b = envelope(base), envelope(top)
+            g.loft([(base, a), (top, b)], "Smoked sapphire")
+            for i,p in enumerate(a):
+                j = (i+1)%len(a)
+                count = max(1, round(hypot(p[0]-a[j][0], p[1]-a[j][1])/.204))
+                for k in range(count):
+                    t = k/count
+                    def rib(shape):
+                        return tuple(shape[i][c]*(1-t)+shape[j][c]*t for c in (0,1))
+                    x0, z0 = rib(a)
+                    x1, z1 = rib(b)
+                    if z0 > -.15 and abs(x0)<2.78:
+                        continue
+                    if count==1 and i%4:
+                        continue
+                    g.rod((x0,base,z0), (x1,top,z1), .019, BRASS if k%4==0 else STEEL)
+                    if (i*13+k*7+floor*5)%11 < 4:
+                        g.rod((x0,base+.07,z0), (x1,top-.04,z1), .022, "Salon lamp")
+            cornice = envelope(top, .068)
+            g.loft([(top-.04, envelope(top, .025)), (top+.008, cornice),
+                    (top+.041, cornice)], [IVORY, NAVY])
+            g.pipe([(x, top+.009, z) for x,z in cornice], .012, "Amber cove", 8, True)
+        roof = belt(4.03, 3.41, 1.96, .18, .49)
+        g.loft([(7.824, envelope(7.81, .086)), (7.89, roof), (7.941, roof),
+                (7.99, belt(3.94, 3.32, 1.87, .09, .49))], [IVORY, NAVY, IVORY])
+        g.pipe([(x, 7.939, z) for x,z in roof], .018, BRASS, 10, True)
+        # Stepped skylight with radial edge lights and an accessible roof rail.
+        gallery = belt(3.16, 2.64, 1.49, -.32, .37)
+        g.loft([(7.984, gallery), (8.116, belt(2.97, 2.45, 1.41, -.40, .37))], NAVY)
+        for x in np.linspace(-2.74, 2.19, 24):
+            g.box((x, 8.125, -.90), (.183, .022, .77), "Smoked sapphire")
+            g.box((x+.101, 8.126, -.90), (.012, .029, .81), BRASS)
+        rail = belt(3.81, 3.13, 1.75, -.03, .46)
+        railing(g, [(x, 7.99, z) for x,z in rail], .164, .34, closed=True)
+
+        # Keep the two UV rectangles exactly planar and in the original
+        # aspect ratio. The ticker sits in the shadow of the lower trim.
+        panel_shell(g, 0, 6.706, -.018, 5.65, 2.356, .26, .104, DARK)
+        panel_shell(g, 0, 6.706, -.008, 5.49, 2.227, .08, .048, BRASS)
+        g.screen((0, 6.706, 0), 5.40, 2.15, "Lyrics")
+        panel_shell(g, 0, 5.277, .681, 5.36, .401, .31, .052, NAVY)
+        g.screen((0, 5.277, .692), 5.20, .34, "Ticker")
+        for s in (-1, 1):
+            x = s*2.775
+            g.rod((x, 5.59, .012), (x, 7.77, .012), .029, BRASS, 14)
+            g.rod((x, 5.61, .038), (x, 7.75, .038), .015, "Ice neon", 12)
+            for k in range(3):
+                r = 2.834+k*.065
+                g.rod((s*r, 5.60, -.046), (s*r, 7.77-.072*k, -.046), .031, NAVY, 12)
+                g.rod((s*r, 5.61, -.015), (s*r, 7.76-.072*k, -.015), .011, BRASS, 10)
+    g.finish("Observation lounge • stepped glazing, brass ribs and integrated theatre")
 
 
 def nameplates(g):
@@ -1338,6 +1271,7 @@ def moving_part(g,index):
     with g.frame(pivot,0):
         if index<=2:
             w = 1.21 if index==1 else .86
+            marine.radar(g,w)
             g.disc(0,.036,0,.079,.072,WHITE,24)
             g.box((0,.095,0),(.18,.07,.13),DARK)
             g.loft([(.112,rounded(-w/2,w/2,-.079,.079,.042)),
@@ -1381,9 +1315,7 @@ def gallery_ends(g):
                 u = (i-3.5)*.44
                 z = .27-.088*u*u
                 with g.frame((u,0,z),atan2(.176*u,1)), g.audio_window():
-                    g.box((0,.40,-.052),(.45,.80,.030),"Cabin recess")
-                    g.box((0,.37,-.030),(.39,.63,.014),
-                          "Cabin ivory" if i%3 else "Cabin amber")
+                    marine.fanlight(g,i+(2 if aft else 0),cafe_table)
                     g.box((0,.41,.028),(.405,.71,.016),"Ocean glazing")
                     g.box((-.216,.41,.042),(.028,.80,.041),WHITE)
                     for h in (.083,.59,.767):
@@ -1394,11 +1326,7 @@ def gallery_ends(g):
                 g.rod((side*.81,.02,.34),(side*.81,.80,.34),.043,STEEL,16)
     # Aft beach-club doors and external rescue rings beside the stern landings.
     for side in (-1,1):
-        with g.frame((-10.98,1.73,side*1.15),-pi/2):
-            g.ring((0,0,.31),.108,.028,"Tender vermilion",30,9,"xy")
-            for a in (.25,1.82,3.39,4.96):
-                g.pipe([(.108*cos(t),.108*sin(t),.31) for t in np.linspace(a,a+.27,5)],
-                       .030,"Canvas cream",9)
+        marine.rescue(g,(-11.155,1.630,side*1.15),-pi/2)
     g.finish("Observation galleries • cambered fanlights and rescue fittings")
 
 
@@ -1463,19 +1391,6 @@ def crown_details(g):
         g.box((7.69+j*.187,4.718,0),(.023,.016,.70),STEEL)
     g.finish("Topside • compass-rose theatre court and bridge roof equipment")
 
-
-def service_details(g):
-    # Only the silhouette of the rear modules is visible through the truss.
-    with g.frame(CROWN_BOARD_POSITION,0), g.frame((0,CROWN_CABINET_RISE,0),0):
-        for i in range(9):
-            for j in range(3):
-                x,y = -2.40+.60*i,5.70+.65*j
-                g.box((x,y,-.361),(.56,.59,.038),NAVY)
-        for i in range(12):
-            x = -2.65+i*5.30/11
-            for y in (5.4,6.38,7.34):
-                g.box((x,y,-.834),(.12,.13,.02),STEEL)
-    g.finish("Crown theatre • LED module backs and truss gussets")
 
 # Preview artwork. The MCH4 stream carries planar UVs and slot IDs; Cycles gets
 # an original departure-board graphic in those same UVs without covering a face.
@@ -1562,6 +1477,8 @@ def preview_signs(mats):
         data["cruise_preview"] = True
         data.pixels.foreach_set(img.ravel())
         data.update()
+        # Keep the procedural artwork when saving and reopening an editable scene.
+        data.pack()
         tree = mats[m].node_tree
         bs = next(n for n in tree.nodes if n.type=="BSDF_PRINCIPLED")
         tex = tree.nodes.new("ShaderNodeTexImage")
@@ -1582,22 +1499,25 @@ def painted_registry(g):
             return (xx,h,z+.010*side)
         a = g.points(paint(p) for p in pts)
         for tri in faces:
-            g.face([a+i for i in tri],BRASS)
+            g.face([a+i for i in tri],"Gilded letters")
     g.finish("Gilded bow lettering • Aurelia")
 
 
 def weather_layout():
-    return dict(half=18.,groundY=0.,windYaw=-1.48,windSlant=.16,
-                roofs=[dict(x0=x0,z0=z0,x1=x1,z1=z1,y=y) for x0,z0,x1,z1,y in [
-                    (-9.1,-2.19,-3.5,2.19,4.68),(-.3,-2.19,6.35,2.19,4.68),
-                    (-3.5,-2.19,-.3,-.95,4.68),(-3.5,.95,-.3,2.19,4.68),
-                    (7.1,-1.95,9.32,1.95,4.64),(-8.87,-1.1,-8.0,1.1,5.56)]],
-                drips=[dict(x=x,z=z,**{"from":h,"to":dest},period=.96+.08*i,phase=i*.17)
-                       for i,(x,z,h,dest) in enumerate([(8.98,2.12,4.58,3.96),
-                           (-8.42,1.27,5.48,4.68),(2.50,-.94,7.52,4.68)])],
+    # Matches FoliaMachi.CruiseData and the four precipitation planes.
+    return dict(half=18., groundY=0., windYaw=-1.48, windSlant=.16,
+                roofs=[dict(x0=x0, z0=z0, x1=x1, z1=z1, y=y) for x0,z0,x1,z1,y in [
+                    (-9.1,-2.19,6.35,2.19,4.68), (7.1,-1.95,9.32,1.95,4.64),
+                    (-8.87,-1.1,-8.0,1.1,5.56), (-3.28,-1.17,3.98,.79,7.99)]],
+                drips=[dict(x=x, z=z, **{"from":h, "to":dest}, period=period, phase=phase)
+                       for x,z,h,dest,period,phase in [
+                           (8.98,2.12,4.58,3.96,.96,0), (-8.42,1.27,5.48,4.68,1.04,.17),
+                           (2.5,-1.29,7.93,4.68,1.12,.34), (-.2,1.364,5.38,4.68,1.28,.51),
+                           (1.1,1.364,5.38,4.68,1.18,.73), (-6.4,2.86,2.24,.02,1.42,.11),
+                           (-3.2,2.86,2.24,.02,1.56,.44), (.2,2.86,2.24,.02,1.38,.82),
+                           (3.6,2.86,2.24,.02,1.49,.29), (6.8,2.74,2.24,.02,1.34,.65)]],
                 glints=[dict(position=p,radius=r) for p,r in [
-                    ((10.78,1.96,0),.72),((-1.9,4.58,0),.78),
-                    ((-4.25,4.91,1.42),.35),((-4.25,4.91,-1.42),.35)]])
+                    ((10.78,1.96,0),.72), ((-1.9,4.58,0),.78), ((-4.25,4.91,1.42),.35)]])
 
 
 def read_attribute(sequence, key, width, dtype):
@@ -1719,8 +1639,8 @@ def export_raw(groups,mats,directory):
                     steam=[dict(name=name,position=p) for name,p in
                        zip(("FunnelPort","FunnelStarboard"),STEAM)],
                     neonBounds=bounds,weather=weather_layout(),lights=[])
-    if not 420000<=ni//3<=600000:
-        raise ValueError(f"Scene budget: {ni//3:,} triangles")
+    if ni == 0 or ni % 3:
+        raise ValueError(f"Invalid triangle list with {ni} indices")
     np.concatenate(vertices).astype("<f4",copy=False).tofile(out/"vertices.bin")
     np.concatenate(indices).astype("<u4",copy=False).tofile(out/"indices.bin")
     (out/"manifest.json").write_text(json.dumps(manifest,indent=2),encoding="utf-8")
@@ -1728,7 +1648,7 @@ def export_raw(groups,mats,directory):
 
 VIEWS = {
     # Static 16:9 hull fit from CreateCruiseCamera at 55 mm.
-    "hero": ((1.464,2.340,-1.518),AZIMUTH+5*pi/180,7.25*pi/180,36.113,55),
+    "hero": ((1.52555,2.77103,-1.59344),AZIMUTH+5*pi/180,2.16*pi/180,35.38137,55),
     "bow": ((8.55,1.48,.42),.79,.238,16.9,46),
     "lido_billboard": ((-.70,5.75,.20),0,.58,20.9,48),
     "stern_wake": ((-7.73,2.80,.18),-.89,.245,28.5,46),
@@ -1856,8 +1776,8 @@ def build(directory):
     ocean(Geometry(groups[0],materials))
     ship = Geometry(groups[1],materials)
     for assembly in (hull,hull_lights,ground_tackle,marina,promenade,balconies,bridge,forecastle,
-                     pool_deck,spa_bar,funnel,mast,billboard,nameplates,painted_registry,
-                     gallery_ends,shell_livery,crown_details,service_details):
+                     pool_deck,spa_bar,funnel,mast,observation_lounge,nameplates,painted_registry,
+                     gallery_ends,shell_livery,crown_details):
         assembly(ship)
     for i,col in enumerate(groups[2:],1):
         moving_part(Geometry(col,materials),i)

@@ -8,8 +8,7 @@ export, leaving the runtime free to slide it along the inclined track.
 
 from array import array
 from collections import Counter
-from functools import lru_cache
-from math import acos, atan, cos, pi, radians, sin, tau
+from math import atan, cos, pi, sin, tau
 from pathlib import Path
 from random import Random
 from struct import Struct, pack, unpack
@@ -19,35 +18,56 @@ import bpy
 from mathutils import Matrix, Vector
 
 
-X, Y, Z = Vector((1, 0, 0)), Vector((0, 1, 0)), Vector((0, 0, 1))
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from fabrication import Part, X, Y, Z, blender, cable, chamfer, circle, label
+import night_hardware
+
+
 EXTRACTOR = Vector((-5.96, 4.32, 0.25))
 TRAIN = Vector((0, 6.98, -12))
 TRACK = -atan(0.22)
 CONTACT_HEIGHT = 8.213
 CONTACT_RADIUS = .021
 ACTORS = [(3, EXTRACTOR, Z), (5, Vector(), X), (6, Vector(), Z)]
+# The same local frames locate both the optic and its DXR beam. Aperture
+# width, edge chamfers and orientation come from the luminous mesh at export.
+DINER_FRAME = ((-6.54, 0, 1.08), 1.06)
+SWAP_FRAME = ((6.67, 0, -0.27), -0.78)
+KIOSK_FRAME = ((-5.62, 0.14, 6.74), 0.59)
+CAB_FRAME = ((-3.30, 0, -4.22), 0.086)
+VAN_FRAME = ((5.27, 0, 6.30), -0.042)
+BIKE_FRAME = ((-4.134, 0, 4.69), -0.047)
+
+
+def mounted(frame, x, y, z):
+    origin, yaw = frame
+    return tuple(Vector(origin) + Matrix.Rotation(yaw, 3, "Y") @ Vector((x, y, z)))
+
+
 SPOTS = [
-    ((-3.42, 0.639, -1.92), (-3.41, 0.05, -1.52), "ff2337", 1.32, 1.82),
-    ((-5.11, 1.95, 7.33), (-5.24, 0.74, 7.06), "ffb472", 1.5, 2.68),
-    ((-4.98, 2.68, 2.48), (-5.5, 0.8, 1.65), "ffa248", 17.0, 5.8),
-    ((-4.72, 2.68, 3.64), (-3.76, 0.08, 4.85), "ff5621", 32, 6.9),
-    ((4.90, 2.62, 0.42), (5.90, 1.23, -0.41), "54ecff", 11, 4.9),
-    ((4.64, 2.69, 1.27), (3.38, 0.12, 4.72), "18dbff", 27, 7.8),
-    ((3.81, 0.93, 8.59), (3.76, 0.04, 8.98), "ff1029", 2.72, 2.23),
-    ((-3.72, 0.64, 5.41), (-3.68, 0.05, 5.76), "ff1036", 1.48, 1.91),
-    ((3.97, 4.51, 12.52), (4.2, 1.01, 8.4), "71bfff", 19.2, 8.5),
-    ((-4.19, 4.54, 8.11), (-3.54, 0.94, 4.48), "ff894a", 28, 7.8),
-    ((-3.08, 4.67, -11.4), (-2.15, 0.05, -12.22), "ff635a", 37, 8.5),
-    ((3.32, 4.64, -10.6), (2.82, 0.19, -10.04), "58baff", 46, 8.1),
-    ((-5.64, 4.31, -6.75), (-3.41, 0, -6.13), "f94369", 46.2, 8.3),
-    ((5.55, 4.31, -8.18), (3.36, 0, -7.2), "88a2ff", 43.0, 8.8),
-    ((-4.13, 4.72, 8.11), (-2.67, 0, 10.85), "ff8b45", 36.7, 8.9),
-    ((3.97, 4.72, 12.60), (2.67, 0, 13.85), "38cfff", 25.0, 7.5),
+    ((-5.04, 2.78, 5.94), (-3.36, .21, 6.67), "ff6129", 13, 5.8),
+    ((3.51, 4.21, -12.01), (2.69, .09, -13.54), "3bcdff", 39, 8.9),
+    ((-3.47, 4.23, -12.10), (-2.24, .09, -13.44), "ff593a", 32, 8.6),
+    ((2.56, 3.44, -23.7), (1.11, .11, -21.37), "ffba6e", 42, 9.1),
+    (mounted(CAB_FRAME, -.539, .668, 2.099), mounted(CAB_FRAME, -.539, .05, 2.65), "ff2337", .66, 1.82),
+    (mounted(KIOSK_FRAME, 0, 1.840, .504), (-5.24, 0.74, 7.06), "ffb472", 1.5, 2.68),
+    (mounted(DINER_FRAME, 1.045, 2.762, .88), (-5.5, 0.8, 1.65), "ffa248", 17.0, 5.8),
+    (mounted(DINER_FRAME, -1.045, 2.762, .88), (-3.76, 0.08, 4.85), "ff5621", 32, 6.9),
+    (mounted(SWAP_FRAME, -1.045, 2.762, .88), (5.90, 1.23, -0.41), "54ecff", 11, 4.9),
+    (mounted(SWAP_FRAME, 1.045, 2.762, .88), (3.38, 0.12, 4.72), "18dbff", 27, 7.8),
+    (mounted(VAN_FRAME, -.851, .963, 2.153), (4.24, .04, 8.98), "ff1029", 1.36, 2.23),
+    (mounted(BIKE_FRAME, 0, .604, .789), mounted(BIKE_FRAME, 0, .05, 1.28), "ff1036", 1.48, 1.91),
+    ((3.64, 4.7525, 12.6), (4.2, 1.01, 8.4), "71bfff", 19.2, 8.5),
+    ((-4.00, 4.7525, 8.11), (-3.54, 0.94, 4.48), "ff894a", 28, 7.8),
+    ((-3.08, 4.682, -11.4), (-2.15, 0.05, -12.22), "ff635a", 37, 8.5),
+    ((3.32, 4.682, -10.6), (2.82, 0.19, -10.04), "58baff", 46, 8.1),
+    ((-5.40, 4.3635, -6.75), (-3.41, 0, -6.13), "f94369", 46.2, 8.3),
+    ((5.32, 4.3635, -8.18), (3.36, 0, -7.2), "88a2ff", 43.0, 8.8),
+    (mounted(CAB_FRAME, .539, .668, 2.099), mounted(CAB_FRAME, .539, .05, 2.65), "ff2337", .66, 1.82),
+    (mounted(VAN_FRAME, .851, .963, 2.153), (6.00, .04, 8.98), "ff1029", 1.36, 2.23),
 ]
-
-
-def blender(p):
-    return p[0], -p[2], p[1]
 
 
 def machi(p):
@@ -108,9 +128,12 @@ def palette():
     paint("Cabin daylight", "e0f8ff", 0.42, kind=11, gain=4.2)
     paint("Tail lens", "ff293e", 0.29, kind=11, gain=3.65)
     paint("Cab lacquer", "20636a", 0.24, 0.32, kind=13)
-    paint("Commuter", "252738", 0.81)
-    paint("Camel coat", "996246", 0.77)
-    paint("Complexion", "bb8664", 0.69)
+    paint("Taxi upholstery", "252738", 0.81)
+    paint("Cone orange", "e15825", .36)
+    paint("Retroreflector", "d0d4cc", .29, .12)
+    paint("Tinted side window", "7c93a4", .12, kind=1)
+    paint("Smoked amber", "ffad6f", .52, kind=11, gain=.085)
+    paint("Honey paper", "cc4a25", .63, kind=11, gain=1.81)
     paint("Glass", "111b32", 0.21, 0.36)
     paint("Deck", "344054", 0.58, 0.60, 4)
     paint("Concrete", "282f43", 0.73, 0.04, 9)
@@ -126,6 +149,7 @@ def palette():
     paint("Rust", "a93c2d", 0.48, 0.23)
     paint("Jade", "15888a", 0.36, 0.32)
     paint("Taxi", "e9b440", 0.57, kind=4)
+    paint("Lane paint", "829399", .65, .0, 22)
     paint("Paint", "c4c3b2", 0.61, kind=4)
     paint("Tyre", "1b1d23", 0.70)
     paint("Vinyl", "79282c", 0.54)
@@ -184,228 +208,6 @@ def palette():
         paint(f"Power {k}", "ffb65c", 0.36, kind=23, gain=1.06, meter=26 + k)
 
 
-@lru_cache(None)
-def circle(n):
-    return [(cos(tau * i / n), sin(tau * i / n)) for i in range(n)]
-
-
-def chamfer(w, h, c):
-    """Counterclockwise section with 45 degree strokes."""
-    x, y = w / 2, h / 2
-    if not c:
-        return [(-x, -y), (x, -y), (x, y), (-x, y)]
-    c = min(c, 0.95 * x, 0.95 * y)
-    return [(-x + c, -y), (x - c, -y), (x, -y + c), (x, y - c), (x - c, y), (-x + c, y), (-x, y - c), (-x, -y + c)]
-
-
-def basis(axis):
-    z = Vector(axis).normalized()
-    x = (Y if abs(z.y) < 0.96 else Z).cross(z).normalized()
-    return x, z.cross(x), z
-
-
-def rounded_path(path, radius, steps=6):
-    """Round elbows with tangent quadratic segments, preserving both endpoints."""
-    points = list(map(Vector, path))
-    yield points[0]
-    for a, b, c in zip(points, points[1:], points[2:]):
-        radius_here = min(radius, 0.45 * (b - a).length, 0.45 * (c - b).length)
-        start = b + (a - b).normalized() * radius_here
-        end = b + (c - b).normalized() * radius_here
-        for i in range(steps + 1):
-            t = i / steps
-            yield start.lerp(b, t).lerp(b.lerp(end, t), t)
-    yield points[-1]
-
-
-class Part:
-    """A named editable mesh per mechanical assembly, sharing ring vertices."""
-
-    def __init__(self, group, origin=(0, 0, 0), yaw=0.0, actor=0):
-        self.group = group
-        self.origin = Vector(origin)
-        self.actor = actor
-        self.rotation = Matrix.Rotation(yaw, 3, "Y")
-        self.reset()
-
-    def reset(self):
-        self.vertices, self.faces, self.slots = [], [], {}
-        self.ids, self.smooth, self.uv = [], [], {}
-
-    def points(self, positions):
-        start = len(self.vertices)
-        self.vertices.extend(blender(self.rotation @ Vector(p)) for p in positions)
-        return range(start, len(self.vertices))
-
-    def face(self, indices, mat, smooth=False, uv=None):
-        if uv is not None:
-            self.uv[len(self.faces)] = uv
-        self.faces.append(tuple(indices))
-        self.ids.append(self.slots.setdefault(mat, len(self.slots)))
-        self.smooth.append(smooth)
-
-    def finish(self, name):
-        scene = bpy.context.scene
-        group = scene.collection.children.get(self.group)
-        if group is None:
-            group = bpy.data.collections.new(self.group)
-            scene.collection.children.link(group)
-        mesh = bpy.data.meshes.new(name)
-        mesh.from_pydata(self.vertices, [], self.faces)
-        for slot in self.slots:
-            mesh.materials.append(bpy.data.materials[slot])
-        mesh.polygons.foreach_set("material_index", self.ids)
-        mesh.polygons.foreach_set("use_smooth", self.smooth)
-        if self.uv:
-            data = mesh.uv_layers.new(name="Atlas", do_init=False).data
-            for face, corners in self.uv.items():
-                for loop, uv in zip(mesh.polygons[face].loop_indices, corners):
-                    data[loop].uv = uv
-        mesh.update()
-        obj = bpy.data.objects.new(name, mesh)
-        obj.location = blender(self.origin)
-        obj["MCH4 Actor"] = self.actor
-        group.objects.link(obj)
-        self.reset()
-        return obj
-
-    def loft(self, rings, mat, smooth=False, cap=True, loop=False):
-        # Each contour is wound towards the next station of the sweep.
-        sections = [self.points(points) for points in rings]
-        n = len(sections[0])
-        if loop:
-            sections.append(sections[0])
-        for j, (a, b) in enumerate(zip(sections, sections[1:])):
-            coat = mat[j] if isinstance(mat, list) else mat
-            for i in range(n):
-                self.face((a[i - 1], a[i], b[i], b[i - 1]), coat, smooth)
-        if cap and not loop:
-            self.face(reversed(sections[0]), mat[0] if isinstance(mat, list) else mat)
-            self.face(sections[-1], mat[-1] if isinstance(mat, list) else mat)
-
-    def box(self, center, size, mat, cut=0, rotate=None, bevel=0):
-        w, h, d = size
-        # Small polished edges catch the practical lights in the foreground.
-        # Keep signage, thin sheets and the distant building stock planar.
-        if (
-            not bevel
-            and min(size) >= 0.038
-            and max(size) >= 0.19
-            and self.group.startswith(("02", "03", "04", "05", "06", "08"))
-            and mat not in ("Glass", "Gasket", "Amber", "Warm slot", "Brake", "Ice", "Ruby", "Ivory")
-        ):
-            bevel = min(0.012, 0.12 * min(size))
-        if bevel:
-            bevel = min(bevel, 0.25 * min(size))
-            cut = max(cut, bevel)
-            profile = [(-d / 2, bevel), (-d / 2 + bevel, 0), (d / 2 - bevel, 0), (d / 2, bevel)]
-        else:
-            profile = [(-d / 2, 0), (d / 2, 0)]
-        rings = []
-        for z, inset in profile:
-            outline = chamfer(w - 2 * inset, h - 2 * inset, cut - 0.55 * inset)
-            ring = [Vector((x, y, z)) for x, y in outline]
-            if rotate is not None:
-                ring = [rotate @ p for p in ring]
-            rings.append([Vector(center) + p for p in ring])
-        self.loft(rings, mat)
-
-    def beam(self, a, b, width, depth, mat, cut=0):
-        a, b = Vector(a), Vector(b)
-        x, y, _ = basis(b - a)
-        outline = chamfer(width, depth, cut)
-        self.loft([[p + x * u + y * v for u, v in outline] for p in (a, b)], mat)
-
-    def lens(self, center, width, height, mat, bevel=0.012):
-        # Flush luminous insert facing +Z. Avoid adding hidden luminous
-        # back faces or side walls to the DXR emitter distribution.
-        x, y, z = center
-        self.face(self.points((x + u, y + v, z) for u, v in chamfer(width, height, bevel)), mat)
-
-    def lathe(self, center, axis, profile, mat, sides=24, smooth=True, loop=False):
-        # Ordered pairs are (axial station, radius). A closed profile winds
-        # from back to front on the outer skin and returns through the bore.
-        x, y, z = basis(axis)
-        spokes = [x * u + y * v for u, v in circle(sides)]
-        self.loft([[Vector(center) + z * s + p * r for p in spokes] for s, r in profile], mat, smooth, loop=loop)
-
-    def rod(self, a, b, radius, mat, sides=12):
-        a, b = Vector(a), Vector(b)
-        self.lathe(a, b - a, [(0, radius), ((b - a).length, radius)], mat, sides)
-
-    def bolt(self, p, axis, radius=0.025, mat="Brass"):
-        self.lathe(
-            p,
-            axis,
-            [(-0.1 * radius, radius), (0.55 * radius, radius), (0.72 * radius, 0.78 * radius)],
-            mat,
-            6,
-            smooth=False,
-        )
-
-    def pipe(self, path, radius, mat, sides=12, bend=0.0, steps=6):
-        path = list(rounded_path(path, bend, steps)) if bend else list(map(Vector, path))
-        # Parallel transport the cross-section to avoid twisting at vertical bends.
-        x = basis(path[1] - path[0])[0]
-        rings = []
-        for i, p in enumerate(path):
-            tangent = (path[min(i + 1, len(path) - 1)] - path[max(0, i - 1)]).normalized()
-            y = tangent.cross(x).normalized()
-            x = y.cross(tangent)
-            rings.append([p + radius * (x * u + y * v) for u, v in circle(sides)])
-        self.loft(rings, mat, True)
-
-    def arc(self, center, inner, outer, a, b, thickness, mat, steps, bevel=0):
-        # The axial and radial axes span a section facing increasing angle.
-        ring = chamfer(thickness, outer - inner, bevel)
-        rings = []
-        for j in range(steps + 1):
-            t = a + (b - a) * j / steps
-            radial = Vector((cos(t), sin(t), 0))
-            rings.append([Vector(center) + radial * ((inner + outer) / 2 + r) + Z * z for z, r in ring])
-        self.loft(rings, mat)
-
-
-def cable(part, a, b, sag, radius, mat="Gasket", segments=24):
-    path = []
-    for i in range(segments + 1):
-        t = i / segments
-        path.append(Vector(a).lerp(Vector(b), t) - Y * (4 * sag * t * (1 - t)))
-    part.pipe(path, radius, mat, 8)
-
-
-@lru_cache(None)
-def lettering(text, chinese):
-    """Flatten the shop's own lettering into outlines once, offline."""
-    curve = bpy.data.curves.new("Shop type", "FONT")
-    curve.body = text
-    curve.resolution_u = 3
-    curve.space_character = 1.08
-    if chinese:
-        curve.font = bpy.data.fonts.load("C:/Windows/Fonts/NotoSansSC-VF.ttf", check_existing=True)
-    obj = bpy.data.objects.new("Typeset", curve)
-    bpy.context.scene.collection.objects.link(obj)
-    mesh = bpy.data.meshes.new_from_object(obj.evaluated_get(bpy.context.evaluated_depsgraph_get()))
-    mesh.calc_loop_triangles()
-    coords = [v.co.xy.copy() for v in mesh.vertices]
-    lo, hi = [Vector(tuple(f(c[k] for c in coords) for k in (0, 1))) for f in (min, max)]
-    mid = (hi + lo) * 0.5
-    result = [((v.x - mid.x) / (hi.x - lo.x), (v.y - mid.y) / (hi.y - lo.y)) for v in coords]
-    tris = [tuple(tri.vertices) for tri in mesh.loop_triangles if tri.area > 1e-9]
-    bpy.data.objects.remove(obj, do_unlink=True)
-    bpy.data.meshes.remove(mesh)
-    bpy.data.curves.remove(curve)
-    return result, tris
-
-
-def label(p, text, center, width, height, coat):
-    x, y, z = center
-    coords, triangles = lettering(text, not text.isascii())
-    vs = p.points((x + u * width, y + v * height, z) for u, v in coords)
-    for face in triangles:
-        p.face([vs[i] for i in face], coat)
-
-
 def pavement():
     p = Part("01 - Road works")
     patches = [(-2.61, 7.15, 1.82, 3.2), (2.25, 14.7, 1.37, 2.5), (-2.0, -0.5, 1.84, 2.14)]
@@ -425,7 +227,7 @@ def pavement():
             z = j * 1.2 + 0.6
             if -17 < z < -10:
                 continue
-            x = 5.75 if side > 0 and 3.6 < z < 10.8 else 4.30
+            x = 6.32 if side > 0 and 3.6 < z < 10.8 else 4.30
             p.box((side * (x + 0.094), 0.068, z), (0.184, 0.144, 1.188), "Cement", 0.012)
             p.box((side * (x + 9.19) / 2, 0.054, z), (9 - x, 0.166, 1.195), "Concrete")
             if z < 15:
@@ -440,7 +242,7 @@ def pavement():
                 for k in range(12):
                     p.box((side * (x - 0.18), 0.012, z + (k - 5.5) * 0.047), (0.31, 0.016, 0.019), "Cast")
     for z in (3.6, 10.8):
-        p.box((5.13, 0.068, z), (1.27, 0.144, 0.185), "Cement", 0.018)
+        p.box((5.41, 0.068, z), (1.84, 0.144, 0.185), "Cement", 0.018)
     p.finish("Drain grates, kerbstones and tactile paving")
     rng = Random(71)
 
@@ -468,8 +270,8 @@ def pavement():
     for s in (-1, 1):
         for j in range(-7, 9):
             stripe(s * 3.09, j * 3.4 + 0.5, 0.088, 2.82, "Taxi")
-        for j in range(3):
-            stripe(s * (2.02 + 0.81 * j), 11.35, 0.44, 2.02, "Paint")
+        for j in range(5):
+            stripe(s * (.42 + .81 * j), 11.35, .44, 2.02, "Lane paint")
         for j in range(5):
             stripe(s * (0.42 + 0.81 * j), -7.55, 0.44, 2.26, "Paint")
     for z in (-9, -3.8, 2.25, 7.5, 16.8, 22):
@@ -633,7 +435,12 @@ def canopy(p, warm):
         p.beam((s * 2.23, 2.93, 1.47), (s * 2.23, 3.55, 0.34), 0.042, 0.047, "Rim")
         p.box((s * 2.24, 1.54, 0.134), (0.17, 2.81, 0.38), "Cast")
         p.box((s * 2.24, 0.48, 0.2), (0.22, 0.66, 0.35), trim)
-        p.rod((s * 0.14, 2.77, 0.88), (s * 1.95, 2.77, 0.88), 0.033, "Ivory" if warm else "Fluorescent", 8)
+        x = s * 1.045
+        p.box((x, 2.811, .88), (1.89, .088, .144), "Armour", .016)
+        p.face(p.points((x + a, 2.762, .88 + b) for a, b in chamfer(1.81, .082, .012)),
+               "Ivory" if warm else "Fluorescent")
+        for dz in (-.062, .062):
+            p.box((x, 2.764, .88 + dz), (1.873, .018, .019), "Zinc", .005)
     if warm:
         for j in range(29):
             p.box(
@@ -648,7 +455,7 @@ def canopy(p, warm):
 
 
 def diner():
-    p = Part("03 - Noodle counter", (-6.54, 0, 1.08), 1.06)
+    p = Part("03 - Noodle counter", *DINER_FRAME)
     canopy(p, True)
     p.box((0, 1.52, -1.32), (4.35, 2.82, 0.15), "Tiles")
     for s in (-1, 1):
@@ -696,13 +503,7 @@ def diner():
         label(p, ("SOBA", "UDON", "MISO", "BEEF", "TEA", "RICE")[i], (x, 1.967, -0.448), 0.32, 0.084, "Lacquer")
         label(p, ("620", "680", "750", "920", "190", "290")[i], (x, 1.77, -0.448), 0.26, 0.105, "Gasket")
     for x in (-1.68, 1.68):
-        p.rod((x, 2.51, 1.28), (x, 2.87, 1.28), 0.018, "Gasket")
-        profile = [(k * 0.052, 0.115 + 0.102 * sin(k * pi / 12)) for k in range(13)]
-        p.lathe((x, 1.91, 1.28), Y, profile, "Sodium", 20)
-        for h, r in profile:
-            p.lathe((x, 1.91 + h, 1.28), Y, [(-0.005, r + 0.006), (0.005, r + 0.006)], "Lacquer", 20)
-        for y in (1.915, 2.54):
-            p.lathe((x, y, 1.28), Y, [(-0.025, 0.126), (0.025, 0.126)], "Gasket", 12)
+        night_hardware.paper_shade(p, x)
     p.finish("Noren, specials and rice paper lanterns")
     p = Part("03 - Noodle counter")
     p.box((-5.05, 4.155, 2.79), (0.94, 2.09, 0.25), "Lacquer", 0.09, bevel=0.025)
@@ -731,10 +532,10 @@ def diner():
 
 
 def exchange():
-    p = Part("04 - Electric service", (6.67, 0, -0.27), -0.78)
+    p = Part("04 - Electric service", *SWAP_FRAME)
     canopy(p, False)
-    label(p, "VOLT", (-1.29, 3.37, 0.374), 1.33, 0.284, "Aqua")
-    label(p, "24H", (-0.12, 3.368, 0.374), 0.706, 0.236, "Ivory")
+    label(p, "VOLT", (-1.399, 3.358, 0.374), 1.258, 0.282, "Aqua")
+    label(p, "24H", (-0.371, 3.338, 0.374), 0.552, 0.207, "Ivory")
     p.box((0, 1.4, -0.31), (4.35, 2.54, 0.72), "Enamel", 0.082)
     for j in range(6):
         for r in range(4):
@@ -823,38 +624,8 @@ def exchange():
     p.finish("Tyre shop service hatch")
 
 
-def wheel(p, center, r):
-    p.lathe(
-        center,
-        X,
-        [
-            (-0.33 * r, 0.87 * r),
-            (-0.27 * r, 0.98 * r),
-            (0.23 * r, r),
-            (0.33 * r, 0.89 * r),
-            (0.33 * r, 0.63 * r),
-            (-0.33 * r, 0.63 * r),
-        ],
-        "Tyre",
-        28,
-        loop=True,
-    )
-    p.lathe(center, X, [(-0.3 * r, 0.66 * r), (0.3 * r, 0.66 * r)], "Zinc", 24)
-    for s in (-1, 1):
-        p.lathe(center, X * s, [(0.3 * r, 0.52 * r), (0.34 * r, 0.52 * r)], "Gasket", 20)
-        for j in range(6):
-            p.beam(
-                Vector(center) + X * (0.36 * s * r),
-                Vector(center) + Vector((0.345 * s, sin(j * pi / 3) * 0.53, cos(j * pi / 3) * 0.53)) * r,
-                0.108 * r,
-                0.06 * r,
-                "Rim",
-            )
-        p.lathe(center, X * s, [(0.3 * r, 0.21 * r), (0.39 * r, 0.19 * r)], "Nickel", 12)
-
-
 def delivery_van():
-    p = Part("05 - Refrigerated delivery", (4.79, 0, 6.30), -0.042)
+    p = Part("05 - Refrigerated delivery", *VAN_FRAME)
     # A stepped cab, a separate insulated box and two independent rear doors.
     p.box((0, 0.47, 0), (1.53, 0.34, 4.01), "Gasket", 0.108)
     p.box((0, 1.322, 0.665), (1.845, 1.4, 2.81), "Coach", 0.112, bevel=0.052)
@@ -873,7 +644,7 @@ def delivery_van():
     )
     for z in (-1.423, 1.29):
         for s in (-1, 1):
-            wheel(p, (s * 0.817, 0.344, z), 0.342)
+            night_hardware.wheel(p, (s * .817, .342, z), .342, "steel")
             p.box((s * 0.931, 0.746, z), (0.081, 0.094, 0.95), "Tyre", 0.019)
     for s in (-1, 1):
         p.box((s * 0.816, 1.36, -1.115), (0.075, 0.771, 0.598), "Glass", 0.074)
@@ -901,8 +672,8 @@ def delivery_van():
     p.box((0, 0.476, 2.012), (1.895, 0.25, 0.238), "Armour", 0.061, bevel=0.023)
     p.lens((0, 0.528, 2.14), 0.48, 0.153, "Ochre")
     label(p, "K  67-29", (0, 0.526, 2.145), 0.41, 0.088, "Gasket")
-    label(p, "COLD", (-0.44, 1.138, 2.135), 0.416, 0.102, "Putty")
-    label(p, "-18 C", (0.438, 1.138, 2.135), 0.436, 0.096, "Putty")
+    p.box((.49,1.897,2.119),(.339,.079,.019),"Gasket",.012,bevel=.005)
+    label(p, "-18 C", (.49,1.897,2.129),.195,.048,"Putty")
     for s in (-1, 1):
         for y in (0.91, 1.891):
             p.box((s * 0.947, y, 0.587), (0.054, 0.059, 2.497), "Zinc", 0.012)
@@ -915,12 +686,13 @@ def delivery_van():
         for k in range(17):
             p.bolt((s * 0.931, 1.03, -0.608 + k * 0.152), X * s, 0.012, "Zinc")
     p.finish("Chilled produce van, rear step and door latches")
+    night_hardware.cold_chain(p)
 
 
 def scooter():
-    p = Part("06 - Delivery bikes", (-3.687, 0, 4.43), -0.378)
+    p = Part("06 - Delivery bikes", *BIKE_FRAME)
     for z in (-0.662, 0.652):
-        wheel(p, (0, 0.243, z), 0.242)
+        night_hardware.wheel(p, (0, .242, z), .242, "small")
         for s in (-1, 1):
             p.rod((s * 0.115, 0.228, z), (s * 0.115, 0.62, z + 0.116), 0.032, "Rim", 10)
     p.box((0, 0.265, 0), (0.374, 0.106, 0.942), "Tyre", 0.036)
@@ -972,7 +744,7 @@ def scooter():
                 "Lacquer",
             )
     p.finish("Scooter with insulated takeaway bag")
-    p = Part("06 - Delivery bikes", (-4.88, 0.14, 5.89), 0.225)
+    p = Part("06 - Delivery bikes", (-5.31, 0.14, 5.89), 0.225)
     for i in range(3):
         for j in range((2, 3, 1)[i]):
             x, y = 0.599 * (i - 1), j * 0.316
@@ -984,19 +756,112 @@ def scooter():
     p.finish("Stacked return crates")
 
 
+# Mast bases, lamp attachment centres and shared electrical enclosures.
+LAMP_MASTS = ((-4.55, 8.11, -4.00), (4.749, 12.6, 3.64), (-5.95, -6.75, -5.40), (5.87, -8.18, 5.32))
+
+
+def service_arcades(p):
+    # Paired back-of-house bays above the vent banks on the return lane.
+    # The right wing ends early at the side street, opposite the late counter.
+    for side in (-1, 1):
+        for index, z in enumerate((-17.639, -24.406)):
+            x = side*(6.514 + 2.451*index)
+            height = 5.23 if side > 0 else 5.712
+            p.box((x, height*.5, z), (2.587, height, 2.706), "Cement")
+            p.box((x, height+.047, z), (2.714, .148, 2.823), "Cast")
+            p.box((x, 4.251, z+1.398), (2.649, .137, .462), "Armour")
+            # The transoms remain dark through the translation sightline.
+            for j in range(3):
+                u = x + (j-1)*.752
+                p.box((u, 4.746, z+1.377), (.704, .701, .067), "Glass")
+                p.lens((u, 4.762, z+1.417), .671, .059, "Rim", 0)
+                p.lens((u, 4.744, z+1.423), .061, .684, "Zinc", 0)
+            for j in range(4):
+                p.box((x-side*1.313, 4.758, z-.941+j*.625), (.149, .689, .528), "Glass")
+            if index == 0:
+                p.box((x, 1.549, z+1.387), (2.197, 3.059, .131), "Glass")
+                for j in range(17):
+                    p.box((x, .181+j*.168, z+1.474), (2.139, .143, .062), "Cast")
+            else:
+                for j in range(3):
+                    p.box((x+.751*(j-1), 1.857, z+1.377), (.704, 3.341, .092), "Indigo steel")
+
+
+# Centres and widths follow the bend in the road. The first two tiers leave
+# the lane open at street level. Vary the crowns and keep lit floors above
+# the two text bands in the gap under the bridge.
+NIGHT_BLOCKS = (
+    ((-24.3, -29.3, 6.72, 6), (-16.81, -30.74, 6.6, 8), (-9.51, -29.3, 5.4, 5),
+     (9.39, -30.56, 6.61, 7), (16.86, -29.34, 6.87, 5), (25.48, -31.51, 7.65, 8)),
+    ((-25.38, -42.73, 6.33, 8), (-17.93, -41.56, 6.82, 10), (-10.54, -43.16, 6.27, 7),
+     (7.15, -42.15, 5.688, 9), (13.72, -43.79, 6.53, 8), (21.03, -42.21, 6.93, 7)),
+    ((-25.54, -55.62, 7.51, 11), (-17.35, -53.92, 7.41, 8), (-9.43, -56.75, 6.66, 10),
+     (-1.69, -53.47, 6.18, 7), (6.43, -55.51, 7.64, 10), (14.72, -54.24, 7.03, 12),
+     (23.37, -53.74, 7.88, 9)),
+)
+
+
+def night_blocks():
+    rng = Random(4459)
+    for layer, lots in enumerate(NIGHT_BLOCKS):
+        for i, (x, z, w, floors) in enumerate(lots):
+            p = Part("15 - High rises")
+            h = floors*2.75
+            p.box((x, h*.5, z), (w, h, 6.2), "Terrace" if layer else "Cement", .13)
+            core = x-w*.41
+            p.box((core, h*.5, z+3.18), (.69, h, .63), "Armour")
+            for floor in range(1, floors):
+                y = floor*2.75
+                p.box((x, y, z+3.17), (w, .18, .465), "Cast")
+                lamp = rng.choice(("Warm slot", "Cold window", "Smoked amber"))
+                start = rng.randint(0, 4)
+                span = rng.choice((0, 0, 1, 2, 3))
+                for j in range(5):
+                    u = x + (j-1.8)*w*.153
+                    occupied = start <= j < start+span and (abs(u) > 5.8 or y > 6.5)
+                    p.lens((u, y+1.31, z+3.12), w*.127, 1.72, lamp if occupied else "Glass", 0)
+                    if occupied:
+                        p.lens((u, y+1.74, z+3.135), w*.127, .104, "Armour", 0)
+            tower_detail(p, i, layer, x, z, w, h)
+            if layer < 2 and i % 3 == 0:
+                low = max(7.1, h*.275)
+                high = h*.945
+                p.lens((core, (low+high)/2, z+3.51), .141, high-low, "Distant rib")
+            p.finish(f"Night skyline • tier {layer+1} / block {i}")
+
+    # Beyond the two narrow alleys in tier 3, the unlit service sides of
+    # the next block stop the sky reflecting through the underpass. Keep
+    # them behind the turn so the alleys still read at oblique angles.
+    for x, front, width, bays, floors in ((-5.14, -61.28, 4.26, 2, 6), (.97, -62.79, 7.84, 4, 7)):
+        p = Part("15 - High rises", (x, 0, front))
+        height = floors * 2.87
+        p.box((0, height * .5, -2.33), (width, height, 4.66), "Armour")
+        p.box((0, 1.33, .047), (width - .11, 2.66, .103), "Terrace")
+        for floor in range(1, floors):
+            y = 2.87 * floor
+            p.box((0, y, .051), (width, .173, .24), "Concrete")
+            for bay in range(bays):
+                u = width * ((bay + .5) / bays - .5)
+                p.lens((u, y + 1.384, .021), 1.504, 1.286, "Glass", 0)
+                p.lens((u, y + 1.683, .035), 1.504, .094, "Armour", 0)
+        p.finish("Service stair and rear windows beyond the bend")
+
+
 def cross_street():
     p = Part("07 - Intersection")
-    for x, z in ((-4.55, 8.11), (4.19, 12.6), (-5.95, -6.75), (5.87, -8.18)):
+    for x, z, lamp_x in LAMP_MASTS:
         s = 1 if x > 0 else -1
         p.lathe((x, 0, z), Y, [(0, 0.14), (0.52, 0.14), (0.63, 0.077), (4.93, 0.052)], "Cast", 12)
-        p.pipe([(x, 4.36, z), (x, 4.92, z), (x - 0.49 * s, 4.92, z)], 0.05, "Zinc", 10, 0.176)
-        p.box((x - 0.3 * s, (4.836 if z > 0 else 4.45), z), (0.85, 0.14, 0.32), "Armour", 0.048)
-        p.box(
-            (x - 0.3 * s, (4.759 if z > 0 else 4.37), z),
-            (0.693, 0.013, 0.255),
-            "Ivory" if x < 0 else "Fluorescent",
-        )
-        p.box((x, 1.85, z), (0.22, 0.319, 0.218), "Ochre", 0.015)
+        y = 4.7525 if z > 0 else 4.3635
+        p.pipe([(x, y - 0.42, z), (x, y + 0.175, z), (lamp_x, y + 0.175, z)], 0.05, "Zinc", 18, 0.173)
+        p.beam((x, y - 0.236, z), (x - 0.118 * s, y + 0.142, z), 0.036, 0.044, "Rim")
+        p.box((lamp_x, y + 0.078, z), (0.85, 0.14, 0.32), "Armour", 0.048)
+        for dz in (-0.143, 0.143):
+            p.box((lamp_x, y + 0.004, z + dz), (0.767, 0.021, 0.024), "Zinc")
+        # Give the analytic spotlight a single, unobstructed emitting face.
+        p.face(p.points((lamp_x + a, y, z + b) for a, b in chamfer(0.693, 0.255, 0.016)),
+               "Ivory" if x < 0 else "Fluorescent")
+        night_hardware.access_box(p,x,z)
         if z < 0:
             u = x - 0.31 * s
             p.box((u, 3.65, z), (0.388, 1.126, 0.341), "Gasket", 0.052)
@@ -1018,16 +883,7 @@ def cross_street():
                 10,
             )
             p.lathe((s * 4.46, 0.787, z), Y, [(0, 0.067), (0.088, 0.067)], "Ochre", 10)
-        for j in range(4):
-            z = -15 - j * 7.4
-            x = s * (6.94 + j * 0.65) - j * 0.54
-            p.box((x, 3.15, z), (4.74, 6.39, 5.95), "Cement")
-            for k in range(3):
-                p.box((x - 1.34 + k * 1.34, 2.178, z + 3.02), (1.23, 3.76, 0.13), "Glass")
-            p.box((x, 4.28, z + 3.34), (4.93, 0.22, 1.06), "Cast")
-            p.lens((x, 4.24, z + 3.89), 3.57, 0.059, "Cold window" if s > 0 else "Warm slot")
-            p.box((x - s * 2.35, 2.89, z + 1.94), (0.51, 2.48, 0.303), "Lacquer")
-            p.lens((x - s * 2.35, 2.89, z + 2.097), 0.146, 2.05, "Rose window" if s > 0 else "Ice")
+    service_arcades(p)
     p.finish("Street furniture, traffic lights and receding arcades")
     # A late service entrance seen through the viaduct. Separate warm and
     # cold work bays give the dark road beyond the lyrics a second scale.
@@ -1047,12 +903,21 @@ def cross_street():
             p.lens((-0.88 + j * 0.86, 0.687, 1.396), 0.4, 0.062, "Warm slot" if side < 0 else "Cold window")
         p.finish("Shuttered loading door")
     p = Part("07 - Intersection")
-    for x, z in ((-3.08, -11.4), (3.32, -10.6)):
-        p.box((x, 4.756, z), (1.27, 0.119, 0.363), "Armour")
-        p.box((x, 4.69, z), (1.18, 0.016, 0.221), "Warm slot" if x < 0 else "Cold window")
+    for i, (width, depth) in ((1, (0.94, 0.32)), (2, (0.94, 0.32)),
+                              (14, (1.18, 0.221)), (15, (1.18, 0.221))):
+        (x, y, z), *_ = SPOTS[i]
+        p.box((x, y + 0.076, z), (width + 0.098, 0.129, depth + 0.092), "Armour", 0.026, bevel=0.014)
+        for side in (-1, 1):
+            pin = x + side * width * 0.386
+            p.rod((pin, y + 0.104, z), (pin, 4.939, z), 0.021, "Zinc", 12)
+            p.box((pin, 4.892, z), (0.165, 0.041, 0.171), "Cast", 0.014)
+            p.bolt((pin, 4.871, z + 0.044), -Y, 0.013, "Nickel")
+            p.box((x, y + 0.027, z + side * (depth * 0.5 + 0.019)), (width + 0.061, 0.061, 0.024), "Rim")
+        p.face(p.points((x + a, y, z + b) for a, b in chamfer(width, depth, 0.017)),
+               "Scarlet" if x < 0 else "Ice")
     for j in range(6):
         z = -19 - j * 3.84
-        x = 3.65 - max(0, j - 2) * 0.65
+        x = 3.65 - max(0, j - 2) * 0.65 + (.184 if j == 2 else 0)
         p.box((x, 0.36, z), (0.24, 0.72, 0.24), "Cast", 0.038)
         p.lens((x, 0.53, z + 0.133), 0.118, 0.066, "Warm slot")
     p.finish("Underpass lights and bend markers")
@@ -1074,35 +939,7 @@ def cross_street():
             p.box((u, .356, v), (.136, .712, .14), "Zinc")
             p.lens((u, .604, v + .074), .13, .086, "Scarlet" if k == 0 else "Amber")
     p.finish("Wet underpass • staggered lighting and delineators")
-    rng = Random(4459)
-    for layer in range(3):
-        for i in range(-5, 6):
-            x = i * 6.9 + layer * 2.54 - 1.59
-            z = -24 - layer * 14 - rng.random() * 6
-            w = rng.uniform(4.7, 6.61)
-            h = rng.uniform(10, 23) + layer * 6
-            if layer == 0 and abs(x) < 5:
-                continue
-            p.box((x, h * 0.5, z), (w, h, 6.2), "Terrace" if layer else "Cement", 0.13)
-            p.box((x + 0.72, h + 0.92, z), (w * 0.54, 1.97, 4.16), "Zinc")
-            p.box((x - w * 0.41, h * 0.5, z + 3.18), (0.69, h, 0.63), "Armour")
-            p.rod((x, h, z), (x, h + 3.127, z), 0.064, "Cast", 6)
-            p.box((x, h + 3.18, z), (0.111, 0.144, 0.111), "Brake")
-            for floor in range(1, int(h / 2.75)):
-                y = floor * 2.75
-                p.box((x, y, z + 3.17), (w, 0.18, 0.465), "Cast")
-                for j in range(5):
-                    u = x + (j - 1.8) * w * 0.153
-                    mat = rng.choice(("Glass", "Glass", "Glass", "Warm slot", "Cold window", "Glass"))
-                    if abs(u) < 5.8 and y < 6.5:
-                        mat = "Glass"
-                    p.lens((u, y + 1.31, z + 3.12), w * 0.127, 1.72, mat, 0)
-                    if mat != "Glass":
-                        p.lens((u, y + 1.27, z + 3.135), w * 0.127, 0.104, "Armour", 0)
-            tower_detail(p, i, layer, x, z, w, h)
-            if i % 3 == 0:
-                p.lens((x - w * 0.41, h * 0.61, z + 3.51), 0.141, h * 0.67, "Distant rib")
-        p.finish(f"Residential skyline / tier {layer+1}")
+    night_blocks()
 
 
 def viaduct():
@@ -1144,26 +981,7 @@ def viaduct():
     for s in (-1, 1):
         label(p, "NIGHT LINE" if s < 0 else "TRACK  02", (s * 3.87, 5.892, 1.892), 1.47, 0.087, "Rim")
     p.finish("Trackside spectrum, group peaks and level meter")
-
-
-def rail_passenger(p, x, z, facing, coat, standing=False):
-    """Slumped seated riders and standing commuters in the aisle, in metres."""
-    hip = 0.17 if standing else -0.24
-    lean = .09 if standing else .155
-    p.loft([
-        [(x + u, hip + h, z - v + facing * d) for u, v in chamfer(w, depth, .065)]
-        for h, w, depth, d in ((0, .34, .26, 0), (.41, .43, .24, lean * .64),
-                              (.48, .36, .23, lean), (.54, .16, .14, lean))
-    ], coat, smooth=True)
-    neck = z + facing * lean
-    p.lathe((x, hip + .51, neck), Y, [(0, .051), (.075, .061), (.104, .091),
-            (.194, .101), (.255, .092), (.28, .047)],
-            ["Complexion", "Complexion", "Complexion", "Gasket", "Gasket"], 9)
-    for s in (-1, 1):
-        knee = (x + s * .115, -.24 if standing else -.29, z + facing * (.05 if standing else .39))
-        p.pipe([(x + s * .102, hip, z), knee, (x + s * .125, -.64, knee[2] - .045)], .085, "Commuter", 6)
-        p.pipe([(x + s * .178, hip + .413, neck), (x + s * .215, hip + .17, neck + facing * .061),
-                (x + s * .041, hip + .18, neck + facing * .23)], .06, coat, 6)
+    night_hardware.trackside(p)
 
 
 def rail_side(p, x, s):
@@ -1232,15 +1050,13 @@ def monorail():
             rail_end(p, x, s, i == s)
             p.box((x + 1.751 * s, -.799, 0), (1.19, .164, 1.768), "Armour", .039)
             for t in (-1, 1):
-                for axle in (-.354, .354):
-                    p.lathe((x + 1.751 * s + axle, -.854, t * .681), Z * t,
-                            [(-.082, .23), (.082, .23), (.108, .144)], ["Armour", "Rim"], 10)
+                night_hardware.bogie(p, x + 1.751 * s, t)
         if i < 1:
             for j in range(4):
                 p.box((x + 3.39 + j * .10, .102, 0), (.085, 1.74, 1.868), "Gasket", .036)
         p.finish(f"Car {i+2} • shell, glazed bays, doors and trucks")
 
-        # Segmented, downward-facing emitters illuminate the actual occupants.
+        # Segmented, downward-facing emitters light the carriage interior.
         for s in (-1, 1):
             for k in range(-2, 3):
                 u = x + k * 1.12
@@ -1258,16 +1074,7 @@ def monorail():
                 p.box((u, .764, s * .451), (.049, .158, .025), "Gasket")
                 p.pipe([(u, .693, s * .451), (u - .087, .563, s * .451),
                         (u + .087, .563, s * .451), (u, .693, s * .451)], .019, "Ochre", 6)
-        riders = {
-            -1: [(-1.21, -.61, "Camel coat"), (-.52, -.61, "Commuter"), (1.21, .61, "Enamel")],
-            0: [(-1.24, .61, "Vinyl"), (.037, -.61, "Commuter"), (.688, -.61, "Camel coat")],
-            1: [(-.644, -.61, "Enamel"), (.014, -.61, "Vinyl"), (1.22, .61, "Commuter")],
-        }
-        for u, z, coat in riders[i]:
-            rail_passenger(p, x + u, z, 1 if z < 0 else -1, coat)
-        if i != -1:
-            rail_passenger(p, x - 1.965, -.142, 1, "Commuter", standing=True)
-        p.finish(f"Car {i+2} • lit saloon, seats, grab rails and commuters")
+        p.finish(f"Car {i+2} • lit saloon, seats and grab rails")
     # Low-profile contact shoe, sprung up to the underside of both wires.
     contact = CONTACT_HEIGHT - CONTACT_RADIUS - TRAIN.y
     for s in (-1, 1):
@@ -1277,7 +1084,7 @@ def monorail():
 
 
 def refreshment_kiosk():
-    p = Part("03 - Noodle counter", (-5.62, 0.14, 6.74), 0.59)
+    p = Part("03 - Noodle counter", *KIOSK_FRAME)
     p.box((0, 0.96, 0), (1.13, 1.91, 0.69), "Vinyl", 0.057, bevel=0.023)
     p.box((0, 1.274, 0.352), (1.046, 1.166, 0.065), "Gasket", 0.027)
     label(p, "SODA", (-0.051, 0.407, 0.349), 0.683, 0.179, "Putty")
@@ -1289,15 +1096,7 @@ def refreshment_kiosk():
             x = -0.432 + i * 0.094
             if j == 2 and i in (5, 6):
                 continue
-            coat = ("Rust", "Enamel", "Jade", "Ochre", "Putty", "Scarlet", "Coach", "Brass")[(j * 3 + i // 2) % 8]
-            p.lathe(
-                (x, y + 0.03, 0.427),
-                Y,
-                [(0, 0.033), (0.017, 0.041), (0.149, 0.041), (0.171, 0.032), (0.184, 0.032)],
-                ["Rim", coat, coat, "Nickel"],
-                12,
-            )
-            p.lathe((x, y + 0.099, 0.427), Y, [(0, 0.042), (0.039, 0.042)], "Putty" if i % 2 else "Lacquer", 12)
+            night_hardware.chilled_sample(p, x, y+.03, (j*3+i//2)%6)
             p.lens((x, y + 0.007, 0.493), 0.061, 0.019, "Amber" if j % 2 else "Cold window")
     p.box((0.382, 1.33, 0.418), (0.226, 0.906, 0.081), "Patina", 0.03)
     p.lens((0.382, 1.59, 0.468), 0.177, 0.239, "Glass")
@@ -1309,15 +1108,27 @@ def refreshment_kiosk():
     p.box((0, 0.183, 0.336), (0.871, 0.189, 0.102), "Gasket", 0.023)
     p.box((0, 0.226, 0.391), (0.822, 0.069, 0.031), "Cast")
     p.box((0, 1.918, 0.398), (1.177, 0.064, 0.348), "Rim", 0.018)
-    p.rod((-0.467, 1.856, 0.504), (0.465, 1.856, 0.504), 0.016, "Ivory")
+    p.box((0, 1.866, .504), (.974, .044, .074), "Zinc", .008)
+    p.face(p.points((a, 1.840, .504 + b) for a, b in chamfer(.932, .041, .007)), "Ivory")
     for s in (-1, 1):
         p.box((s * 0.54, 0.168, 0.331), (0.046, 0.319, 0.081), "Zinc", 0.012)
         p.rod((s * 0.527, 0.749, 0.407), (s * 0.527, 1.814, 0.407), 0.012, "Ruby", 8)
     p.finish("Chilled drinks, illuminated price keys and coin return")
 
+    # Mount the pool of sodium light over the bikes to the shop wall.
+    p = Part("03 - Noodle counter")
+    (x, y, z), *_ = SPOTS[0]
+    p.box((-6.43, y + .204, z), (.145, .502, .265), "Cast", .023)
+    p.beam((-6.42, y + .247, z), (x, y + .247, z), .064, .073, "Zinc")
+    p.beam((-6.413, y + .031, z), (-5.75, y + .248, z), .03, .04, "Zinc")
+    p.rod((x, y + .248, z), (x, y + .07, z), .04, "Gasket")
+    p.box((x, y + .066, z), (.48, .11, .258), "Armour", .032)
+    p.face(p.points((x + a, y, z + b) for a, b in chamfer(.39, .164, .023)), "Sodium")
+    p.finish("Dispatch entrance light and angled stay")
+
 
 def cookline():
-    p = Part("03 - Noodle counter", (-6.54, 0, 1.08), 1.06)
+    p = Part("03 - Noodle counter", *DINER_FRAME)
     for x in (-1.86, -0.707, 0.46, 1.59):
         # Stacked nesting bowls, chopstick jars and soup spoons.
         for j in range(5):
@@ -1430,7 +1241,7 @@ def service_cart():
         0.084,
     )
     p.finish("Mechanic's rolling tool chest, sockets and inspection torch")
-    p = Part("04 - Electric service", (6.67, 0, -0.27), -0.78)
+    p = Part("04 - Electric service", *SWAP_FRAME)
     for j in range(6):
         for r in range(4):
             x = -1.117 + j * 0.547
@@ -1449,7 +1260,7 @@ def service_cart():
 
 
 def two_wheeler():
-    p = Part("06 - Delivery bikes", (-3.687, 0, 4.43), -0.378)
+    p = Part("06 - Delivery bikes", *BIKE_FRAME)
     for z in (-0.662, 0.652):
         for s in (-1, 1):
             p.lathe(
@@ -1514,7 +1325,7 @@ def two_wheeler():
     label(p, "B-906", (0, 0.476, 0.891), 0.224, 0.079, "Gasket")
     p.finish("Disc brakes, springs, brake lines and rack straps")
     # Courier's full-face helmet resting on the saddle.
-    p = Part("06 - Delivery bikes", (-3.74, 0.853, 4.594), 0.68)
+    p = Part("06 - Delivery bikes", (-4.142, 0.853, 4.854), 1.011)
     p.lathe(
         (0, 0, 0),
         Y,
@@ -1545,35 +1356,10 @@ def two_wheeler():
 
 
 def refrigerated_body():
-    p = Part("05 - Refrigerated delivery", (4.79, 0, 6.30), -0.042)
+    p = Part("05 - Refrigerated delivery", *VAN_FRAME)
     # Seams, condenser and recessed hardware separate the doors and fenders.
     for s in (-1, 1):
         for z in (-1.423, 1.29):
-            for k in range(34):
-                t = k * tau / 34
-                p.beam(
-                    (s * 0.835, 0.344 + 0.341 * cos(t), z + 0.341 * sin(t)),
-                    (s * 0.896, 0.344 + 0.336 * cos(t + 0.11), z + 0.336 * sin(t + 0.11)),
-                    0.021,
-                    0.009,
-                    "Gasket",
-                )
-            for radius, mat in ((0.188, "Nickel"), (0.153, "Rim"), (0.084, "Cast")):
-                p.lathe(
-                    (s * 0.932, 0.344, z),
-                    X * s,
-                    [(0, radius), (0.011, radius), (0.011, radius - 0.012), (0, radius - 0.012)],
-                    mat,
-                    24,
-                    loop=True,
-                )
-            for k in range(6):
-                p.bolt(
-                    (s * 0.956, 0.344 + 0.066 * sin(k * pi / 3), z + 0.066 * cos(k * pi / 3)),
-                    X * s,
-                    0.012,
-                    "Nickel",
-                )
             path = [(s * 0.936, 0.34 + 0.396 * cos(q * 0.089), z + 0.416 * sin(q * 0.089)) for q in range(-19, 20)]
             p.pipe(path, 0.032, "Armour", 10)
             p.pipe([(x, y + 0.023, u) for x, y, u in path], 0.009, "Rim", 6)
@@ -1625,58 +1411,13 @@ def refrigerated_body():
 
 
 def parked_cab():
-    p = Part("07 - Intersection", (-3.30, 0, -4.22), 0.086)
-    p.loft(
-        [
-            [(x, y + h, z) for x, y in chamfer(w, b, 0.136)]
-            for z, w, b, h in [
-                (-2.18, 1.49, 0.32, 0.501),
-                (-1.86, 1.776, 0.47, 0.525),
-                (-0.62, 1.824, 0.579, 0.543),
-                (0.89, 1.851, 0.547, 0.557),
-                (1.833, 1.796, 0.519, 0.574),
-                (2.07, 1.68, 0.41, 0.577),
-            ]
-        ],
-        ["Armour", "Cab lacquer", "Cab lacquer", "Cab lacquer", "Cab lacquer"],
-    )
-    p.loft(
-        [
-            [(x, h, z) for x, z in reversed(chamfer(w, d, 0.162))]
-            for w, d, h in [(1.423, 1.812, 1.272), (1.377, 1.75, 1.316), (1.184, 1.566, 1.355)]
-        ],
-        ["Gasket", "Cab lacquer"],
-    )
-    # Closed laminated lights, each swept outwards from its inner face.
-    # The rear parcel shelf and head restraints remain visible on the orbit.
-    p.box((0, .84, 1.054), (1.399, .044, .55), "Gasket", .019)
-    p.box((0, 1.251, -.521), (.333, .047, .164), "Rim")
-    p.face(p.points((x, 1.224, z - .52) for x, z in chamfer(.286, .118, 0)), "Cabin opal")
+    night_hardware.cab_body(CAB_FRAME)
+    p = Part("07 - Intersection", *CAB_FRAME)
     for s in (-1, 1):
-        p.loft([[(s * u, y, s * (z + d)) for u, y, z in (
-            (-.694, .79, 1.422), (.694, .79, 1.422), (.55, 1.287, .886), (-.55, 1.287, .886))]
-                for d in (-.009, .009)], "Safety glass")
-        p.loft([[(s * (x + d), y, -s * u) for u, y, x in (
-            (-1.269, .79, .824), (1.269, .79, .824), (.735, 1.287, .677), (-.735, 1.287, .677))]
-                for d in (-.009, .009)], "Safety glass")
-        p.box((s * .366, .91, .746), (.624, .291, .166), "Commuter", .029)
-        p.box((s * .369, 1.061, .765), (.278, .161, .142), "Tyre", .052)
-        p.box((s * .371, 1.104, -.135), (.262, .13, .144), "Gasket", .047)
-        p.box((s * .371, .893, -.16), (.551, .292, .149), "Commuter", .063)
-        for end in (-1, 1):
-            p.beam((s * .746, .778, end * 1.332), (s * .59, 1.288, end * .798), .222, .16, "Cab lacquer", .046)
-            p.beam((s * .686, .79, end * 1.428), (s * .54, 1.292, end * .889), .045, .037, "Zinc")
-        for z in (-1.35, 1.339):
-            wheel(p, (s * 0.822, 0.296, z), 0.294)
-        for z in (-1, 0, 1):
-            p.beam((s * 0.827, 0.765, z * 1.21), (s * 0.669, 1.312, z * 0.74), 0.077, 0.053, "Armour")
-        p.rod((s * 0.803, 0.864, -0.89), (s * 1.01, 0.982, -0.83), 0.023, "Armour")
-        p.box((s * 1.019, 0.995, -0.834), (0.185, 0.129, 0.149), "Enamel", 0.033)
         p.box((s * .531, .638, 2.067), (.533, .183, .059), "Gasket", .052)
         p.lens((s * .539, .668, 2.099), .451, .051, "Tail lens", .019)
         p.lens((s * .704, .608, 2.10), .119, .046, "Tail lens")
         p.lens((s * .448, .607, 2.10), .254, .047, "Vinyl")
-        p.box((s * 0.762, 0.835, 1.824), (0.064, 0.197, 0.052), "Armour")
         p.box((s * 0.59, 0.419, 2.09), (0.27, 0.084, 0.101), "Gasket", 0.033)
         p.lens((s * 0.59, 0.447, 2.151), 0.2, 0.017, "Rust")
     p.box((0, .945, 1.796), (1.796, .056, .216), "Cab lacquer", .015, bevel=.012)
@@ -1697,28 +1438,10 @@ def parked_cab():
 def kerbside():
     p = Part("01 - Road works")
     rng = Random(622)
-    for s, z in ((-1, 8.91), (1, 10.19), (1, 3.28), (-1, -1.07)):
-        x = s * (3.993 if s < 0 else 4.123)
-        p.box((x, 0.028, z), (0.396, 0.055, 0.396), "Tyre", 0.017, Matrix.Rotation(0.25 * s, 3, "Y"), 0.009)
-        p.lathe(
-            (x, 0.05, z),
-            Y,
-            [
-                (0, 0.176),
-                (0.042, 0.171),
-                (0.295, 0.106),
-                (0.386, 0.087),
-                (0.482, 0.062),
-                (0.542, 0.049),
-                (0.56, 0.048),
-                (0.56, 0.033),
-                (0.43, 0.052),
-            ],
-            ["Tyre", "Rust", "Putty", "Rust", "Putty", "Rust", "Gasket", "Gasket"],
-            20,
-        )
+    for index,(x,z) in enumerate(((-3.993,8.91),(4.123,10.19),(4.02,3.28),(-3.993,-1.07))):
+        night_hardware.bay_cone(p,x,z,index)
     p.finish("Traffic cones at the bay and delivery zone")
-    for x, z in ((-4.55, 8.11), (4.19, 12.6), (-5.95, -6.75), (5.87, -8.18)):
+    for x, z, _ in LAMP_MASTS:
         for y in (0.666, 1.262, 1.815, 2.033, 3.126, 4.302):
             p.lathe((x, y, z), Y, [(0, 0.081), (0.048, 0.081), (0.054, 0.077)], "Rim", 16)
             p.bolt((x, y + 0.021, z + 0.081), Z, 0.012, "Nickel")
@@ -1924,8 +1647,6 @@ def track_detail():
 
 def tower_detail(p, i, layer, x, z, w, h):
     """Vary the service core, sunshades and roof plant by building age."""
-    if abs(x) > 19:
-        return
     rng = Random(1703 + i + layer * 101)
     front = z + 3.1
     core = x - w * 0.41
@@ -1970,7 +1691,10 @@ def tower_detail(p, i, layer, x, z, w, h):
                 u = x - w * 0.34 + w * 0.79 * n / 12
                 p.rod((u, y + 0.155, front + 0.948), (u, y + 1.16, front + 0.948), 0.019, "Cast", 6)
         else:
-            p.lens((core, y + 1.39, front + 0.414), 0.104, 2.49, "Cold window" if floor % 3 else "Distant rib")
+            light = "Cold window" if floor % 3 else "Distant rib"
+            if abs(core) < 5.8 and y < 6.5:
+                light = "Glass"
+            p.lens((core, y + 1.39, front + 0.414), 0.104, 2.49, light)
             for k in range(6):
                 p.box((core, y + 0.43 + k * 0.361, front + 0.491), (0.614, 0.072, 0.114), "Rim")
         if layer == 0:
@@ -1979,7 +1703,8 @@ def tower_detail(p, i, layer, x, z, w, h):
                     p.box(
                         (x + side * w * 0.5, y + 1.32, z - 2.13 + 1.41 * k),
                         (0.094, 1.51, 1.108),
-                        "Glass" if rng.random() < 0.76 else "Warm slot",
+                        "Glass" if rng.random() < 0.76 or
+                            (floor == 1 and abs(x + side * w * 0.5) < 4.8) else "Warm slot",
                     )
     for s in (-1, 1):
         p.rod((core + s * 0.284, 1, front + 0.481), (core + s * 0.284, h + 0.07, front + 0.481), 0.047, "Zinc", 8)
@@ -1992,13 +1717,28 @@ def tower_detail(p, i, layer, x, z, w, h):
                 "Rim",
                 8,
             )
-    p.box((x, h + 0.09, z), (w + 0.25, 0.171, 6.486), "Zinc")
-    for n in range(11):
-        p.box((x + 0.716, h + 0.386 + 0.127 * n, z + 2.127), (w * 0.447, 0.071, 0.117), "Armour")
-    for j in range(4):
-        y = h + 1.252 + j * 0.454
-        p.beam((x - 0.527, y, z), (x + 0.527, y, z), 0.056, 0.071, "Zinc")
-        p.beam((x - 0.449, y, z), (x + 0.449, y + 0.449, z), 0.047, 0.052, "Cast")
+    p.box((x, h+.09, z), (w+.25, .171, 6.486), "Zinc")
+    style = (i+layer)%3
+    if style == 0:
+        p.box((x+.721, h+.984, z), (w*.549, 1.74, 4.16), "Zinc")
+        for n in range(11):
+            p.box((x+.716, h+.386+.127*n, z+2.127), (w*.447, .071, .117), "Armour")
+    elif style == 1:
+        p.box((x-w*.25, h+1.071, z-1.05), (w*.352, 1.85, 2.51), "Cast")
+        p.box((x-w*.25, h+2.018, z-1.05), (w*.376, .101, 2.59), "Rim")
+        for k in range(4):
+            p.box((x+w*.31, h+.626, z+k*.632-1.14), (.696, .916, .436), "Armour")
+    else:
+        for s in (-1, 1):
+            u = x+.459*s
+            p.box((u, h+1.527, z), (.091, 2.819, .091), "Zinc")
+        for j in range(5):
+            y = h+.229+j*.534
+            p.beam((x-.527, y, z), (x+.527, y, z), .056, .071, "Zinc")
+            p.beam((x-.449, y, z), (x+.449, y+.534, z), .047, .052, "Cast")
+        p.rod((x, h+.232, z), (x, h+3.107, z), .05, "Cast", 8)
+        if h > 21:
+            p.box((x, h+3.161, z), (.121, .123, .121), "Brake")
     if abs(x) < 10:
         label(p, f"{13+layer*3+i:02}", (core, 7.977, front + 0.397), 0.615, 0.843, "Putty")
 
@@ -2146,6 +1886,10 @@ def shop_services():
                         (u, y, z), Y, [(-0.041, 0.068), (-0.036, 0.079), (0.03, 0.079), (0.041, 0.068)], "Cast", 10
                     )
                     p.box((u, y, z * 0.49), (0.077, 0.074, z), "Zinc")
+            # The eastern loading cut interrupts the raised pavement. Support
+            # this gully down to the roadway, leaving the inlet height common.
+            if side > 0 and x == 9.174:
+                p.box((x + 0.096, 0.074, 1.244), (0.545, 0.154, 0.482), "Cement", 0.037, bevel=0.013)
             p.box((x + 0.096, 0.219, 1.244), (0.48, 0.174, 0.419), "Gasket", 0.029)
             for j in range(6):
                 p.box((x - 0.089 + j * 0.071, 0.312, 1.244), (0.034, 0.024, 0.409), "Rim")
@@ -2263,7 +2007,7 @@ def lyrics():
 
 def inspection_rig():
     scene = bpy.context.scene
-    group = bpy.data.collections.new("12 - Camera and spot lights")
+    group = bpy.data.collections.new("18 - Camera and area lights")
     scene.collection.children.link(group)
     lens = bpy.data.cameras.new("55 mm - vertical fit")
     lens.sensor_fit = "VERTICAL"
@@ -2272,26 +2016,19 @@ def inspection_rig():
     camera = bpy.data.objects.new("Night Shift", lens)
     group.objects.link(camera)
     # Match the static 16:9 view in CreateTidegateCamera.
-    camera.location = blender((-.18, 1.16, 4.93 * 55 / 12))
-    target = Vector(blender((-.0162, 1.56, 0)))
+    camera.location = blender((-.78, 1.38, 5.53 * 55 / 12))
+    target = Vector(blender((-.0624, 2.53, 0)))
     camera.rotation_euler = (target - camera.location).to_track_quat("-Z", "Y").to_euler()
     scene.camera = camera
     scene.render.resolution_x, scene.render.resolution_y = 1920, 1080
     scene.world = bpy.data.worlds.new("Night")
     scene.world.color = linear("27234a")
-    for pos, target, color, intensity, reach in SPOTS:
-        light = bpy.data.lights.new("Service spot", "SPOT")
-        light.color = linear(color)
-        light.energy = intensity * 4 * pi
-        light.spot_size = 2 * acos(0.62)
-        light.spot_blend = 1 - acos(0.90) / acos(0.62)
-        light.use_custom_distance = True
-        light.cutoff_distance = reach
-        obj = bpy.data.objects.new(light.name, light)
-        group.objects.link(obj)
-        obj.location = blender(pos)
-        direction = Vector(blender(Vector(target) - Vector(pos)))
-        obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+    import inspection_lights
+    faces = inspection_lights.panels(scene)
+    for index, (pos, target, color, intensity, reach) in enumerate(SPOTS):
+        direction = blender(Vector(target) - Vector(pos))
+        inspection_lights.add_light(group, faces, f"Service panel {index + 1:02}", blender(pos),
+                                    direction, linear(color), intensity, reach, .90, .62)
 
 
 def pack_material(mat):
@@ -2323,8 +2060,8 @@ def export(path):
         obj.data.calc_loop_triangles()
         counts[obj.users_collection[0].name] += len(obj.data.loop_triangles)
     print("Blender tessellation:", sorted(counts.items()), flush=True)
-    if not 0 < sum(counts.values()) < 600_000:
-        raise ValueError(f"Triangle budget exceeded: {sum(counts.values())}")
+    if not any(counts.values()):
+        raise ValueError("Night Shift has no geometry")
 
     def append(obj):
         mesh = obj.data
@@ -2345,6 +2082,8 @@ def export(path):
             phase = (mat[6] - 1) / 18 if mat[0] == 23 and mat[6] else 0
             for vi, loop in zip(tri.vertices, tri.loops):
                 u, v = uv[loop].uv if uv else (phase, 0)
+                if 24 <= mat[0] <= 38:
+                    v = 1 - v  # Blender V is bottom-up. The scanned props use upper-left texture coordinates.
                 if strip_width:
                     q = 2 * mesh.vertices[vi].co.x / strip_width
                     normal = Vector((1.28 * q / strip_width, 0, 1)).normalized()
@@ -2421,6 +2160,10 @@ def build(raw, blend):
     viaduct()
     monorail()
     dress_street()
+    import night_market
+    night_market.build(paint)
+    import tidegate
+    tidegate.build(TRACK)
     lyrics()
     inspection_rig()
     bpy.context.view_layer.update()

@@ -13,14 +13,42 @@ internal static class TownSync
     internal static void Run(string upstream, string donor, string models, string chromium, string outputRoot, bool preserveSignAtlas)
     {
         DirectoryInfo scratch = Directory.CreateTempSubdirectory("spectrum-machi-");
+        bool packed = false;
         try
         {
             using JsonDocument source = UpstreamTown.Read(upstream, chromium, scratch.FullName);
             Pack(source.RootElement, donor, models, outputRoot, preserveSignAtlas);
+            packed = true;
         }
         finally
         {
-            scratch.Delete(recursive: true);
+            try
+            {
+                DeleteScratch(scratch);
+            }
+            catch (Exception error) when (!packed && error is IOException or UnauthorizedAccessException)
+            {
+                // Preserve the source error if the browser still holds a profile file.
+                Console.Error.WriteLine($"Could not remove {scratch.FullName}. {error.Message}");
+            }
+        }
+    }
+
+    private static void DeleteScratch(DirectoryInfo scratch)
+    {
+        // Edge may acknowledge Browser.close while its child processes are
+        // still flushing the profile. A failed export reaches cleanup immediately.
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                scratch.Delete(recursive: true);
+                return;
+            }
+            catch (IOException error) when (attempt < 6 && (error.HResult & 0xffff) is 32 or 145)
+            {
+                Thread.Sleep(50 << attempt);
+            }
         }
     }
 

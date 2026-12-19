@@ -2465,6 +2465,15 @@
                             x:Uid="RayscapeCameraSection" x:Name="CameraAnchor"
                             Margin="0,20,0,10"
                             FontSize="16" />
+                        <controls:SettingsCard x:Name="FoliaMachiCameraCard" x:Uid="FoliaMachiCamera">
+                            <ComboBox
+                                MinWidth="160"
+                                AutomationProperties.LabeledBy="{x:Bind FoliaMachiCameraCard}"
+                                SelectedIndex="{x:Bind ViewModel.FoliaMachiCameraIndex, Mode=TwoWay}">
+                                <ComboBoxItem x:Uid="FoliaMachiCameraCinematic" />
+                                <ComboBoxItem x:Uid="FoliaMachiCameraClassic" />
+                            </ComboBox>
+                        </controls:SettingsCard>
                         <controls:SettingsCard x:Uid="FoliaMachiMotion">
                             <ToggleSwitch IsOn="{x:Bind ViewModel.FoliaMachiMotion, Mode=TwoWay}" />
                         </controls:SettingsCard>

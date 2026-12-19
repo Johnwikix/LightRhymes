@@ -196,6 +196,7 @@ namespace WinExSpectrumTest.Service
                 runtime.FoliaMachiTimeOfDay = settings.FoliaMachiTimeOfDay;
                 runtime.FoliaMachiWeather = settings.FoliaMachiWeather;
                 runtime.FoliaMachiScene = settings.FoliaMachiScene;
+                runtime.FoliaMachiCamera = settings.FoliaMachiCamera;
                 runtime.FoliaMachiMotion = settings.FoliaMachiMotion;
                 runtime.FoliaMachiFocalLengthMm = settings.FoliaMachiFocalLengthMm;
                 runtime.FoliaMachiDenoiser = settings.FoliaMachiDenoiser;
@@ -346,6 +347,7 @@ namespace WinExSpectrumTest.Service
                 FoliaMachiTimeOfDay = runtime.FoliaMachiTimeOfDay,
                 FoliaMachiWeather = runtime.FoliaMachiWeather,
                 FoliaMachiScene = runtime.FoliaMachiScene,
+                FoliaMachiCamera = runtime.FoliaMachiCamera,
                 FoliaMachiMotion = runtime.FoliaMachiMotion,
                 FoliaMachiFocalLengthMm = runtime.FoliaMachiFocalLengthMm,
                 FoliaMachiDenoiser = runtime.FoliaMachiDenoiser,

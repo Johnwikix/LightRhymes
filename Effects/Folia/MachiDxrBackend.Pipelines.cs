@@ -41,10 +41,15 @@ internal sealed unsafe partial class MachiDxrBackend
                         Root(RootParameterType.ShaderResourceView, 8),
                         Root(RootParameterType.UnorderedAccessView, TraceOutputs),
                         Root(RootParameterType.UnorderedAccessView, TraceOutputs + 1),
-                        Root(RootParameterType.UnorderedAccessView, TraceOutputs + 2)
+                        Root(RootParameterType.UnorderedAccessView, TraceOutputs + 2),
+                        Table(DescriptorRangeType.ShaderResourceView, 2, 9),
+                        Root(RootParameterType.ShaderResourceView, 11)
                     ],
                     [new StaticSamplerDescription(0, Filter.MinMagMipLinear, TextureAddressMode.Clamp, TextureAddressMode.Clamp,
                         TextureAddressMode.Clamp, 0, 1, ComparisonFunction.Never, StaticBorderColor.TransparentBlack,
+                        0, float.MaxValue, ShaderVisibility.All, 0),
+                     new StaticSamplerDescription(1, Filter.Anisotropic, TextureAddressMode.Wrap, TextureAddressMode.Wrap,
+                        TextureAddressMode.Clamp, 0, 8, ComparisonFunction.Never, StaticBorderColor.TransparentBlack,
                         0, float.MaxValue, ShaderVisibility.All, 0)])));
                 var options = device.CheckFeatureSupport<FeatureDataD3D12Options5>(Feature.Options5);
                 if (options.RaytracingTier >= RaytracingTier.Tier1_1 &&
@@ -105,7 +110,7 @@ internal sealed unsafe partial class MachiDxrBackend
                     try
                     {
                         passes[i] = GpuPipelineCache.CreateBackgroundCompute(device, description,
-                            $"Machi/Trace/root-v13/optical-queue-v1/{pass}/{i}", cacheGeneration);
+                            $"Machi/Trace/root-v19/materials-v4/area-lights-v3/optical-queue-v1/triangle-info-v2/{pass}/{i}", cacheGeneration);
                     }
                     catch (SharpGenException error) when (MachiDxrShaders.FallbackPass(i) != i &&
                         error.HResult is unchecked((int)0x80070057) or unchecked((int)0x80004001) or unchecked((int)0x887A0004))

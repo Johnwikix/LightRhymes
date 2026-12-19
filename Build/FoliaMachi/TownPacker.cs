@@ -7,6 +7,7 @@ namespace FoliaMachiAssets;
 
 internal sealed partial class TownPacker(TownScene scene)
 {
+    private const float TrafficStorageY = -30;
     private readonly TownColors _colors = TownColors.For(scene.Id);
     private readonly List<TownDraw> _static = [];
     private readonly List<TownActor> _actors = [];
@@ -18,6 +19,7 @@ internal sealed partial class TownPacker(TownScene scene)
         _actors.RemoveAll(actor => actor.Draws.Count == 0);
         List<SceneLight> lights = CollectLights();
         TransferFixtures(lights);
+        AddStreetLights(lights);
         var signs = new TownSignAtlas(scene, _textures, _colors.Saturation);
         return Write(signs, lights);
     }
@@ -44,6 +46,21 @@ internal sealed partial class TownPacker(TownScene scene)
             {
                 Vector3 axis = Vector3.Normalize(new(world.M31, world.M32, world.M33));
                 actor = new(id, world.Translation, axis, []);
+                _actors.Add(actor);
+            }
+        }
+        if (node.RollingAxle is Vector3 axle)
+        {
+            if (actor?.Kind != 5)
+                throw new InvalidDataException("A rolling axle must belong to a passing car.");
+            // Models use +Z forward. FitTraffic turns the car towards +X, so the
+            // wheels spin around Z. The length of the axis stores the rolling radius.
+            Vector3 pivot = Vector3.Transform(axle, world);
+            pivot.Y += TrafficStorageY;
+            actor = _actors.Find(item => item.Kind == MachiFile.RollingAxle && item.Pivot == pivot);
+            if (actor == null)
+            {
+                actor = new(MachiFile.RollingAxle, pivot, Vector3.UnitZ * axle.Y, []);
                 _actors.Add(actor);
             }
         }
@@ -79,6 +96,8 @@ internal sealed partial class TownPacker(TownScene scene)
             kind = 6;
         else if (node.Name == "Hologram/panel")
             kind = 8;
+        else if (actor?.Kind == 4 && material.Texture is not null)
+            kind = 40; // Printed fabric. Poles, collars and signs remain opaque.
         else if (material.Texture is not null)
             kind = alternative is null ? (byte)5 : (byte)10;
         else if (role == "glass")
@@ -89,11 +108,14 @@ internal sealed partial class TownPacker(TownScene scene)
         }
         else if (scene.Roads.Contains(node.Id))
             kind = 4;
+        else if (role is "roadPaint" or "Worn road paint")
+            kind = 39; // Same aggregate and rain film as the road beneath the paint.
         else if (scene.Lots.Contains(node.Id))
             kind = 9;
         else if (material.Name.StartsWith("machi:glow:", StringComparison.Ordinal) || node.Name is "Headlight" or "Taillight")
             kind = 3;
-        else if (kind == 0 && material.Name.StartsWith("machi:", StringComparison.Ordinal))
+        else if (kind == 0 && (material.Name.StartsWith("machi:", StringComparison.Ordinal) ||
+                               material.Name.StartsWith(scene.Id + ":", StringComparison.Ordinal)))
             kind = role switch
             {
                 "wallA" or "wallB" or "wallC" or "wallD" or "wallE" or "wall" => 14,
@@ -128,20 +150,26 @@ internal sealed partial class TownPacker(TownScene scene)
         for (int i = 0; i < count; i++)
         {
             Matrix4x4 transform = node.Instances is null ? world : node.Instances[i] * world;
-            if (actor?.Kind == 5)
-                transform.M42 -= 30;
+            if (actor?.Kind is 5 or MachiFile.RollingAxle)
+                transform.M42 += TrafficStorageY;
             Vector3 color = node.InstanceColors is null ? baseColor : baseColor * node.InstanceColors[i];
             double gain = kind switch
             {
+                // On glass this channel controls the untinted fraction per
+                // interface. A laminated windscreen has two absorbing faces.
+                1 when material.Name == "Laminated vehicle glass" => 11.0 / 16,
                 3 => Math.Max(1, Math.Max(color.X, Math.Max(color.Y, color.Z))),
                 5 or 10 => material.Basic ? color.X : 0,
+                40 => 0,
                 _ => 1,
             };
             color = kind switch
             {
                 3 => color / (float)gain,
-                5 or 10 => new(0.03f, 0.035f, 0.05f),
+                5 or 10 or 40 => new(0.03f, 0.035f, 0.05f),
                 2 => TownColors.LinearRgb(0x1e1822),
+                // Smoked glass over amber and blue-green LED matrices.
+                6 when node.Name.StartsWith("taxi-fleet/", StringComparison.Ordinal) => TownColors.LinearRgb(0x0b2429),
                 6 => TownColors.LinearRgb(0x201c1a),
                 8 => TownColors.LinearRgb(0x79d9e8),
                 _ => color,
@@ -225,7 +253,7 @@ internal sealed partial class TownPacker(TownScene scene)
         {
             WriteVector(output, light.Position);
             WriteVector(output, light.Direction);
-            WriteVector(output, _colors.Lights.TryGetValue(light.Name, out var tint) ? TownColors.Tint(light.Color, tint) : light.Color);
+            WriteVector(output, light.Color);
             output.Write((float)light.Intensity);
             output.Write((float)light.Distance);
             output.Write((float)light.Inner);
@@ -274,7 +302,7 @@ internal sealed partial class TownPacker(TownScene scene)
         Vector3 normal = Vector3.TransformNormal(mesh.Normals[i], normalMatrix);
         if (normal != Vector3.Zero)
             normal = Vector3.Normalize(normal);
-        Vector2 uv = mesh.Uvs is not null && (draw.Texture is not null || draw.Kind is 2 or 6 or 8) ? mesh.Uvs[i] : Vector2.Zero;
+        Vector2 uv = mesh.Uvs is not null && (draw.Texture is not null || draw.Kind is 2 or 6 or 8 or (>= 24 and <= 38)) ? mesh.Uvs[i] : Vector2.Zero;
         double u = uv.X;
         double v = uv.Y;
         double overlayU = draw.Cells?.X / 1024.0 ?? -1;
@@ -306,11 +334,16 @@ internal sealed partial class TownPacker(TownScene scene)
             firstV = BitConverter.HalfToUInt16Bits((Half)emission.Y);
             secondU = BitConverter.HalfToUInt16Bits((Half)emission.Z);
         }
+        // Material 11 uses the first three half words for emitted RGB.
+        // Identify headlamp glass explicitly so a matching shop light
+        // cannot become a vehicle beam when its colour changes.
+        ushort secondV = draw.MaterialName == "Headlight emitter"
+            ? ushort.MaxValue : Unorm(overlayV * 0.25 + 0.5);
         if (kind == 12)
             firstU = (ushort)draw.BulbPhase;
         return new(BitConverter.SingleToUInt32Bits(point.X), BitConverter.SingleToUInt32Bits(point.Y), BitConverter.SingleToUInt32Bits(point.Z),
             Pair(Snorm(normal.X), Snorm(normal.Y)), Pair(Snorm(normal.Z), firstU), Pair(firstV, (ushort)(kind | Math.Min(255, Round(draw.Gain * 16)) << 8)),
-            (uint)(SrgbByte(color.X) | SrgbByte(color.Y) << 8 | SrgbByte(color.Z) << 16 | draw.Surface << 24), Pair(secondU, Unorm(overlayV * 0.25 + 0.5)));
+            (uint)(SrgbByte(color.X) | SrgbByte(color.Y) << 8 | SrgbByte(color.Z) << 16 | draw.Surface << 24), Pair(secondU, secondV));
     }
 
     private static ushort Unorm(double value) => (ushort)Round(65535 * Clamp(value));

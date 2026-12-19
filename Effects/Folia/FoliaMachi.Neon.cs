@@ -9,6 +9,7 @@ internal sealed partial class FoliaMachi
 
     private static int FindNeonTag(string sceneId, in PackedVertex vertex) => (sceneId, vertex.Material) switch
     {
+        ("station" or "konbini" or "kowloon", 11) when vertex.OverlayV == ushort.MaxValue => HeadlightEmitterTag,
         ("konbini", 5) when vertex.Gain > 0 => vertex switch
         {
             // Both faces of the pole-mounted 24-hour lightbox.
@@ -29,10 +30,10 @@ internal sealed partial class FoliaMachi
         },
         ("cruise", 11) => vertex switch
         {
-            // Hull sheer-line, sky-bar fascia, tilted crown display rails, and funnel crest.
+            // Hull sheer-line, sky-bar fascia, observation lounge rails, and funnel crest.
             { Y: < 2.30f } => 0,
             { X: > -8.70f and < -8.05f, Y: > 4.98f and < 5.15f } => 1,
-            { X: > -2.16f and < 3.49f, Y: > 5.57f and < 7.63f, Z: > -.42f and < .89f } => 2,
+            { X: > -2.16f and < 3.49f, Y: > 5.57f and < 7.78f, Z: > .71f and < .76f } => 2,
             { X: > -7.28f and < -5.12f, Y: > 6.18f and < 7.30f } => 3 | NeonCoreFlag,
             _ => NoNeonTag,
         },
