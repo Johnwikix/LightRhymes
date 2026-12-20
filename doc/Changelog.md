@@ -2,6 +2,19 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-20 光迹万象降低 1 SPP 光线重建的运镜开销
+
+- `MachiDxrBackend.cs`、`MachiDxrShaders.cs` 按海面、透明裁切和日月直射条件选择着色器，保留通用回退。
+- `MachiDxrBackend.Pipelines.cs` 限制单次创建追踪管线的并发数，降低缓存缺失时的着色器编译内存峰值。
+- `MachiTrace.hlsl`、`MachiMaterials.hlsl` 简化间接命中的细小纹理与涟漪，减少海水体散射的阴影射线，对弱光路径独立采样并补偿能量。保留镜头和玻璃后的首个表面材质、景深与反弹上限。
+
+## 2026-12-20 光迹万象修复表面闪烁、便利店路口和景深
+
+- `MachiTrace.hlsl` 恢复逐像素独立的路径终止采样，消除固定镜头和运镜时整块表面同步明暗跳变。
+- `districts.py`、`city_blocks.py`、`konbini.machi.br`、`FoliaMachi.SteamData.cs` 调整便利店后方楼体与窗灯，避开路口和沿街商铺，重烘蒸汽光照。
+- `MachiDxrBackend`、`RayscapeGpuEffect.cs`、`Machi.hlsl` 分离镜头与时域重建的深度采样，增强远近景虚化，雨丝、雪花、檐滴和溅水按自身深度散焦。
+- `WindowSettingsPage.xaml`、`SettingViewModel.Folia.cs`、设置读写链和八种语言资源增加景深模糊程度。范围 0%–200%，新旧存档默认 100%，关闭景深保留滑块数值。
+
 ## 2026-12-20 光迹万象优化运镜时的追踪与景深，移除模型档位和光追代理
 
 - `FoliaMachi.Assets.cs`、`MachiDxrBackend.Geometry.cs`、`Build/FoliaMachi`、`External/Folia/Machi` 统一使用五景原始模型，移除简化网格、生成工具和代理加速结构。

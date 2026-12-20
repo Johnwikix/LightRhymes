@@ -16,8 +16,8 @@ cbuffer MachiPost : register(b1) {
     float3 SkyTop;
     float FocusDistance;
     float4 Precipitation, RoofY, Roofs[4], Glints[3], Drips[192];
-    float2 DepthUvOffset;
-    float ChromaticAberrationEnabled, DepthOfFieldEnabled;
+    float2 LightingUvOffset;
+    float ChromaticAberrationEnabled, DepthOfFieldStrength;
     SteamEmitter Steam[2];
     float3 SteamAmbient;
     float ShipSpeed;
@@ -30,8 +30,13 @@ cbuffer MachiPost : register(b1) {
     SeaMotion Water;
     float4 WaterPrimary, WaterSecondary;
 };
+// Lighting follows the jittered trace. With the lens enabled, surface
+// visibility is traced separately at pixel centres for all post passes.
+float2 PostDepthOffset() {
+    return DepthOfFieldStrength > 0 ? float2(0,0) : LightingUvOffset;
+}
 float SampleDeviceDepth(float2 uv) {
-    return BackgroundHistoryTexture.SampleLevel(LinearClamp,uv+DepthUvOffset,0).x;
+    return BackgroundHistoryTexture.SampleLevel(LinearClamp,uv+PostDepthOffset(),0).x;
 }
 float ViewDistance(float depth) {
     // Perspective device Z is -projection.M33 + projection.M43 / view distance.
@@ -45,12 +50,12 @@ float SurfaceDepth(float2 position) {
     uint width,height;
     BackgroundHistoryTexture.GetDimensions(width,height);
     uint2 size=uint2(width,height);
-    int2 texel=int2(floor((position/Screen.xy+DepthUvOffset)*size));
+    int2 texel=int2(floor((position/Screen.xy+PostDepthOffset())*size));
     return BackgroundHistoryTexture.Load(int3(clamp(texel,0,int2(size)-1),0)).x;
 }
 
 bool TidegateInFocus(float2 uv) {
-    float2 p=uv+DepthUvOffset;
+    float2 p=uv+PostDepthOffset();
     float4 a=BackgroundHistoryTexture.GatherRed(LinearClamp,p,int2(-1,-1));
     float4 b=BackgroundHistoryTexture.GatherRed(LinearClamp,p,int2(1,-1));
     float4 c=BackgroundHistoryTexture.GatherRed(LinearClamp,p,int2(-1,1));
@@ -100,7 +105,7 @@ float4 AtmospherePS(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
     [branch] if (reconstructed && (isCruise || Scene.z>0) && depth<1) {
         // Interpolating device Z with infinity creates a fictitious distant
         // surface that erases thin wires. Fade only the foreground extinction.
-        float2 p=uv+DepthUvOffset;
+        float2 p=uv+PostDepthOffset();
         float4 z=BackgroundHistoryTexture.GatherRed(LinearClamp,p);
         if (max(max(z.x,z.y),max(z.z,z.w))>=1) {
             uint w,h;
@@ -155,7 +160,7 @@ float4 AtmospherePS(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
     bool prepared=reconstructed && !isCruise;
     float2 lighting=0;
     [branch] if (Scene.w>.5 || NativeLyric.y>0)
-        lighting=PreviousStageTexture.SampleLevel(LinearClamp,uv+DepthUvOffset,0).xy;
+        lighting=PreviousStageTexture.SampleLevel(LinearClamp,uv+LightingUvOffset,0).xy;
     float transmittance=1;
     [branch] if (!prepared || any(lighting>0)) {
         float3 end=eye+direction*reach;
@@ -183,7 +188,7 @@ float4 AtmospherePS(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
     }
     // Native traces include the text in depth. With SR the strip draw
     // supplies coverage directly, free of the jittered depth silhouette.
-    [branch] if (BoardLighting.w>0 && !reconstructed && DepthOfFieldEnabled>.5 && layerAlpha==1)
+    [branch] if (BoardLighting.w>0 && !reconstructed && DepthOfFieldStrength>0 && layerAlpha==1)
         layerAlpha+=TidegateInFocus(uv) ? 1 : 0;
     return float4(rgb,layerAlpha);
 }
@@ -245,13 +250,22 @@ float InfinityRadius()
 {
     float focalMm = 12 / max(Scene.x, .001);
     const float fNumber = 2.4;
-    return (Screen.y / 48) * focalMm * focalMm / (fNumber * max(1, 1000 * FocusDistance - focalMm));
+    float optical = focalMm * focalMm / (48 * fNumber * max(1, 1000 * FocusDistance - focalMm));
+    // The camera pulls back to fit the lyric board, especially in portrait.
+    // Add a screen-relative aperture so distant streets still separate from
+    // the subject. CoC keeps the focus plane sharp at every strength.
+    return Screen.y * (optical + .0035) * DepthOfFieldStrength;
 }
 
 float CoC(float z, float infinityRadius, float limit)
 {
     float inverseDepth = (z + RayBasis[0].w) / RayBasis[1].w;
     return clamp(infinityRadius * (1 - FocusDistance * inverseDepth), -limit, limit);
+}
+
+float LensLimit(float infinityRadius)
+{
+    return min(.014 * Screen.y, max(1, 5 * infinityRadius));
 }
 
 // Detect a near silhouette before the colour gather. The outer edge of its
@@ -268,7 +282,7 @@ float ForegroundRadius(float2 uv, float infinityRadius, float limit)
         {
             float distance = limit * (.12 + .32 * j);
             float4 z = BackgroundHistoryTexture.GatherRed(LinearClamp,
-                uv + DepthUvOffset + distance * direction / Screen.xy);
+                uv + PostDepthOffset() + distance * direction / Screen.xy);
             closest[j] = min(closest[j], min(min(z.x, z.y), min(z.z, z.w)));
         }
         direction = float2(direction.x - direction.y, direction.x + direction.y) * .70710678;
@@ -291,7 +305,7 @@ float3 LensDefocus(float2 uv, float3 centerColor, float centerAlpha, out float c
     if (centerAlpha > 1) return centerColor;
 
     float infinityRadius = InfinityRadius();
-    float limit = min(.014 * Screen.y, max(1, 5 * infinityRadius));
+    float limit = LensLimit(infinityRadius);
     float mid = CoC(SurfaceDepth(uv * Screen.xy), infinityRadius, limit);
     float nearExtent = max(-mid, ForegroundRadius(uv, infinityRadius, limit));
     float extent = max(mid, nearExtent);
@@ -303,14 +317,14 @@ float3 LensDefocus(float2 uv, float3 centerColor, float centerAlpha, out float c
     float4 nearLayer = 0, backLayer = 0;
     // Radius is in output pixels. Small discs repeatedly fetch the same
     // texels at 96 taps. Keep the full aperture for wide foreground blur.
-    int pairs = extent <= 2.5 ? 8 : extent <= 5 ? 18 : 48;
+    int pairs = extent <= 3 ? 6 : extent <= 6 ? 12 : extent <= 12 ? 24 : 48;
     float2 direction = float2(.92387953, .38268343);
     float2 step = extent / Screen.xy;
     uint w,h;
     BackgroundHistoryTexture.GetDimensions(w,h);
     float2 depthSize = float2(w,h);
     int2 last = int2(w-1,h-1);
-    float2 center = (uv + DepthUvOffset) * depthSize;
+    float2 center = (uv + PostDepthOffset()) * depthSize;
     [loop] for (int i = 0; i < pairs; i++)
     {
         float ring = sqrt((i + .5) / pairs);
@@ -347,7 +361,7 @@ float3 LensDefocus(float2 uv, float3 centerColor, float centerAlpha, out float c
 }
 
 float3 BoardRadiance(float2 uv) {
-    float diffuser=PreviousStageTexture.SampleLevel(LinearClamp,uv+DepthUvOffset,0).y;
+    float diffuser=PreviousStageTexture.SampleLevel(LinearClamp,uv+LightingUvOffset,0).y;
     if (diffuser<=0) return 0;
     float3 eye=RayBasis[3].xyz;
     float3 ray=CameraRay(uv);
@@ -385,7 +399,7 @@ float4 LensPS(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
         color.r=LayerTexture.SampleLevel(LinearClamp,uv+shift,0).r;
         color.b=LayerTexture.SampleLevel(LinearClamp,uv-shift,0).b;
     }
-    [branch] if (DepthOfFieldEnabled>.5) {
+    [branch] if (DepthOfFieldStrength>0) {
         float coreFocus;
         color=LensDefocus(uv,color,atmosphere.a,coreFocus);
         neonPeak*=coreFocus;
@@ -553,6 +567,18 @@ Particle BowSpray(uint vertex, uint id)
     return o;
 }
 
+// Transparent particles are drawn after the lens. Spread each projected
+// footprint at its own depth and conserve integrated opacity as it grows.
+float2 DefocusParticle(float2 size, float viewZ, inout float strength)
+{
+    if (DepthOfFieldStrength <= 0) return size;
+    float radius = InfinityRadius();
+    float diameter = 2 * min(LensLimit(radius), radius * abs(1 - FocusDistance / max(viewZ, .01)));
+    float2 spread = sqrt(size * size + diameter * diameter);
+    strength *= size.x * size.y / max(.0001, spread.x * spread.y);
+    return spread;
+}
+
 Particle WeatherVS(uint vertex:SV_VertexID,uint id:SV_InstanceID) {
     [branch] if (FirstSkippedParticle == 0xfffffffeu) return BowSpray(vertex,id);
     // Keep the original particle seeds and drip indices when either layer is absent.
@@ -572,11 +598,13 @@ Particle WeatherVS(uint vertex:SV_VertexID,uint id:SV_InstanceID) {
             const float dragTime=.32;
             p.xz+=ApparentWind()*(t-dragTime*(1-exp(-t/dragTime)));
         }
-        p.xz+=(q-.5)*.025;
-        p.y+=(q.y-.5)*(.03+.05*t/max(falling,.001));
         o.kind=2;
         o.strength=t<falling ? Weather.x : 0;
         o.pos=mul(float4(p,1),Camera);
+        if (o.pos.w <= .01 || o.strength <= 0) return (Particle)0;
+        float2 size=float2(.025,.03+.05*t/max(falling,.001))*Screen.y/(2*Scene.x*o.pos.w);
+        size=DefocusParticle(size,o.pos.w,o.strength);
+        o.pos.xy+=(q-.5)*size*2*o.pos.w/Screen.xy;
         return o;
     }
     bool snow=id>=RainParticles;
@@ -604,7 +632,7 @@ Particle WeatherVS(uint vertex:SV_VertexID,uint id:SV_InstanceID) {
     float opacity;
     float3 head=WeatherPosition(float3(Hash(float2(id,3)),phase,Hash(float2(id,8))),motion,center,opacity);
     float4 clipPos=mul(float4(head,1),Camera);
-    float padding=snow ? 12 : .065*Screen.y+1;
+    float padding=(snow ? 12 : .065*Screen.y+1)+.014*Screen.y;
     [branch] if (clipPos.w<=1.5 || any((abs(clipPos.xy)-clipPos.w)*Screen.xy > 2*padding*clipPos.w)) return o;
     opacity*=smoothstep(1.5,3.3,clipPos.w);
     float3 lightingPosition=cruise ? HullSpace(head) : head;
@@ -627,7 +655,9 @@ Particle WeatherVS(uint vertex:SV_VertexID,uint id:SV_InstanceID) {
         head.xz-=velocity*(.09*age);
         head.y=roof+.014+.044*4*age*(1-age);
         o.pos=mul(float4(head,1),Camera);
-        o.pos.xy+=(q-.5)*float2(2,1)*min(9,pixelsPerMeter*(.026+.07*age))*2*o.pos.w/Screen.xy;
+        float2 size=float2(2,1)*min(9,pixelsPerMeter*(.026+.07*age));
+        size=DefocusParticle(size,o.pos.w,o.strength);
+        o.pos.xy+=(q-.5)*size*2*o.pos.w/Screen.xy;
         o.kind=3;
         return o;
     }
@@ -638,29 +668,27 @@ Particle WeatherVS(uint vertex:SV_VertexID,uint id:SV_InstanceID) {
     float span=length(delta);
     float2 along=span>.001 ? delta/span : float2(0,1);
     float2 across=float2(along.y,-along.x);
-    float blur=saturate((6-clipPos.w)*.21);
-    float diameter=clamp(pixelsPerMeter*lerp(.011,.026,seed),1.45,6)+4*blur;
-    float width=snow ? diameter : clamp(1.18+.0025*pixelsPerMeter,1.3,3.2)+blur;
-    float2 offset=(q.x-.5)*across*width;
+    float diameter=clamp(pixelsPerMeter*lerp(.011,.026,seed),1.45,6);
+    float width=snow ? diameter : clamp(1.18+.0025*pixelsPerMeter,1.3,3.2);
     float exposure=min(1,.052*Screen.y/max(span,.001));
     if (cruise && !snow) {
-        // Foreground drops spread across a larger circle of confusion.
         // Integrate a shorter shutter with a soft limit instead of cutting
         // every close trail off at exactly the same screen-space length.
-        float coc=smoothstep(0,1,saturate((13-clipPos.w)/10));
         float limit=Screen.y*lerp(.029,.049,Hash(float2(id,111)));
         float shutter=lerp(.64,.87,seed);
         float projected=span*shutter/limit;
         exposure=shutter*rsqrt(1+projected*projected);
-        offset*=1+.91*coc;
         float illumination=max(o.glint.r,max(o.glint.g,o.glint.b));
-        o.strength*=lerp(.65,1,saturate(illumination*3))*(1-.70*coc);
+        o.strength*=lerp(.65,1,saturate(illumination*3));
     }
+    float height=snow ? diameter+min(.75*diameter,span) : span*exposure;
+    float2 footprint=DefocusParticle(float2(width,height),clipPos.w,o.strength);
+    float2 offset=(q.x-.5)*across*footprint.x;
     o.pos=snow ? clipPos : lerp(clipPos,tail,q.y*exposure);
-    if(snow) offset+=(q.y-.5)*along*(diameter+min(.75*diameter,span));
+    offset+=(q.y-.5)*along*(snow ? footprint.y : footprint.y-height);
     o.pos.xy+=offset*2*o.pos.w/Screen.xy;
     o.kind=snow?1:0;
-    o.strength*=lerp(.62,1,seed)*(1-.73*blur);
+    o.strength*=lerp(.62,1,seed);
     if (snow) o.strength*=.86+.14*sin(Scene.y*3.7+phase*29);
     return o;
 }

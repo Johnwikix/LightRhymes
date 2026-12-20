@@ -25,7 +25,8 @@ internal static class MachiDxrShaders
     private const string Opaque = "#define MACHI_OPAQUE 1\n";
     private const string Land = "#define MACHI_LAND 1\n";
     private const string NoDisks = "#define MACHI_NO_DISKS 1\n";
-    private const string OpaqueRr = Opaque + "#define MACHI_RR_ONE 1\n";
+    private const string RrOne = "#define MACHI_RR_ONE 1\n";
+    private const string OpaqueRr = Opaque + RrOne;
     private const string OpaqueNrdSr = Opaque + "#define MACHI_NRD_SR_ONE 1\n";
     internal const int FogCacheSlots = 16; // Two per uint4, defined only in the stationary fog pass.
     internal static readonly InlinePass[] InlinePasses =
@@ -42,7 +43,14 @@ internal static class MachiDxrShaders
         new("ShadeSolidRR", SolidRr + Opaque + Land + NoDisks, LandRrPass),
         new("ShadeOptical", OpaqueRr + NoDisks, OpticalRrPass),
         new("TraceFog", "#define MACHI_FOG_PANES 1\n#define MACHI_FOG_CACHE " +
-            FogCacheSlots.ToString(CultureInfo.InvariantCulture) + "u\n", PaneFogPass)
+            FogCacheSlots.ToString(CultureInfo.InvariantCulture) + "u\n", PaneFogPass),
+        new("ShadeSolidRR", SolidRr + Land, SolidRrPass),
+        new("ShadeSolidRR", SolidRr + Land + NoDisks, SolidRrNoDisksPass),
+        new("ShadeOptical", RrOne + Land, OpticalPass),
+        new("ShadeOptical", RrOne + Land + NoDisks, OpticalLandAlphaRrPass),
+        new("ShadeSolidRR", SolidRr + Opaque, SolidRrPass),
+        new("ShadeSolidRR", SolidRr + Opaque + NoDisks, SolidRrNoDisksPass),
+        new("ShadeOcean", OpaqueRr + NoDisks, OceanRrPass)
     ];
     internal const int FogPass = 5, PaneFogPass = 14, CachedFogPass = 18;
     internal const int SolidPass = 1, ResampledPass = 4;
@@ -53,6 +61,28 @@ internal static class MachiDxrShaders
     internal const int LandRrPass = 8, OpticalRrPass = 9, OceanRrPass = 10;
     internal const int LandNrdSrPass = 11, OpticalNrdSrPass = 12, OceanNrdSrPass = 13;
     internal const int SolidRrNoDisksPass = 15, LandRrNoDisksPass = 16, OpticalRrNoDisksPass = 17;
+    private const int LandAlphaRrPass = 19, LandAlphaRrNoDisksPass = 20;
+    private const int OpticalLandAlphaRrPass = 21, OpticalLandAlphaRrNoDisksPass = 22;
+    private const int SolidOpaqueRrPass = 23, SolidOpaqueRrNoDisksPass = 24, OceanRrNoDisksPass = 25;
+
+    // Alpha-tested lyrics can be visible to indirect rays even when excluded
+    // from the camera mask. Only the ocean code is redundant on those streets.
+    internal static (int Solid, int Optical, int Ocean) RayReconstructionPasses(bool land, bool hasAlpha, bool noDisks)
+    {
+        if (hasAlpha)
+        {
+            if (!land)
+                return (noDisks ? SolidRrNoDisksPass : SolidRrPass, OpticalPass, OceanPass);
+            return noDisks
+                ? (LandAlphaRrNoDisksPass, OpticalLandAlphaRrNoDisksPass, OceanPass)
+                : (LandAlphaRrPass, OpticalLandAlphaRrPass, OceanPass);
+        }
+
+        return noDisks
+            ? (land ? LandRrNoDisksPass : SolidOpaqueRrNoDisksPass, OpticalRrNoDisksPass, OceanRrNoDisksPass)
+            : (land ? LandRrPass : SolidOpaqueRrPass, OpticalRrPass, OceanRrPass);
+    }
+
     internal static string InlineSource(int index) => InlinePasses[index].Defines + InlineTrace;
     internal static int FallbackPass(int index)
     {

@@ -15,7 +15,7 @@
 #endif
 
 #ifdef MACHI_LAND
-// Selected only with no ocean triangles and a zero sea speed.
+// Selected only with no ocean triangles and a zero ocean parameter vector.
 #define OceanParams float4(0, 0, 0, 0)
 #endif
 
@@ -469,9 +469,9 @@ float SnowShelter(float3 p)
 
 // Camera and optical rays follow the same continuous snow cover.
 // Indirect lighting only needs average coverage and analytic shelters.
-static const uint IndirectSnow = 0, OpticalSnow = 1, PrimarySnow = 2;
+static const uint IndirectDetail = 0, OpticalDetail = 1, PrimaryDetail = 2;
 
-float SnowCoverage(Surface s, float3 incident, float3 localPosition, uint snowDetail)
+float SnowCoverage(Surface s, float3 incident, float3 localPosition, uint surfaceDetail)
 {
     float accumulation = saturate(Lighting.y);
     [branch] if (accumulation <= 0 || s.face.y < .24 || s.n.y < .3) return 0;
@@ -480,7 +480,7 @@ float SnowCoverage(Surface s, float3 incident, float3 localPosition, uint snowDe
     if (upward<=0) return 0;
     float exposure = 1 - SnowShelter(s.p);
     [branch] if (exposure <= 0) return 0;
-    if (snowDetail == IndirectSnow)
+    if (surfaceDetail == IndirectDetail)
         return GroundMaterial(s.material) ? .65 * upward * accumulation * exposure : 0;
     float2 p=localPosition.xz;
     float drift=.67*PuddleNoise(p*float2(.94,.46))+.33*PuddleNoise(p*float2(3.2,1.8)+1.7);
@@ -496,7 +496,7 @@ float SnowCoverage(Surface s, float3 incident, float3 localPosition, uint snowDe
     }
     float footprint = WorldPixelWidth(s.p) / max(.12, abs(dot(normalize(incident), s.face)));
     float scour = 0;
-    [branch] if (snowDetail == PrimarySnow && footprint < .14)
+    [branch] if (surfaceDetail == PrimaryDetail && footprint < .14)
         scour = (PuddleNoise(p * float2(14,6.8)) - .5) * (1 - smoothstep(.035,.14,footprint));
     float compacted=0;
     if (s.material==StreetAsphaltMaterial)
@@ -539,7 +539,7 @@ float2 RainRipple(float2 position, float scale, float time, float salt)
     float ring = 1-smoothstep(.015,.11,abs(wave+.026));
     return (delta/max(distance,1e-4))*sin(wave*63)*ring*(1-phase)*smoothstep(0,.085,edge);
 }
-void WetGround(inout Surface s, float exposed, float footprint)
+void WetGround(inout Surface s, float exposed, float footprint, bool filtered)
 {
     bool asphalt = s.material == StreetAsphaltMaterial;
     if (exposed <= 0 || s.face.y <= .5) return;
@@ -562,6 +562,17 @@ void WetGround(inout Surface s, float exposed, float footprint)
     }
     fill *= 1 - .94 * shelter;
     float film = max(SkyWetness.w, fill) * (1 - .82 * shelter);
+    // Keep the same ruts, shelter, moisture and snow response on
+    // indirect paths. Average the subpixel puddles and ripple normals.
+    if (filtered)
+    {
+        if (asphalt) s.base *= .80 * (1 - .56 * film);
+        if (TownRoad(s.material)) s.base *= 1 - .26 * film;
+        s.base *= 1 - .12 * film;
+        s.wetCoverage = film * (asphalt ? .8 : .62) * exposed;
+        s.waterRoughness = asphalt ? .12 : .19;
+        return;
+    }
     float basin = .61 * PuddleNoise(p * .34 + Puddles.xy) + .29 * PuddleNoise(p * .89 - Puddles.xy)
         + .10 * PuddleNoise(p * 2.7 + Puddles.xy);
     float2 flow = p * float2(1.54, .96);
@@ -914,12 +925,15 @@ TriangleSample LoadTriangle(Hit hit)
     return t;
 }
 
-Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint snowDetail = IndirectSnow)
+Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint surfaceDetail = IndirectDetail)
 {
     TriangleSample t = LoadTriangle(hit);
     Vertex a = t.a, b = t.b, c = t.c;
     float3 weights = t.weights, localPosition = t.localPosition, crossNormal = t.crossNormal;
     SceneInstance instance = t.instance;
+    // Never change the visible surface or either optical guide. A
+    // stochastic continuation gets the low-frequency material response.
+    bool filtered = surfaceDetail == IndirectDetail && SingleSampleRR();
     Surface s;
     s.p = t.position;
     float3 direction = s.p - rayOrigin;
@@ -972,7 +986,7 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint snowDet
         // Aerated water scatters more of the incident light and breaks up
         // glossy reflections. Keep its guide albedo consistent with the volume.
         float foam = color.w;
-        [branch] if (foam > .001)
+        [branch] if (foam > .001 && !filtered)
         {
             // Advect ribbons with the sea. The bow shoulders spread faster
             // than the propeller trails. Bend both with the low frequency wash.
@@ -1016,7 +1030,7 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint snowDet
             }
             float3 ray = normalize(direction);
             float2 sea = s.p.xz + float2(OceanParams.w * OceanParams.z, 0);
-            float3 ripples = OceanShortWaves(sea, OceanParams.w, OceanParams.y,
+            float3 ripples = filtered ? 0 : OceanShortWaves(sea, OceanParams.w, OceanParams.y,
                 ray, s.face, WorldPixelWidth(s.p));
             // Short waves are a shading normal. Preserve the displaced
             // surface's actual depth and previous position for reprojection.
@@ -1151,12 +1165,24 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint snowDet
     bool sheet = s.material == 16 || (s.material == 14 && OceanParams.z <= 0 && s.metal >= .05);
     bool finish = sheet || s.material == 0 || s.material == 13 || (s.material == 15 && s.metal > .16);
     bool textured = finish || scannedProp || ground || (s.material >= 14 && s.material <= 16);
-    float snow = textured ? SnowCoverage(s, direction, localPosition, snowDetail) : 0;
+    float snow = textured ? SnowCoverage(s, direction, localPosition, surfaceDetail) : 0;
     if (textured)
     {
         float3 smoothNormal = s.n;
         float3 previousSmoothNormal = s.previousNormal;
-        if (scannedProp)
+        if (filtered)
+        {
+            // Tiled finishes modulate the mesh albedo. Scanned props
+            // carry their actual colour and metalness in the map pair.
+            if (scannedProp)
+            {
+                uint layer = MaterialSlice(PropLayers, s.material - 24);
+                float4 base = ScannedProps.SampleLevel(MaterialWrap, float3(uv, layer), 4);
+                float4 detail = ScannedProps.SampleLevel(MaterialWrap, float3(uv, layer + 1), 4);
+                ApplyPropMaterial(s, base, detail);
+            }
+        }
+        else if (scannedProp)
             PropSurface(s, a, b, c, uv, direction, crossNormal, orientation, instance);
         else if (finish)
             WeatherFinish(s, direction, localPosition, localNormal, normalize(crossNormal), orientation, instance);
@@ -1168,7 +1194,7 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint snowDet
             float3 dry = s.base;
             float buried = smoothstep(.30, .60, snow);
             float footprint = WorldPixelWidth(s.p) / max(.12, abs(dot(normalize(direction), s.face)));
-            WetGround(s, (1 - snow) * (1 - buried), footprint);
+            WetGround(s, (1 - snow) * (1 - buried), footprint, filtered);
             s.base = lerp(s.base, dry, buried);
         }
         if (snow > 0)
@@ -1490,22 +1516,26 @@ float3 OceanVolumeLight(Surface s, float3 view, float3 axis, float3 irradiance)
 {
     [branch] if (!any(irradiance > 0)) return 0;
     float3 result = 0;
-    [loop] for (uint i = 0; i < OceanLightSamples; i++)
+    // Volume scattering is broad. Keep a fixed, evenly spaced subset
+    // of the disk radii, with full weight. Specular glints use all taps.
+    uint count = SingleSampleRR() ? 2u : OceanLightSamples;
+    [loop] for (uint i = 0; i < count; i++)
     {
-        float3 l = OceanLightRay(axis, i);
+        float3 l = OceanLightRay(axis, (i * OceanLightSamples + OceanLightSamples / 2) / count);
         float height = saturate(l.y);
         float shadowReach = 14.0 + 9.0 / max(0.05, height);
-        float3 visibility = 1;
-        if (height > 0 && dot(s.p.xz, s.p.xz) < shadowReach * shadowReach)
-            visibility = AnalyticVisibility(s, l, SunRadianceFar.w, TransportModel);
         float incidence = saturate(dot(s.n, l));
         // Sloping shoulders transmit more light into the shallow side of a crest.
         float forwardScatter = .35 + .65 * saturate(-dot(view, l));
         float shoulder = smoothstep(-.24, .52, s.p.y) * saturate(.35 + 2.2 * (incidence - height));
+        if (incidence == 0 && shoulder == 0) continue;
+        float3 visibility = 1;
+        if (height > 0 && dot(s.p.xz, s.p.xz) < shadowReach * shadowReach)
+            visibility = AnalyticVisibility(s, l, SunRadianceFar.w, TransportModel);
         result += visibility * (s.base * (.18 * incidence)
             + float3(.004, .054, .076) * (shoulder * forwardScatter));
     }
-    return result * irradiance * OceanLightWeight();
+    return result * irradiance * (OceanLightWeight() * (OceanLightSamples / count));
 }
 
 float3 SubmergedLight(float3 n, float3 axis, float3 irradiance, float depth, float3 extinction)
@@ -1547,20 +1577,19 @@ float3 PrimaryOceanVolume(Surface s, float3 primary, float clearWater, float nea
         if (subDir.y < -0.02)
         {
             Hit subHit = Trace(Offset(s, subDir), subDir, 6.0);
-            if (subHit.primitive != 0xffffffff)
+            // Skip the water before evaluating another wave surface.
+            if (subHit.primitive == 0xffffffff) return volume;
+            if (TriangleRecord(subHit) != OceanTag)
             {
                 Surface sub = Evaluate(subHit, s.p);
-                if (sub.material != 17)
-                {
-                    // Light crosses the surface twice on its way to and from the hull.
-                    float depth = max(0, s.p.y - sub.p.y);
-                    const float3 extinction = float3(1.45, .36, .18);
-                    float3 subLight = HemiSkyRain.rgb * .56 * exp(-depth * extinction)
-                        + SubmergedLight(sub.n, SunDirectionFrame.xyz, SolarIrradiance, depth, extinction)
-                        + SubmergedLight(sub.n, MoonDirection.xyz, LunarIrradiance, depth, extinction);
-                    // Only the hit's return path is shared by all incident directions.
-                    volume = lerp(volume, clearWater * sub.base * subLight, exp(-subHit.t * extinction) * openWater);
-                }
+                // Light crosses the surface twice on its way to and from the hull.
+                float depth = max(0, s.p.y - sub.p.y);
+                const float3 extinction = float3(1.45, .36, .18);
+                float3 subLight = HemiSkyRain.rgb * .56 * exp(-depth * extinction)
+                    + SubmergedLight(sub.n, SunDirectionFrame.xyz, SolarIrradiance, depth, extinction)
+                    + SubmergedLight(sub.n, MoonDirection.xyz, LunarIrradiance, depth, extinction);
+                // Only the hit's return path is shared by all incident directions.
+                volume = lerp(volume, clearWater * sub.base * subLight, exp(-subHit.t * extinction) * openWater);
             }
         }
     }
@@ -2146,6 +2175,16 @@ Plane FollowPath(float3 origin, float3 direction, float3 throughput, float bsdfP
             throughput = 1;
         }
         bool isOptical = s.material == 1 || s.material == 18;
+        // Emission, guides and the water volume are already accounted for.
+        // Sample the remaining lighting on faint paths independently, with
+        // at most 4x compensation. Don't roulette through layers of glass.
+        if (!isOptical && SingleSampleRR())
+        {
+            float energy = max(throughput.r, max(throughput.g, throughput.b));
+            float probability = clamp(1.5 * energy, .25, 1);
+            if (PathSample(path, vertex, 8).x >= probability) break;
+            throughput /= probability;
+        }
         if (!isOptical)
         {
             float3 d, r, celestialD, celestialR, unusedDirection, unusedMomentD, unusedMomentS;
@@ -2161,13 +2200,11 @@ Plane FollowPath(float3 origin, float3 direction, float3 throughput, float bsdfP
         // of a pane increases variance without sampling any new optical lobe.
         if (!isOptical)
         {
-            // Share only the roulette variate across a small screen tile so
-            // long paths retire together. Direction and light samples stay
-            // independent. Each survivor pays its own inverse probability.
+            // Keep termination independent per pixel. A shared variate makes
+            // neighbouring paths brighten or disappear together before RR.
             float energy = max(throughput.r, max(throughput.g, throughput.b));
             float survive = SingleSampleRR() ? clamp(energy, .12, .36) : clamp(energy, .18, .92);
-            uint3 roulette = SingleSampleRR() ? uint3(path.xy / uint2(8, 4), path.z) : path;
-            if (PathSample(roulette, vertex, 6).x >= survive) break;
+            if (PathSample(path, vertex, 6).x >= survive) break;
             throughput /= survive;
         }
         origin = Offset(s, direction);
@@ -2207,7 +2244,7 @@ Plane FollowOptical(float3 origin, float3 direction, float3 throughput, uint3 pa
             throughput *= exp(-hit.t * float3(0.42, 0.075, 0.04));
             inWater = false;
         }
-        Surface s = Evaluate(hit, origin, AllGroups, OpticalSnow);
+        Surface s = Evaluate(hit, origin, AllGroups, OpticalDetail);
         uint vertex = stream * 64 + depth;
         if (s.material == 1 || s.material == 18)
         {
@@ -2371,6 +2408,35 @@ Hit TracePrimarySurface(float3 origin, float3 direction, float limit)
 }
 
 
+// The lens resolves after temporal reconstruction. At a silhouette the
+// jittered primary pixel can alternate between an object and the sky.
+// Trace visibility only at the pixel centre, without shading the hit again.
+float PostDepth(uint2 pixel)
+{
+    float3 ray = WorldEyeRay(pixel, 0);
+    float len = length(ray);
+    float nearZ = RayBasis[2].w;
+    float3 eye = RayBasis[3].xyz;
+    float3 direction = ray / len;
+    Hit hit = TracePrimarySurface(eye + nearZ * ray, direction, (SunRadianceFar.w - nearZ) * len);
+    float distance;
+    if (hit.primitive != 0xffffffff)
+        distance = nearZ + hit.t / len;
+    else if (OceanParams.z > 0 && IntersectDistantOcean(eye, direction, distance))
+        distance /= len;
+    else
+        return 1;
+    return saturate(RayBasis[1].w / min(distance, OceanViewDepthLimit()) - RayBasis[0].w);
+}
+
+void StoreSurfaceDepth(uint2 pixel, float depth)
+{
+    if (CenterPostDepth == 0) Depth[pixel] = depth;
+#if !MACHI_INLINE_TRACE
+    else Depth[pixel] = PostDepth(pixel);
+#endif
+}
+
 // Two spatial phases are shared by every eye ray. Resolve each sample
 // on the real emitting mesh once, including its animated radiance.
 static const uint FogStrata = 24;
@@ -2452,6 +2518,7 @@ void TracePrimary(uint2 pixel : SV_DispatchThreadID)
     // DXR instance IDs occupy the lower 24 bits. Each pixel belongs to exactly one shading dispatch.
     uint index = pixel.y * (uint)SizeJitter.x + pixel.x;
     PrimaryHits[index] = uint4(hit.primitive, hit.instance | (group << 24), asuint(hit.bary));
+    if (CenterPostDepth != 0) Depth[pixel] = PostDepth(pixel);
     if (SamplesPerPixel == 1 && group == OpticalGroup)
     {
         // One reservation per wave, regardless of how sparse the glass is.
@@ -2568,7 +2635,7 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
     // TracePrimary sends misses to SolidGroup. An inline ocean pixel always has a water hit.
     if (group == OceanGroup || hit.primitive != 0xffffffff)
     {
-        Surface s = Evaluate(hit, origin, group, PrimarySnow);
+        Surface s = Evaluate(hit, origin, group, PrimaryDetail);
         deterministic = s.emission;
         neonPeak = s.neonPeak;
         bool opticalSurface = group == OpticalGroup || (group == AllGroups && IsOpticalMaterial(s.material));
@@ -2756,7 +2823,7 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
             // A solid hit has no virtual optical planes. Retire all primary guides
             // except specular distance before tracing either indirect path.
             ReflectionMotion[pixel] = motion;
-            Depth[pixel] = depth;
+            StoreSurfaceDepth(pixel, depth);
             ReconstructionDepth[pixel] = depth;
             ReconstructionMotion[pixel] = motion;
             Albedo[pixel] = float4(rawAlbedo, 1);
@@ -2983,7 +3050,8 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
     float3 noisyColor = deterministic + reflection.deterministic + transmission.deterministic
         + d + r + shadow.visible * inverseSpp + reflection.color + transmission.color;
     StoreNoisy(pixel, noisyColor, transmissionToEye);
-    Depth[pixel] = depth;
+    StoreSurfaceDepth(pixel, depth);
+    if (TraceGuideMode == RawMotionGuides) ReconstructionDepth[pixel] = depth;
     if (NeonPeakEnabled != 0 || SteadyBoardDiffuseLimit > 0)
         NeonPeak[pixel] = float2(max(neonPeak, 0), max(-neonPeak, 0));
     if (writeRayReconstruction || TraceGuideMode == NrdSuperResolutionGuides)

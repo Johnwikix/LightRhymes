@@ -39,6 +39,13 @@ void MaterialRelief(inout Surface s, float3 offset, SceneInstance instance)
     s.previousNormal = normalize(s.previousNormal + previous - s.previousNormal * dot(previous, s.previousNormal));
 }
 
+void ApplyPropMaterial(inout Surface s, float4 base, float4 detail)
+{
+    s.base = MaterialLinear(base.rgb) * lerp(.68, 1, base.a);
+    s.metal = saturate((detail.w - .03) / .94);
+    s.roughness = clamp(detail.z, .08, .96);
+}
+
 void PropSurface(inout Surface s, Vertex a, Vertex b, Vertex c, float2 uv, float3 ray,
                  float3 face, float orientation, SceneInstance instance)
 {
@@ -58,9 +65,7 @@ void PropSurface(inout Surface s, Vertex a, Vertex b, Vertex c, float2 uv, float
     uint layer = MaterialSlice(PropLayers, s.material - 24);
     float4 base = ScannedProps.SampleGrad(MaterialWrap, float3(uv, layer), dx, dy);
     float4 detail = ScannedProps.SampleGrad(MaterialWrap, float3(uv, layer + 1), dx, dy);
-    s.base = MaterialLinear(base.rgb) * lerp(.68, 1, base.a);
-    s.metal = saturate((detail.w - .03) / .94);
-    s.roughness = clamp(detail.z, .08, .96);
+    ApplyPropMaterial(s, base, detail);
 
     float determinant = q1.x * q2.y - q1.y * q2.x;
     if (abs(determinant) > 1e-12)

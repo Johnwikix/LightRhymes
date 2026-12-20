@@ -63,6 +63,7 @@ namespace WinExSpectrumTest.Model
         public int MachiDlssFrameGenerationMultiplier { get; set; } = 2;
         public bool FoliaMachiChromaticAberration { get; set; } = true;
         public bool FoliaMachiDepthOfField { get; set; } = true;
+        public int FoliaMachiDepthOfFieldStrength { get; set; } = AppSettings.MachiDefaultDepthOfFieldStrength;
         public bool FoliaMachiBloom { get; set; } = true;
         public float FoliaMachiNeonStrength { get; set; } = AppSettings.MachiDefaultNeonStrength;
         public bool FoliaMachiGpuQualityOverride { get; set; } = AppSettings.MachiDefaultGpuQualityOverride;

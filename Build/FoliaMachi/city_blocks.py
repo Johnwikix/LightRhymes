@@ -11,7 +11,7 @@ CITY_LOTS = {
     # Corners face the two intersecting roads. The view above the shop sign
     # falls between the low school wing and the setback office on the right.
     "konbini": (
-        (-31.7, -4.8, 1.38, 8.7, 8.0, 5, "flats"),
+        (-36.95, -4.8, 1.38, 8.7, 8.0, 5, "flats"),
         (-30, -16.7, 1.22, 9.5, 7.6, 7, "clinic"),
         (-28, -30, .06, 9.9, 9.3, 4, "school"),
         (-15, -28, .02, 9.1, 7.4, 3, "flats"),

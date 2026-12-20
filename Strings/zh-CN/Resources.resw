@@ -491,6 +491,7 @@ CPU 工作 {3:F2} ms | Present {4:F2} ms | GPU 等待 {5:F2} ms
   <data name="MachiGenerationSuspended" xml:space="preserve"><value>暂停、壁纸模式或尺寸调整期间不生成帧。</value></data>
   <data name="FoliaMachiChromaticAberration.Header" xml:space="preserve"><value>色散</value></data>
   <data name="FoliaMachiDepthOfField.Header" xml:space="preserve"><value>景深模糊</value></data>
+  <data name="FoliaMachiDepthOfFieldStrength.Header" xml:space="preserve"><value>模糊程度（%）</value></data>
   <data name="FoliaMachiBloom.Header" xml:space="preserve"><value>泛光</value></data>
   <data name="FoliaMachiBloom.Description" xml:space="preserve"><value>控制亮部光晕和横向光晕。</value></data>
   <data name="FoliaMachiNeonStrength.Header" xml:space="preserve"><value>频谱响应强度</value></data>

@@ -225,7 +225,7 @@ void IntegrateFog(uint2 cell)
     float rayLength = length(eyeRay);
     float3 ray = eyeRay / rayLength;
     float depth;
-    if (SkyHalfPixel > 0)
+    if (SkyHalfPixel > 0 && CenterPostDepth == 0)
     {
         float nearZ = RayBasis[2].w;
         Hit blocker = Trace(eye + nearZ*eyeRay, ray, (SunRadianceFar.w-nearZ)*rayLength, CameraInstanceMask());

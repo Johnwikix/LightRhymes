@@ -206,6 +206,7 @@ namespace WinExSpectrumTest.Service
                 runtime.MachiDlssFrameGenerationMultiplier = settings.MachiDlssFrameGenerationMultiplier;
                 runtime.FoliaMachiChromaticAberration = settings.FoliaMachiChromaticAberration;
                 runtime.FoliaMachiDepthOfField = settings.FoliaMachiDepthOfField;
+                runtime.FoliaMachiDepthOfFieldStrength = settings.FoliaMachiDepthOfFieldStrength;
                 runtime.FoliaMachiBloom = settings.FoliaMachiBloom;
                 runtime.FoliaMachiNeonStrength = settings.FoliaMachiNeonStrength;
                 runtime.RayscapeBoardFontFamily = settings.RayscapeBoardFontFamily
@@ -357,6 +358,7 @@ namespace WinExSpectrumTest.Service
                 MachiDlssFrameGenerationMultiplier = runtime.MachiDlssFrameGenerationMultiplier,
                 FoliaMachiChromaticAberration = runtime.FoliaMachiChromaticAberration,
                 FoliaMachiDepthOfField = runtime.FoliaMachiDepthOfField,
+                FoliaMachiDepthOfFieldStrength = runtime.FoliaMachiDepthOfFieldStrength,
                 FoliaMachiBloom = runtime.FoliaMachiBloom,
                 FoliaMachiNeonStrength = runtime.FoliaMachiNeonStrength,
                 FoliaMachiGpuQualityOverride = runtime.FoliaMachiGpuQualityOverride,

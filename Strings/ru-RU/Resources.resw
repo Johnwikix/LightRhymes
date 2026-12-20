@@ -419,6 +419,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaMachiDenoiserNone.Content" xml:space="preserve"><value>Без шумоподавления</value></data>
   <data name="FoliaMachiChromaticAberration.Header" xml:space="preserve"><value>Цветовое смещение</value></data>
   <data name="FoliaMachiDepthOfField.Header" xml:space="preserve"><value>Расфокусировка глубины</value></data>
+  <data name="FoliaMachiDepthOfFieldStrength.Header" xml:space="preserve"><value>Сила размытия (%)</value></data>
   <data name="FoliaMachiBloom.Header" xml:space="preserve"><value>Свечение</value></data>
   <data name="FoliaMachiBloom.Description" xml:space="preserve"><value>Блур и горизонтальные следы света.</value></data>
   <data name="FoliaMachiNeonStrength.Header" xml:space="preserve"><value>Чувствительность спектра</value></data>

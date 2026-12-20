@@ -126,12 +126,8 @@ internal sealed unsafe partial class MachiDxrBackend
             try
             {
                 _superResolution = TemporalReconstruction.Create(_device, commands, _superResolutionMode, _preset, _renderSize, reactiveMask: false);
-                if (useNrd)
-                {
-                    EnsureTraceOutput(MachiDxrSignal.ReconstructionDepth);
-                    EnsureTraceOutput(MachiDxrSignal.ReconstructionMotion);
-                }
-                else EnsureTraceOutput(MachiDxrSignal.Motion);
+                EnsureTraceOutput(MachiDxrSignal.ReconstructionDepth);
+                EnsureTraceOutput(useNrd ? MachiDxrSignal.ReconstructionMotion : MachiDxrSignal.Motion);
             }
             catch (ReconstructionSizeException) { SuperResolutionResult = -30; }
             catch (Exception error)
@@ -146,11 +142,14 @@ internal sealed unsafe partial class MachiDxrBackend
     }
 
     private bool TrySuperResolution(ID3D12GraphicsCommandList commands, ID3D12Resource output, in MachiCamera camera,
-        in TemporalFrame temporal, float seconds, bool denoised, MachiReconstructionTiming timing)
+        in TemporalFrame temporal, float seconds, TraceGuides guides, MachiReconstructionTiming timing)
     {
         var lens = new TemporalCamera(FoliaMachi.Near, FoliaMachi.Far, camera.VerticalFieldOfView);
-        var depth = denoised ? Signal(MachiDxrSignal.ReconstructionDepth) : SurfaceDepth;
-        var motion = Signal(denoised ? MachiDxrSignal.ReconstructionMotion : MachiDxrSignal.Motion);
+        var depth = Signal(MachiDxrSignal.ReconstructionDepth);
+        // If denoising failed, the raw resolve still needs the motion paired
+        // with the depth written by this trace, including virtual glass planes.
+        var motion = Signal(guides == TraceGuides.NrdWithSuperResolution
+            ? MachiDxrSignal.ReconstructionMotion : MachiDxrSignal.Motion);
         timing.Begin(commands);
         SuperResolutionResult = _superResolution!.Execute(commands, _resolveInput!, depth, motion, null, output, lens, temporal, seconds);
         // XeSS leaves descriptor bindings on this list. Discard them before the

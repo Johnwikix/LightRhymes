@@ -257,8 +257,15 @@ def viaduct(group):
 def districts(site, group):
     city_blocks(site, group)
     if site == "konbini":
-        for i in range(4):
-            walkup(group, (-8.2 - i * 3.8, 0.12, -9.4 + i * 3.7), 0.80, (3, 5, 4, 5)[i], 207 + i, 5.2)
+        # The origin is the front wall. Keep the five-metre backs and
+        # projecting window cages inside their lots on both sides of the road.
+        for seed, x, z, yaw, floors in (
+            (207, -7.50, -9.17, pi/2, 3),   # Between the sash shop and laundry.
+            (208, -24.45, 15.35, pi/2, 5),
+            (209, -24.45, 9.45, pi/2, 4),
+            (210, -25.10, -1.75, 1.24, 5),  # Northwest corner of the junction.
+        ):
+            walkup(group, (x, .12, z), yaw, floors, seed, 5.2)
     elif site == "station":
         viaduct(group)
     elif site == "kowloon":

@@ -183,6 +183,14 @@ namespace WinExSpectrumTest.Model
         public bool FoliaMachiChromaticAberration { get => _foliaMachiChromaticAberration; set => Set(ref _foliaMachiChromaticAberration, value); }
         private bool _foliaMachiDepthOfField = true;
         public bool FoliaMachiDepthOfField { get => _foliaMachiDepthOfField; set => Set(ref _foliaMachiDepthOfField, value); }
+        public const int MachiDefaultDepthOfFieldStrength = 100;
+        public const int MachiMaximumDepthOfFieldStrength = 200;
+        private int _foliaMachiDepthOfFieldStrength = MachiDefaultDepthOfFieldStrength;
+        public int FoliaMachiDepthOfFieldStrength
+        {
+            get => _foliaMachiDepthOfFieldStrength;
+            set => Set(ref _foliaMachiDepthOfFieldStrength, Math.Clamp(value, 0, MachiMaximumDepthOfFieldStrength));
+        }
         private bool _foliaMachiBloom = true;
         public bool FoliaMachiBloom { get => _foliaMachiBloom; set => Set(ref _foliaMachiBloom, value); }
         public const float MachiDefaultNeonStrength = 1;

@@ -375,6 +375,16 @@ public partial class SettingViewModel
         set => _settings.FoliaMachiDepthOfField = value;
     }
 
+    public double FoliaMachiDepthOfFieldStrength
+    {
+        get => _settings.FoliaMachiDepthOfFieldStrength;
+        set
+        {
+            if (_isInitialized && double.IsFinite(value))
+                _settings.FoliaMachiDepthOfFieldStrength = (int)Math.Clamp(Math.Round(value), 0, AppSettings.MachiMaximumDepthOfFieldStrength);
+        }
+    }
+
     public bool FoliaMachiBloom
     {
         get => _settings.FoliaMachiBloom;
@@ -609,6 +619,7 @@ public partial class SettingViewModel
         OnPropertyChanged(nameof(MachiGenerationDescription));
         OnPropertyChanged(nameof(FoliaMachiChromaticAberration));
         OnPropertyChanged(nameof(FoliaMachiDepthOfField));
+        OnPropertyChanged(nameof(FoliaMachiDepthOfFieldStrength));
         OnPropertyChanged(nameof(FoliaMachiBloom));
         OnPropertyChanged(nameof(FoliaMachiNeonStrength));
         OnPropertyChanged(nameof(MachiAvailable));

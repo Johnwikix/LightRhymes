@@ -99,7 +99,10 @@ internal sealed unsafe partial class MachiDxrBackend
             bool complete = false;
             try
             {
-                Parallel.For(0, passes.Length, i =>
+                // On a bytecode cache miss each pass starts a DXC process.
+                // Bound peak memory independently of the number of variants.
+                var options = new ParallelOptions { MaxDegreeOfParallelism = 4 };
+                Parallel.For(0, passes.Length, options, i =>
                 {
                     string pass = MachiDxrShaders.InlinePasses[i].Entry;
                     var description = new ComputePipelineStateDescription
@@ -110,7 +113,7 @@ internal sealed unsafe partial class MachiDxrBackend
                     try
                     {
                         passes[i] = GpuPipelineCache.CreateBackgroundCompute(device, description,
-                            $"Machi/Trace/root-v25/materials-v4/area-lights-v3/optical-queue-v2/triangle-info-v4/{pass}/{i}", cacheGeneration);
+                            $"Machi/Trace/root-v26/materials-v4/area-lights-v3/optical-queue-v2/triangle-info-v4/{pass}/{i}", cacheGeneration);
                     }
                     catch (SharpGenException error) when (MachiDxrShaders.FallbackPass(i) != i &&
                         error.HResult is unchecked((int)0x80070057) or unchecked((int)0x80004001) or unchecked((int)0x887A0004))

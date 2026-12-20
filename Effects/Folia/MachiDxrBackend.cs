@@ -39,6 +39,7 @@ internal readonly record struct MachiDxrFrame(MachiCamera Camera, Vector3 Sky, V
     internal bool NoVacancy { get; init; }
     internal bool SpectrumEnabled { get; init; }
     internal bool NeonPeakEnabled { get; init; }
+    internal float DepthOfFieldStrength { get; init; }
     internal float SteadyBoardDiffuseLimit { get; init; }
     internal Vector4 CruiseNeonColorShift { get; init; }
     internal int SamplesPerPixel { get; init; } = 1;
@@ -119,7 +120,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         public MachiSnowShelters SnowShelters;
         public uint FogTableCount;
         public FogMode FogReuse;
-        public uint FogCellOffset, SurfaceLayers, PropLayers;
+        public uint FogCellOffset, SurfaceLayers, PropLayers, CenterPostDepth;
     }
 
     private int _width, _height;
@@ -179,7 +180,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     private uint FogWidth => (uint)(_width + 3) / 4;
     private uint FogHeight => (uint)(_height + 3) / 4;
     // Match the ray grid even when ResolveScale replaces a failed SDK dispatch.
-    internal Vector2 SurfaceDepthUvOffset => new(-_previousJitter.X / _width, -_previousJitter.Y / _height);
+    internal Vector2 LightingUvOffset => new(-_previousJitter.X / _width, -_previousJitter.Y / _height);
     private ID3D12Resource Signal(MachiDxrSignal slot) => _signals[(int)slot];
 
     internal MachiDxrBackend(ID3D12Device device, int width, int height,
@@ -723,6 +724,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             FogReuse = SelectFogMode(frame, headlights, reset),
             FogCellOffset = _fogCellOffset,
             SurfaceLayers = _surfaces.Layers, PropLayers = _setDressing.Layers,
+            CenterPostDepth = AtmospherePrepared && frame.DepthOfFieldStrength > 0 ? 1u : 0u,
             ShelterHeights = frame.ShelterHeights, RainSlope = frame.RainSlope,
             SkyFlash = frame.SkyFlash, SkyWeather = frame.SkyWeather, GroundY = frame.GroundY,
             SnowShelters = frame.SnowShelters,
@@ -763,6 +765,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
                     jitter = Vector2.Zero;
                     constants.SizeJitter = new(_width, _height, 0, 0);
                     constants.SkyHalfPixel = 0;
+                    constants.CenterPostDepth = 0;
                     AtmospherePrepared = false;
                 }
                 var fallbackGuides = DenoiserAvailable ? TraceGuides.Nrd : TraceGuides.Raw;
@@ -800,7 +803,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             if (!resolveDirect)
             {
                 list.ResourceBarrierTransition(_resolveInput!, Write, Read);
-                if (!requestSuperResolution || !TrySuperResolution(list, output, camera, temporal, frame.DeltaSeconds, denoised, timing))
+                if (!requestSuperResolution || !TrySuperResolution(list, output, camera, temporal, frame.DeltaSeconds, guides, timing))
                 {
                     if (requestSuperResolution) list.ResourceBarrierUnorderedAccessView(output);
                     Resolve(list, frameSlot, _resolveScale, ResolveOutput, _renderSize.OutputWidth, _renderSize.OutputHeight, offset);
@@ -814,7 +817,8 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             (!useNrd || requestRayReconstruction || denoised))
         {
             bool optical = guides is TraceGuides.RayReconstruction or TraceGuides.NrdWithSuperResolution;
-            var depth = optical ? Signal(MachiDxrSignal.ReconstructionDepth) : SurfaceDepth;
+            var depth = optical || guides == TraceGuides.RawWithMotion
+                ? Signal(MachiDxrSignal.ReconstructionDepth) : SurfaceDepth;
             var motion = Signal(optical ? MachiDxrSignal.ReconstructionMotion : MachiDxrSignal.Motion);
             if (Matrix4x4.Invert(camera.ViewProjection, out var inverse) &&
                 Matrix4x4.Invert(camera.Projection, out var inverseProjection) &&
@@ -891,24 +895,19 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             list.ResourceBarrierUnorderedAccessView(_primaryHits);
             int solidPass = resample ? MachiDxrShaders.ResampledPass : MachiDxrShaders.SolidPass;
             int opticalPass = MachiDxrShaders.OpticalPass, oceanPass = MachiDxrShaders.OceanPass;
-            bool opaqueLand = !_hasAlphaGeometry && !_hasOceanMaterial && frame.OceanParams.Z == 0;
+            // MACHI_LAND folds the complete ocean vector to zero. Check both
+            // the actual mesh materials and the constants submitted this frame.
+            bool land = !_hasOceanMaterial && frame.OceanParams == Vector4.Zero;
             if (samplesPerPixel == 1 && guides == TraceGuides.RayReconstruction && shadow == ShadowSource.None && !resample)
             {
                 // Select by the actual frame constants. During daylight or a
                 // weather transition even a tiny nonzero disk stays in the path.
                 bool noDisks = frame.SunRadiance == Vector3.Zero && frame.MoonRadiance == Vector3.Zero;
-                solidPass = noDisks
-                    ? (opaqueLand ? MachiDxrShaders.LandRrNoDisksPass : MachiDxrShaders.SolidRrNoDisksPass)
-                    : (opaqueLand ? MachiDxrShaders.LandRrPass : MachiDxrShaders.SolidRrPass);
-                if (!_hasAlphaGeometry)
-                {
-                    opticalPass = noDisks ? MachiDxrShaders.OpticalRrNoDisksPass : MachiDxrShaders.OpticalRrPass;
-                    oceanPass = MachiDxrShaders.OceanRrPass;
-                }
+                (solidPass, opticalPass, oceanPass) = MachiDxrShaders.RayReconstructionPasses(land, _hasAlphaGeometry, noDisks);
             }
             else if (samplesPerPixel == 1 && guides == TraceGuides.NrdWithSuperResolution && !_hasAlphaGeometry)
             {
-                if (resample && opaqueLand) solidPass = MachiDxrShaders.LandNrdSrPass;
+                if (resample && land) solidPass = MachiDxrShaders.LandNrdSrPass;
                 opticalPass = MachiDxrShaders.OpticalNrdSrPass;
                 oceanPass = MachiDxrShaders.OceanNrdSrPass;
             }
@@ -962,6 +961,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     private static bool WritesTraceSignal(TraceGuides guides, MachiDxrSignal signal) => signal switch
     {
         MachiDxrSignal.Noisy or MachiDxrSignal.Depth or MachiDxrSignal.NeonPeak or MachiDxrSignal.FogLight => true,
+        MachiDxrSignal.ReconstructionDepth when guides == TraceGuides.RawWithMotion => true,
         MachiDxrSignal.ReconstructionDepth or MachiDxrSignal.ReconstructionMotion =>
             guides is TraceGuides.RayReconstruction or TraceGuides.NrdWithSuperResolution,
         MachiDxrSignal.Albedo or MachiDxrSignal.SpecularAlbedo or MachiDxrSignal.LinearNormal or MachiDxrSignal.SpecularDistance =>

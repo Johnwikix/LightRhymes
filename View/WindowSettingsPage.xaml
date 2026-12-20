@@ -2498,6 +2498,29 @@
                                 AutomationProperties.LabeledBy="{x:Bind FoliaMachiDepthOfFieldCard}"
                                 IsOn="{x:Bind ViewModel.FoliaMachiDepthOfField, Mode=TwoWay}" />
                         </controls:SettingsCard>
+                        <controls:SettingsCard
+                            x:Name="FoliaMachiDepthOfFieldStrengthCard"
+                            x:Uid="FoliaMachiDepthOfFieldStrength"
+                            IsEnabled="{x:Bind ViewModel.FoliaMachiDepthOfField, Mode=OneWay}">
+                            <Grid ColumnDefinitions="48,220" ColumnSpacing="12">
+                                <TextBlock
+                                    VerticalAlignment="Center"
+                                    TextAlignment="Right"
+                                    Style="{StaticResource BodyTextBlockStyle}"
+                                    Text="{x:Bind converters:SliderValueTextConverter.Format(FoliaMachiDepthOfFieldStrengthSlider.Value), Mode=OneWay}" />
+                                <Slider
+                                    x:Name="FoliaMachiDepthOfFieldStrengthSlider"
+                                    Grid.Column="1"
+                                    Style="{StaticResource FoliaSliderStyle}"
+                                    Minimum="0"
+                                    Maximum="{x:Bind model:AppSettings.MachiMaximumDepthOfFieldStrength}"
+                                    SmallChange="5"
+                                    LargeChange="25"
+                                    StepFrequency="5"
+                                    AutomationProperties.LabeledBy="{x:Bind FoliaMachiDepthOfFieldStrengthCard}"
+                                    Value="{x:Bind ViewModel.FoliaMachiDepthOfFieldStrength, Mode=TwoWay}" />
+                            </Grid>
+                        </controls:SettingsCard>
                         <controls:SettingsCard x:Name="FoliaMachiBloomCard" x:Uid="FoliaMachiBloom">
                             <ToggleSwitch
                                 AutomationProperties.LabeledBy="{x:Bind FoliaMachiBloomCard}"

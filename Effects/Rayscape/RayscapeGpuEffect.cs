@@ -1067,6 +1067,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             SnowCover = environment.SnowCover, Mist = environment.Mist, Haze = environment.Haze,
             SpectrumEnabled = spectrumStrength > 0, NeonPeakEnabled = neonPeakEnabled, CruiseNeonColorShift = neonColorShift,
             SteadyBoardDiffuseLimit = boardDiffuseLimit,
+            DepthOfFieldStrength = _settings.FoliaMachiDepthOfField ? _settings.FoliaMachiDepthOfFieldStrength * .01f : 0,
             Headlights = environment.Headlights,
             OceanParams = isCruise ? new Vector4(environment.Haze, sea.Strength, FoliaMachi.CruiseSea.ShipSpeed, (float)_backgroundTime) : Vector4.Zero,
             Sea = sea, CruiseEndSpectrum = peaks, Spectrum = spectrum,
@@ -1096,8 +1097,8 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         var neonPeak = _machiBackend.NeonPeak;
         var fogLight = _machiBackend.FogLight;
         _lightData[MachiSteamLighting + 8].W = _machiBackend.AtmospherePrepared ? 1 : 0;
-        _lightData[MachiDepthPostIndex] = new(_machiBackend.SurfaceDepthUvOffset,
-            _settings.FoliaMachiChromaticAberration ? 1 : 0, _settings.FoliaMachiDepthOfField ? 1 : 0);
+        _lightData[MachiDepthPostIndex] = new(_machiBackend.LightingUvOffset,
+            _settings.FoliaMachiChromaticAberration ? 1 : 0, _machiFrame.DepthOfFieldStrength);
         SetStageState(commands);
         commands.ResourceBarrierTransition(depth, ResourceStates.NonPixelShaderResource, ResourceStates.PixelShaderResource);
         commands.ResourceBarrierTransition(neonPeak, ResourceStates.NonPixelShaderResource, ResourceStates.PixelShaderResource);
@@ -1316,9 +1317,9 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         bool mesh = multipleTargets && depth;
         int pipelineVersion = (file, vs) switch
         {
-            ("Machi", "WeatherVS") => 21,
-            ("Machi", "TidegateLyricsVS") => 3,
-            ("Machi", _) => 17,
+            ("Machi", "WeatherVS") => 22,
+            ("Machi", "TidegateLyricsVS") => 4,
+            ("Machi", _) => 18,
             _ => 10
         };
         return GpuPipelineCache.Create(_device, new GraphicsPipelineStateDescription
