@@ -140,7 +140,12 @@ static const float WaterF0 = ((1.333 - 1.0) / (1.333 + 1.0)) * ((1.333 - 1.0) / 
 static const float3 OceanBodyColor = float3(0.008, 0.051, 0.083);
 static const float Pi = 3.141592653589793;
 static const float Epsilon = .001;
-static const uint OpticalLightSamples = 4;
+// Only RR at one sample per pixel can rely on this sparse lighting signal.
+// Keep both ideal glass branches and all camera-visible emission in every frame.
+bool SingleSampleRR() { return TraceGuideMode == RayReconstructionGuides && SamplesPerPixel == 1; }
+uint OpticalLightCount() { return SingleSampleRR() ? 2u : 4u; }
+bool UseRrLightTable() { return SingleSampleRR() && LightSampleCount != 0; }
+
 static const uint SolidGroup = 0, OpticalGroup = 1, OceanGroup = 2, AllGroups = 3, EmitterGroup = 4;
 static const uint GlassMaterial = 1, OceanMaterial = 17, PoolMaterial = 18;
 
@@ -189,7 +194,7 @@ float3 PathSample(uint3 path, uint vertex, uint effect)
 
 // The 3x3 NRD hit-distance reconstruction needs both lobes nearby at 1 spp.
 // Every 2x2 footprint covers all four strata, and each pixel visits them all in four samples.
-float NrdLobeSample(uint3 path)
+float StratifiedLobeSample(uint3 path)
 {
     uint bayer = (((path.x ^ path.y) & 1u) << 1) | (path.y & 1u);
     // Rotate the order between quartets so lobe choice cannot lock to low bits of BSDF Sobol indices.
@@ -286,10 +291,9 @@ bool IsTransparentLyric(uint instanceId, uint primitive, float2 bary)
     return Lyrics.SampleLevel(LinearClamp, uv, 0).a < .04;
 }
 
-// Camera and first specular rays also see the detail BLAS (bit 3).
 // Transport uses the shared opaque model, water and lyric cutouts (bits 0..2).
-static const uint ModelRays = 15, TransportRays = 7, TransportModel = 1;
-Hit Trace(float3 origin, float3 direction, float limit, uint instanceMask = ModelRays)
+static const uint TransportRays = 7, TransportModel = 1;
+Hit Trace(float3 origin, float3 direction, float limit, uint instanceMask = TransportRays)
 {
     RayDesc ray;
     ray.Origin = origin;
@@ -322,13 +326,6 @@ Hit Trace(float3 origin, float3 direction, float limit, uint instanceMask = Mode
 #else
     TraceRay(Scene, RAY_FLAG_NONE, instanceMask, 0, 0, 0, ray, hit);
 #endif
-    // The tail of a split mesh belongs to the same logical instance. Restore
-    // its primitive range before reading materials, motion or triangle data.
-    if ((instanceMask & 8) && hit.instance == 0x800000)
-    {
-        hit.instance = ProxyOwner;
-        hit.primitive += ProxyTriangleOffset;
-    }
     return hit;
 }
 bool Occluded(float3 origin, float3 direction, float limit)
@@ -601,7 +598,7 @@ void WetGround(inout Surface s, float exposed, float footprint)
     float2 wobble = float2(PuddleNoise(p * 2.7 + 3.1), PuddleNoise(p * 2.7 - 11.4)) - .5;
     float2 micro = float2(edge, PuddleNoise(flow * 9.8 + .42 * wobble)) - .5;
     float2 slope = wobble * lerp(.045, .014, pool) + micro * lerp(.067, .016, pool) * detail;
-    if (HemiSkyRain.w > 0 && pool > 0 && shelter < 1)
+    if (HemiSkyRain.w > 0 && pool > 0 && shelter < 1 && footprint < .12)
     {
         float time = SkyBottom.w;
         float2 ripple = RainRipple(p, 2.3, time, 0) + .7 * RainRipple(p, 3.9, time * 1.13, 19);
@@ -1644,7 +1641,8 @@ SceneEmitter SelectEmitter(float sample, bool local = false)
 float CabinDensity(uint instance, uint material)
 {
     float local = instance == CabinInstance && material == 11 ? CabinPdfScale : 0;
-    return (1 + (OpticalLightSamples - 1) * local) / OpticalLightSamples;
+    uint count = OpticalLightCount();
+    return (1 + (count - 1) * local) / count;
 }
 
 AnalyticEmitter SelectAnalytic(float sample)
@@ -1787,7 +1785,7 @@ void DirectBeams(Surface s, float3 view, uint3 path, uint vertex, bool accumulat
     float3 dFactor, float3 sFactor, out float3 diffuse, out float3 specular, out float3 momentD, out float3 momentS)
 {
     diffuse = specular = momentD = momentS = 0;
-    const uint strata = 8;
+    uint strata = SingleSampleRR() ? 2 : 8;
     [loop]
     for (uint i = 0; i < (uint)AnalyticLightControl.x; i++)
     {
@@ -1922,7 +1920,7 @@ uint LightAddress(uint index)
     return size.x * size.y + 3 * index;
 }
 
-// ReSTIR DI only persists fresh candidates. Regenerate their sample coordinates
+// RR and ReSTIR share current-frame emitter samples. For ReSTIR regenerate history
 // from the previous seed using current geometry, sign textures and lighting.
 void PresampleEmitter(uint index)
 {
@@ -1988,9 +1986,10 @@ void EvaluateEmitter(Surface s, float3 view, float3 lightSample, bool separated,
     else
 #endif
     {
-        bool local = cabin && column >= 1.0 / OpticalLightSamples;
+        uint strata = OpticalLightCount();
+        bool local = cabin && column >= 1.0 / strata;
         if (cabin)
-            column = local ? (column * OpticalLightSamples - 1) / (OpticalLightSamples - 1) : column * OpticalLightSamples;
+            column = local ? (column * strata - 1) / (strata - 1) : column * strata;
         SceneEmitter emitter = SelectEmitter(column, local);
         if (!Instances[emitter.instance].visible) return;
         float radial = sqrt(lightSample.y);
@@ -2096,10 +2095,7 @@ Plane FollowPath(float3 origin, float3 direction, float3 throughput, float bsdfP
     [loop]
     for (uint step = 0; step <= remaining; step++)
     {
-        // Keep first specular connections and the dedicated optical path
-        // on the same surface as the camera and reconstruction guides.
-        uint mask = (step > 0 || stream == 3) ? TransportRays : ModelRays;
-        Hit hit = Trace(origin, direction, SunRadianceFar.w, mask);
+        Hit hit = Trace(origin, direction, SunRadianceFar.w);
         if (hit.primitive == 0xffffffff)
         {
             float3 env;
@@ -2153,7 +2149,8 @@ Plane FollowPath(float3 origin, float3 direction, float3 throughput, float bsdfP
         if (!isOptical)
         {
             float3 d, r, celestialD, celestialR, unusedDirection, unusedMomentD, unusedMomentS;
-            DirectEmitters(s, -direction, PathSample(path, vertex, 3), false, 0, false, d, r, unusedDirection, 1, presampled);
+            DirectEmitters(s, -direction, PathSample(path, vertex, 3), false, 0, false, d, r, unusedDirection,
+                1, presampled || UseRrLightTable());
             DirectCelestialLighting(s, -direction, PathSample(path, vertex, 4).xy, false, 1, 1,
                 celestialD, celestialR, unusedMomentD, unusedMomentS);
             result.color += throughput * (d + r + celestialD + celestialR);
@@ -2164,8 +2161,13 @@ Plane FollowPath(float3 origin, float3 direction, float3 throughput, float bsdfP
         // of a pane increases variance without sampling any new optical lobe.
         if (!isOptical)
         {
-            float survive = clamp(max(throughput.r, max(throughput.g, throughput.b)), .18, .92);
-            if (PathSample(path, vertex, 6).x >= survive) break;
+            // Share only the roulette variate across a small screen tile so
+            // long paths retire together. Direction and light samples stay
+            // independent. Each survivor pays its own inverse probability.
+            float energy = max(throughput.r, max(throughput.g, throughput.b));
+            float survive = SingleSampleRR() ? clamp(energy, .12, .36) : clamp(energy, .18, .92);
+            uint3 roulette = SingleSampleRR() ? uint3(path.xy / uint2(8, 4), path.z) : path;
+            if (PathSample(roulette, vertex, 6).x >= survive) break;
             throughput /= survive;
         }
         origin = Offset(s, direction);
@@ -2255,31 +2257,39 @@ Plane FollowOptical(float3 origin, float3 direction, float3 throughput, uint3 pa
         DirectBeams(s, -direction, path, vertex, false, 1, 1, beamDiffuse, beamSpecular, unusedMomentD, unusedMomentS);
         result.color += throughput * (celestialD + celestialS + beamDiffuse + beamSpecular);
         bool cabin = CabinLightCount != 0 && hit.instance == CabinInstance;
+        bool singleLobe = SingleSampleRR();
+        float specularRate = singleLobe ? clamp(SpecularProbability(s, -direction), .2, .8) : -1;
+        uint lightCount = OpticalLightCount();
         // Stratify the triangle alias-table sample. Use the same number of
         // light samples in the matching BSDF-path MIS weight.
         [loop]
-        for (uint stratum = 0; stratum < OpticalLightSamples; stratum++)
+        for (uint stratum = 0; stratum < lightCount; stratum++)
         {
             float3 sample = PathSample(path, vertex, 3 + 32 * stratum);
-            sample.x = (sample.x + stratum) / OpticalLightSamples;
+            sample.x = (sample.x + stratum) / lightCount;
             float3 d, r;
-            DirectEmitters(s, -direction, sample, true, -1, true, d, r, unusedDirection, OpticalLightSamples, false, cabin);
-            result.color += throughput * (d + r) / OpticalLightSamples;
+            DirectEmitters(s, -direction, sample, true, specularRate, true, d, r, unusedDirection,
+                lightCount, !cabin && UseRrLightTable(), cabin);
+            result.color += throughput * (d + r) / lightCount;
         }
-        // Sample each lobe once and use its conditional PDF for MIS.
+        // The light and BSDF estimators must agree on the probability of
+        // selecting each lobe. A split path samples both with probability one.
         [loop]
-        for (uint lobe = 0; lobe < 2; lobe++)
+        for (uint k = 0; k < (singleLobe ? 1 : 2); k++)
         {
+            uint lobe = singleLobe ? uint(PathSample(path, vertex, 5).x < specularRate) : k;
             float3 sample = PathSample(path, vertex, 1 + lobe);
             float3 outgoing = lobe == 0 ? CosineSample(s.n, sample.xy) : SampleSpecular(s, -direction, sample.xy, sample.z);
             float3 diffuse, specular;
             float2 pdf = EvaluateBsdf(s, -direction, outgoing, diffuse, specular);
             float probability = lobe == 0 ? pdf.x : pdf.y;
+            if (singleLobe) probability *= lobe == 0 ? 1 - specularRate : specularRate;
             if (probability <= 0) continue;
             float3 bsdf = lobe == 0 ? diffuse : specular;
             float3 weight = throughput * bsdf * (saturate(dot(s.n, outgoing)) / probability);
+            if (!any(weight)) continue;
             Plane samplePath = Follow(Offset(s, outgoing), outgoing, weight, probability, path,
-                stream * 2 + lobe + 9, MaxBounces - depth - 1, OpticalLightSamples, false, cabin);
+                stream * 2 + lobe + 9, MaxBounces - depth - 1, lightCount, false, cabin);
             result.color += samplePath.color;
         }
         result.color = min(max(result.color, 0), 320);
@@ -2340,7 +2350,7 @@ uint CameraInstanceMask()
     // Match MachiDxrBackend.TidegateLyricMask. The glyphs animate inside
     // their surface and are composited after temporal reconstruction.
     const uint tidegateLyrics = 4;
-    return SkyHalfPixel > 0 ? (ModelRays & ~tidegateLyrics) : ModelRays;
+    return SkyHalfPixel > 0 ? (TransportRays & ~tidegateLyrics) : TransportRays;
 }
 
 Hit TracePrimarySurface(float3 origin, float3 direction, float limit)
@@ -2469,12 +2479,12 @@ struct SolidRay
     float pdf;
 };
 
-SolidRay SpawnSolidRay(Surface s, float3 view, uint3 path, bool specular, bool wetRoad, float specularRate,
+SolidRay SpawnSolidRay(Surface s, float3 view, uint3 path, bool specular, bool splitLobes, float specularRate,
     out float probability)
 {
     float3 samples = PathSample(path, 0, specular ? 2 : 1);
     float3 direction = specular ? SampleSpecular(s, view, samples.xy, samples.z) : CosineSample(s.n, samples.xy);
-    probability = wetRoad ? 1 : specular ? specularRate : 1 - specularRate;
+    probability = splitLobes ? 1 : specular ? specularRate : 1 - specularRate;
     float3 sampledDiffuse, sampledSpecular;
     float2 conditionalPdf = EvaluateBsdf(s, view, direction, sampledDiffuse, sampledSpecular);
     float pdf = (specular ? conditionalPdf.y : conditionalPdf.x) * probability;
@@ -2757,7 +2767,9 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
             float solidTransmission = PrimaryTransmission(pixel, primary, depth);
 #endif
             float3 view = -primary;
-            bool wetRoad = s.wetCoverage > .02;
+            // At 1 spp RR the rotating 2x2 pattern also covers wet surfaces.
+            // NRD and higher sample counts keep their split wet reflections.
+            bool splitLobes = s.wetCoverage > .02 && !SingleSampleRR();
             float specularRate = clamp(SpecularProbability(s, view), .25, .75);
             bool reuse = resample && hit.instance == 0;
             if (reuse) InitializeReceiver(s, reservoirs);
@@ -2784,10 +2796,11 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
                 bool resampleLight = reuseSample;
 #endif
                 if (resampleLight && Lighting.x > 0)
-                    ResampleDirect(s, view, path, reuseSample, wetRoad ? -1 : specularRate,
+                    ResampleDirect(s, view, path, reuseSample, splitLobes ? -1 : specularRate,
                         reservoirs, sampleD, sampleS, lightDirection);
                 else
-                    DirectEmitters(s, view, PathSample(path, 0, 3), true, wetRoad ? -1 : specularRate, true, sampleD, sampleS, lightDirection, 1, resample);
+                    DirectEmitters(s, view, PathSample(path, 0, 3), true, splitLobes ? -1 : specularRate, true,
+                        sampleD, sampleS, lightDirection, 1, resample || UseRrLightTable());
                 DirectCelestialLighting(s, view, PathSample(path, 0, 4).xy, writeMoments, dFactor, sFactor,
                     celestialD, celestialS, celestialMomentD, celestialMomentS, ShadowLight, shadow);
                 DirectBeams(s, view, path, 0, writeMoments, dFactor, sFactor, beamD, beamS, beamMomentD, beamMomentS);
@@ -2798,29 +2811,13 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
                 }
                 sampleD += celestialD;
                 sampleS += celestialS;
-                bool selectSpecular = (writeDenoiser ? NrdLobeSample(path) : PathSample(path, 0, 5).x) < specularRate;
-                // Wet surfaces sample both lobes. Other surfaces importance-sample one.
-                float probability;
-#ifdef MACHI_SOLID_RR
-                // PathSample is indexed by lobe, so the second ray can be prepared
-                // now without keeping the primary surface live through FollowPath.
-                bool firstSpecular = !wetRoad && selectSpecular;
-                SolidRay first = SpawnSolidRay(s, view, path, firstSpecular, wetRoad, specularRate, probability);
-                SolidRay second = (SolidRay)0;
-                [branch] if (wetRoad)
-                    second = SpawnSolidRay(s, view, path, true, true, specularRate, probability);
-#endif
+                float choice = writeDenoiser || SingleSampleRR() ? StratifiedLobeSample(path) : PathSample(path, 0, 5).x;
                 [loop]
-                for (uint lobe = 0; lobe < (wetRoad ? 2 : 1); lobe++)
+                for (uint lobe = 0; lobe < (splitLobes ? 2 : 1); lobe++)
                 {
-#ifdef MACHI_SOLID_RR
-                    bool specular = lobe == 1 || firstSpecular;
-                    SolidRay ray = first;
-                    if (lobe == 1) ray = second;
-#else
-                    bool specular = wetRoad ? lobe == 1 : selectSpecular;
-                    SolidRay ray = SpawnSolidRay(s, view, path, specular, wetRoad, specularRate, probability);
-#endif
+                    bool specular = splitLobes ? lobe == 1 : choice < specularRate;
+                    float probability;
+                    SolidRay ray = SpawnSolidRay(s, view, path, specular, splitLobes, specularRate, probability);
                     if (ray.pdf <= 0) continue;
                     bool reuseDiffuse = reuseSample && !specular && MaxBounces > 1;
                     float3 firstEmission, connectionNormal;
@@ -2848,7 +2845,7 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
                 r += sampleS + beamS;
             }
 #ifdef MACHI_SOLID_RR
-            // At 1 spp there is at most one specular ray, even on wet surfaces.
+            // The single sampled lobe contributes at most one specular distance.
             SpecularDistance[pixel] = sDistance;
             StoreNoisy(pixel, deterministic + d + r, solidTransmission);
             return;
@@ -3059,8 +3056,8 @@ void ShadeOcean(uint2 pixel : SV_DispatchThreadID) { ShadeScene(pixel, OceanGrou
 void TraceFog(uint2 tile : SV_GroupID, uint lane : SV_GroupIndex)
 {
     // Within each 8x8 tile, group the two checkerboard phases into
-    // consecutive sets of 32 lanes. Neighbours fetch the same lamp sample
-    // while every cell keeps its original position and integration order.
+    // consecutive sets of 32 lanes. Neighbours share the aperture phase
+    // while every cell keeps its original position.
     uint u = lane & 3;
     uint v = (lane >> 2) & 7;
     uint phase = lane >> 5;

@@ -12,8 +12,7 @@ namespace WinExSpectrumTest.Effects.Folia;
 internal readonly record struct FoliaSceneRequest(FoliaSong Song, string Family, int Weight,
     string Mode, string Background, float Width, float Height, float Scale, bool TemperaDecor = true, FoliaThemeSettings? Theme = null,
     string MachiScene = "auto", string? MachiIdleScene = null, string SubtitleFamily = LyricSubtitleLayout.DefaultFontFamily,
-    int ImageEffectIndex = 0, bool PrepareBackgroundTransition = false, Vector3[]? WenflashPalette = null,
-    MachiGeometryOptions MachiGeometry = default)
+    int ImageEffectIndex = 0, bool PrepareBackgroundTransition = false, Vector3[]? WenflashPalette = null)
 {
     internal bool Matches(in FoliaSceneRequest other) => ReferenceEquals(Song, other.Song)
         && Family == other.Family && Weight == other.Weight && SubtitleFamily == other.SubtitleFamily
@@ -49,8 +48,7 @@ internal readonly record struct FoliaSceneRequest(FoliaSong Song, string Family,
     }
 
     internal bool MatchesMachiGeometry(in FoliaSceneRequest other) =>
-        MachiScene == other.MachiScene && MachiIdleScene == other.MachiIdleScene &&
-        MachiGeometry == other.MachiGeometry;
+        MachiScene == other.MachiScene && MachiIdleScene == other.MachiIdleScene;
 
     internal string ResolveMachiScene() => MachiIdleScene ?? FoliaMachi.ResolveSceneId(MachiScene, Song);
 }
@@ -90,7 +88,7 @@ internal sealed class FoliaModePlan
             case "pendolo": Pendolo.Prepare(atlas, request.Width, request.Height, request.Scale, request.Family, request.Weight, token, request.Song.Palette); break;
             case "machi":
                 string sceneId = request.ResolveMachiScene();
-                Machi = machi ?? FoliaMachi.Load(sceneId, token, request.MachiGeometry);
+                Machi = machi ?? FoliaMachi.Load(sceneId, token);
                 MachiPlan = FoliaMachi.Prepare(atlas, request.Song, sceneId, token);
                 break;
         }
@@ -168,7 +166,7 @@ internal sealed class FoliaScenePreparation : IDisposable
             if (_stopped) return;
             _pending = request;
             if (request.Mode != "machi" || _machiGeometry != null &&
-                (_machiGeometry.GeometryOptions != request.MachiGeometry || _machiGeometry.SceneId != request.ResolveMachiScene()))
+                _machiGeometry.SceneId != request.ResolveMachiScene())
                 Volatile.Write(ref _machiGeometry, null);
             // Late album art must not cancel/restart expensive glyph preparation for the same text.
             if (_working is not { } working || !FoliaSceneRequest.SameText(working.Song, request.Song)
@@ -256,12 +254,12 @@ internal sealed class FoliaScenePreparation : IDisposable
                 string? sceneId = request.Mode == "machi" ? request.ResolveMachiScene() : null;
                 // Drop a superseded worker preview before decoding a third mesh.
                 // The render worker owns an independent reference to its active plan.
-                if (_plan?.Machi != null && (_plan.Machi.SceneId != sceneId || _plan.Machi.GeometryOptions != request.MachiGeometry))
+                if (_plan?.Machi != null && _plan.Machi.SceneId != sceneId)
                     _plan = null;
                 FoliaMachi? machi = null;
                 if (sceneId != null)
                 {
-                    machi = FoliaMachi.Load(sceneId, token, request.MachiGeometry);
+                    machi = FoliaMachi.Load(sceneId, token);
                     // DXR can build its scene resources while this worker prepares the glyphs.
                     lock (_gate)
                     {

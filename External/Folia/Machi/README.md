@@ -122,25 +122,16 @@ Rayscape uses the output viewport and a 24 mm vertical film gate. The cinematic 
 
 Actor ranges follow the static triangles and operate on baked world coordinates. The table above describes the packed ranges. At load time the land scenes group stationary glass into an additional identity-transform range before resolving emitter and sign references. Its kind 0 is reserved for runtime use. The glass remains visible to surface rays. Fog visibility queries can accumulate its tint while searching for opaque blockers. The ocean retains its deformable vertex prefix and its own visibility path. The Kowloon hologram has a separate opacity-tested range. The exporter generates `FoliaMachi.WeatherData.cs` for precipitation. `bake_steam.py` defines the steam volumes fitted to the vents, manholes, cookware and funnels. The lamp shades and diffusers cast light through the path tracer.
 
-### Model detail and BVH proxies
+### Model geometry
 
-The `*.machi.br` files contain the full-resolution models. The station export separates six overlapping oil cans into two staggered rows. All levels retain their contact surfaces. Each also has three `*.lod.br` streams. A stream starts with MLD1 and the SHA-256 digest of its original compressed file. Regenerate all three after changing an export. Keep the original and the matching streams together. Ordinary builds only embed these files.
+Each scene embeds one full-resolution `*.machi.br` asset. These triangle counts precede the runtime spectrum displays and buoys.
 
-| Scene | Full | Fine | Balanced | Fast |
-| --- | ---: | ---: | ---: | ---: |
-| Konbini | 2,166,591 | 1,348,916 | 850,045 | 704,045 |
-| Station | 1,712,907 | 1,100,561 | 810,833 | 652,109 |
-| Kowloon | 1,387,466 | 822,903 | 641,517 | 549,301 |
-| Cruise | 4,233,475 | 2,103,214 | 1,486,694 | 1,056,286 |
-| Night Shift | 1,260,315 | 752,081 | 623,470 | 560,937 |
+| Scene | Triangles |
+| --- | ---: |
+| Konbini | 2,166,591 |
+| Station | 1,712,907 |
+| Kowloon | 1,387,466 |
+| Cruise | 4,233,475 |
+| Night Shift | 1,260,315 |
 
-These counts precede the runtime spectrum displays and buoys. The offline reducer samples both camera paths, including 28 mm and 105 mm shots and portrait framing at 28, 55 and 105 mm. The curb lip projects six millimetres past the footpath so a BVH rebuild cannot swap the paving and stone materials. The tunnel mouth, shop fronts, lane markings and cabin partitions use separate depths for the same reason. In Night Shift the four cast road covers keep their rings and grilles when a portrait wide shot brings one into the foreground. The poses in `coverage_views.py` are solely for this offline step. The stall lamp, ladles and stockpot also keep the thin surfaces that appear in their reflections. Each level keeps the original lights, moving pivots, framing data and atlas. Ocean rings have a separate generator that preserves the wave sampling attributes. Model detail remains fixed during a shot. At scene preparation time, an optional BVH proxy partitions the selected triangles into a base and its complement. Camera and first specular rays see both. The proxy requires no additional asset.
-
-To regenerate all levels on Windows x64, use PowerShell 7, MSVC x64, Windows SDK 10.0.26100, Python 3.11, NumPy 1.26.4 and Brotli. Use a source checkout of [meshoptimizer v1.3](https://github.com/zeux/meshoptimizer/tree/9e1f07b159d3cb777f1c67ed31fc11fd117986f4) at the path below. The build verifies the upstream input hashes and adjusts the normal and component guards in a temporary copy. No native reducer ships with the app.
-
-```powershell
-pwsh -NoProfile -File Build/FoliaMachi/BuildMeshReducer.ps1 -Source .tools/meshoptimizer -Output .tools/machi-reducer
-python -B Build/FoliaMachi/bake_lods.py --dll .tools/machi-reducer/meshreduce.dll
-```
-
-Use `--scene konbini` to rebuild one set, or `--output .tools/machi-preview` to compare a trial bake with the checked-in streams.
+The station export separates six overlapping oil cans into two staggered rows. The curb lip projects six millimetres past the footpath so a BVH rebuild cannot swap the paving and stone materials. The tunnel mouth, shop fronts, lane markings and cabin partitions use separate depths for the same reason.

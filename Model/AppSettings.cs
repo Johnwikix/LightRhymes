@@ -157,8 +157,6 @@ namespace WinExSpectrumTest.Model
         public string FoliaMachiTimeOfDay { get => _foliaMachiTimeOfDay; set => Set(ref _foliaMachiTimeOfDay, value is "auto" or "day" or "dusk" or "night" ? value : "cycle"); }
         private string _foliaMachiWeather = "auto";
         public string FoliaMachiWeather { get => _foliaMachiWeather; set => Set(ref _foliaMachiWeather, value is "clear" or "rain" or "snow" or "fog" ? value : "auto"); }
-        private string _foliaMachiLod = "fine";
-        private string _foliaMachiBvhQuality = "full";
         private string _foliaMachiDenoiser = "auto";
         public const int MachiSamplesPerPixelLimit = 16, MachiBounceLimit = 32;
         private int _foliaMachiSamplesPerPixel = 1, _foliaMachiMaxBounces = 8;
@@ -172,16 +170,6 @@ namespace WinExSpectrumTest.Model
             set => Set(ref _foliaMachiCamera, value is "classic" ? "classic" : "cinematic");
         }
         public bool FoliaMachiMotion { get => _foliaMachiMotion; set => Set(ref _foliaMachiMotion, value); }
-        public string FoliaMachiLod
-        {
-            get => _foliaMachiLod;
-            set => Set(ref _foliaMachiLod, value is "full" or "balanced" or "fast" ? value : "fine");
-        }
-        public string FoliaMachiBvhQuality
-        {
-            get => _foliaMachiBvhQuality;
-            set => Set(ref _foliaMachiBvhQuality, value is "fine" or "balanced" or "fast" ? value : "full");
-        }
         public string FoliaMachiDenoiser { get => _foliaMachiDenoiser; set => Set(ref _foliaMachiDenoiser, value is "dlss-rr" or "none" or "nrd" ? value : "auto"); }
         private bool _machiDlssFrameGeneration;
         public bool MachiDlssFrameGeneration { get => _machiDlssFrameGeneration; set => Set(ref _machiDlssFrameGeneration, value); }

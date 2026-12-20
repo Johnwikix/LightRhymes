@@ -414,18 +414,6 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaMachiSamplesPerPixel.Description" xml:space="preserve"><value>Количество образцов освещения на пиксель за кадр. Высшие значения снижают шум.</value></data>
   <data name="FoliaMachiMaxBounces.Header" xml:space="preserve"><value>Максимальное количество отражений</value></data>
   <data name="FoliaMachiMaxBounces.Description" xml:space="preserve"><value>Количество отражений или преломлений, разрешенных на пути света. Высшие значения захватывают больше рассеянного света.</value></data>
-  <data name="FoliaMachiGeometry.Header" xml:space="preserve"><value>Модели сцены и трассировка лучей</value></data>
-  <data name="FoliaMachiGeometry.Description" xml:space="preserve"><value>Детализация модели определяет видимую геометрию. Вспомогательные модели для части лучей могут менять тени и непрямое освещение. Производительность зависит от сцены и видеокарты.</value></data>
-  <data name="FoliaMachiLod.Header" xml:space="preserve"><value>Детализация модели (LOD)</value></data>
-  <data name="FoliaMachiLodFull.Content" xml:space="preserve"><value>Исходная</value></data>
-  <data name="FoliaMachiLodFine.Content" xml:space="preserve"><value>Высокая (по умолчанию)</value></data>
-  <data name="FoliaMachiLodBalanced.Content" xml:space="preserve"><value>Средняя</value></data>
-  <data name="FoliaMachiLodFast.Content" xml:space="preserve"><value>Низкая</value></data>
-  <data name="FoliaMachiBvhQuality.Header" xml:space="preserve"><value>Прокси-модель (BVH)</value></data>
-  <data name="FoliaMachiBvhFull.Content" xml:space="preserve"><value>Выкл. (по умолчанию)</value></data>
-  <data name="FoliaMachiBvhFine.Content" xml:space="preserve"><value>Высокая</value></data>
-  <data name="FoliaMachiBvhBalanced.Content" xml:space="preserve"><value>Средняя</value></data>
-  <data name="FoliaMachiBvhFast.Content" xml:space="preserve"><value>Низкая</value></data>
   <data name="FoliaMachiDenoiser.Header" xml:space="preserve"><value>Шумоподавление при трассировке путей</value></data>
   <data name="FoliaMachiDenoiserAuto.Content" xml:space="preserve"><value>Авто (предпочтительно DLSS RR)</value></data>
   <data name="FoliaMachiDenoiserNone.Content" xml:space="preserve"><value>Без шумоподавления</value></data>

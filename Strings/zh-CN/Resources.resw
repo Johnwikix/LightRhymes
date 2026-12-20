@@ -473,18 +473,6 @@ CPU 工作 {3:F2} ms | Present {4:F2} ms | GPU 等待 {5:F2} ms
   <data name="FoliaMachiSamplesPerPixel.Description" xml:space="preserve"><value>每帧每个渲染像素的光照采样次数。提高可减少噪点。</value></data>
   <data name="FoliaMachiMaxBounces.Header" xml:space="preserve"><value>最大反弹次数</value></data>
   <data name="FoliaMachiMaxBounces.Description" xml:space="preserve"><value>单条光路允许的反射或折射次数。提高可保留更多间接光。</value></data>
-  <data name="FoliaMachiGeometry.Header" xml:space="preserve"><value>场景模型与光线追踪</value></data>
-  <data name="FoliaMachiGeometry.Description" xml:space="preserve"><value>模型细节决定镜头中的精度。代理只简化部分光线的计算，可能改变阴影和间接光。性能表现因场景和显卡而异。</value></data>
-  <data name="FoliaMachiLod.Header" xml:space="preserve"><value>模型细节（LOD）</value></data>
-  <data name="FoliaMachiLodFull.Content" xml:space="preserve"><value>原始模型</value></data>
-  <data name="FoliaMachiLodFine.Content" xml:space="preserve"><value>精细（默认）</value></data>
-  <data name="FoliaMachiLodBalanced.Content" xml:space="preserve"><value>均衡</value></data>
-  <data name="FoliaMachiLodFast.Content" xml:space="preserve"><value>精简</value></data>
-  <data name="FoliaMachiBvhQuality.Header" xml:space="preserve"><value>光追代理（BVH）</value></data>
-  <data name="FoliaMachiBvhFull.Content" xml:space="preserve"><value>关闭（默认）</value></data>
-  <data name="FoliaMachiBvhFine.Content" xml:space="preserve"><value>精细代理</value></data>
-  <data name="FoliaMachiBvhBalanced.Content" xml:space="preserve"><value>均衡代理</value></data>
-  <data name="FoliaMachiBvhFast.Content" xml:space="preserve"><value>精简代理</value></data>
   <data name="FoliaMachiDenoiser.Header" xml:space="preserve"><value>路径追踪降噪</value></data>
   <data name="FoliaMachiDenoiserAuto.Content" xml:space="preserve"><value>自动（优先 DLSS RR）</value></data>
   <data name="FoliaMachiDenoiserNone.Content" xml:space="preserve"><value>无降噪</value></data>

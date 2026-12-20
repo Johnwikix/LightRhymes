@@ -120,7 +120,6 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         public uint FogTableCount;
         public FogMode FogReuse;
         public uint FogCellOffset, SurfaceLayers, PropLayers;
-        public uint ProxyOwner, ProxyTriangleOffset;
     }
 
     private int _width, _height;
@@ -190,7 +189,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         ReadOnlySpan<FoliaMachi.Light> lights = default, int outputWidth = 0, int outputHeight = 0,
         ReconstructionMode superResolutionMode = ReconstructionMode.Off, string preset = "k", bool disableDenoising = false,
         TracePipeline? tracePipeline = null, ReadOnlySpan<FoliaMachi.DynamicLight> dynamicLights = default,
-        FoliaMachi.ProxyMesh? proxy = null, FoliaMachi.VertexLayout? layout = null)
+        FoliaMachi.VertexLayout? layout = null)
     {
         _device = device.QueryInterface<ID3D12Device5>();
         try
@@ -214,10 +213,10 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             {
                 RootSignature = _resolveRoot,
                 ComputeShader = ShaderCompiler.Compile(resolveShader, entry, "cs_6_0")
-            }, "Machi/Resolve/root-v13/celestial-v4/scale-v2/snow-shelters-v1/" + entry));
+            }, "Machi/Resolve/root-v14/celestial-v4/scale-v2/snow-shelters-v1/" + entry));
             _constantBuffer = Buffer((ulong)(FrameSlots * 2 * ConstantsStride));
             _mapped = _constantBuffer.Map<byte>(0);
-            ReplaceScene(vertices, indices, signPixels, signWidth, signHeight, staticIndexCount, actors, lights, dynamicLights, proxy, layout);
+            ReplaceScene(vertices, indices, signPixels, signWidth, signHeight, staticIndexCount, actors, lights, dynamicLights, layout);
             Resize(new(outputWidth > 0 ? outputWidth : width, outputHeight > 0 ? outputHeight : height, width, height),
                 superResolutionMode, preset, preferRayReconstruction, disableDenoising);
         }
@@ -713,7 +712,10 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             MoonRadiance = new(frame.MoonRadiance, frame.SteadyBoardDiffuseLimit),
             DirectionalNrd = DirectionalNrd ? 1u : 0u,
             RestirMode = !resample ? 0u : reuseReservoirs ? 2u : 1u,
-            LightSampleCount = resample ? _lightSampleCount : 0,
+            // RR reads the current emitter table only. ReSTIR also has a
+            // second table for reconstructing candidates from the prior frame.
+            LightSampleCount = resample || (requestRayReconstruction && frame.SamplesPerPixel == 1)
+                ? _lightSampleCount : 0,
             PreviousRayJitter = _previousJitter,
             CabinInstance = _cabinInstance, CabinLightCount = _cabinLightCount, CabinPdfScale = _cabinPdfScale,
             FogAmount = frame.Fog, FogFocus = camera.FocusDistance, FogEmitterCount = _fogEmitterCount,
@@ -721,7 +723,6 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             FogReuse = SelectFogMode(frame, headlights, reset),
             FogCellOffset = _fogCellOffset,
             SurfaceLayers = _surfaces.Layers, PropLayers = _setDressing.Layers,
-            ProxyOwner = (uint)_proxyOwner, ProxyTriangleOffset = _proxyTriangleOffset,
             ShelterHeights = frame.ShelterHeights, RainSlope = frame.RainSlope,
             SkyFlash = frame.SkyFlash, SkyWeather = frame.SkyWeather, GroundY = frame.GroundY,
             SnowShelters = frame.SnowShelters,
@@ -767,6 +768,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
                 var fallbackGuides = DenoiserAvailable ? TraceGuides.Nrd : TraceGuides.Raw;
                 constants.AnalyticLightControl.W = (int)fallbackGuides;
                 constants.Lighting.W = 0;
+                constants.LightSampleCount = 0;
                 constants.FogReuse = FogMode.Full;
                 // The first dispatch still reads its CBV.
                 offset += ConstantsStride;

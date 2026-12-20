@@ -2,6 +2,13 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-20 光迹万象优化运镜时的追踪与景深，移除模型档位和光追代理
+
+- `FoliaMachi.Assets.cs`、`MachiDxrBackend.Geometry.cs`、`Build/FoliaMachi`、`External/Folia/Machi` 统一使用五景原始模型，移除简化网格、生成工具和代理加速结构。
+- `WindowSettingsPage.xaml`、`SettingViewModel`、八种语言资源与设置读写链移除两项选择。旧存档加载时忽略这两个字段，其他画质设置沿用原值。
+- `MachiTrace.hlsl`、`MachiDxrBackend.cs` 在 1 SPP 光线重建下复用本帧灯面采样，按概率选择漫反射或镜面反射，分组终止次级路径。玻璃的首层反射与透射、追踪分辨率和反弹上限保留。
+- `MachiFog.hlsl` 在 1 SPP 时由相邻雾格分摊局部灯采样。`Machi.hlsl` 按弥散圆半径调整景深采样，大光斑保留 96 次采样。
+
 ## 2026-12-20 光迹万象五景增加模型细节与光追代理设置
 
 - `Build/FoliaMachi`、`External/Folia/Machi` 增加精细、均衡、精简三档离线网格，按两套镜头的广角、长焦及竖屏取景保护招牌、灯面、车轮、炊具反光和近船波浪。

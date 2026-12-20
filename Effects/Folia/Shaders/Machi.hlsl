@@ -301,7 +301,9 @@ float3 LensDefocus(float2 uv, float3 centerColor, float centerAlpha, out float c
     // A signed circle of confusion has at most one contributing
     // background layer. Share its colour weights across the two cases.
     float4 nearLayer = 0, backLayer = 0;
-    const int pairs = 48;
+    // Radius is in output pixels. Small discs repeatedly fetch the same
+    // texels at 96 taps. Keep the full aperture for wide foreground blur.
+    int pairs = extent <= 2.5 ? 8 : extent <= 5 ? 18 : 48;
     float2 direction = float2(.92387953, .38268343);
     float2 step = extent / Screen.xy;
     uint w,h;
@@ -309,7 +311,7 @@ float3 LensDefocus(float2 uv, float3 centerColor, float centerAlpha, out float c
     float2 depthSize = float2(w,h);
     int2 last = int2(w-1,h-1);
     float2 center = (uv + DepthUvOffset) * depthSize;
-    [unroll] for (int i = 0; i < pairs; i++)
+    [loop] for (int i = 0; i < pairs; i++)
     {
         float ring = sqrt((i + .5) / pairs);
         float r = ring * extent;

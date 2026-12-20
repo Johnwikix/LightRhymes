@@ -113,12 +113,22 @@ float3 FogTransmittance(float3 origin, float3 direction, float limit, uint trace
 }
 #endif
 
+// FogScatter gives the four parities of a 2x2 neighbourhood equal weight
+// at continuous depth. Each cell takes one of every four angular strata.
+// Flipping the low bit in alternate pairs of columns exchanges the two
+// aperture phases, so a 4x2 footprint visits all 48 original lamp samples.
+// Keep the pattern fixed in screen space, including when the cache is filled.
+uint FogSubset(uint2 cell)
+{
+    return ((cell.x & 1u) << 1) | ((cell.x ^ cell.y ^ (cell.x >> 1)) & 1u);
+}
+
 // Each component of work has one bit per sample. X requests traversal,
 // Y records a clear static segment. Together they encode a cached result
 // (00), current radiance with clear visibility (01), ordinary traversal
 // (10) or testing moving actors only (11). Tinted panes keep their filter.
 float3 FogLocal(float3 eye, float3 ray, float limit, uint fixture, AnalyticEmitter light, bool mesh,
-                float center, float halfChord, float phase, bool fill, uint2 work, out uint2 active, out float3 cached)
+                float center, float halfChord, float phase, uint subset, bool fill, uint2 work, out uint2 active, out float3 cached)
 {
     active = 0;
     cached = 0;
@@ -130,13 +140,20 @@ float3 FogLocal(float3 eye, float3 ray, float limit, uint fixture, AnalyticEmitt
     float3 radial = light.positionRange.xyz - eye - center * ray;
     // Integrate in angle around the fixture centre. The inverse-square
     // falloff uses the sampled point, so retain the full change of variables.
-    const uint steps = FogStrata;
     float width = sqrt(dot(radial, radial) + max(.0001, light.area / Pi));
     float a = atan((near - center) / width);
-    float stepAngle = (atan((far - center) / width) - a) / steps;
+    float stepAngle = (atan((far - center) / width) - a) / FogStrata;
     float3 energy = 0;
-    [loop] for (uint i = 0; i < steps; i++)
+    // High sample counts retain the full per-cell integral. Changing
+    // SamplesPerPixel also invalidates the stationary cache on the CPU.
+    uint stride = SamplesPerPixel == 1 ? 4u : 1u;
+    [loop] for (uint block = 0; block < FogStrata / stride; block++)
     {
+        // A fixed stride of four nearly repeats the aperture's U coordinate.
+        // XOR each subset with 0,1,3,2,3,0 (packed low pair first). This
+        // spreads U while keeping the six offsets centred for every subset.
+        uint shift = (0x3b4u >> (2 * (block % 6))) & 3u;
+        uint i = stride == 1 ? block : 4 * block + (subset ^ shift ^ (fixture & 3u));
         uint bit = 1u << i;
         if (((work.x | work.y) & bit) == 0) continue;
         float offset = width * tan(a + (i + phase) * stepAngle);
@@ -191,8 +208,9 @@ float3 FogLocal(float3 eye, float3 ray, float limit, uint fixture, AnalyticEmitt
         if (fill && !guarded && !animated) cached += contribution;
         else energy += contribution;
     }
-    cached *= (stepAngle / width);
-    return energy * (stepAngle / width);
+    float weight = stride * stepAngle / width;
+    cached *= weight;
+    return energy * weight;
 }
 
 void IntegrateFog(uint2 cell)
@@ -220,6 +238,7 @@ void IntegrateFog(uint2 cell)
     // The post filter combines both phases, so a moving shadow no longer
     // switches an entire neighbourhood at once. No frame history required.
     float phase = ((cell.x ^ cell.y) & 1) ? .75 : .25;
+    uint subset = FogSubset(cell);
     float3 sum = FogSun(eye,ray,limit,SunDirectionFrame.xyz,SolarIrradiance,phase);
     sum += FogSun(eye,ray,limit,MoonDirection.xyz,LunarIrradiance,phase);
     uint analyticCount = (uint)AnalyticLightControl.x;
@@ -228,7 +247,7 @@ void IntegrateFog(uint2 cell)
     // One writer per cell. Every static value has an exact depth key.
     // Motion, changing weather and moving emitters use fresh integration.
     // Slots are consumed in light order by stationary, partially live
-    // fixtures. Moving lamps and overflow always use all 24 samples.
+    // fixtures. Moving lamps and overflow recompute this cell's subset.
     uint slot = 0;
     uint2 pending = 0;
     uint cellAddress = FogCellOffset + FogCellStride * (cell.y * ((size.x + 3) / 4) + cell.x);
@@ -278,7 +297,7 @@ void IntegrateFog(uint2 cell)
         uint2 active;
         float3 cached;
         float3 value = FogLocal(eye, ray, limit, i, light, i >= analyticCount, along,
-            sqrt(radius * radius - d2), phase, fill, work, active, cached);
+            sqrt(radius * radius - d2), phase, subset, fill, work, active, cached);
 #ifdef MACHI_FOG_CACHE
         if (FogReuse == 1)
         {

@@ -32,7 +32,6 @@ internal sealed partial class FoliaMachi
         internal FinishData[] Shared { get; }
 
         // Called on the scene preparation worker after all material overrides.
-        // Every proxy of this model shares the same immutable layout.
         internal VertexLayout(ReadOnlySpan<Vertex> source, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();

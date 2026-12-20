@@ -309,28 +309,6 @@ public partial class SettingViewModel
         set { if (_isInitialized && (uint)value < (uint)FoliaMachiWeathers.Length) FoliaMachiWeather = FoliaMachiWeathers[value]; }
     }
 
-    private static readonly string[] MachiDetailLevels = ["full", "fine", "balanced", "fast"];
-
-    public int FoliaMachiLodIndex
-    {
-        get => Array.IndexOf(MachiDetailLevels, _settings.FoliaMachiLod);
-        set
-        {
-            if (_isInitialized && (uint)value < (uint)MachiDetailLevels.Length)
-                _settings.FoliaMachiLod = MachiDetailLevels[value];
-        }
-    }
-
-    public int FoliaMachiBvhQualityIndex
-    {
-        get => Array.IndexOf(MachiDetailLevels, _settings.FoliaMachiBvhQuality);
-        set
-        {
-            if (_isInitialized && (uint)value < (uint)MachiDetailLevels.Length)
-                _settings.FoliaMachiBvhQuality = MachiDetailLevels[value];
-        }
-    }
-
     public int FoliaMachiDenoiserIndex
     {
         get => _settings.FoliaMachiDenoiser switch { "nrd" => 1, "dlss-rr" => 2, "none" => 3, _ => 0 };
@@ -623,8 +601,6 @@ public partial class SettingViewModel
         OnPropertyChanged(nameof(FoliaMachiCameraIndex));
         OnPropertyChanged(nameof(FoliaMachiMotion));
         OnPropertyChanged(nameof(FoliaMachiFocalLengthMm));
-        OnPropertyChanged(nameof(FoliaMachiLodIndex));
-        OnPropertyChanged(nameof(FoliaMachiBvhQualityIndex));
         OnPropertyChanged(nameof(FoliaMachiDenoiserIndex));
         OnPropertyChanged(nameof(FoliaMachiSamplesPerPixel));
         OnPropertyChanged(nameof(FoliaMachiMaxBounces));
