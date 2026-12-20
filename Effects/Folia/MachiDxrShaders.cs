@@ -27,7 +27,9 @@ internal static class MachiDxrShaders
     private const string NoDisks = "#define MACHI_NO_DISKS 1\n";
     private const string RrOne = "#define MACHI_RR_ONE 1\n";
     private const string OpaqueRr = Opaque + RrOne;
-    private const string OpaqueNrdSr = Opaque + "#define MACHI_NRD_SR_ONE 1\n";
+    private const string NrdSr = "#define MACHI_NRD_SR_ONE 1\n";
+    private const string OpaqueNrdSr = Opaque + NrdSr;
+    private const string RawSr = "#define MACHI_RAW_SR_ONE 1\n";
     internal const int FogCacheSlots = 16; // Two per uint4, defined only in the stationary fog pass.
     internal static readonly InlinePass[] InlinePasses =
     [
@@ -50,7 +52,22 @@ internal static class MachiDxrShaders
         new("ShadeOptical", RrOne + Land + NoDisks, OpticalLandAlphaRrPass),
         new("ShadeSolidRR", SolidRr + Opaque, SolidRrPass),
         new("ShadeSolidRR", SolidRr + Opaque + NoDisks, SolidRrNoDisksPass),
-        new("ShadeOcean", OpaqueRr + NoDisks, OceanRrPass)
+        new("ShadeOcean", OpaqueRr + NoDisks, OceanRrPass),
+        new("ShadeResampled", NrdSr, ResampledPass),
+        new("ShadeResampled", NrdSr + Land, SolidNrdSrPass),
+        new("ShadeOptical", NrdSr, OpticalPass),
+        new("ShadeSolid", RawSr, SolidPass),
+        new("ShadeSolid", RawSr + Land, SolidRawSrPass),
+        new("ShadeOptical", RawSr, OpticalPass),
+        new("ShadeOcean", RawSr, OceanPass),
+        new("ShadeResampled", NrdSr + NoDisks, SolidNrdSrPass),
+        new("ShadeResampled", NrdSr + Land + NoDisks, LandAlphaNrdSrPass),
+        new("ShadeOptical", NrdSr + NoDisks, OpticalAlphaNrdSrPass),
+        new("ShadeOcean", NrdSr + NoDisks, OceanPass),
+        new("ShadeSolid", RawSr + NoDisks, SolidRawSrPass),
+        new("ShadeSolid", RawSr + Land + NoDisks, LandRawSrPass),
+        new("ShadeOptical", RawSr + NoDisks, OpticalRawSrPass),
+        new("ShadeOcean", RawSr + NoDisks, OceanRawSrPass)
     ];
     internal const int FogPass = 5, PaneFogPass = 14, CachedFogPass = 18;
     internal const int SolidPass = 1, ResampledPass = 4;
@@ -59,11 +76,34 @@ internal static class MachiDxrShaders
     internal const int SolidRrPass = 6;
     internal const int ResetOpticalPass = 7;
     internal const int LandRrPass = 8, OpticalRrPass = 9, OceanRrPass = 10;
-    internal const int LandNrdSrPass = 11, OpticalNrdSrPass = 12, OceanNrdSrPass = 13;
+    private const int LandNrdSrPass = 11, OpticalNrdSrPass = 12, OceanNrdSrPass = 13;
     internal const int SolidRrNoDisksPass = 15, LandRrNoDisksPass = 16, OpticalRrNoDisksPass = 17;
     private const int LandAlphaRrPass = 19, LandAlphaRrNoDisksPass = 20;
     private const int OpticalLandAlphaRrPass = 21, OpticalLandAlphaRrNoDisksPass = 22;
     private const int SolidOpaqueRrPass = 23, SolidOpaqueRrNoDisksPass = 24, OceanRrNoDisksPass = 25;
+    private const int SolidNrdSrPass = 26, LandAlphaNrdSrPass = 27, OpticalAlphaNrdSrPass = 28;
+    private const int SolidRawSrPass = 29, LandRawSrPass = 30, OpticalRawSrPass = 31, OceanRawSrPass = 32;
+    private const int SolidNrdNoDisks = 33, LandNrdNoDisks = 34, OpticalNrdNoDisks = 35, OceanNrdNoDisks = 36;
+    private const int SolidRawNoDisks = 37, LandRawNoDisks = 38, OpticalRawNoDisks = 39, OceanRawNoDisks = 40;
+
+    internal static (int Solid, int Optical, int Ocean) NrdSrPasses(bool land, bool hasAlpha, bool noDisks, bool resample)
+    {
+        // ShadeResampled needs an allocated reservoir. Optical and ocean
+        // kernels never read it, including after a low-memory fallback.
+        int solid = SolidPass;
+        if (resample)
+        {
+            if (noDisks) solid = land ? LandNrdNoDisks : SolidNrdNoDisks;
+            else if (land) solid = hasAlpha ? LandAlphaNrdSrPass : LandNrdSrPass;
+            else solid = SolidNrdSrPass;
+        }
+        if (noDisks) return (solid, OpticalNrdNoDisks, OceanNrdNoDisks);
+        return hasAlpha ? (solid, OpticalAlphaNrdSrPass, OceanPass) : (solid, OpticalNrdSrPass, OceanNrdSrPass);
+    }
+
+    internal static (int Solid, int Optical, int Ocean) RawSrPasses(bool land, bool noDisks) =>
+        noDisks ? (land ? LandRawNoDisks : SolidRawNoDisks, OpticalRawNoDisks, OceanRawNoDisks)
+                : (land ? LandRawSrPass : SolidRawSrPass, OpticalRawSrPass, OceanRawSrPass);
 
     // Alpha-tested lyrics can be visible to indirect rays even when excluded
     // from the camera mask. Only the ocean code is redundant on those streets.

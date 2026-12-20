@@ -168,6 +168,8 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         MachiDenoisingMode.RayReconstruction => MachiStatus == MachiRenderStatus.RayReconstruction,
         MachiDenoisingMode.Nrd => _machiBackend is { ShadowResult: 0, DenoiserResult: 0, SuperResolutionResult: 0 }
             && MachiStatus is MachiRenderStatus.Nrd or MachiRenderStatus.NrdSuperResolution,
+        MachiDenoisingMode.None => _machiBackend is { DenoisingDisabled: true, SuperResolutionResult: 0 }
+            && MachiStatus is MachiRenderStatus.Raw or MachiRenderStatus.RawSuperResolution,
         _ => false
     };
 

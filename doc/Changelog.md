@@ -2,6 +2,12 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-20 光迹万象优化 NRD 和无降噪运镜
+
+- `MachiTrace.hlsl` 将 1 SPP 的间接光优化扩展到 NRD 和无降噪模式。NRD 保留玻璃反射与透射两路光照，无降噪额外保留湿面双路反射采样。
+- `MachiDxrBackend.cs`、`MachiDxrShaders.cs` 复用当帧灯光样本，按超分模式、海面和实际日月直射选择着色器。
+- `GpuGraphics.Pipeline.cs`、`RayscapeGpuEffect.cs` 在支持双帧缓冲的 NVIDIA 设备上允许无降噪模式连续提交，沿用垂直同步、限帧和插帧限制。
+
 ## 2026-12-20 光迹万象修复雾光竖纹并优化运镜
 
 - `MachiFog.hlsl`、`Machi.hlsl` 按雾光采样的完整周期重建灯光，消除霓虹招牌附近的重复竖纹。1 SPP 下相邻格子分摊局部灯的遮挡查询。

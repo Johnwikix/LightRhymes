@@ -254,7 +254,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         // The hit buffer holds visibility, both ReSTIR tables and fog
         // samples. The optical pixel queue has its own disjoint view.
         ulong pixels = (ulong)_width * (uint)_height;
-        _lightSampleCount = DenoisingDisabled ? 0 : (uint)Math.Min(32768UL, pixels / 2);
+        _lightSampleCount = (uint)Math.Min(32768UL, pixels / 2);
         ulong samples = 2 * _lightSampleCount + FogTableCapacity * FogSamplesPerLight;
         uint fogOffset = checked((uint)(pixels + samples * 3));
         ulong cacheBytes = _canCacheFog ? FogWidth * (ulong)FogHeight * FogCellBytes : 0;
@@ -713,9 +713,9 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             MoonRadiance = new(frame.MoonRadiance, frame.SteadyBoardDiffuseLimit),
             DirectionalNrd = DirectionalNrd ? 1u : 0u,
             RestirMode = !resample ? 0u : reuseReservoirs ? 2u : 1u,
-            // RR reads the current emitter table only. ReSTIR also has a
-            // second table for reconstructing candidates from the prior frame.
-            LightSampleCount = resample || (requestRayReconstruction && frame.SamplesPerPixel == 1)
+            // All single-sample paths can reuse current emitters. Only ReSTIR
+            // reconstructs samples from the previous frame in the second table.
+            LightSampleCount = resample || frame.SamplesPerPixel == 1
                 ? _lightSampleCount : 0,
             PreviousRayJitter = _previousJitter,
             CabinInstance = _cabinInstance, CabinLightCount = _cabinLightCount, CabinPdfScale = _cabinPdfScale,
@@ -898,19 +898,14 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             // MACHI_LAND folds the complete ocean vector to zero. Check both
             // the actual mesh materials and the constants submitted this frame.
             bool land = !_hasOceanMaterial && frame.OceanParams == Vector4.Zero;
+            // During a weather transition even a tiny nonzero disk stays in the path.
+            bool noDisks = frame.SunRadiance == Vector3.Zero && frame.MoonRadiance == Vector3.Zero;
             if (samplesPerPixel == 1 && guides == TraceGuides.RayReconstruction && shadow == ShadowSource.None && !resample)
-            {
-                // Select by the actual frame constants. During daylight or a
-                // weather transition even a tiny nonzero disk stays in the path.
-                bool noDisks = frame.SunRadiance == Vector3.Zero && frame.MoonRadiance == Vector3.Zero;
                 (solidPass, opticalPass, oceanPass) = MachiDxrShaders.RayReconstructionPasses(land, _hasAlphaGeometry, noDisks);
-            }
-            else if (samplesPerPixel == 1 && guides == TraceGuides.NrdWithSuperResolution && !_hasAlphaGeometry)
-            {
-                if (resample && land) solidPass = MachiDxrShaders.LandNrdSrPass;
-                opticalPass = MachiDxrShaders.OpticalNrdSrPass;
-                oceanPass = MachiDxrShaders.OceanNrdSrPass;
-            }
+            else if (samplesPerPixel == 1 && guides == TraceGuides.NrdWithSuperResolution)
+                (solidPass, opticalPass, oceanPass) = MachiDxrShaders.NrdSrPasses(land, _hasAlphaGeometry, noDisks, resample);
+            else if (samplesPerPixel == 1 && guides == TraceGuides.RawWithMotion)
+                (solidPass, opticalPass, oceanPass) = MachiDxrShaders.RawSrPasses(land, noDisks);
             for (int i = 1; i < MachiDxrShaders.ResampledPass; i++)
             {
                 if (i == MachiDxrShaders.OceanPass && !_hasOceanMaterial) continue;
