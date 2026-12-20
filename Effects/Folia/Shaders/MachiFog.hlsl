@@ -113,11 +113,9 @@ float3 FogTransmittance(float3 origin, float3 direction, float limit, uint trace
 }
 #endif
 
-// FogScatter gives the four parities of a 2x2 neighbourhood equal weight
-// at continuous depth. Each cell takes one of every four angular strata.
-// Flipping the low bit in alternate pairs of columns exchanges the two
-// aperture phases, so a 4x2 footprint visits all 48 original lamp samples.
-// Keep the pattern fixed in screen space, including when the cache is filled.
+// The subset and checkerboard phase form a permutation of 0..7
+// over every 4x2 footprint. FogScatter gives each pair the same weight
+// on a continuous surface. Never rotate the pattern between frames.
 uint FogSubset(uint2 cell)
 {
     return ((cell.x & 1u) << 1) | ((cell.x ^ cell.y ^ (cell.x >> 1)) & 1u);
@@ -146,14 +144,15 @@ float3 FogLocal(float3 eye, float3 ray, float limit, uint fixture, AnalyticEmitt
     float3 energy = 0;
     // High sample counts retain the full per-cell integral. Changing
     // SamplesPerPixel also invalidates the stationary cache on the CPU.
-    uint stride = SamplesPerPixel == 1 ? 4u : 1u;
+    uint stride = SamplesPerPixel == 1 ? 8u : 1u;
+    uint stratum = ((subset << 1) | (phase > .5 ? 1u : 0u)) ^ (fixture & 7u);
     [loop] for (uint block = 0; block < FogStrata / stride; block++)
     {
-        // A fixed stride of four nearly repeats the aperture's U coordinate.
-        // XOR each subset with 0,1,3,2,3,0 (packed low pair first). This
-        // spreads U while keeping the six offsets centred for every subset.
-        uint shift = (0x3b4u >> (2 * (block % 6))) & 3u;
-        uint i = stride == 1 ? block : 4 * block + (subset ^ shift ^ (fixture & 3u));
+        // At 1 spp, integrate three groups of eight angular strata.
+        // Permute within each group to vary the aperture coordinates
+        // without dropping or repeating a stratum in the footprint.
+        uint shift = block == 0 ? 0u : block == 1 ? 5u : 3u;
+        uint i = stride == 1 ? block : 8 * block + (stratum ^ shift);
         uint bit = 1u << i;
         if (((work.x | work.y) & bit) == 0) continue;
         float offset = width * tan(a + (i + phase) * stepAngle);

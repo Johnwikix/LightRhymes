@@ -2195,16 +2195,18 @@ Plane FollowPath(float3 origin, float3 direction, float3 throughput, float bsdfP
             result.color += throughput * (d + r + celestialD + celestialR);
         }
         priorAnalytic = false;
+        // A per-pixel sample above the survival ceiling cannot continue,
+        // regardless of the scattered energy. Use the same variate below
+        // so this is one roulette decision. Keep delta interfaces intact.
+        float ceiling = SingleSampleRR() ? .24 : .92;
+        float roulette = PathSample(path, vertex, 6).x;
+        [branch] if (!isOptical && roulette >= ceiling) break;
         if (!Scatter(s, PathSample(path, vertex, 1), direction, throughput, bsdfPdf)) break;
-        // Apply roulette after non-delta scattering. Applying it at each layer
-        // of a pane increases variance without sampling any new optical lobe.
         if (!isOptical)
         {
-            // Keep termination independent per pixel. A shared variate makes
-            // neighbouring paths brighten or disappear together before RR.
             float energy = max(throughput.r, max(throughput.g, throughput.b));
-            float survive = SingleSampleRR() ? clamp(energy, .12, .36) : clamp(energy, .18, .92);
-            if (PathSample(path, vertex, 6).x >= survive) break;
+            float survive = clamp(energy, SingleSampleRR() ? .12 : .18, ceiling);
+            if (roulette >= survive) break;
             throughput /= survive;
         }
         origin = Offset(s, direction);
@@ -2220,8 +2222,68 @@ Plane Follow(float3 origin, float3 direction, float3 throughput, float bsdfPdf,
         oceanReflect, false, unusedEmission, unusedNormal, false, cabin);
 }
 
-Plane FollowOptical(float3 origin, float3 direction, float3 throughput, uint3 path, uint stream, bool inWater = false)
+// Store the first non-delta surface after a chain of panes. A zero
+// depth denotes a miss or an exhausted bounce budget.
+struct OpticalEndpoint
 {
+    Surface surface;
+    float3 direction, throughput;
+    uint instance, stream, depth;
+};
+float3 ShadeEndpoint(OpticalEndpoint endpoint, uint3 path, float3 color)
+{
+    Surface s = endpoint.surface;
+    float3 direction = endpoint.direction;
+    float3 throughput = endpoint.throughput;
+    uint instance = endpoint.instance, stream = endpoint.stream, depth = endpoint.depth;
+    uint vertex = stream * 64 + depth;
+    float3 celestialD, celestialS, beamDiffuse, beamSpecular, unusedMomentD, unusedMomentS, unusedDirection;
+    DirectCelestialLighting(s, -direction, PathSample(path, vertex, 4).xy, false, 1, 1,
+        celestialD, celestialS, unusedMomentD, unusedMomentS);
+    DirectBeams(s, -direction, path, vertex, false, 1, 1, beamDiffuse, beamSpecular, unusedMomentD, unusedMomentS);
+    color += throughput * (celestialD + celestialS + beamDiffuse + beamSpecular);
+    bool cabin = CabinLightCount != 0 && instance == CabinInstance;
+    bool singleLobe = SingleSampleRR();
+    float specularRate = singleLobe ? clamp(SpecularProbability(s, -direction), .2, .8) : -1;
+    uint lightCount = OpticalLightCount();
+    // Stratify the triangle alias-table sample. Use the same number of
+    // light samples in the matching BSDF-path MIS weight.
+    [loop]
+    for (uint stratum = 0; stratum < lightCount; stratum++)
+    {
+        float3 sample = PathSample(path, vertex, 3 + 32 * stratum);
+        sample.x = (sample.x + stratum) / lightCount;
+        float3 d, r;
+        DirectEmitters(s, -direction, sample, true, specularRate, true, d, r, unusedDirection,
+            lightCount, !cabin && UseRrLightTable(), cabin);
+        color += throughput * (d + r) / lightCount;
+    }
+    // The light and BSDF estimators must agree on the probability of
+    // selecting each lobe. A split path samples both with probability one.
+    [loop]
+    for (uint k = 0; k < (singleLobe ? 1 : 2); k++)
+    {
+        uint lobe = singleLobe ? uint(PathSample(path, vertex, 5).x < specularRate) : k;
+        float3 sample = PathSample(path, vertex, 1 + lobe);
+        float3 outgoing = lobe == 0 ? CosineSample(s.n, sample.xy) : SampleSpecular(s, -direction, sample.xy, sample.z);
+        float3 diffuse, specular;
+        float2 pdf = EvaluateBsdf(s, -direction, outgoing, diffuse, specular);
+        float probability = lobe == 0 ? pdf.x : pdf.y;
+        if (singleLobe) probability *= lobe == 0 ? 1 - specularRate : specularRate;
+        if (probability <= 0) continue;
+        float3 bsdf = lobe == 0 ? diffuse : specular;
+        float3 weight = throughput * bsdf * (saturate(dot(s.n, outgoing)) / probability);
+        if (!any(weight)) continue;
+        Plane samplePath = Follow(Offset(s, outgoing), outgoing, weight, probability, path,
+            stream * 2 + lobe + 9, MaxBounces - depth - 1, lightCount, false, cabin);
+        color += samplePath.color;
+    }
+    return clamp(color, 0, 320);
+}
+
+Plane FollowOptical(float3 origin, float3 direction, float3 throughput, uint3 path, uint stream, bool inWater, out OpticalEndpoint endpoint)
+{
+    endpoint = (OpticalEndpoint)0;
     Plane result = (Plane)0;
     result.hitDistance = SunRadianceFar.w;
     result.roughness = 1;
@@ -2288,48 +2350,13 @@ Plane FollowOptical(float3 origin, float3 direction, float3 throughput, uint3 pa
         if (IsOceanMaterial(s.material) && s.entering)
             result.deterministic += throughput * OceanVolumeRadiance(s, -direction);
         if (depth == MaxBounces) return result;
-        float3 celestialD, celestialS, beamDiffuse, beamSpecular, unusedMomentD, unusedMomentS, unusedDirection;
-        DirectCelestialLighting(s, -direction, PathSample(path, vertex, 4).xy, false, 1, 1,
-            celestialD, celestialS, unusedMomentD, unusedMomentS);
-        DirectBeams(s, -direction, path, vertex, false, 1, 1, beamDiffuse, beamSpecular, unusedMomentD, unusedMomentS);
-        result.color += throughput * (celestialD + celestialS + beamDiffuse + beamSpecular);
-        bool cabin = CabinLightCount != 0 && hit.instance == CabinInstance;
-        bool singleLobe = SingleSampleRR();
-        float specularRate = singleLobe ? clamp(SpecularProbability(s, -direction), .2, .8) : -1;
-        uint lightCount = OpticalLightCount();
-        // Stratify the triangle alias-table sample. Use the same number of
-        // light samples in the matching BSDF-path MIS weight.
-        [loop]
-        for (uint stratum = 0; stratum < lightCount; stratum++)
-        {
-            float3 sample = PathSample(path, vertex, 3 + 32 * stratum);
-            sample.x = (sample.x + stratum) / lightCount;
-            float3 d, r;
-            DirectEmitters(s, -direction, sample, true, specularRate, true, d, r, unusedDirection,
-                lightCount, !cabin && UseRrLightTable(), cabin);
-            result.color += throughput * (d + r) / lightCount;
-        }
-        // The light and BSDF estimators must agree on the probability of
-        // selecting each lobe. A split path samples both with probability one.
-        [loop]
-        for (uint k = 0; k < (singleLobe ? 1 : 2); k++)
-        {
-            uint lobe = singleLobe ? uint(PathSample(path, vertex, 5).x < specularRate) : k;
-            float3 sample = PathSample(path, vertex, 1 + lobe);
-            float3 outgoing = lobe == 0 ? CosineSample(s.n, sample.xy) : SampleSpecular(s, -direction, sample.xy, sample.z);
-            float3 diffuse, specular;
-            float2 pdf = EvaluateBsdf(s, -direction, outgoing, diffuse, specular);
-            float probability = lobe == 0 ? pdf.x : pdf.y;
-            if (singleLobe) probability *= lobe == 0 ? 1 - specularRate : specularRate;
-            if (probability <= 0) continue;
-            float3 bsdf = lobe == 0 ? diffuse : specular;
-            float3 weight = throughput * bsdf * (saturate(dot(s.n, outgoing)) / probability);
-            if (!any(weight)) continue;
-            Plane samplePath = Follow(Offset(s, outgoing), outgoing, weight, probability, path,
-                stream * 2 + lobe + 9, MaxBounces - depth - 1, lightCount, false, cabin);
-            result.color += samplePath.color;
-        }
-        result.color = min(max(result.color, 0), 320);
+        endpoint.surface = s;
+        endpoint.direction = direction;
+        endpoint.throughput = throughput;
+        endpoint.instance = hit.instance;
+        endpoint.stream = stream;
+        endpoint.depth = depth;
+        if (!SingleSampleRR()) result.color = ShadeEndpoint(endpoint, path, result.color);
         return result;
     }
     return result;
@@ -2676,6 +2703,8 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
             float3 reflectionWeight = fresnel;
             const float3 luma = float3(.2126, .7152, .0722);
             reflectionDominance = dot(reflectionWeight - transmissionWeight, luma);
+            OpticalEndpoint selected = (OpticalEndpoint)0;
+            float endpointWeight = 0;
             [loop]
             for (uint optical = 0; optical < (fresnel < 1 ? 2 : 1); optical++)
             {
@@ -2688,7 +2717,18 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
                 [loop]
                 for (uint i = sampleLane; i < SamplesPerPixel; i += sampleStride)
                 {
-                    Plane sample = FollowOptical(originOnPane, direction, throughput, uint3(pixel, firstSample + i), optical + 1, inWater);
+                    OpticalEndpoint endpoint;
+                    Plane sample = FollowOptical(originOnPane, direction, throughput, uint3(pixel, firstSample + i), optical + 1, inWater, endpoint);
+                    if (SingleSampleRR() && endpoint.depth != 0)
+                    {
+                        // Both paths keep their guides, sky and visible emission.
+                        // At 1 spp RR sample just one remaining lighting integral.
+                        // A weak reflection still gets a chance to see bright lamps.
+                        float weight = max(.12, dot(endpoint.throughput, luma));
+                        endpointWeight += weight;
+                        if (selected.depth == 0 || PathSample(uint3(pixel, firstSample), 0, 10).x * endpointWeight < weight)
+                            selected = endpoint;
+                    }
                     // Ideal transmission/reflection geometry is shared by all samples.
                     if (i == 0) branch = sample;
                     radiance += sample.color;
@@ -2703,6 +2743,14 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
                 branch.color = radiance * inverseSpp;
                 if (optical == 0) reflection = branch;
                 else transmission = branch;
+            }
+            if (SingleSampleRR() && selected.depth != 0)
+            {
+                // Compensate only this estimate by its selection probability.
+                selected.throughput *= endpointWeight / max(.12, dot(selected.throughput, luma));
+                float3 radiance = ShadeEndpoint(selected, uint3(pixel, firstSample), 0);
+                if (selected.stream == 1) reflection.color += radiance;
+                else transmission.color += radiance;
             }
             if (sampleLane != 0) return;
             // Reflect the first non-glass world point and normal into the incident camera space.

@@ -74,22 +74,24 @@ float3 FogScatter(float2 uv,float distance) {
     float2 cellPos=(uv*float2(w,h)-2.5)*.25;
     int2 base=(int2)floor(cellPos+.5);
     float2 f=cellPos-base;
-    // Equal total weight for the two interleaved quadrature phases on
-    // continuous surfaces, including directly over a cell center.
-    float2 weights[3]={.25-.5*f,float2(.5,.5),.25+.5*f};
+    // Interpolate neighbouring 4x2 box averages. The split end taps
+    // always add up to 1/4 in X and 1/2 in Y. This cancels the four-column
+    // fog pattern before depth rejection, even at fractional UVs.
+    float wx[5]={.125-.25*f.x,.25,.25,.25,.125+.25*f.x};
+    float wy[3]={.25-.5*f.y,.5,.25+.5*f.y};
     // Reconstructed edges can alternate between two input depths while
     // the fog grid stays fixed. Soften the depth gate at those resolutions.
     float tolerance=SteamMoonRadiance.w>.5 ? .18 : .045;
     float4 sum=0;
-    [unroll] for (int i=0;i<9;i++) {
-        int2 delta=int2(i%3,i/3);
-        int2 index=clamp(base+delta-1,0,(int2(w,h)-1)/4);
+    [unroll] for (int i=0;i<15;i++) {
+        int2 delta=int2(i%5,i/5);
+        int2 index=clamp(base+delta-int2(2,1),0,(int2(w,h)-1)/4);
         float4 tap=NoiseTexture.Load(int3(index,0));
-        // A filtered Z at a silhouette can fall between all nine depths.
+        // A filtered Z at a silhouette can fall between the sampled depths.
         // Use a bounded relative error so the normalized filter still has
         // support there. A longer ray only contributes its shared segment.
         float separation=(tap.a-distance)/max(.35,tolerance*max(tap.a,distance));
-        float weight=weights[delta.x].x*weights[delta.y].y/(1+separation*separation);
+        float weight=wx[delta.x]*wy[delta.y]/(1+separation*separation);
         float overlap=saturate(distance/max(.001,tap.a));
         sum+=weight*float4(tap.rgb*overlap,1);
     }
@@ -317,7 +319,7 @@ float3 LensDefocus(float2 uv, float3 centerColor, float centerAlpha, out float c
     float4 nearLayer = 0, backLayer = 0;
     // Radius is in output pixels. Small discs repeatedly fetch the same
     // texels at 96 taps. Keep the full aperture for wide foreground blur.
-    int pairs = extent <= 3 ? 6 : extent <= 6 ? 12 : extent <= 12 ? 24 : 48;
+    int pairs = extent <= 3 ? 4 : extent <= 6 ? 8 : extent <= 12 ? 16 : 48;
     float2 direction = float2(.92387953, .38268343);
     float2 step = extent / Screen.xy;
     uint w,h;
