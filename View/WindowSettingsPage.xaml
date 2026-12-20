@@ -2574,6 +2574,34 @@
                                 <TextBlock Width="28" VerticalAlignment="Center" Text="{x:Bind ViewModel.FoliaMachiMaxBounces, Mode=OneWay}" />
                             </StackPanel>
                         </controls:SettingsCard>
+                        <controls:SettingsExpander x:Uid="FoliaMachiGeometry" IsExpanded="False">
+                            <controls:SettingsExpander.Items>
+                                <controls:SettingsCard x:Name="FoliaMachiLodCard" x:Uid="FoliaMachiLod">
+                                    <ComboBox
+                                        Width="220"
+                                        AutomationProperties.AutomationId="FoliaMachiLod"
+                                        AutomationProperties.LabeledBy="{x:Bind FoliaMachiLodCard}"
+                                        SelectedIndex="{x:Bind ViewModel.FoliaMachiLodIndex, Mode=TwoWay}">
+                                        <ComboBoxItem x:Uid="FoliaMachiLodFull" />
+                                        <ComboBoxItem x:Uid="FoliaMachiLodFine" />
+                                        <ComboBoxItem x:Uid="FoliaMachiLodBalanced" />
+                                        <ComboBoxItem x:Uid="FoliaMachiLodFast" />
+                                    </ComboBox>
+                                </controls:SettingsCard>
+                                <controls:SettingsCard x:Name="FoliaMachiBvhQualityCard" x:Uid="FoliaMachiBvhQuality">
+                                    <ComboBox
+                                        Width="220"
+                                        AutomationProperties.AutomationId="FoliaMachiBvhQuality"
+                                        AutomationProperties.LabeledBy="{x:Bind FoliaMachiBvhQualityCard}"
+                                        SelectedIndex="{x:Bind ViewModel.FoliaMachiBvhQualityIndex, Mode=TwoWay}">
+                                        <ComboBoxItem x:Uid="FoliaMachiBvhFull" />
+                                        <ComboBoxItem x:Uid="FoliaMachiBvhFine" />
+                                        <ComboBoxItem x:Uid="FoliaMachiBvhBalanced" />
+                                        <ComboBoxItem x:Uid="FoliaMachiBvhFast" />
+                                    </ComboBox>
+                                </controls:SettingsCard>
+                            </controls:SettingsExpander.Items>
+                        </controls:SettingsExpander>
                         <controls:SettingsExpander
                             x:Uid="FoliaMachiGpuQualityOverride"
                             IsExpanded="False">

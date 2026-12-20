@@ -414,6 +414,18 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaMachiSamplesPerPixel.Description" xml:space="preserve"><value>Lichtproben pro gerendertem Pixel pro Frame. Höhere Werte verringern den Rauschen.</value></data>
   <data name="FoliaMachiMaxBounces.Header" xml:space="preserve"><value>Maximale Reflexionen</value></data>
   <data name="FoliaMachiMaxBounces.Description" xml:space="preserve"><value>Reflexionen oder Brechungen pro Lichtweg. Höhere Werte erfassen mehr indirektes Licht.</value></data>
+  <data name="FoliaMachiGeometry.Header" xml:space="preserve"><value>Szenenmodelle und Raytracing</value></data>
+  <data name="FoliaMachiGeometry.Description" xml:space="preserve"><value>Die Detailstufe bestimmt die sichtbare Geometrie. Proxys für ausgewählte Strahlen können Schatten und indirektes Licht verändern. Die Leistung hängt von Szene und GPU ab.</value></data>
+  <data name="FoliaMachiLod.Header" xml:space="preserve"><value>Modelldetails (LOD)</value></data>
+  <data name="FoliaMachiLodFull.Content" xml:space="preserve"><value>Original</value></data>
+  <data name="FoliaMachiLodFine.Content" xml:space="preserve"><value>Fein (Standard)</value></data>
+  <data name="FoliaMachiLodBalanced.Content" xml:space="preserve"><value>Ausgewogen</value></data>
+  <data name="FoliaMachiLodFast.Content" xml:space="preserve"><value>Reduziert</value></data>
+  <data name="FoliaMachiBvhQuality.Header" xml:space="preserve"><value>Raytracing-Proxy (BVH)</value></data>
+  <data name="FoliaMachiBvhFull.Content" xml:space="preserve"><value>Aus (Standard)</value></data>
+  <data name="FoliaMachiBvhFine.Content" xml:space="preserve"><value>Fein</value></data>
+  <data name="FoliaMachiBvhBalanced.Content" xml:space="preserve"><value>Ausgewogen</value></data>
+  <data name="FoliaMachiBvhFast.Content" xml:space="preserve"><value>Reduziert</value></data>
   <data name="FoliaMachiDenoiser.Header" xml:space="preserve"><value>Rauschfilter für Pathtracing</value></data>
   <data name="FoliaMachiDenoiserAuto.Content" xml:space="preserve"><value>Automatisch (vorzugsweise DLSS RR)</value></data>
   <data name="FoliaMachiDenoiserNone.Content" xml:space="preserve"><value>Keine Rauschreduzierung</value></data>

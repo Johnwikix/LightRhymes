@@ -56,6 +56,8 @@ namespace WinExSpectrumTest.Model
         public int FoliaMachiFocalLengthMm { get; set; } = AppSettings.MachiDefaultFocalLengthMm;
         public string FoliaMachiTimeOfDay { get; set; } = "cycle";
         public string FoliaMachiWeather { get; set; } = "auto";
+        public string FoliaMachiLod { get; set; } = "fine";
+        public string FoliaMachiBvhQuality { get; set; } = "full";
         public string FoliaMachiDenoiser { get; set; } = "auto";
         public int FoliaMachiSamplesPerPixel { get; set; } = 1;
         public int FoliaMachiMaxBounces { get; set; } = 8;

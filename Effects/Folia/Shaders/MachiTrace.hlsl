@@ -19,6 +19,15 @@
 #define OceanParams float4(0, 0, 0, 0)
 #endif
 
+// Fold the disk sampling and all associated paths out of kernels dispatched
+// with two black sources. Ambient sky, lightning and local lights stay live.
+#ifdef MACHI_NO_DISKS
+static const float3 SolarIrradiance = 0, LunarIrradiance = 0;
+#else
+#define SolarIrradiance SunRadianceFar.rgb
+#define LunarIrradiance MoonRadiance.rgb
+#endif
+
 struct Vertex { float4 positionMaterial, color, normalU, v; };
 struct Hit { float t; uint primitive; float2 bary; uint instance; };
 struct Surface
@@ -35,7 +44,22 @@ struct Plane
 };
 
 RaytracingAccelerationStructure Scene : register(t0);
-StructuredBuffer<Vertex> Vertices : register(t1);
+// PointData and FinishData are two uint4s each. The upper 26 bits of a
+// point tag address the attributes directly, preserving float32 precision.
+StructuredBuffer<uint4> Vertices : register(t1);
+
+Vertex ReadVertex(uint index)
+{
+    uint4 xyzTag = Vertices[2 * index];
+    uint attributes = (xyzTag.w >> 6) * 2;
+    Vertex v;
+    v.positionMaterial = float4(asfloat(xyzTag.xyz), xyzTag.w & 63);
+    v.normalU = asfloat(Vertices[2 * index + 1]);
+    v.color = asfloat(Vertices[attributes]);
+    v.v = asfloat(Vertices[attributes + 1]);
+    return v;
+}
+
 StructuredBuffer<uint> Indices : register(t2);
 Texture2D<float4> Lyrics : register(t3);
 Texture2D<float4> Sign : register(t4);
@@ -151,7 +175,14 @@ float3 PathSample(uint3 path, uint vertex, uint effect)
     y ^= (y & 0x0f0f0f0fu) << 4;
     y ^= (y & 0x00ff00ffu) << 8;
     y ^= y << 16;
-    uint z = bhos_sobol(shuffled, 2);
+    // Third Sobol dimension. In blocks of two the direction matrix has
+    // rows t^(2j + k) / (1 + t + t^2)^(j + 1), k = 0,1 (mod t^32).
+    // Apply the transposed 32, 16, 8 and 4-bit blocks to the same bits
+    // as the 32 reference direction numbers in NoiseAndSequences.
+    uint z = x ^ (((x << 8) ^ (x << 24)) & 0xffff0000u);
+    z ^= ((z << 4) ^ (z << 8)) & 0xff00ff00u;
+    z ^= ((z << 2) ^ (z << 4)) & 0xf0f0f0f0u;
+    z ^= ((z << 1) ^ (z << 2)) & 0xccccccccu;
     return Hash32ToFloat(uint3(bhos_owen_scramble(x, Hash32Combine(seed, 1)),
         bhos_owen_scramble(y, Hash32Combine(seed, 2)), bhos_owen_scramble(z, Hash32Combine(seed, 3))));
 }
@@ -177,15 +208,15 @@ void AddSpecularHitDistance(inout float distance, float hitDistance, bool nrd)
 float3 CelestialDisk(float3 direction)
 {
     // Each packed source RGB is normal-incidence irradiance integrated over its disk.
-    float3 sun = dot(direction, SunDirectionFrame.xyz) >= cos(MachiCelestialRadius) ? SunRadianceFar.rgb : 0;
-    float3 moon = dot(direction, MoonDirection.xyz) >= cos(MachiCelestialRadius) ? MoonRadiance.rgb : 0;
+    float3 sun = dot(direction, SunDirectionFrame.xyz) >= cos(MachiCelestialRadius) ? SolarIrradiance : 0;
+    float3 moon = dot(direction, MoonDirection.xyz) >= cos(MachiCelestialRadius) ? LunarIrradiance : 0;
     return (sun + moon) * MachiDiskRadianceScale;
 }
 
 float3 VisibleCelestialDisk(float3 direction)
 {
     float2 angle = float2(dot(direction, SunDirectionFrame.xyz), dot(direction, MoonDirection.xyz));
-    return MachiVisibleCelestialDisks(SunRadianceFar.rgb, MoonRadiance.rgb, step(cos(MachiCelestialRadius), angle));
+    return MachiVisibleCelestialDisks(SolarIrradiance, LunarIrradiance, step(cos(MachiCelestialRadius), angle));
 }
 
 float3 EnvironmentRadiance(float3 direction)
@@ -198,7 +229,7 @@ float3 EnvironmentRadiance(float3 direction)
     {
         float grazing = exp(-abs(direction.y) * 4.6);
         return sky + grazing * HemiSkyRain.rgb * .77
-            + OceanMoonHalo(direction, MoonDirection.xyz, MoonRadiance.rgb, .046);
+            + OceanMoonHalo(direction, MoonDirection.xyz, LunarIrradiance, .046);
     }
     return sky + CityGlow.rgb * (.48 + 1.18 * skyline * skyline);
 }
@@ -216,14 +247,14 @@ float3 OceanSkyRadiance(float3 direction)
     if (direction.y < 0.0)
         sky *= lerp(OceanSkyFloor, 1.0, saturate(1.0 + direction.y / OceanSkyFalloff));
     return sky * OvercastReflection(direction, 0)
-        + OceanMoonHalo(direction, MoonDirection.xyz, MoonRadiance.rgb, 0);
+        + OceanMoonHalo(direction, MoonDirection.xyz, LunarIrradiance, 0);
 }
 
 float3 FilteredOceanSkyRadiance(float3 direction, float radius)
 {
     return MachiOceanSkyLobe(direction.y, radius, SkyBottom.rgb, SkyWetness.rgb)
         * OvercastReflection(direction, radius)
-        + OceanMoonHalo(direction, MoonDirection.xyz, MoonRadiance.rgb, radius);
+        + OceanMoonHalo(direction, MoonDirection.xyz, LunarIrradiance, radius);
 }
 
 float3 FromLocal(float3 position, float3 normal)
@@ -247,15 +278,18 @@ float3 CosineSample(float3 axis, float2 sample)
 bool IsTransparentLyric(uint instanceId, uint primitive, float2 bary)
 {
     uint offset = Instances[instanceId].firstIndex + primitive * 3;
-    Vertex a = Vertices[Indices[offset]];
+    Vertex a = ReadVertex(Indices[offset]);
     if ((uint)a.positionMaterial.w != 8) return false;
-    Vertex b = Vertices[Indices[offset + 1]], c = Vertices[Indices[offset + 2]];
+    Vertex b = ReadVertex(Indices[offset + 1]), c = ReadVertex(Indices[offset + 2]);
     float2 uv = lerp(float2(a.normalU.w, a.v.x), float2(b.normalU.w, b.v.x), bary.x)
         + (float2(c.normalU.w, c.v.x) - float2(a.normalU.w, a.v.x)) * bary.y;
     return Lyrics.SampleLevel(LinearClamp, uv, 0).a < .04;
 }
 
-Hit Trace(float3 origin, float3 direction, float limit, uint instanceMask = 0xff)
+// Camera and first specular rays also see the detail BLAS (bit 3).
+// Transport uses the shared opaque model, water and lyric cutouts (bits 0..2).
+static const uint ModelRays = 15, TransportRays = 7, TransportModel = 1;
+Hit Trace(float3 origin, float3 direction, float limit, uint instanceMask = ModelRays)
 {
     RayDesc ray;
     ray.Origin = origin;
@@ -288,6 +322,13 @@ Hit Trace(float3 origin, float3 direction, float limit, uint instanceMask = 0xff
 #else
     TraceRay(Scene, RAY_FLAG_NONE, instanceMask, 0, 0, 0, ray, hit);
 #endif
+    // The tail of a split mesh belongs to the same logical instance. Restore
+    // its primitive range before reading materials, motion or triangle data.
+    if ((instanceMask & 8) && hit.instance == 0x800000)
+    {
+        hit.instance = ProxyOwner;
+        hit.primitive += ProxyTriangleOffset;
+    }
     return hit;
 }
 bool Occluded(float3 origin, float3 direction, float limit)
@@ -301,11 +342,11 @@ bool Occluded(float3 origin, float3 direction, float limit)
     // The first accepted blocker is sufficient. Reject transparent lyrics before committing it.
 #ifdef MACHI_OPAQUE
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-    query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xff, ray);
+    query.TraceRayInline(Scene, RAY_FLAG_NONE, TransportRays, ray);
     query.Proceed();
 #else
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-    query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xff, ray);
+    query.TraceRayInline(Scene, RAY_FLAG_NONE, TransportRays, ray);
     while (query.Proceed())
     {
         if (!IsTransparentLyric(query.CandidateInstanceID(), query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics()))
@@ -317,7 +358,7 @@ bool Occluded(float3 origin, float3 direction, float limit)
     Hit hit = {0, 0, float2(0, 0), 0};
     // The first accepted blocker is sufficient. Any-hit still rejects transparent hologram texels.
     TraceRay(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,
-        0xff, 0, 0, 0, ray, hit);
+        TransportRays, 0, 0, 0, ray, hit);
     return hit.primitive != 0xffffffff;
 #endif
 }
@@ -848,19 +889,45 @@ float WindowDiffuser(float3 pointOnPane, float3 edgeNormal, float3 a, float3 b, 
     return diffused;
 }
 
-Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint snowDetail = IndirectSnow)
+// Geometry can reject a direct connection before we sample a sign, curtain,
+// lyric or other emissive material. Use exactly the same barycentrics and
+// winding normal for a sampled light as for a ray hitting its surface.
+struct TriangleSample
+{
+    Vertex a, b, c;
+    SceneInstance instance;
+    float3 weights, localPosition, crossNormal;
+    float3 position, face;
+};
+
+TriangleSample LoadTriangle(Hit hit)
 {
     uint offset = TriangleOffset(hit);
-    Vertex a = Vertices[Indices[offset]], b = Vertices[Indices[offset + 1]], c = Vertices[Indices[offset + 2]];
-    float3 weights = float3(1 - hit.bary.x - hit.bary.y, hit.bary);
-    float3 localPosition = a.positionMaterial.xyz * weights.x + b.positionMaterial.xyz * weights.y + c.positionMaterial.xyz * weights.z;
-    SceneInstance instance = Instances[hit.instance];
+    TriangleSample t;
+    t.a = ReadVertex(Indices[offset]);
+    t.b = ReadVertex(Indices[offset + 1]);
+    t.c = ReadVertex(Indices[offset + 2]);
+    t.instance = Instances[hit.instance];
+    t.weights = float3(1 - hit.bary.x - hit.bary.y, hit.bary);
+    t.localPosition = t.a.positionMaterial.xyz * t.weights.x + t.b.positionMaterial.xyz * t.weights.y
+        + t.c.positionMaterial.xyz * t.weights.z;
+    t.crossNormal = cross(t.b.positionMaterial.xyz - t.a.positionMaterial.xyz, t.c.positionMaterial.xyz - t.a.positionMaterial.xyz);
+    t.position = mul(float4(t.localPosition, 1), t.instance.current).xyz;
+    t.face = normalize(mul(float4(t.crossNormal, 0), t.instance.current).xyz);
+    return t;
+}
+
+Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint snowDetail = IndirectSnow)
+{
+    TriangleSample t = LoadTriangle(hit);
+    Vertex a = t.a, b = t.b, c = t.c;
+    float3 weights = t.weights, localPosition = t.localPosition, crossNormal = t.crossNormal;
+    SceneInstance instance = t.instance;
     Surface s;
-    s.p = mul(float4(localPosition, 1), instance.current).xyz;
+    s.p = t.position;
     float3 direction = s.p - rayOrigin;
     s.previousP = mul(float4(localPosition, 1), instance.previous).xyz;
-    float3 crossNormal = cross(b.positionMaterial.xyz - a.positionMaterial.xyz, c.positionMaterial.xyz - a.positionMaterial.xyz);
-    s.face = normalize(mul(float4(crossNormal, 0), instance.current).xyz);
+    s.face = t.face;
     // Presampled lights have no receiver yet. Keep the winding normal and
     // front-side radiance until the actual connection is evaluated.
     bool frontFace = group == EmitterGroup || dot(s.face, direction) < 0;
@@ -1272,12 +1339,22 @@ float CoatProbability(Surface s, float nv)
     return coat / max(coat + (1-coat)*(1-coat)*base, 1e-6);
 }
 
+bool ReflectingHemisphere(uint material, float nv, float nl, float faceLight)
+{
+    return nv > 0 && nl > 0 && (material == OceanMaterial || faceLight > 0);
+}
+
+bool BacklitFabric(uint material, float nl, float faceLight)
+{
+    return material == BannerMaterial && nl < 0 && faceLight < 0;
+}
+
 float2 EvaluateBsdf(Surface s, float3 view, float3 l, out float3 diffuse, out float3 specular)
 {
     diffuse = specular = 0;
     float nv = dot(s.n, view);
     float nl = dot(s.n, l);
-    if (nv <= 0 || nl <= 0 || (s.material != 17 && dot(s.face, l) <= 0)) return 0;
+    if (!ReflectingHemisphere(s.material, nv, nl, dot(s.face, l))) return 0;
     float3 h = normalize(view + l);
     float nh = saturate(dot(s.n, h));
     float vh = saturate(dot(view, h));
@@ -1324,7 +1401,7 @@ float2 EvaluateBsdf(Surface s, float3 view, float3 l, out float3 diffuse, out fl
 float2 DirectResponse(Surface s, float3 view, float3 l, out float cosine, out float3 diffuse, out float3 specular)
 {
     cosine = dot(s.n, l);
-    if (s.material == BannerMaterial && cosine < 0 && dot(s.face, l) < 0)
+    if (BacklitFabric(s.material, cosine, dot(s.face, l)))
     {
         cosine = -cosine;
         diffuse = s.base * (FabricTransmission / Pi);
@@ -1346,7 +1423,7 @@ float3 SampleSpecular(Surface s, float3 view, float2 sample, float layerSample)
 float3 PaneFilter(uint info)
 {
     if (info == PoolTag) return float3(.95, .99, 1);
-    return .96 * GlassTransmission(Vertices[info & ~GlassTag].color);
+    return .96 * GlassTransmission(asfloat(Vertices[2 * (info & ~GlassTag)]));
 }
 
 float3 LightTransmission(float3 origin, float3 direction, float limit, uint instanceMask, out float blockerDistance)
@@ -1382,7 +1459,7 @@ float3 AnalyticVisibility(Surface s, float3 direction, float limit, uint instanc
     return LightTransmission(Offset(s, direction), direction, limit, instanceMask, blockerDistance);
 }
 
-float3 AnalyticVisibility(Surface s, float3 direction, float limit, uint instanceMask = 0xff)
+float3 AnalyticVisibility(Surface s, float3 direction, float limit, uint instanceMask = TransportRays)
 {
     float unused;
     return AnalyticVisibility(s, direction, limit, instanceMask, unused);
@@ -1423,7 +1500,7 @@ float3 OceanVolumeLight(Surface s, float3 view, float3 axis, float3 irradiance)
         float shadowReach = 14.0 + 9.0 / max(0.05, height);
         float3 visibility = 1;
         if (height > 0 && dot(s.p.xz, s.p.xz) < shadowReach * shadowReach)
-            visibility = AnalyticVisibility(s, l, SunRadianceFar.w, 1);
+            visibility = AnalyticVisibility(s, l, SunRadianceFar.w, TransportModel);
         float incidence = saturate(dot(s.n, l));
         // Sloping shoulders transmit more light into the shallow side of a crest.
         float forwardScatter = .35 + .65 * saturate(-dot(view, l));
@@ -1453,8 +1530,8 @@ float3 OceanVolumeRadiance(Surface s, float3 view)
     // so the sky-lit water stays visible when a single wave facet turns away from the eye.
     float transmitted = s.wetCoverage * (1.0 - OceanSkyReflectance(s, saturate(dot(s.n, view))));
     return transmitted * (s.base * (HemiSkyRain.rgb * .78)
-        + OceanVolumeLight(s, view, SunDirectionFrame.xyz, SunRadianceFar.rgb)
-        + OceanVolumeLight(s, view, MoonDirection.xyz, MoonRadiance.rgb));
+        + OceanVolumeLight(s, view, SunDirectionFrame.xyz, SolarIrradiance)
+        + OceanVolumeLight(s, view, MoonDirection.xyz, LunarIrradiance));
 }
 
 float3 PrimaryOceanVolume(Surface s, float3 primary, float clearWater, float nearShipSq)
@@ -1462,7 +1539,7 @@ float3 PrimaryOceanVolume(Surface s, float3 primary, float clearWater, float nea
     float3 volume = OceanVolumeRadiance(s, -primary);
     // Aerated crests catch the near-horizontal rim light on both flanks.
     float rim = saturate(1 - abs(dot(s.n, MoonDirection.xyz)));
-    volume += s.foam * s.base * (HemiSkyRain.rgb * .64 + MoonRadiance.rgb * (.44 + .63 * rim));
+    volume += s.foam * s.base * (HemiSkyRain.rgb * .64 + LunarIrradiance * (.44 + .63 * rim));
     // Refracted underwater hull, bulbous bow & bronze propellers.
     // Bubbles scatter light before it reaches the submerged hull.
     // Otherwise its dark plating replaces even pure white froth.
@@ -1482,8 +1559,8 @@ float3 PrimaryOceanVolume(Surface s, float3 primary, float clearWater, float nea
                     float depth = max(0, s.p.y - sub.p.y);
                     const float3 extinction = float3(1.45, .36, .18);
                     float3 subLight = HemiSkyRain.rgb * .56 * exp(-depth * extinction)
-                        + SubmergedLight(sub.n, SunDirectionFrame.xyz, SunRadianceFar.rgb, depth, extinction)
-                        + SubmergedLight(sub.n, MoonDirection.xyz, MoonRadiance.rgb, depth, extinction);
+                        + SubmergedLight(sub.n, SunDirectionFrame.xyz, SolarIrradiance, depth, extinction)
+                        + SubmergedLight(sub.n, MoonDirection.xyz, LunarIrradiance, depth, extinction);
                     // Only the hit's return path is shared by all incident directions.
                     volume = lerp(volume, clearWater * sub.base * subLight, exp(-subHit.t * extinction) * openWater);
                 }
@@ -1530,8 +1607,8 @@ float3 DistantOceanRadiance(float4 surface, float3 direction)
     float fresnel = OceanSkyReflectance(water, saturate(dot(water.n, view)));
     float3 sky = FilteredOceanSkyRadiance(reflected, 2 * WaterAlpha(water));
     float3 illumination = HemiSkyRain.rgb * .78;
-    float3 highlights = DistantOceanLight(water, view, SunDirectionFrame.xyz, SunRadianceFar.rgb, illumination);
-    highlights += DistantOceanLight(water, view, MoonDirection.xyz, MoonRadiance.rgb, illumination);
+    float3 highlights = DistantOceanLight(water, view, SunDirectionFrame.xyz, SolarIrradiance, illumination);
+    highlights += DistantOceanLight(water, view, MoonDirection.xyz, LunarIrradiance, illumination);
     // At a shallow grazing angle intervening swells mask the lower facets
     // along the return path. The mean surface alone has no such occluders.
     float swellVisibility = lerp(.255, 1, smoothstep(.007, .095, -direction.y));
@@ -1624,9 +1701,9 @@ float3 SampleAperture(AnalyticEmitter light, float2 uv, out float3 normal, out H
     }
     SceneInstance instance = Instances[face.instance];
     uint index = instance.firstIndex + face.primitive * 3;
-    float3 origin = Vertices[Indices[index]].positionMaterial.xyz;
-    float3 u = Vertices[Indices[index + 1]].positionMaterial.xyz - origin;
-    float3 v = Vertices[Indices[index + 2]].positionMaterial.xyz - origin;
+    float3 origin = ReadVertex(Indices[index]).positionMaterial.xyz;
+    float3 u = ReadVertex(Indices[index + 1]).positionMaterial.xyz - origin;
+    float3 v = ReadVertex(Indices[index + 2]).positionMaterial.xyz - origin;
     float root = sqrt(saturate(x));
     hit.t = 0;
     hit.primitive = face.primitive;
@@ -1724,9 +1801,30 @@ void DirectBeams(Surface s, float3 view, uint3 path, uint vertex, bool accumulat
         // function of the aperture sphere is its radius along any axis.
         float minimumCos = (light.flags & AnalyticProfileMask) != 0 ? .15 : light.directionOuter.w;
         float padding = light.radius + .0005;
-        if (minimumCos >= 0 && dot(-toCenter, light.directionOuter.xyz) + padding <
-            minimumCos * max(0, length(toCenter) - padding)) continue;
+        if (minimumCos >= 0)
+        {
+            // Signed distance to the tangent plane of the cone in the axial section.
+            float d = dot(-toCenter, light.directionOuter.xyz);
+            if (d < -padding) continue;
+            float r = sqrt(saturate(1 - minimumCos * minimumCos));
+            float3 plane = toCenter + light.directionOuter.xyz * d;
+            if (minimumCos * length(plane) > r * d + padding) continue;
+        }
         if (s.material != BannerMaterial && dot(toCenter, s.n) < -padding) continue;
+        if ((light.flags & AnalyticProfileMask) != 0)
+        {
+            // The upper spill vanishes at tanV=.75, after both the core
+            // and flood have already vanished. At abs(tanH)=2 even the
+            // widest core has exp(-2.4*4/.28^2) below the smallest float.
+            // The two support distances use the lengths of the unnormalized
+            // plane normals (sqrt(1+slope^2)), rounded up.
+            float3 axis = light.directionOuter.xyz;
+            float3 right = normalize(cross(float3(0,1,0), axis));
+            float3 up = cross(axis, right);
+            float forward = dot(-toCenter, axis);
+            if (dot(-toCenter, up) - .75 * forward > 1.251 * padding ||
+                abs(dot(toCenter, right)) - 2 * forward > 2.237 * padding) continue;
+        }
         float2 shift = PathSample(path, vertex, 160 + i).xy;
         [loop]
         for (uint j = 0; j < strata; j++)
@@ -1759,14 +1857,14 @@ void DirectCelestialLighting(Surface s, float3 view, float2 sample, bool accumul
     out float3 d, out float3 r, out float3 momentD, out float3 momentS, uint shadowLight, inout CelestialShadow shadow)
 {
     d = r = momentD = momentS = 0;
-    bool hasSun = any(SunRadianceFar.rgb > 0);
-    bool hasMoon = any(MoonRadiance.rgb > 0);
+    bool hasSun = any(SolarIrradiance > 0);
+    bool hasMoon = any(LunarIrradiance > 0);
     [branch] if (!hasSun && !hasMoon) return;
     float3 cap = CelestialCap(sample);
     [loop]
     for (uint source = hasSun ? 0 : 1; source < (hasMoon ? 2 : 1); source++)
     {
-        float3 irradiance = source == 0 ? SunRadianceFar.rgb : MoonRadiance.rgb;
+        float3 irradiance = source == 0 ? SolarIrradiance : LunarIrradiance;
         float3 center = source == 0 ? SunDirectionFrame.xyz : MoonDirection.xyz;
         float3 lightDirection = FromLocal(cap, center);
         float cosine;
@@ -1775,7 +1873,7 @@ void DirectCelestialLighting(Surface s, float3 view, float2 sample, bool accumul
         if (!any(ds + rs > 0)) continue;
 
         float blocker;
-        float3 visibility = AnalyticVisibility(s, lightDirection, SunRadianceFar.w, 0xff, blocker);
+        float3 visibility = AnalyticVisibility(s, lightDirection, SunRadianceFar.w, TransportRays, blocker);
         float3 energy = irradiance * (cosine / (cos(.5 * MachiCelestialRadius) * cos(.5 * MachiCelestialRadius)));
         if (source + 1 == shadowLight)
         {
@@ -1870,7 +1968,9 @@ void EvaluateEmitter(Surface s, float3 view, float3 lightSample, bool separated,
 
     float column = (lightSample.x - analyticChance) / max(1 - analyticChance, 1e-6);
     float areaPdf;
-    float3 position, face, emission;
+    float3 position, face;
+    float3 emission = 0;
+    Hit lightHit = (Hit)0;
 #if MACHI_INLINE_TRACE
     if (presampled)
     {
@@ -1883,6 +1983,7 @@ void EvaluateEmitter(Surface s, float3 view, float3 lightSample, bool separated,
         face = normal.xyz;
         if (normal.w != 0 && dot(face, position - s.p) >= 0) return;
         emission = asfloat(PrimaryHits[address + 2].xyz);
+        if (!any(emission > 0)) return;
     }
     else
 #endif
@@ -1893,26 +1994,38 @@ void EvaluateEmitter(Surface s, float3 view, float3 lightSample, bool separated,
         SceneEmitter emitter = SelectEmitter(column, local);
         if (!Instances[emitter.instance].visible) return;
         float radial = sqrt(lightSample.y);
-        Hit lightHit = {0, emitter.primitive, radial * float2(1 - lightSample.z, lightSample.z), emitter.instance};
-        Surface light = Evaluate(lightHit, s.p);
-        position = light.p;
-        areaPdf = emitter.areaPdf * (cabin ? CabinDensity(emitter.instance, light.material) : 1);
+        lightHit.primitive = emitter.primitive;
+        lightHit.bary = radial * float2(1 - lightSample.z, lightSample.z);
+        lightHit.instance = emitter.instance;
+        TriangleSample light = LoadTriangle(lightHit);
+        uint material = (uint)light.a.positionMaterial.w;
+        position = light.position;
         face = light.face;
-        emission = light.emission;
+        if (OneSidedLight(material) && dot(face, position - s.p) >= 0) return;
+        areaPdf = emitter.areaPdf * (cabin ? CabinDensity(emitter.instance, material) : 1);
     }
     float3 delta = position - s.p;
     float distance = length(delta);
     l = delta / max(distance, 1e-6);
     float lightCosine = abs(dot(face, -l));
-    if (lightCosine <= 0 || distance < Epsilon * 8 || !any(emission > 0)) return;
+    if (lightCosine <= 0 || distance < Epsilon * 8) return;
 
+    float nl = dot(s.n, l);
+    float faceLight = dot(s.face, l);
+    if (!ReflectingHemisphere(s.material, dot(s.n, view), nl, faceLight)
+        && !BacklitFabric(s.material, nl, faceLight)) return;
+    // Occluded samples have zero contribution. Keep all sample indices, PDFs
+    // and the separate visibility test of the selected ReSTIR candidate.
+    if (testVisibility && Occluded(Offset(s, l), l, distance - Epsilon * 7)) return;
+#if MACHI_INLINE_TRACE
+    if (!presampled)
+#endif
+        emission = Evaluate(lightHit, s.p, EmitterGroup).emission;
+    if (!any(emission > 0)) return;
     float3 ds, rs;
     float2 conditionalPdf = DirectResponse(s, view, l, cosine, ds, rs);
     if (!any(ds + rs > 0)) return;
-    // A direct connection to an area light has no intervening dielectric.
-    // The BSDF path samples refraction and receives full weight after a delta event.
     lightDistance = distance;
-    if (testVisibility && Occluded(Offset(s, l), l, distance - Epsilon * 7)) return;
     float lightPdf = (1 - analyticChance) * areaPdf * distance * distance / lightCosine;
     float3 contribution = emission * (cosine / max(lightPdf, 1e-6));
     if (separated)
@@ -1983,7 +2096,10 @@ Plane FollowPath(float3 origin, float3 direction, float3 throughput, float bsdfP
     [loop]
     for (uint step = 0; step <= remaining; step++)
     {
-        Hit hit = Trace(origin, direction, SunRadianceFar.w);
+        // Keep first specular connections and the dedicated optical path
+        // on the same surface as the camera and reconstruction guides.
+        uint mask = (step > 0 || stream == 3) ? TransportRays : ModelRays;
+        Hit hit = Trace(origin, direction, SunRadianceFar.w, mask);
         if (hit.primitive == 0xffffffff)
         {
             float3 env;
@@ -2224,7 +2340,7 @@ uint CameraInstanceMask()
     // Match MachiDxrBackend.TidegateLyricMask. The glyphs animate inside
     // their surface and are composited after temporal reconstruction.
     const uint tidegateLyrics = 4;
-    return SkyHalfPixel > 0 ? (0xffu & ~tidegateLyrics) : 0xffu;
+    return SkyHalfPixel > 0 ? (ModelRays & ~tidegateLyrics) : ModelRays;
 }
 
 Hit TracePrimarySurface(float3 origin, float3 direction, float limit)
@@ -2798,7 +2914,7 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
             // color. Secondary lighting paths still use the analytic sky.
             if (SkyHalfPixel>0)
                 deterministic = SkyAtmosphere(eye, primary, SkyBottom.rgb, SkyWetness.rgb,
-                    SunDirectionFrame.xyz, SunRadianceFar.rgb, MoonDirection.xyz, MoonRadiance.rgb,
+                    SunDirectionFrame.xyz, SolarIrradiance, MoonDirection.xyz, LunarIrradiance,
                     SkyWeather, HemiGroundTime.w, SkyFlash, SkyHalfPixel, OceanParams.z>0);
             // A sky direction reprojects under camera rotation, independently of translation.
             motion = MotionFromClip(mul(float4(primary, 0), ViewProjection), mul(float4(primary, 0), PreviousViewProjection));
@@ -2904,253 +3020,7 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
     }
 }
 
-// Single scattering at one sample per 4x4 trace pixels. Sample the
-// influential part of each local light instead of marching the entire ray
-// in fixed steps. This is deterministic even without temporal reconstruction.
-float FogPhase(float cosine)
-{
-    const float g = .42;
-    float d = 1 + g*g - 2*g*cosine;
-    return (1-g*g) * rsqrt(d*d*d) / (4*Pi);
-}
-
-float FogDensity(float height)
-{
-    bool sea = OceanParams.z > 0;
-    float scale = min(1, (sea ? 34 : 21) / max(FogFocus, .1));
-    height = max(0, height);
-    return FogAmount * scale * (.0035 + .009*exp(-height/16) + .016*exp(-height/(sea ? 3.3 : 1.8)));
-}
-
-float3 FogSun(float3 eye, float3 ray, float limit, float3 direction, float3 irradiance, float phase)
-{
-    if (!any(irradiance > 0)) return 0;
-    float reach = min(limit, FogFocus + 14);
-    float3 amount = 0;
-    const uint steps = 12;
-    [loop] for (uint i = 0; i < steps; i++)
-    {
-        float t = reach * (i + phase) / steps;
-        float3 p = eye + ray * t;
-        float density = FogDensity(p.y);
-        float2 uv = frac(float2(.7548777, .5698403) * i + phase);
-        float3 toDisk = FromLocal(CelestialCap(uv), direction);
-        float unused;
-        float3 light = LightTransmission(p, toDisk, 90, 0xff, unused);
-        amount += light * FogPhase(dot(ray, toDisk)) * density * exp(-density * t);
-    }
-    return irradiance * (amount * reach / steps);
-}
-
-#if MACHI_INLINE_TRACE
-// If a light path can ever enter a moving instance's envelope, keep that
-// entire fixture live for this cell. The test is run only when filling
-// the cache. Bounds have a margin for nearly parallel intersections.
-bool MovingShadow(float3 p, float3 toLight, float distance, uint guards)
-{
-    float3 safe = float3(abs(toLight.x) < 1e-7 ? 1e-7 : toLight.x,
-        abs(toLight.y) < 1e-7 ? 1e-7 : toLight.y, abs(toLight.z) < 1e-7 ? 1e-7 : toLight.z);
-    float3 inv = rcp(safe);
-    [loop] while (guards != 0)
-    {
-        uint actor = firstbitlow(guards) + 1;
-        guards &= guards - 1;
-        float3 a = (Instances[actor].guardMin.xyz - p) * inv;
-        float3 b = (Instances[actor].guardMax.xyz - p) * inv;
-        float3 lo = min(a, b), hi = max(a, b);
-        float entry = max(max(lo.x, lo.y), max(lo.z, 0));
-        float exit = min(min(hi.x, hi.y), min(hi.z, distance));
-        if (entry <= exit) return true;
-    }
-    return false;
-}
-#endif
-
-#ifdef MACHI_FOG_PANES
-// No blocker distance is required for scattering. A single opaque hit
-// blocks the segment. Accumulate up to two pane tints in traversal order,
-// with the ordinary sorted trace for thicker stacks or touching surfaces.
-float3 FogTransmittance(float3 origin, float3 direction, float limit)
-{
-    RayDesc ray = {origin, Epsilon, direction, limit};
-    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-    query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xff, ray);
-    uint count = 0, info = 0, second = 0;
-    float paneT = 0;
-    while (query.Proceed())
-    {
-        uint inst = query.CandidateInstanceID();
-        uint tri = query.CandidatePrimitiveIndex();
-        uint entry = TriangleInfo[(inst == 0 ? 0 : Instances[inst].firstIndex / 3) + tri];
-        if (entry >= GlassTag && entry != OceanTag)
-        {
-            float t = query.CandidateTriangleRayT();
-            if (count == 0)
-            {
-                info = entry;
-                paneT = t;
-            }
-            else if (abs(t - paneT) <= 5 * Epsilon)
-                count = 3;
-            else
-                second = entry;
-            count++;
-        }
-        else if (!IsTransparentLyric(inst, tri, query.CandidateTriangleBarycentrics()))
-            query.CommitNonOpaqueTriangleHit();
-    }
-    if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return 0;
-    if (count == 0) return 1;
-    if (count <= 2)
-    {
-        float3 filter = PaneFilter(info);
-        if (count == 2) filter *= PaneFilter(second);
-        return filter;
-    }
-    float unused;
-    return LightTransmission(origin, direction, limit, 0xff, unused);
-}
-#endif
-
-float3 FogLocal(float3 eye, float3 ray, float limit, uint fixture, AnalyticEmitter light, bool mesh,
-                float center, float halfChord, float phase, out bool live)
-{
-    live = (light.flags & 4u) != 0;
-    float range = light.positionRange.w;
-    float near = max(.1, center - halfChord);
-    float far = min(limit, center + halfChord);
-    if (far <= near) return 0;
-    float3 radial = light.positionRange.xyz - eye - center * ray;
-    // Integrate in angle around the fixture centre. The inverse-square
-    // falloff uses the sampled point, so retain the full change of variables.
-    const uint steps = FogStrata;
-    float width = sqrt(dot(radial, radial) + max(.0001, light.area / Pi));
-    float a = atan((near - center) / width);
-    float stepAngle = (atan((far - center) / width) - a) / steps;
-    float3 energy = 0;
-    [loop] for (uint i = 0; i < steps; i++)
-    {
-        float offset = width * tan(a + (i + phase) * stepAngle);
-        float along = center + offset;
-        float3 p = eye + ray * along;
-        FogSample lamp = ReadFogSample(fixture, light, mesh, i, phase);
-        float3 delta = lamp.p - p;
-        float r = length(delta);
-        if (r < .01 || r >= range) continue;
-        float3 toLight = delta / r;
-        float falloff = saturate(1 - pow(r / range, 4));
-        float3 normal = lamp.twoSided && dot(lamp.normal, -toLight) < 0 ? -lamp.normal : lamp.normal;
-        float3 source = lamp.radiance;
-        falloff *= falloff * BeamProfile(light, normal, -toLight, mesh);
-        if (falloff < .001 || !any(source)) continue;
-        float unused;
-#if MACHI_INLINE_TRACE
-        [branch] if (FogReuse == 1 && !live)
-            live = MovingShadow(p, toLight, r, light.flags >> 3);
-#endif
-#ifdef MACHI_FOG_PANES
-        float3 lightPath = FogTransmittance(p, toLight, r - Epsilon);
-#else
-        // Trace the same open segment from the emitter on the ocean. Adjacent
-        // samples share the origin and can traverse the ship together.
-        bool sea = OceanParams.z > 0;
-        float3 lightPath = LightTransmission(sea ? lamp.p : p, sea ? -toLight : toLight, r - Epsilon, 0xff, unused);
-#endif
-        float density = FogDensity(p.y);
-        float jacobian = (width * width + offset * offset) / max(r * r, light.area * .012);
-        energy += source * lightPath * jacobian * falloff * FogPhase(dot(ray, toLight)) * density * exp(-density * (along + r));
-    }
-    return energy * (stepAngle / width);
-}
-
-void IntegrateFog(uint2 cell)
-{
-    uint2 size = (uint2)SizeJitter.xy;
-    if (any(cell*4>=size)) return;
-    uint2 pixel = min(cell*4+2,size-1);
-    float3 eye = RayBasis[3].xyz;
-    // Scatter is composited after reconstruction. Anchor its rays to the
-    // output camera so jitter cannot move a lamp or its blocker between cells.
-    float3 eyeRay = WorldEyeRay(pixel, 0);
-    float rayLength = length(eyeRay);
-    float3 ray = eyeRay / rayLength;
-    float depth;
-    if (SkyHalfPixel > 0)
-    {
-        float nearZ = RayBasis[2].w;
-        Hit blocker = Trace(eye + nearZ*eyeRay, ray, (SunRadianceFar.w-nearZ)*rayLength, CameraInstanceMask());
-        depth = blocker.primitive == 0xffffffff ? SunRadianceFar.w : nearZ + blocker.t/rayLength;
-    }
-    else
-        depth = RayBasis[1].w/(Depth[pixel]+RayBasis[0].w);
-    float limit = depth*rayLength;
-    // Interleave the two halves of each stratum across adjacent cells.
-    // The post filter combines both phases, so a moving shadow no longer
-    // switches an entire neighbourhood at once. No frame history required.
-    float phase = ((cell.x ^ cell.y) & 1) ? .75 : .25;
-    float3 sum = FogSun(eye,ray,limit,SunDirectionFrame.xyz,SunRadianceFar.rgb,phase);
-    sum += FogSun(eye,ray,limit,MoonDirection.xyz,MoonRadiance.rgb,phase);
-    uint analyticCount = (uint)AnalyticLightControl.x;
-    float3 fixedLight = 0;
-#if MACHI_INLINE_TRACE
-    // One writer per cell. Every static value has an exact depth key.
-    // Motion, changing weather and moving emitters use fresh integration.
-    uint cellAddress = FogCellOffset + 2 * (cell.y * ((size.x + 3) / 4) + cell.x);
-    uint4 mask = 0;
-    bool reuse = false;
-    [branch] if (FogReuse == 2)
-    {
-        uint4 entry = PrimaryHits[cellAddress];
-        reuse = entry.w == asuint(depth);
-        if (reuse)
-        {
-            fixedLight = asfloat(entry.xyz);
-            mask = PrimaryHits[cellAddress + 1];
-        }
-    }
-#endif
-    [loop] for (uint i = 0; i < analyticCount + FogEmitterCount; i++)
-    {
-#if MACHI_INLINE_TRACE
-        uint word = (i >> 5) & 3;
-        uint flag = 1u << (i & 31);
-        if (reuse && (mask[word] & flag) == 0) continue;
-#endif
-        AnalyticEmitter light = AnalyticLights[i];
-#if MACHI_INLINE_TRACE
-        // A moving emitter might be completely outside its range on the fill frame.
-        if (FogReuse == 1 && (light.flags & 4u) != 0) mask[word] |= flag;
-#endif
-        float radius = light.positionRange.w + light.radius;
-        float3 delta = light.positionRange.xyz - eye;
-        float along = dot(delta, ray);
-        float3 side = delta - along * ray;
-        float d2 = dot(side, side);
-        if (d2 >= radius * radius) continue;
-        bool live;
-        float3 value = FogLocal(eye, ray, limit, i, light, i >= analyticCount, along, sqrt(radius * radius - d2), phase, live);
-#if MACHI_INLINE_TRACE
-        if (FogReuse == 1)
-        {
-            if (!live)
-            {
-                fixedLight += value;
-                continue;
-            }
-            mask[word] |= flag;
-        }
-#endif
-        sum += value;
-    }
-#if MACHI_INLINE_TRACE
-    if (FogReuse == 1)
-    {
-        PrimaryHits[cellAddress] = asuint(float4(fixedLight, depth));
-        PrimaryHits[cellAddress + 1] = mask;
-    }
-#endif
-    FogLight[cell] = float4(min(sum + fixedLight, 24), depth);
-}
+#include "MachiFog.hlsl"
 
 #if MACHI_INLINE_TRACE
 [numthreads(8, 8, 1)]
@@ -3186,7 +3056,17 @@ void ShadeOptical(uint2 tile : SV_GroupID, uint index : SV_GroupIndex)
 [numthreads(8, 8, 1)]
 void ShadeOcean(uint2 pixel : SV_DispatchThreadID) { ShadeScene(pixel, OceanGroup); }
 [numthreads(8, 8, 1)]
-void TraceFog(uint2 cell : SV_DispatchThreadID) { IntegrateFog(cell); }
+void TraceFog(uint2 tile : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    // Within each 8x8 tile, group the two checkerboard phases into
+    // consecutive sets of 32 lanes. Neighbours fetch the same lamp sample
+    // while every cell keeps its original position and integration order.
+    uint u = lane & 3;
+    uint v = (lane >> 2) & 7;
+    uint phase = lane >> 5;
+    uint2 local = uint2(2 * u + ((v ^ phase) & 1), v);
+    IntegrateFog(tile * 8 + local);
+}
 #else
 [shader("raygeneration")]
 void FogRayGen() { IntegrateFog(DispatchRaysIndex().xy); }

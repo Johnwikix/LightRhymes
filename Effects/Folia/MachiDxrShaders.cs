@@ -24,8 +24,10 @@ internal static class MachiDxrShaders
     private const string SolidRr = "#define MACHI_SOLID_RR 1\n";
     private const string Opaque = "#define MACHI_OPAQUE 1\n";
     private const string Land = "#define MACHI_LAND 1\n";
+    private const string NoDisks = "#define MACHI_NO_DISKS 1\n";
     private const string OpaqueRr = Opaque + "#define MACHI_RR_ONE 1\n";
     private const string OpaqueNrdSr = Opaque + "#define MACHI_NRD_SR_ONE 1\n";
+    internal const int FogCacheSlots = 16; // Two per uint4, defined only in the stationary fog pass.
     internal static readonly InlinePass[] InlinePasses =
     [
         new("TracePrimary"), new("ShadeSolid"), new("ShadeOptical"), new("ShadeOcean"),
@@ -35,9 +37,14 @@ internal static class MachiDxrShaders
         new("ShadeOptical", OpaqueRr, OpticalPass), new("ShadeOcean", OpaqueRr, OceanPass),
         new("ShadeResampled", OpaqueNrdSr + Land, ResampledPass),
         new("ShadeOptical", OpaqueNrdSr, OpticalPass), new("ShadeOcean", OpaqueNrdSr, OceanPass),
-        new("TraceFog", "#define MACHI_FOG_PANES 1\n", FogPass)
+        new("TraceFog", "#define MACHI_FOG_PANES 1\n", FogPass),
+        new("ShadeSolidRR", SolidRr + NoDisks, SolidRrPass),
+        new("ShadeSolidRR", SolidRr + Opaque + Land + NoDisks, LandRrPass),
+        new("ShadeOptical", OpaqueRr + NoDisks, OpticalRrPass),
+        new("TraceFog", "#define MACHI_FOG_PANES 1\n#define MACHI_FOG_CACHE " +
+            FogCacheSlots.ToString(CultureInfo.InvariantCulture) + "u\n", PaneFogPass)
     ];
-    internal const int FogPass = 5, PaneFogPass = 14;
+    internal const int FogPass = 5, PaneFogPass = 14, CachedFogPass = 18;
     internal const int SolidPass = 1, ResampledPass = 4;
     internal const int OpticalPass = 2;
     internal const int OceanPass = 3;
@@ -45,6 +52,7 @@ internal static class MachiDxrShaders
     internal const int ResetOpticalPass = 7;
     internal const int LandRrPass = 8, OpticalRrPass = 9, OceanRrPass = 10;
     internal const int LandNrdSrPass = 11, OpticalNrdSrPass = 12, OceanNrdSrPass = 13;
+    internal const int SolidRrNoDisksPass = 15, LandRrNoDisksPass = 16, OpticalRrNoDisksPass = 17;
     internal static string InlineSource(int index) => InlinePasses[index].Defines + InlineTrace;
     internal static int FallbackPass(int index)
     {
@@ -70,6 +78,7 @@ internal static class MachiDxrShaders
         return ExpandSharedIncludes(source)
             .Replace("#include \"MachiMaterials.hlsl\"", FoliaShaderLibrary.Load("MachiMaterials"))
             .Replace("#include \"MachiRestir.hlsl\"", FoliaShaderLibrary.Load("MachiRestir"))
+            .Replace("#include \"MachiFog.hlsl\"", FoliaShaderLibrary.Load("MachiFog"))
             .Replace("#include \"Microfacet.hlsli\"", microfacet)
             .Replace("#include \"NoiseAndSequences.hlsli\"", Resource("RTXPT", "NoiseAndSequences"));
     }

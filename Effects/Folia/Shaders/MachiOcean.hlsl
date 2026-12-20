@@ -1,6 +1,6 @@
 // Displace the water in ship coordinates before refitting its acceleration structure.
 struct Vertex { float4 positionMaterial, color, normalU, v; };
-RWStructuredBuffer<Vertex> Vertices : register(u0);
+RWStructuredBuffer<uint4> Vertices : register(u0);
 cbuffer Sea : register(b0)
 {
     uint VertexCount;
@@ -11,10 +11,18 @@ cbuffer Sea : register(b0)
 }
 
 [numthreads(64, 1, 1)]
-void Displace(uint id : SV_DispatchThreadID)
+void Displace(uint2 threadId : SV_DispatchThreadID)
 {
+    // Only meshes exceeding the single-row limit use a nonzero Y.
+    uint id = threadId.x + (threadId.y << 16);
     if (id >= VertexCount) return;
-    Vertex v = Vertices[id];
+    // Each water point owns a writable attribute pair before the shared table.
+    uint4 xyzTag = Vertices[2 * id];
+    uint attributes = (xyzTag.w >> 6) * 2;
+    Vertex v;
+    v.positionMaterial = float4(asfloat(xyzTag.xyz), 17);
+    v.normalU = asfloat(Vertices[2 * id + 1]);
+    v.color = asfloat(Vertices[attributes]);
     float2 p = v.positionMaterial.xz;
     float pitch = 64*v.normalU.w;
     SeaMotion motion = {Time, ShipSpeed, SeaState, Gravity};
@@ -54,5 +62,8 @@ void Displace(uint id : SV_DispatchThreadID)
     v.v.w = lerp(OceanWindSlopeVariance(SeaState), wind.w, (1 - blend) * (1 - blend));
     v.positionMaterial.y = wave.x;
     v.normalU.xyz = n;
-    Vertices[id] = v;
+    Vertices[2 * id] = uint4(asuint(v.positionMaterial.xyz), xyzTag.w);
+    Vertices[2 * id + 1] = asuint(v.normalU);
+    Vertices[attributes] = asuint(v.color);
+    Vertices[attributes + 1] = asuint(v.v);
 }

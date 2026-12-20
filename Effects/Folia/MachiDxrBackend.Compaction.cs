@@ -37,7 +37,7 @@ internal sealed unsafe partial class MachiDxrBackend
     {
         const RaytracingAccelerationStructureBuildFlags flag = RaytracingAccelerationStructureBuildFlags.AllowCompaction;
         int count = 0;
-        foreach (var mesh in _instances)
+        foreach (var mesh in _geometry)
             if ((mesh.Inputs.Flags & flag) != 0) count++;
         if (count == 0) return;
 
@@ -55,7 +55,7 @@ internal sealed unsafe partial class MachiDxrBackend
             var readback = SceneBuffer(bytes, HeapType.Readback, ResourceStates.CopyDest);
             var plan = new BlasCompaction(count, sizes, readback);
             int index = 0;
-            foreach (var mesh in _instances)
+            foreach (var mesh in _geometry)
             {
                 if ((mesh.Inputs.Flags & flag) == 0) continue;
                 plan.Moves[index].Mesh = mesh;

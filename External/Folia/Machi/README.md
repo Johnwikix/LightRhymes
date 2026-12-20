@@ -23,11 +23,11 @@ Closed panes use 16 mm thickness for the former web glass planes. The RainyCorne
 
 | Scene | Indexed vertices | Triangles | Sign atlas | Analytic lights | Actors | Brotli bytes |
 | --- | ---: | ---: | --- | ---: | ---: | ---: |
-| Convenience store | 2,546,796 | 2,166,591 | 2048 × 772 | 10 | 12 | 20,151,790 |
-| Gas station | 1,572,197 | 1,712,907 | 2048 × 1368 | 7 | 6 | 14,892,034 |
-| Kowloon | 1,561,379 | 1,387,466 | 2048 × 764 | 6 | 1 | 10,806,528 |
-| Ocean cruise | 3,005,081 | 4,233,475 | 2048 × 252 | 0 | 5 | 29,637,335 |
-| Night Shift | 1,466,826 | 1,260,315 | 1 × 1 | 20 | 3 | 10,362,997 |
+| Convenience store | 2,546,724 | 2,166,591 | 2048 × 772 | 10 | 12 | 20,147,861 |
+| Gas station | 1,572,197 | 1,712,907 | 2048 × 1368 | 7 | 6 | 14,892,463 |
+| Kowloon | 1,561,379 | 1,387,466 | 2048 × 764 | 6 | 1 | 10,806,761 |
+| Ocean cruise | 3,005,081 | 4,233,475 | 2048 × 252 | 0 | 5 | 29,637,510 |
+| Night Shift | 1,466,826 | 1,260,315 | 1 × 1 | 20 | 3 | 10,362,935 |
 
 Night Shift is an original Blender scene built by `Build/FoliaMachi/cyberpunk.py`. The street in `night_market.py` runs under the twin arches, overhead equipment and platform of `tidegate.py`. The static set has 1,189,303 triangles. The extractor, train and two curved text strips use 872, 70,012 and 128 triangles respectively. The loader adds no geometry. Material 8 uses the live lyric texture and a cutout hit test for both text bands. The loader sets the auxiliary V tag to 6 for these strips. Material 22 uses the asphalt tile and localized wet-road reflections. The Sign resource remains a single transparent pixel. The material arrays are shared with the four other scenes.
 
@@ -121,3 +121,26 @@ Headless Chromium reads the upstream scene graph and rasterizes its Canvas 2D si
 Rayscape uses the output viewport and a 24 mm vertical film gate. The cinematic and classic presets share the same lens selection. Both support the slow camera movement switch. Cinematic is the default for new and existing settings without a camera preference. Its 55 mm static cameras look across the intersection, forecourt and market lane from heights of 1.82, 4.12 and 2.12 metres. Their lateral moves repeat every 64, 72 and 78 seconds. In narrow viewports the camera backs up to include the translation and spectrum displays. The cruise camera changes height during the bow-to-stern orbit and looks farther toward the bow in portrait. Night Shift tracks across the road in opposite directions on alternate train passes. The preview and ray tracer use the same projection and timing.
 
 Actor ranges follow the static triangles and operate on baked world coordinates. The table above describes the packed ranges. At load time the land scenes group stationary glass into an additional identity-transform range before resolving emitter and sign references. Its kind 0 is reserved for runtime use. The glass remains visible to surface rays. Fog visibility queries can accumulate its tint while searching for opaque blockers. The ocean retains its deformable vertex prefix and its own visibility path. The Kowloon hologram has a separate opacity-tested range. The exporter generates `FoliaMachi.WeatherData.cs` for precipitation. `bake_steam.py` defines the steam volumes fitted to the vents, manholes, cookware and funnels. The lamp shades and diffusers cast light through the path tracer.
+
+### Model detail and BVH proxies
+
+The `*.machi.br` files contain the full-resolution models. The station export separates six overlapping oil cans into two staggered rows. All levels retain their contact surfaces. Each also has three `*.lod.br` streams. A stream starts with MLD1 and the SHA-256 digest of its original compressed file. Regenerate all three after changing an export. Keep the original and the matching streams together. Ordinary builds only embed these files.
+
+| Scene | Full | Fine | Balanced | Fast |
+| --- | ---: | ---: | ---: | ---: |
+| Konbini | 2,166,591 | 1,348,916 | 850,045 | 704,045 |
+| Station | 1,712,907 | 1,100,561 | 810,833 | 652,109 |
+| Kowloon | 1,387,466 | 822,903 | 641,517 | 549,301 |
+| Cruise | 4,233,475 | 2,103,214 | 1,486,694 | 1,056,286 |
+| Night Shift | 1,260,315 | 752,081 | 623,470 | 560,937 |
+
+These counts precede the runtime spectrum displays and buoys. The offline reducer samples both camera paths, including 28 mm and 105 mm shots and portrait framing at 28, 55 and 105 mm. The curb lip projects six millimetres past the footpath so a BVH rebuild cannot swap the paving and stone materials. The tunnel mouth, shop fronts, lane markings and cabin partitions use separate depths for the same reason. In Night Shift the four cast road covers keep their rings and grilles when a portrait wide shot brings one into the foreground. The poses in `coverage_views.py` are solely for this offline step. The stall lamp, ladles and stockpot also keep the thin surfaces that appear in their reflections. Each level keeps the original lights, moving pivots, framing data and atlas. Ocean rings have a separate generator that preserves the wave sampling attributes. Model detail remains fixed during a shot. At scene preparation time, an optional BVH proxy partitions the selected triangles into a base and its complement. Camera and first specular rays see both. The proxy requires no additional asset.
+
+To regenerate all levels on Windows x64, use PowerShell 7, MSVC x64, Windows SDK 10.0.26100, Python 3.11, NumPy 1.26.4 and Brotli. Use a source checkout of [meshoptimizer v1.3](https://github.com/zeux/meshoptimizer/tree/9e1f07b159d3cb777f1c67ed31fc11fd117986f4) at the path below. The build verifies the upstream input hashes and adjusts the normal and component guards in a temporary copy. No native reducer ships with the app.
+
+```powershell
+pwsh -NoProfile -File Build/FoliaMachi/BuildMeshReducer.ps1 -Source .tools/meshoptimizer -Output .tools/machi-reducer
+python -B Build/FoliaMachi/bake_lods.py --dll .tools/machi-reducer/meshreduce.dll
+```
+
+Use `--scene konbini` to rebuild one set, or `--output .tools/machi-preview` to compare a trial bake with the checked-in streams.

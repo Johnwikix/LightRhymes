@@ -20,7 +20,7 @@ internal sealed partial class FoliaMachi
     internal const int CruiseWindowIdBits = 9;
     private const float HalfFrameHeightMm = 12;
     private const float FullPortraitAspect = .62f;
-    private static readonly ConcurrentDictionary<string, WeakReference<FoliaMachi>> DecodedScenes = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<(string Scene, MachiGeometryOptions Options), WeakReference<FoliaMachi>> DecodedScenes = new();
 
     [StructLayout(LayoutKind.Sequential, Pack = 1)]
     private readonly record struct PackedVertex(
@@ -43,10 +43,10 @@ internal sealed partial class FoliaMachi
     internal readonly record struct DynamicLight(int ActorIndex, Vector3 LocalPosition, Vector3 LocalDirection, Vector3 Color,
         float Intensity, float Range, float CosInner, float CosOuter, uint Profile, int[] LensFaces);
     internal Actor[] Actors { get; } = [];
-    internal Light[] Lights { get; }
+    internal Light[] Lights { get; private set; }
     internal DynamicLight[] DynamicLights { get; } = [];
     internal int StaticIndexCount { get; }
-    internal uint[] Indices { get; } = [];
+    internal uint[] Indices { get; private set; } = [];
     internal byte[] SignPixels { get; } = [];
     internal int SignWidth { get; }
     internal int SignHeight { get; }
@@ -55,9 +55,10 @@ internal sealed partial class FoliaMachi
     internal SteamEmitter[] Steam { get; }
 
     private FoliaMachi(BinaryReader reader, CancellationToken cancellationToken, WeatherLayout weather, SteamEmitter[] steam,
-        string sceneId)
+        string sceneId, MachiGeometryOptions options, BinaryReader? lodReader)
     {
         SceneId = sceneId;
+        GeometryOptions = options;
         // Keep the schedule stable across song changes and share it with the startup preview.
         _trafficSeed = Hash("car:", sceneId, "");
         Weather = weather;
@@ -135,12 +136,24 @@ internal sealed partial class FoliaMachi
             Lights[i] = new Light(position, direction, color, reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
         }
 
-        Mesh = ReadVertices(reader.BaseStream, vertexCount, extraVertices, sceneId, cancellationToken,
+        int sourceIndexCount = indexCount;
+        var lod = lodReader == null ? null : new ModelLod(lodReader, vertexCount, StaticIndexCount,
+            Actors.AsSpan(0, actorCount), isCruise);
+        Mesh = ReadVertices(reader.BaseStream, vertexCount, extraVertices, sceneId, cancellationToken, lod,
             out var boardMin, out var boardMax, out _translationMin, out _translationMax);
         _lyricBoardMin = float.IsFinite(boardMin.X) ? boardMin : _fitCenter;
         _lyricBoardMax = float.IsFinite(boardMax.X) ? boardMax : _fitCenter;
+        if (lod != null)
+        {
+            StaticIndexCount = lod.StaticIndices;
+            vertexCount = lod.VertexCount;
+            indexCount = lod.IndexCount;
+        }
         Indices = new uint[indexCount + extraIndices];
-        reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(Indices.AsSpan(0, indexCount)));
+        if (lod == null)
+            reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(Indices.AsSpan(0, indexCount)));
+        else
+            lod.ReadIndices(reader.BaseStream, sourceIndexCount, Indices.AsSpan(0, indexCount), cancellationToken);
         foreach (uint index in Indices.AsSpan(0, indexCount))
             if (index >= vertexCount)
                 throw new InvalidDataException("A Machi scene index refers outside the vertex buffer.");
@@ -175,6 +188,7 @@ internal sealed partial class FoliaMachi
             Lights = combinedLights;
             DynamicLights = dynamicLights;
         }
+        Layout = new VertexLayout(Mesh, cancellationToken);
     }
 
     // A runtime-only, stationary range. Zero is never a serialized actor kind.
@@ -216,14 +230,24 @@ internal sealed partial class FoliaMachi
         return tail;
     }
 
-    internal static FoliaMachi Load(string sceneId, CancellationToken cancellationToken = default)
+    internal static FoliaMachi Load(string sceneId, CancellationToken cancellationToken = default, MachiGeometryOptions options = default)
     {
         sceneId = sceneId is "station" or "kowloon" or "cruise" or CyberpunkSceneId ? sceneId : "konbini";
         cancellationToken.ThrowIfCancellationRequested();
-        if (DecodedScenes.TryGetValue(sceneId, out var cached) && cached.TryGetTarget(out var decoded))
+        var key = (sceneId, options);
+        if (DecodedScenes.TryGetValue(key, out var cached) && cached.TryGetTarget(out var decoded))
             return decoded;
+        if (options.Proxy != MachiDetail.Full)
+        {
+            var model = Load(sceneId, cancellationToken, options with { Proxy = MachiDetail.Full });
+            var variant = model.WithProxy(options.Proxy, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            DecodedScenes[key] = new(variant);
+            return variant;
+        }
         using Stream stream = typeof(FoliaMachi).Assembly.GetManifestResourceStream($"Spectrum.Folia.Machi.{sceneId}.machi.br")
             ?? throw new InvalidDataException($"The Machi scene '{sceneId}' is missing.");
+        using var lodReader = ModelLod.Open(sceneId, stream, options.Model);
         using var brotli = new BrotliStream(stream, CompressionMode.Decompress);
         using var reader = new BinaryReader(brotli);
         var (weather, steam) = sceneId switch
@@ -234,11 +258,11 @@ internal sealed partial class FoliaMachi
             CyberpunkSceneId => (TidegateWeather, TidegateSteam),
             _ => (KonbiniWeather, KonbiniSteam)
         };
-        var scene = new FoliaMachi(reader, cancellationToken, weather, steam, sceneId);
+        var scene = new FoliaMachi(reader, cancellationToken, weather, steam, sceneId, options, lodReader);
         cancellationToken.ThrowIfCancellationRequested();
         // Decoded geometry is read-only after construction. Keep only a weak reference
         // so a scene can serve other windows without extending its memory lifetime.
-        DecodedScenes[sceneId] = new(scene);
+        DecodedScenes[key] = new(scene);
         return scene;
     }
 
@@ -467,12 +491,17 @@ internal sealed partial class FoliaMachi
         return value >= minimum && value <= limit ? value : throw new InvalidDataException("Invalid Machi scene size.");
     }
 
-    private static Vertex[] ReadVertices(Stream stream, int count, int extraVertices, string sceneId, CancellationToken cancellationToken,
+    private static Vertex[] ReadVertices(Stream stream, int count, int extraVertices, string sceneId, CancellationToken cancellationToken, ModelLod? lod,
         out Vector3 boardMin, out Vector3 boardMax, out Vector3 translationMin, out Vector3 translationMax)
     {
         const int BlockVertices = 2048;
         const int Stride = 32;
-        var result = new Vertex[count + extraVertices];
+        int outputCount = lod?.VertexCount ?? count;
+        var result = new Vertex[outputCount + extraVertices];
+        int prefix = lod?.OceanVertices ?? 0;
+        int sourceEnd = prefix + count;
+        int end = sourceEnd + (lod?.AddedVertices ?? 0);
+        int written = 0;
         bool isKowloon = sceneId == "kowloon";
         bool isKonbini = sceneId == "konbini";
         bool isTidegate = sceneId == CyberpunkSceneId;
@@ -486,16 +515,24 @@ internal sealed partial class FoliaMachi
         byte[] buffer = ArrayPool<byte>.Shared.Rent(BlockVertices * Stride);
         try
         {
-            for (int start = 0; start < count; start += BlockVertices)
+            // The three ranges are the optional water grid, a selection of
+            // MCH4 records in source order, and split corners at hard edges.
+            for (int start = 0, length; start < end; start += length)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                int length = Math.Min(BlockVertices, count - start);
+                bool original = start >= prefix && start < sourceEnd;
+                int limit = start < prefix ? prefix : original ? sourceEnd : end;
+                length = Math.Min(BlockVertices, limit - start);
                 Span<byte> bytes = buffer.AsSpan(0, length * Stride);
-                stream.ReadExactly(bytes);
+                (original ? stream : lod!.Stream).ReadExactly(bytes);
                 ReadOnlySpan<PackedVertex> vertices = MemoryMarshal.Cast<byte, PackedVertex>(bytes);
                 for (int i = 0; i < vertices.Length; i++)
                 {
+                    if (original && lod != null && !lod.Contains(start + i - prefix)) continue;
+                    if (written >= outputCount) throw new InvalidDataException("Too many Machi vertices.");
                     ref readonly PackedVertex source = ref vertices[i];
+                    if (lod != null && (source.Material == 17) != (written < prefix))
+                        throw new InvalidDataException("Unexpected ocean geometry outside the deformable prefix.");
                     // The triangular rooftop display has two additional faces
                     // pointing away from the crossing. Focus on the face we see.
                     if (source.Material == 2 && (!isKonbini || source.Nz > 0 && source.Nx > 0))
@@ -512,7 +549,7 @@ internal sealed partial class FoliaMachi
                     }
                     if (isKowloon && IsKowloonLoudnessWindow(in source))
                     {
-                        result[start + i] = KowloonMeterVertex(in source);
+                        result[written++] = KowloonMeterVertex(in source);
                         continue;
                     }
                     // Carry the original roof artwork and its atlas mapping onto the raised cap.
@@ -536,7 +573,7 @@ internal sealed partial class FoliaMachi
                         CruiseWindowMaterial => source.OverlayV,
                         _ => source.OverlayV / 16383.75f - 2
                     };
-                    result[start + i] = new Vertex(
+                    result[written++] = new Vertex(
                         new(source.X, y, source.Z, source.Material),
                         new(linear[source.R], linear[source.G], linear[source.B], source.Gain / 16f),
                         new(source.Nx / 32767f, source.Ny / 32767f, source.Nz / 32767f,
@@ -546,6 +583,7 @@ internal sealed partial class FoliaMachi
                             auxiliaryU, auxiliaryV, source.Surface));
                 }
             }
+            if (written != outputCount) throw new InvalidDataException("Incomplete Machi vertex selection.");
             return result;
         }
         finally

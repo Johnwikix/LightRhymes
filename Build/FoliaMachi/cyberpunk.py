@@ -248,6 +248,8 @@ def pavement():
 
     def stripe(x, z, width, length, mat):
         # Missing chips and worn edges in the thermoplastic, visible at grazing incidence.
+        # The white crossing is painted over the older yellow lane lines.
+        height = 0.002 if mat == "Taxi" else 0.003
         count = max(3, int(length / 0.11))
         for k in range(count):
             if rng.random() < 0.055:
@@ -258,10 +260,10 @@ def pavement():
             p.face(
                 p.points(
                     [
-                        (x - inset, 0.003, b),
-                        (x + width * 0.5, 0.003, b),
-                        (x + inset, 0.003, a),
-                        (x - width * 0.5, 0.003, a),
+                        (x - inset, height, b),
+                        (x + width * 0.5, height, b),
+                        (x + inset, height, a),
+                        (x - width * 0.5, height, a),
                     ]
                 ),
                 mat,

@@ -414,6 +414,18 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaMachiSamplesPerPixel.Description" xml:space="preserve"><value>Échantillons de lumière par pixel rendu par frame. Plus élevés, moins de bruit.</value></data>
   <data name="FoliaMachiMaxBounces.Header" xml:space="preserve"><value>Nombre maximum de rebonds</value></data>
   <data name="FoliaMachiMaxBounces.Description" xml:space="preserve"><value>Réflexions ou réfractions autorisées par chemin de lumière. Plus élevés, plus de lumière indirecte est capturée.</value></data>
+  <data name="FoliaMachiGeometry.Header" xml:space="preserve"><value>Modèles et lancer de rayons</value></data>
+  <data name="FoliaMachiGeometry.Description" xml:space="preserve"><value>Le niveau de détail détermine la géométrie visible. Les modèles simplifiés pour certains rayons peuvent modifier les ombres et la lumière indirecte. Les performances varient selon la scène et le GPU.</value></data>
+  <data name="FoliaMachiLod.Header" xml:space="preserve"><value>Détail du modèle (LOD)</value></data>
+  <data name="FoliaMachiLodFull.Content" xml:space="preserve"><value>Original</value></data>
+  <data name="FoliaMachiLodFine.Content" xml:space="preserve"><value>Élevé (par défaut)</value></data>
+  <data name="FoliaMachiLodBalanced.Content" xml:space="preserve"><value>Équilibré</value></data>
+  <data name="FoliaMachiLodFast.Content" xml:space="preserve"><value>Faible</value></data>
+  <data name="FoliaMachiBvhQuality.Header" xml:space="preserve"><value>Modèle auxiliaire (BVH)</value></data>
+  <data name="FoliaMachiBvhFull.Content" xml:space="preserve"><value>Désactivé (par défaut)</value></data>
+  <data name="FoliaMachiBvhFine.Content" xml:space="preserve"><value>Élevé</value></data>
+  <data name="FoliaMachiBvhBalanced.Content" xml:space="preserve"><value>Équilibré</value></data>
+  <data name="FoliaMachiBvhFast.Content" xml:space="preserve"><value>Faible</value></data>
   <data name="FoliaMachiDenoiser.Header" xml:space="preserve"><value>Débruitage du tracé de chemins</value></data>
   <data name="FoliaMachiDenoiserAuto.Content" xml:space="preserve"><value>Auto (préférentiel DLSS RR)</value></data>
   <data name="FoliaMachiDenoiserNone.Content" xml:space="preserve"><value>Sans débruitage</value></data>

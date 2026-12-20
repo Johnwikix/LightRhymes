@@ -561,7 +561,8 @@ def _room_shell(g, w, depth, mirror, hue, shade, variant):
     # Provide a real ceiling under that soffit even at the stepped corners.
     g.box((0, 0.368, middle), (w - 0.005, 0.012, length + 0.003), "Canvas cream")
     for side in (-1, 1):
-        g.box(((w * 0.5 - 0.0145) * side, 0.185, middle), (0.024, 0.376, length + 0.003), "Cabin recess")
+        # Stop the dark partition at the underside of the cream ceiling.
+        g.box(((w * 0.5 - 0.0145) * side, 0.1795, middle), (0.024, 0.365, length + 0.003), "Cabin recess")
         g.box((w * 0.462 * side, 0.186, -0.335), (0.035, 0.375, 0.088), IVORY)
         x = side * (w * 0.5 - 0.0275)
         # Recessed wall lining and a narrow door jamb. These side reveals

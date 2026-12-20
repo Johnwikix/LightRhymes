@@ -571,7 +571,7 @@ def _tenement_return(front, width, floors, m):
     _side_lintel(front, -.26, 2.11, width * .66, m["canopy"], m["iron"], m["tube"])
     for i in range(floors):
         y = KOWLOON_SHOP_HEIGHT + i * KOWLOON_STOREY_HEIGHT
-        front.box("Cast slab return", 0, y + .062, .044, width, .11, .15, m["slab"], .009)
+        front.box("Cast slab return", 0, y + .062, .044, width - .012, .11, .15, m["slab"], .009)
         _window(front, -width * .20, y + 1.28, width * .32, .92, m["iron"], m["slab"],
                 m["window"] if i % 2 == 0 else m["dark"], m["cloth"])
         _window(front, width * .24, y + 1.34, width * .24, 1.02, m["iron"], m["slab"],

@@ -12,14 +12,15 @@ namespace WinExSpectrumTest.Effects.Folia;
 internal readonly record struct FoliaSceneRequest(FoliaSong Song, string Family, int Weight,
     string Mode, string Background, float Width, float Height, float Scale, bool TemperaDecor = true, FoliaThemeSettings? Theme = null,
     string MachiScene = "auto", string? MachiIdleScene = null, string SubtitleFamily = LyricSubtitleLayout.DefaultFontFamily,
-    int ImageEffectIndex = 0, bool PrepareBackgroundTransition = false, Vector3[]? WenflashPalette = null)
+    int ImageEffectIndex = 0, bool PrepareBackgroundTransition = false, Vector3[]? WenflashPalette = null,
+    MachiGeometryOptions MachiGeometry = default)
 {
     internal bool Matches(in FoliaSceneRequest other) => ReferenceEquals(Song, other.Song)
         && Family == other.Family && Weight == other.Weight && SubtitleFamily == other.SubtitleFamily
         && Mode == other.Mode && Background == other.Background
         && Width == other.Width && Height == other.Height && Scale == other.Scale
         && MatchesImageEffect(other)
-        && (Mode != "machi" || MachiScene == other.MachiScene && MachiIdleScene == other.MachiIdleScene)
+        && (Mode != "machi" || MatchesMachiGeometry(other))
         && (Mode != "tempera" || TemperaDecor == other.TemperaDecor)
         && ReferenceEquals(WenflashPalette, other.WenflashPalette)
         && (Theme ?? FoliaThemeSettings.Default) == (other.Theme ?? FoliaThemeSettings.Default);
@@ -46,6 +47,10 @@ internal readonly record struct FoliaSceneRequest(FoliaSong Song, string Family,
         float upper = float.BitIncrement(Math.Max(first, second));
         return Math.Max(1d, Math.Floor(lower * .65 / 100)) == Math.Max(1d, Math.Floor(upper * .65 / 100));
     }
+
+    internal bool MatchesMachiGeometry(in FoliaSceneRequest other) =>
+        MachiScene == other.MachiScene && MachiIdleScene == other.MachiIdleScene &&
+        MachiGeometry == other.MachiGeometry;
 
     internal string ResolveMachiScene() => MachiIdleScene ?? FoliaMachi.ResolveSceneId(MachiScene, Song);
 }
@@ -85,7 +90,7 @@ internal sealed class FoliaModePlan
             case "pendolo": Pendolo.Prepare(atlas, request.Width, request.Height, request.Scale, request.Family, request.Weight, token, request.Song.Palette); break;
             case "machi":
                 string sceneId = request.ResolveMachiScene();
-                Machi = machi ?? FoliaMachi.Load(sceneId, token);
+                Machi = machi ?? FoliaMachi.Load(sceneId, token, request.MachiGeometry);
                 MachiPlan = FoliaMachi.Prepare(atlas, request.Song, sceneId, token);
                 break;
         }
@@ -162,13 +167,15 @@ internal sealed class FoliaScenePreparation : IDisposable
         {
             if (_stopped) return;
             _pending = request;
-            if (request.Mode != "machi") Volatile.Write(ref _machiGeometry, null);
+            if (request.Mode != "machi" || _machiGeometry != null &&
+                (_machiGeometry.GeometryOptions != request.MachiGeometry || _machiGeometry.SceneId != request.ResolveMachiScene()))
+                Volatile.Write(ref _machiGeometry, null);
             // Late album art must not cancel/restart expensive glyph preparation for the same text.
             if (_working is not { } working || !FoliaSceneRequest.SameText(working.Song, request.Song)
                 || working.Family != request.Family || working.Weight != request.Weight || working.SubtitleFamily != request.SubtitleFamily || working.Mode != request.Mode
                 || !request.MatchesPlanViewport(working)
                 || !request.MatchesImageEffect(working)
-                || request.Mode == "machi" && (working.MachiScene != request.MachiScene || working.MachiIdleScene != request.MachiIdleScene)
+                || request.Mode == "machi" && !working.MatchesMachiGeometry(request)
                 || working.Background != request.Background || working.Theme != request.Theme
                 || request.Mode == "tempera" && working.TemperaDecor != request.TemperaDecor)
                 CancelWorker();
@@ -247,10 +254,14 @@ internal sealed class FoliaScenePreparation : IDisposable
                 token.ThrowIfCancellationRequested();
                 _preparePipelines?.Invoke(request, token);
                 string? sceneId = request.Mode == "machi" ? request.ResolveMachiScene() : null;
+                // Drop a superseded worker preview before decoding a third mesh.
+                // The render worker owns an independent reference to its active plan.
+                if (_plan?.Machi != null && (_plan.Machi.SceneId != sceneId || _plan.Machi.GeometryOptions != request.MachiGeometry))
+                    _plan = null;
                 FoliaMachi? machi = null;
                 if (sceneId != null)
                 {
-                    machi = FoliaMachi.Load(sceneId, token);
+                    machi = FoliaMachi.Load(sceneId, token, request.MachiGeometry);
                     // DXR can build its scene resources while this worker prepares the glyphs.
                     lock (_gate)
                     {
@@ -281,7 +292,7 @@ internal sealed class FoliaScenePreparation : IDisposable
                     || (request.Mode is "hanabi" or "metaphor" or "machi") && _planRequest.Song.Duration != request.Song.Duration
                     || (request.Mode is "tempera" or "pendolo" or "hanabi" or "metaphor" || request.Mode == "diorama" && request.Song.KeywordRanges.Length > 0)
                         && !ReferenceEquals(_planRequest.Song.Palette, request.Song.Palette)
-                    || request.Mode == "machi" && (_planRequest.MachiScene != request.MachiScene || _planRequest.MachiIdleScene != request.MachiIdleScene
+                    || request.Mode == "machi" && (!_planRequest.MatchesMachiGeometry(request)
                         || !ReferenceEquals(_planRequest.Song.CoverRgba, request.Song.CoverRgba)
                         || !ReferenceEquals(_planRequest.Song.CoverColors, request.Song.CoverColors)
                         || _planRequest.Song.CoverWidth != request.Song.CoverWidth || _planRequest.Song.CoverHeight != request.Song.CoverHeight

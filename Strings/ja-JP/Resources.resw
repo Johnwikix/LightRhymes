@@ -414,6 +414,18 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaMachiSamplesPerPixel.Description" xml:space="preserve"><value>レンダリングされる每个ピクセルあたりの照明サンプル数。値が高くなるほどノイズが減少します。</value></data>
   <data name="FoliaMachiMaxBounces.Header" xml:space="preserve"><value>最大反射回数</value></data>
   <data name="FoliaMachiMaxBounces.Description" xml:space="preserve"><value>光の経路あたりに許可される反射または屈折の数。値が高くなるほど間接照明が正確に捕獲されます。</value></data>
+  <data name="FoliaMachiGeometry.Header" xml:space="preserve"><value>シーンモデルとレイトレーシング</value></data>
+  <data name="FoliaMachiGeometry.Description" xml:space="preserve"><value>モデルの詳細度はカメラに映る形状を決めます。一部の光線にプロキシを使うと、影や間接光が変わることがあります。効果はシーンと GPU によって異なります。</value></data>
+  <data name="FoliaMachiLod.Header" xml:space="preserve"><value>モデルの詳細度（LOD）</value></data>
+  <data name="FoliaMachiLodFull.Content" xml:space="preserve"><value>オリジナル</value></data>
+  <data name="FoliaMachiLodFine.Content" xml:space="preserve"><value>高精細（既定）</value></data>
+  <data name="FoliaMachiLodBalanced.Content" xml:space="preserve"><value>バランス</value></data>
+  <data name="FoliaMachiLodFast.Content" xml:space="preserve"><value>軽量</value></data>
+  <data name="FoliaMachiBvhQuality.Header" xml:space="preserve"><value>光線用プロキシ（BVH）</value></data>
+  <data name="FoliaMachiBvhFull.Content" xml:space="preserve"><value>オフ（既定）</value></data>
+  <data name="FoliaMachiBvhFine.Content" xml:space="preserve"><value>高精細</value></data>
+  <data name="FoliaMachiBvhBalanced.Content" xml:space="preserve"><value>バランス</value></data>
+  <data name="FoliaMachiBvhFast.Content" xml:space="preserve"><value>軽量</value></data>
   <data name="FoliaMachiDenoiser.Header" xml:space="preserve"><value>パストレーシングのノイズ除去</value></data>
   <data name="FoliaMachiDenoiserAuto.Content" xml:space="preserve"><value>自動 (DLSS RRを優先)</value></data>
   <data name="FoliaMachiDenoiserNone.Content" xml:space="preserve"><value>ノイズ除去なし</value></data>

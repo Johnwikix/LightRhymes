@@ -117,6 +117,23 @@ internal static partial class TownAdjustments
 
     private static void FitForecourtEquipment(TownNode root)
     {
+        // The source places six different cans at three coincident positions.
+        // Stagger the back row and leave both rows on the flat area of the rack.
+        TownNode rack = root.Require("OilRack");
+        TownNode[] cans = rack.Parent!.Children.Where(node => node.Name == "OilCan").ToArray();
+        if (cans.Length != 6)
+            throw new InvalidDataException("Unexpected service station oil rack layout.");
+        for (int i = 0; i < cans.Length; i++)
+        {
+            Vector3 position = cans[i].Local.Translation;
+            bool rear = i >= 3;
+            SetPosition(cans[i], position with
+            {
+                X = position.X + (rear ? .06f : 0),
+                Z = rack.Local.Translation.Z + (rear ? -.07f : .07f),
+            });
+        }
+
         // The pylon and both live price surfaces have independent transforms.
         // The enamel trim and 24-hour plate in roadside.fuel_pavilion share this pose.
         TownNode pylon = root.Require("Pylon");

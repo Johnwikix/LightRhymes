@@ -45,7 +45,7 @@
 
 - 在独立排版分支写透明底字形，跳过 `WritePanel` 的背景 `painter.Shape`。仅清空 RTV 不够，旧背景会再次填满主区。保留 MSDF、逐字进度和翻译可见性判断。曲面实际宽高比决定排版。主区的 V 应按 `(0.5 + v * 319) / 560` 映射，v 从上到下。旧城镇导出器会把材质 8 自动映到末区，不能直接沿用该映射。
 - 让曲面独占 `Actor.Kind == 6` 的连续索引段，三角形材质为 8。现有 `FoliaMachi.Actors.cs` 对其默认返回单位矩阵，保持可见。顶点 UV 为 `NormalUvX.W` 与 `UvY.X`。现有材质 8 的发光为采样 RGB 乘 `float3(.28,1.05,1.27) * 2.8`，底色为零。若需独立调色，优先在新场景字形输入端调整，避免改变九龙。
-- `MachiDxrBackend.Geometry.cs` 将 kind 6 的 BLAS 设为非不透明。保持可见实例掩码 1，避免强制不透明。不要将曲面混进全城的静态 BLAS，否则会扩大候选命中检查范围。换字只更新纹理。
+- `MachiDxrBackend.Geometry.cs` 将 kind 6 的 BLAS 设为非不透明。九龙的曲面使用掩码 1，夜班街口两条字带使用掩码 4，避免强制不透明。不要将曲面混进全城的静态 BLAS，否则会扩大候选命中检查范围。换字只更新纹理。
 - `MachiTrace.hlsl::IsTransparentLyric` 用实例首索引、图元序号及重心坐标恢复 UV，材质 8 的 alpha 小于 0.04 时穿透。DispatchRays 由 `AnyHit` 调用 `IgnoreHit`。内联 `Trace` 与 `Occluded` 的 RayQuery 只对通过测试的候选执行 `CommitNonOpaqueTriangleHit`。非时域主射线、反射和阴影都要保留这个判断。夜班街口的时域主射线另见下文。若另设材质编号，须同步以上识别、几何标志和表面求值。
 - 新场景关闭 `steadyBoardText`，面数和 `SteadyBoardDiffuseLimit` 均清零。禁用主板亮度补偿，不用镜头贴字或屏幕空间倒影。前景物体应能遮挡笔画，透明空隙能看到背景，反射路径应能再次命中字形。此方案是裁切式发光曲面，不能据此宣称实现了体积散射或连续透明介质。
 - `FoliaMachi.Assets.cs` 现有取景会从材质 2 提取主板包围盒。给新场景独立取景锚点、相机和环境参数，避免沿用便利店构图、车灯、天气遮蔽、频谱塔或错误的空闲动作。沿用近远面 0.1 和 200 时需确认新环境没有被裁掉。
@@ -54,7 +54,18 @@
 
 下列文件位于 `Effects/Folia/`。五个场景包来自 `External/Folia/Machi/*.machi.br`，由主项目嵌入、Brotli 解压、弱引用缓存。`FoliaMachi.Assets.cs` 读取 MCH4，压缩包内顶点步长 32 字节，索引数须为三的倍数，加载时按追加几何后的顶点和索引缓冲区字节数检查可寻址范围，打包 actor 最多 16 个。静态段在前，actor 段连续覆盖剩余索引。常规类型为 1 至 7，便利店和加油站还支持类型 9 的车轴。车轴段紧跟类型 5 的车身或同车前一根车轴，采用模型空间的轴心和以米为单位的滚动半径 `Axis.Z`。列车仍是独立的类型 5。运行时可将陆地场景的静态玻璃分入类型 0 的独立实例，类型 8 留给邮轮浮标。也可在冷路径构造同等内存对象，保持 `Mesh`、`Indices`、`StaticIndexCount`、`Actors`、灯光、构图点和有效 Sign 纹理契约。
 
-`FoliaMachi.cs` 的 GPU Vertex 为顺序布局四个 Vector4，共 64 字节。位置 xyz、材质 w，颜色与增益，法线与 U，V 与材质辅助数据。BLAS 取 R32G32B32_Float 位置及 R32_UInt 索引。`MachiDxrBackend.Geometry.cs` 首次录制上传并建立静态及各 actor 的 BLAS，写 UAV 屏障后构建 TLAS。可见性、变换或 BLAS 地址变化时按需更新 TLAS，邮轮海面还需更新变形 BLAS。实例描述每项 64 字节，着色器实例数据另存当前与前一变换、首索引、可见性和运动包围盒。首次提交所在槽安全复用后才释放上传与可回收的 scratch。`MachiDxrBackend.Compaction.cs` 在显存预算充足时按 GPU 回报的尺寸压缩大型刚性 BLAS，更新实例地址并在复制所在槽完成后释放原结构。
+`FoliaMachi.cs` 的 CPU Vertex 顺序存放四个 Vector4，共 64 字节。位置 xyz、材质 w，颜色与增益，法线与 U，V 与材质辅助数据。准备线程在写入车灯参数后通过 `FoliaMachi.VertexLayout.cs` 按位合并相同的颜色、增益、V 和辅助数据，保留浮点位模式。GPU 的 t1 依次存放 PointData、独占的水面 FinishData、共用的 FinishData，每项两个 uint4。PointData 首个 uint4 存位置 xyz 和标记，标记低 6 位为材质号，高 26 位为 FinishData 在整个缓冲区中的绝对序号，第二个 uint4 存法线和 U。玻璃三角形记录用最高位加属性序号直接读取透射颜色。`MachiOcean.hlsl` 只写海面前缀及对应的独占属性。BLAS 按 32 字节步长取 R32G32B32_Float 位置及 R32_UInt 索引。
+
+`MachiDxrBackend.Geometry.cs` 首次录制上传并建立静态及各 actor 的 BLAS，写 UAV 屏障后构建 TLAS。可见性、变换或 BLAS 地址变化时按需更新 TLAS，邮轮海面还需更新变形 BLAS。实例描述每项 64 字节，着色器实例数据另存当前与前一变换、首索引、可见性和运动包围盒。首次提交所在槽安全复用后才释放上传与可回收的 scratch。`MachiDxrBackend.Compaction.cs` 在显存预算充足时按 GPU 回报的尺寸压缩大型刚性 BLAS，更新实例地址并在复制所在槽完成后释放原结构。
+
+### 模型细节和光追代理
+
+`FoliaMachiLod` 与 `FoliaMachiBvhQuality` 分别控制可见几何和部分光线的代理精度，持久化值都为 `full`、`fine`、`balanced`、`fast`。模型的 `full` 使用原始 MCH4，代理的 `full` 关闭代理。缺省、空值和无效值由 `AppSettings` 归到精细模型和关闭代理。两档位随窗口保存。每套 LOD 已按电影与经典镜头的取景范围分配细节，切换镜头或画面移动不会在帧间自动换模。
+
+- 准备工作线程按场景、模型档、代理档查找弱缓存。MLD1 先校验源包 SHA-256 及原顶点数，读取顶点保留位图、补充的水面与修正法线顶点、各段索引数量和差分索引。仅解码选中的档位。原模型的灯光、图集、构图点和运动轴仍由 MCH4 提供。资源重生成见 `External/Folia/Machi/README.md`。
+- `FoliaSceneRequest.MachiGeometry` 参与请求、几何预览、计划复用与失败匹配。准备新档位时可以继续使用已安装的同景模型。双缓冲入口遇到变更退回串行路径，待在途帧结束后再替换场景并清除时域历史。
+- 开启代理时按被动材质三角形的最长边、面积和植被颜色筛选小细节。街景仅拆静态实体，邮轮仅拆类型 7 的船体。发光面、玻璃、活动车辆、车轴、字带及变形海面保留。主体保持相对顺序，静态车灯镜片的绝对索引同步重映射。每个三角形只属于一个 BLAS，灯光采样权重仍按整个实例计算。
+- TLAS 中主体和常规实例使用位 1，水面为 2，夜班街口的字带为 4，细节尾段为 8。陆地雾光缓存可用时，被跟踪的动态遮挡物还带有位 16，供只需判断活动物体的路径使用。相机与首层镜面路径的基础掩码为 15，输出分辨率单独合成字带时按原规则排除 4。部分阴影、雾、首跳漫反射及更深反弹使用 7。细节 BLAS 与主体同一变换，使用保留实例号 `0x800000`。两代 DXR 的 `Trace` 都在材质、运动矢量、PDF 和降噪引导读取之前将其还原为 `ProxyOwner` 并加上 `ProxyTriangleOffset`。代理可能改变细小遮挡和间接光，额外的实例遍历也可能抵消收益。
 
 ### 根签名与描述符
 
@@ -78,7 +89,10 @@
 ### 常量与编译
 
 - `MachiDxrFrame` 是 CPU 输入，上传布局由 `MachiDxrBackend.Constants` 和 `Shaders/MachiDxrCamera.hlsl` 配对，每槽预留两段，步长由结构体大小向上对齐到 256 字节。保持 row_major 射线基、当前及前一视投影、世界到观察矩阵、内部尺寸、抖动、天光、采样数、反弹数、重建模式及历史标记一致。当前每像素采样默认 1、范围 1 至 16，反弹默认 8、范围 1 至 32。
-- DXR 1.1 且 SM 6.5 优先内联，`TracePrimary`、`ShadeSolid`、`ShadeOptical`、`ShadeOcean`、`ShadeResampled` 和 `TraceFog` 使用 cs_6_5。陆地静态玻璃的专用雾光管线可回退到通用 `TraceFog`。固定机位仅在眼射线、深度、光照条件和动态遮挡范围有效时复用静态散射，海面与移动光源保持实时求值。低一级能力或通用内联管线不可用时走 lib_6_3，RayGen、Miss、MachiTriangles、FogRayGen 在 SBT 的字节偏移为 0、64、128、192。命中组含 ClosestHit 和 AnyHit，最大递归深度 1，负载 20 字节、属性 8 字节。多次反弹由着色器循环负责。
+- DXR 1.1 且 SM 6.5 优先内联，`TracePrimary`、`ShadeSolid`、`ShadeOptical`、`ShadeOcean`、`ShadeResampled` 和 `TraceFog` 使用 cs_6_5。光线重建在 1 spp 且日月两项实际直射辐照度均为零时可用专用内核，保留天空、闪电、局部光和海面。陆地静态玻璃的专用雾光管线可回退到通用 `TraceFog`。低一级能力或通用内联管线不可用时走 lib_6_3，RayGen、Miss、MachiTriangles、FogRayGen 在 SBT 的字节偏移为 0、64、128、192。命中组含 ClosestHit 和 AnyHit，最大递归深度 1，负载 20 字节、属性 8 字节。多次反弹由着色器循环负责。
+- `MachiDxrBackend.Fog.cs` 和 `MachiFog.hlsl` 在有独立玻璃、无静态裁切且活动实例数可表示的陆地场景按追踪尺寸每 4×4 像素保留一格。每格 160 字节，含静态散射和深度、128 光源掩码，以及最多 16 组固定位置光源的 24 层遮挡和透射标记。它们附在 `PrimaryHits` 尾部。切换海陆时重算容量，海面不分配该缓存。
+- 内联 `TraceFog` 的每个 8 × 8 线程组按棋盘格相位排列。组内编号的高位选择相位，低五位覆盖该相位的 32 个格子，取样位置和积分顺序保持一致。越界格子的判断仍在 `IntegrateFog` 内执行。
+- 机位、焦距、雾密度、光照条件或动态遮挡范围变化时作废缓存。固定机位也要逐格匹配深度。完全静态的散射合并复用，可能经过活动物体的光路按需重测，带颜色的玻璃透射、变化的发光文字及移动光源保留实时求值。超过槽位的光源仍完整计算。移动镜头与普通雾光回退路径不读缓存。
 - `Rendering/ShaderCatalog.cs` 收录图形、双追踪路径及 cs_6_0 的 Resolve、ResolveRaw、ResolveScale 等入口。`WinExSpectrumTest.csproj` 引入 `Rendering/ShaderAssets.targets`，`Build/ShaderPrecompiler/ShaderPrecompiler.csproj` 与运行时共用 `ShaderCompiler`、拼接源码和嵌入资源。新增入口须同步目录及两边资源，若改根签名、资源布局或固定状态，要更新相应 `GpuPipelineCache` 版本键。复用材质 8 无需新增入口。
 
 ## 夜班街口的实现边界
@@ -87,7 +101,7 @@
 - `FoliaMachi.Cyberpunk.cs` 定义取景、列车时序和雨檐。`FoliaMachi.SteamData.cs` 保存各高度的蒸汽光照。`FoliaMachi.Actors.cs` 更新排风扇、列车和字带的实例变换。两条字带共用一个允许透明测试的 BLAS。进退场由播放时钟控制 TLAS 实例，词级回弹与扫色写入同帧字图，不重建 BLAS。跳播直接取目标姿态，暂停时冻结歌词动画。
 - `Plan.WritePanel` 只写主区和译文区，前奏使用主区显示曲名和艺人。切歌时清空旧字，同一歌曲的视口改变时沿用现有排版直至新计划就绪。主区与译文共用材质 8，由辅助坐标 `UvY.Z = 6` 区分本景。字隙在主射线、遮挡和反射中都可穿透。此景不启用主板平面补光。
 - 超分或光线重建时，主射线与雾光相机射线排除字带实例掩码 4。反射、间接光和阴影继续读取同一张字图。`TidegateLyricsVS/PS` 在大气合成后、蒸汽和泛光前以输出分辨率绘制两条曲面，按场景深度遮挡，覆盖率供景深和降水使用。表 2 的 t6 绑定字图，`BoardFaces[0].Plane` 保存字带平移与灯光强度。修改建模脚本 `lyrics()` 的几何或图集布局时同步这两个入口和 `WeatherPS`。
-- `MachiTrace.hlsl` 中材质 22 使用 `MachiMaterials.hlsl` 中以米为单位采样的沥青扫描纹理，车辙与路缘汇水后走湿面反射，材质 23 读取现有频谱的 19 个频带。`BoardLighting.w` 标记本景的焦内笔画保护。追踪管线键使用 `root-v15/materials-v2/area-lights-v1`，SBT 和最大递归深度保持不变。
+- `MachiTrace.hlsl` 中材质 22 使用 `MachiMaterials.hlsl` 中以米为单位采样的沥青扫描纹理，车辙与路缘汇水后走湿面反射，材质 23 读取现有频谱的 19 个频带。`BoardLighting.w` 标记本景的焦内笔画保护。追踪管线键使用 `root-v24/materials-v4/area-lights-v3/optical-queue-v2/triangle-info-v4`，SBT 和最大递归深度保持不变。
 
 ### 四景的音乐映射与街口接入
 

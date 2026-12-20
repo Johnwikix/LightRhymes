@@ -1011,6 +1011,9 @@ namespace WinExSpectrumTest.ViewModel
             nameof(AppSettings.FoliaBackground) => nameof(FoliaBackgroundIndex),
             nameof(AppSettings.FoliaImageEffect) => nameof(FoliaImageEffectIndex),
             nameof(AppSettings.FoliaMachiScene) => nameof(FoliaMachiSceneIndex),
+            nameof(AppSettings.FoliaMachiCamera) => nameof(FoliaMachiCameraIndex),
+            nameof(AppSettings.FoliaMachiLod) => nameof(FoliaMachiLodIndex),
+            nameof(AppSettings.FoliaMachiBvhQuality) => nameof(FoliaMachiBvhQualityIndex),
             nameof(AppSettings.FoliaMachiTimeOfDay) => nameof(FoliaMachiTimeOfDayIndex),
             nameof(AppSettings.FoliaMachiWeather) => nameof(FoliaMachiWeatherIndex),
             _ => null

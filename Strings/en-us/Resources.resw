@@ -473,6 +473,18 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaMachiSamplesPerPixel.Description" xml:space="preserve"><value>Lighting samples per rendered pixel per frame. Higher values reduce noise.</value></data>
   <data name="FoliaMachiMaxBounces.Header" xml:space="preserve"><value>Maximum bounces</value></data>
   <data name="FoliaMachiMaxBounces.Description" xml:space="preserve"><value>Reflections or refractions allowed per light path. Higher values capture more indirect light.</value></data>
+  <data name="FoliaMachiGeometry.Header" xml:space="preserve"><value>Scene models and ray tracing</value></data>
+  <data name="FoliaMachiGeometry.Description" xml:space="preserve"><value>Model detail controls what the camera sees. Proxies simplify selected rays and can change shadows and indirect light. Performance varies by scene and GPU.</value></data>
+  <data name="FoliaMachiLod.Header" xml:space="preserve"><value>Model detail (LOD)</value></data>
+  <data name="FoliaMachiLodFull.Content" xml:space="preserve"><value>Original</value></data>
+  <data name="FoliaMachiLodFine.Content" xml:space="preserve"><value>Fine (default)</value></data>
+  <data name="FoliaMachiLodBalanced.Content" xml:space="preserve"><value>Balanced</value></data>
+  <data name="FoliaMachiLodFast.Content" xml:space="preserve"><value>Low</value></data>
+  <data name="FoliaMachiBvhQuality.Header" xml:space="preserve"><value>Ray tracing proxy (BVH)</value></data>
+  <data name="FoliaMachiBvhFull.Content" xml:space="preserve"><value>Off (default)</value></data>
+  <data name="FoliaMachiBvhFine.Content" xml:space="preserve"><value>Fine proxy</value></data>
+  <data name="FoliaMachiBvhBalanced.Content" xml:space="preserve"><value>Balanced proxy</value></data>
+  <data name="FoliaMachiBvhFast.Content" xml:space="preserve"><value>Low-detail proxy</value></data>
   <data name="FoliaMachiDenoiser.Header" xml:space="preserve"><value>Path tracing denoiser</value></data>
   <data name="FoliaMachiDenoiserAuto.Content" xml:space="preserve"><value>Auto (prefer DLSS RR)</value></data>
   <data name="FoliaMachiDenoiserNone.Content" xml:space="preserve"><value>No denoising</value></data>

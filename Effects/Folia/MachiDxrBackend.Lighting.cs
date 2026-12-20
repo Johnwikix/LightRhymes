@@ -134,8 +134,9 @@ internal sealed unsafe partial class MachiDxrBackend
                 {
                     PositionRange = new(Vector3.Transform(source.Center, transform), 6f),
                     Aperture = source.Aperture,
-                    Flags = !source.Steady ? LiveFixture : collectGuards
-                        ? FogGuardMask(source.Center, 6.01f + source.Aperture.Radius) : 0
+                    Flags = source.Instance != 0 ? LiveFixture
+                        : (source.Steady ? 0u : AnimatedFixture) |
+                          (collectGuards ? FogGuardMask(source.Center, 6.01f + source.Aperture.Radius) : 0)
                 };
             }
         }

@@ -10,7 +10,8 @@ namespace WinExSpectrumTest.Effects.Folia;
 
 internal sealed unsafe partial class MachiDxrBackend
 {
-    private const uint TidegateLyricMask = 4;
+    private const uint ModelMask = 1, OceanMask = 2, TidegateLyricMask = 4, DetailMask = 8, MovingMask = 16;
+    private const int DetailInstanceId = 0x800000;
 
     private sealed class Mesh(uint firstIndex, uint kind, uint mask, ID3D12Resource blas, ID3D12Resource scratch,
         BuildRaytracingAccelerationStructureInputs inputs)
@@ -53,7 +54,11 @@ internal sealed unsafe partial class MachiDxrBackend
         public ulong Source, Scratch;
     }
 
-    private Mesh[] _instances = [];
+    // Instances own actor, motion and lighting data. The optional last BLAS
+    // holds the omitted detail and follows the same rigid transform.
+    private Mesh[] _instances = [], _geometry = [];
+    private int _proxyOwner = -1;
+    private uint _proxyTriangleOffset;
     private uint _oceanVertexCount;
     private bool _hasOceanMaterial;
     private bool _hasAlphaGeometry, _hasPaneRange;
@@ -76,7 +81,8 @@ internal sealed unsafe partial class MachiDxrBackend
     internal void ReplaceScene(ReadOnlySpan<FoliaMachi.Vertex> vertices, ReadOnlySpan<uint> indices,
         ReadOnlySpan<byte> signPixels, int signWidth, int signHeight, int staticIndexCount,
         ReadOnlySpan<FoliaMachi.Actor> actors, ReadOnlySpan<FoliaMachi.Light> lights,
-        ReadOnlySpan<FoliaMachi.DynamicLight> dynamicLights = default)
+        ReadOnlySpan<FoliaMachi.DynamicLight> dynamicLights = default, FoliaMachi.ProxyMesh? proxy = null,
+        FoliaMachi.VertexLayout? layout = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (vertices.IsEmpty || indices.IsEmpty || indices.Length % 3 != 0)
@@ -94,7 +100,15 @@ internal sealed unsafe partial class MachiDxrBackend
         {
             _staticLights = lights.ToArray();
             _dynamicLights = dynamicLights.ToArray();
-            InitializeGeometry(vertices, indices, staticIndexCount, actors);
+            InitializeGeometry(vertices, indices, staticIndexCount, actors, proxy, layout ?? new(vertices, default));
+            // ReplaceScene runs after the old submissions are retired. Reuse
+            // the size-dependent buffers unless switching to/from a cached set.
+            if (_primaryHits != null && _hasFogStorage != _canCacheFog)
+            {
+                var previous = _primaryHits;
+                _primaryHits = CreatePrimaryHits();
+                previous.Dispose();
+            }
             InitializeAnalyticLights();
             _sign = KeepScene(_device.CreateCommittedResource(new HeapProperties(HeapType.Default), HeapFlags.None,
                 ResourceDescription.Texture2D(Format.R8G8B8A8_UNorm_SRgb, (uint)signWidth, (uint)signHeight, 1, 1), ResourceStates.CopyDest));
@@ -129,7 +143,7 @@ internal sealed unsafe partial class MachiDxrBackend
 
     private ID3D12Resource Upload<T>(ReadOnlySpan<T> values) where T : unmanaged
     {
-        ID3D12Resource buffer = SceneBuffer((ulong)values.Length * (uint)sizeof(T));
+        ID3D12Resource buffer = SceneBuffer(checked((ulong)values.Length * (uint)sizeof(T)));
         values.CopyTo(new Span<T>(buffer.Map<T>(0), values.Length));
         buffer.Unmap(0);
         return buffer;
@@ -144,18 +158,55 @@ internal sealed unsafe partial class MachiDxrBackend
                     ResourceFlags.AllowUnorderedAccess));
     }
 
+    private ID3D12Resource UploadVertices(ReadOnlySpan<FoliaMachi.Vertex> vertices, FoliaMachi.VertexLayout layout)
+    {
+        if (vertices.Length != layout.Tags.Length)
+            throw new ArgumentException("Mismatched Machi vertex layout.", nameof(layout));
+
+        int count = checked(vertices.Length + layout.WaterCount + layout.Shared.Length);
+        var buffer = SceneBuffer((ulong)count * (uint)sizeof(FoliaMachi.PointData));
+        var points = buffer.Map<FoliaMachi.PointData>(0);
+        try
+        {
+            // Sequential writes only. The upload heap may use write-combined memory.
+            for (int i = 0; i < vertices.Length; i++)
+            {
+                ref readonly var v = ref vertices[i];
+                points[i] = new(ToVector(v.PositionMaterial), layout.Tags[i], v.NormalUvX);
+            }
+            var data = (FoliaMachi.FinishData*)(points + vertices.Length);
+            for (int i = 0; i < layout.WaterCount; i++)
+                data[i] = new(vertices[i].Color, vertices[i].UvY);
+            layout.Shared.AsSpan().CopyTo(new Span<FoliaMachi.FinishData>(data + layout.WaterCount, layout.Shared.Length));
+        }
+        finally
+        {
+            buffer.Unmap(0);
+        }
+        return buffer;
+    }
+
     private void InitializeGeometry(ReadOnlySpan<FoliaMachi.Vertex> vertices, ReadOnlySpan<uint> indices,
-        int staticIndexCount, ReadOnlySpan<FoliaMachi.Actor> actors)
+        int staticIndexCount, ReadOnlySpan<FoliaMachi.Actor> actors, FoliaMachi.ProxyMesh? proxy,
+        FoliaMachi.VertexLayout layout)
     {
         if (actors.IsEmpty) staticIndexCount = indices.Length;
         if (staticIndexCount <= 0 || staticIndexCount > indices.Length || staticIndexCount % 3 != 0)
             throw new ArgumentException("Invalid static Machi triangle range.", nameof(staticIndexCount));
 
-        _verticesUpload = Upload(vertices);
+        if (proxy != null)
+        {
+            if ((uint)proxy.Instance > (uint)actors.Length)
+                throw new ArgumentException("Invalid Machi proxy owner.", nameof(proxy));
+            uint ownerCount = proxy.Instance == 0 ? (uint)staticIndexCount : actors[proxy.Instance - 1].IndexCount;
+            if (proxy.IndexCount <= 0 || proxy.IndexCount % 3 != 0 || proxy.IndexCount >= ownerCount)
+                throw new ArgumentException("Invalid Machi proxy range.", nameof(proxy));
+            _proxyOwner = proxy.Instance;
+            _proxyTriangleOffset = (uint)proxy.IndexCount / 3;
+        }
+        _verticesUpload = UploadVertices(vertices, layout);
         _indicesUpload = Upload(indices);
-        // In the cruise asset the water occupies the vertex prefix and the first BLAS.
-        while (_oceanVertexCount < vertices.Length && vertices[(int)_oceanVertexCount].PositionMaterial.W == 17)
-            _oceanVertexCount++;
+        _oceanVertexCount = (uint)layout.WaterCount;
         if (_oceanVertexCount > 0 && _oceanPipeline == null)
         {
             _oceanRoot = Keep(_device.CreateRootSignature(new RootSignatureDescription1(RootSignatureFlags.None,
@@ -165,11 +216,11 @@ internal sealed unsafe partial class MachiDxrBackend
             {
                 RootSignature = _oceanRoot,
                 ComputeShader = ShaderCompiler.Compile(FoliaShaderLibrary.Load("MachiOcean"), "Displace", "cs_6_0")
-            }, "Machi/Ocean/root-v3/wave-packets/v4"));
+            }, "Machi/Ocean/root-v4/wave-packets/v4"));
         }
-        _vertices = SceneBuffer((ulong)vertices.Length * (uint)sizeof(FoliaMachi.Vertex), HeapType.Default, ResourceStates.CopyDest,
+        _vertices = SceneBuffer(_verticesUpload.Description.Width, HeapType.Default, ResourceStates.CopyDest,
             _oceanVertexCount > 0 ? ResourceFlags.AllowUnorderedAccess : ResourceFlags.None);
-        _indices = SceneBuffer((ulong)indices.Length * sizeof(uint), HeapType.Default, ResourceStates.CopyDest);
+        _indices = SceneBuffer(_indicesUpload.Description.Width, HeapType.Default, ResourceStates.CopyDest);
         _instances = new Mesh[actors.Length + 1];
         _hasPaneRange = _oceanVertexCount == 0 && !actors.IsEmpty && actors[0].Kind == FoliaMachi.PaneActorKind;
         bool alphaGeometry = false;
@@ -181,7 +232,8 @@ internal sealed unsafe partial class MachiDxrBackend
             if (material is 1 or 18) _hasPaneRange = false;
             lastStaticVertex = Math.Max(lastStaticVertex, Math.Max(indices[i], Math.Max(indices[i + 1], indices[i + 2])));
         }
-        _instances[0] = CreateMesh(0, (uint)staticIndexCount, lastStaticVertex + 1, 0, alphaGeometry, deformable: _oceanVertexCount > 0);
+        uint staticCount = _proxyOwner == 0 ? _proxyTriangleOffset * 3 : (uint)staticIndexCount;
+        _instances[0] = CreateMesh(0, staticCount, lastStaticVertex + 1, 0, alphaGeometry, deformable: _oceanVertexCount > 0);
         uint nextIndex = (uint)staticIndexCount;
         for (int i = 0; i < actors.Length; i++)
         {
@@ -205,13 +257,26 @@ internal sealed unsafe partial class MachiDxrBackend
                     break;
                 }
             }
-            _instances[i + 1] = CreateMesh(actor.FirstIndex, actor.IndexCount, (uint)vertices.Length, actor.Kind,
+            uint count = _proxyOwner == i + 1 ? _proxyTriangleOffset * 3 : actor.IndexCount;
+            _instances[i + 1] = CreateMesh(actor.FirstIndex, count, (uint)vertices.Length, actor.Kind,
                 actor.Kind == 6, tidegateLyrics: tidegateLyrics, pane: pane);
             nextIndex += actor.IndexCount;
         }
         if (nextIndex != indices.Length) throw new ArgumentException("Machi actor ranges do not cover the index buffer.", nameof(actors));
 
-        _instanceDescriptions = SceneBuffer(checked((ulong)_instances.Length * 64 * FrameSlots));
+        _geometry = _instances;
+        if (proxy != null)
+        {
+            var owner = _instances[_proxyOwner];
+            if (owner.Mask != ModelMask || (_proxyOwner == 0 ? alphaGeometry : owner.Kind != 7))
+                throw new ArgumentException("Only rigid opaque detail can be split off.", nameof(proxy));
+            uint end = _proxyOwner + 1 < _instances.Length ? _instances[_proxyOwner + 1].FirstIndex : (uint)indices.Length;
+            uint first = owner.FirstIndex + (uint)proxy.IndexCount;
+            var detail = CreateMesh(first, end - first, (uint)vertices.Length, owner.Kind, alphaGeometry: false);
+            _geometry = [.._instances, detail];
+        }
+
+        _instanceDescriptions = SceneBuffer(checked((ulong)_geometry.Length * 64 * FrameSlots));
         _instanceData = SceneBuffer(checked((ulong)_instances.Length * (uint)sizeof(InstanceData) * FrameSlots));
         _instanceDescriptionsMapped = _instanceDescriptions.Map<byte>(0);
         _instanceDataMapped = _instanceData.Map<byte>(0);
@@ -220,14 +285,14 @@ internal sealed unsafe partial class MachiDxrBackend
             Type = RaytracingAccelerationStructureType.TopLevel,
             Flags = RaytracingAccelerationStructureBuildFlags.PreferFastTrace
                 | (_instances.Length > 1 || _oceanVertexCount > 0 ? RaytracingAccelerationStructureBuildFlags.AllowUpdate : RaytracingAccelerationStructureBuildFlags.None),
-            DescriptorsCount = (uint)_instances.Length,
+            DescriptorsCount = (uint)_geometry.Length,
             Layout = ElementsLayout.Array,
             InstanceDescriptions = _instanceDescriptions.GPUVirtualAddress
         };
         (_tlas, _tlasScratch) = Acceleration(_tlasInputs);
         InitializeBlasCompaction();
         PrepareFogBounds(vertices, indices, alphaGeometry);
-        InitializeEmitters(vertices, indices);
+        InitializeEmitters(vertices, indices, layout.Tags);
     }
 
     private Mesh CreateMesh(uint firstIndex, uint count, uint vertexCount, uint kind, bool alphaGeometry,
@@ -244,15 +309,13 @@ internal sealed unsafe partial class MachiDxrBackend
             DescriptorsCount = 1,
             Layout = ElementsLayout.Array,
             GeometryDescriptions = [new RaytracingGeometryDescription(new RaytracingGeometryTrianglesDescription(
-                new GpuVirtualAddressAndStride(_vertices.GPUVirtualAddress, (ulong)sizeof(FoliaMachi.Vertex)),
+                new GpuVirtualAddressAndStride(_vertices.GPUVirtualAddress, (ulong)sizeof(FoliaMachi.PointData)),
                 Format.R32G32B32_Float, vertexCount, transform3x4: 0,
                 indexBuffer: _indices.GPUVirtualAddress + firstIndex * sizeof(uint), indexFormat: Format.R32_UInt, indexCount: count),
                 alphaGeometry || pane ? RaytracingGeometryFlags.None : RaytracingGeometryFlags.Opaque)]
         };
         var (blas, scratch) = Acceleration(inputs);
-        // Ocean skylight tests only bit 0 (the ship). Ordinary secondary
-        // rays include all three bits, including the animated lettering.
-        uint mask = deformable ? 2u : tidegateLyrics ? TidegateLyricMask : 1u;
+        uint mask = deformable ? OceanMask : tidegateLyrics ? TidegateLyricMask : ModelMask;
         return new(firstIndex, kind, mask, blas, scratch, inputs);
     }
 
@@ -271,7 +334,8 @@ internal sealed unsafe partial class MachiDxrBackend
         return .018f + 1.20f * .70f * fill;
     }
 
-    private void InitializeEmitters(ReadOnlySpan<FoliaMachi.Vertex> vertices, ReadOnlySpan<uint> indices)
+    private void InitializeEmitters(ReadOnlySpan<FoliaMachi.Vertex> vertices, ReadOnlySpan<uint> indices,
+        ReadOnlySpan<uint> tags)
     {
         var emitters = new List<Emitter>();
         var weights = new List<float>();
@@ -324,7 +388,7 @@ internal sealed unsafe partial class MachiDxrBackend
                 {
                     triangleInfo[index / 3] = material switch
                     {
-                        1 => 0x80000000u | indices[index],
+                        1 => 0x80000000u | (tags[(int)indices[index]] >> FoliaMachi.VertexLayout.MaterialBits),
                         18 => 0xc0000000u,
                         17 => 0xe0000000u,
                         _ => 0
@@ -459,7 +523,8 @@ internal sealed unsafe partial class MachiDxrBackend
         bool continuousTraffic = false;
         int baseIndex = slot * _instances.Length;
         var data = new Span<InstanceData>(_instanceDataMapped, _instances.Length * FrameSlots)[baseIndex..];
-        var descriptors = new Span<byte>(_instanceDescriptionsMapped, _instances.Length * FrameSlots * 64)[(baseIndex * 64)..];
+        int descriptionBase = slot * _geometry.Length * 64;
+        var descriptors = new Span<byte>(_instanceDescriptionsMapped + descriptionBase, _geometry.Length * 64);
         for (int i = 0; i < _instances.Length; i++)
         {
             var mesh = _instances[i];
@@ -497,7 +562,13 @@ internal sealed unsafe partial class MachiDxrBackend
                 GuardMin = new(mesh.GuardMin, 0), GuardMax = new(mesh.GuardMax, 0)
             };
             mesh.Current = transform;
-            WriteInstance(descriptors.Slice(i * 64, 64), i, transform, mesh.Blas.GPUVirtualAddress, visible ? mesh.Mask : 0u);
+            // Unsplit geometry is shared. Both halves of a rigid mesh move together.
+            uint mask = mesh.Mask;
+            if (_canCacheFog && i > 0 && mesh.Kind != FoliaMachi.PaneActorKind)
+                mask |= MovingMask;
+            WriteInstance(descriptors.Slice(i * 64, 64), i, transform, mesh.Blas.GPUVirtualAddress, visible ? mask : 0u);
+            if (i == _proxyOwner)
+                WriteInstance(descriptors[^64..], DetailInstanceId, transform, _geometry[^1].Blas.GPUVirtualAddress, visible ? DetailMask : 0u);
         }
         if (!_sceneBuilt)
         {
@@ -523,7 +594,7 @@ internal sealed unsafe partial class MachiDxrBackend
 
         if (!_sceneBuilt)
         {
-            foreach (var mesh in _instances)
+            foreach (var mesh in _geometry)
             {
                 commands.BuildRaytracingAccelerationStructure(new(mesh.Blas.GPUVirtualAddress, mesh.Inputs, 0, mesh.Scratch.GPUVirtualAddress));
                 commands.ResourceBarrierUnorderedAccessView(mesh.Blas);
@@ -541,7 +612,7 @@ internal sealed unsafe partial class MachiDxrBackend
         if (changed)
         {
             var inputs = _tlasInputs;
-            inputs.InstanceDescriptions = _instanceDescriptions.GPUVirtualAddress + (ulong)baseIndex * 64;
+            inputs.InstanceDescriptions = _instanceDescriptions.GPUVirtualAddress + (ulong)descriptionBase;
             if (_sceneBuilt) commands.ResourceBarrierUnorderedAccessView(_tlas);
             // A single rigid instance has no update allocation. Rebuild its
             // TLAS when the compact copy changes the only BLAS address.
@@ -573,7 +644,11 @@ internal sealed unsafe partial class MachiDxrBackend
         commands.SetComputeRoot32BitConstants(0, 14, constants, 0);
         commands.SetComputeRootUnorderedAccessView(1, _vertices.GPUVirtualAddress);
         commands.SetPipelineState(_oceanPipeline!);
-        commands.Dispatch((_oceanVertexCount + 63) / 64, 1, 1);
+        uint groups = (_oceanVertexCount + 63) / 64;
+        // A single row can dispatch at most 65,535 groups. Larger authored
+        // seas use rows of 1,024 groups (65,536 vertices), as in Displace.
+        if (groups <= 65535) commands.Dispatch(groups, 1, 1);
+        else commands.Dispatch(1024, (groups + 1023) / 1024, 1);
         commands.ResourceBarrierTransition(_vertices, Write, Read);
         if (!_sceneBuilt) return;
 
@@ -609,8 +684,8 @@ internal sealed unsafe partial class MachiDxrBackend
         ReleaseUpload(_signUpload);
         _surfaces.ReleaseStaging();
         _setDressing.ReleaseStaging();
-        for (int i = _oceanVertexCount > 0 ? 1 : 0; i < _instances.Length; i++)
-            ReleaseUpload(_instances[i].Scratch);
+        for (int i = _oceanVertexCount > 0 ? 1 : 0; i < _geometry.Length; i++)
+            ReleaseUpload(_geometry[i].Scratch);
         _initialUploadSlot = -1;
     }
 
@@ -631,7 +706,9 @@ internal sealed unsafe partial class MachiDxrBackend
         for (int i = _sceneOwned.Count - 1; i >= 0; i--) _sceneOwned[i].Dispose();
         _sceneOwned.Clear();
         _blasCompaction = null;
-        _instances = [];
+        _geometry = _instances = [];
+        _proxyOwner = -1;
+        _proxyTriangleOffset = 0;
         _oceanVertexCount = 0;
         _hasOceanMaterial = false;
         _hasAlphaGeometry = _hasPaneRange = false;

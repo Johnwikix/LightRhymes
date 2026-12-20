@@ -298,41 +298,48 @@ float3 LensDefocus(float2 uv, float3 centerColor, float centerAlpha, out float c
     [branch] if (extent < .40) return centerColor;
     float foreground = smoothstep(.38, 1.15, -mid);
     float background = smoothstep(.38, 1.15, mid);
-    float4 nearLayer = 0, farLayer = 0, behind = 0;
+    // A signed circle of confusion has at most one contributing
+    // background layer. Share its colour weights across the two cases.
+    float4 nearLayer = 0, backLayer = 0;
     const int pairs = 48;
     float2 direction = float2(.92387953, .38268343);
     float2 step = extent / Screen.xy;
+    uint w,h;
+    BackgroundHistoryTexture.GetDimensions(w,h);
+    float2 depthSize = float2(w,h);
+    int2 last = int2(w-1,h-1);
+    float2 center = (uv + DepthUvOffset) * depthSize;
     [unroll] for (int i = 0; i < pairs; i++)
     {
         float ring = sqrt((i + .5) / pairs);
         float r = ring * extent;
         float2 delta = direction * ring * step;
+        float2 depthDelta = delta * depthSize;
         direction = float2(-.73736888 * direction.x - .67549029 * direction.y,
                             .67549029 * direction.x - .73736888 * direction.y);
         [unroll] for (int side = -1; side <= 1; side += 2)
         {
             float2 coord = uv + delta * side;
             float4 tap = LayerTexture.SampleLevel(LinearClamp, coord, 0);
-            float radius = CoC(SurfaceDepth(coord * Screen.xy), infinityRadius, limit);
+            int2 at = clamp(int2(floor(center + depthDelta * side)), 0, last);
+            float radius = CoC(BackgroundHistoryTexture.Load(int3(at,0)).x, infinityRadius, limit);
             if (tap.a > 1) radius = 0;
             float4 sample = float4(tap.rgb, 1);
             float nearRadius = max(0, -radius);
             float nearWeight = smoothstep(.38, 1.15, nearRadius) * saturate(nearRadius - r + .5);
             nearLayer += sample * (nearWeight / max(.56, nearRadius * nearRadius));
             float farWeight = saturate(min(mid, radius) - r + .5) * smoothstep(0, .75, radius);
-            farLayer += sample * farWeight;
             // Estimate the uncovered background at the near edge. Keep
             // thin in-focus wires out of gathers for the distant skyline.
-            behind += sample * saturate(radius - mid - .8) * saturate(-mid - r + .5);
+            float uncovered = saturate(radius - mid - .8) * saturate(-mid - r + .5);
+            backLayer += sample * (mid < 0 ? uncovered : farWeight);
         }
     }
     float3 back = centerColor;
-    if (farLayer.w > .001)
-        back = lerp(back, farLayer.rgb / farLayer.w, background);
-    if (behind.w > .001)
-        back = lerp(back, behind.rgb / behind.w, foreground);
+    if (backLayer.w > .001)
+        back = lerp(back, backLayer.rgb / backLayer.w, foreground + background);
     float coverage = saturate(nearLayer.w * extent * extent / (2 * pairs));
-    if (behind.w < .001) coverage = max(coverage, foreground);
+    if (backLayer.w < .001) coverage = max(coverage, foreground);
     coreFocus = (1 - .75 * background) * (1 - .75 * coverage);
     return nearLayer.w > .00001 ? lerp(back, nearLayer.rgb / nearLayer.w, coverage) : back;
 }

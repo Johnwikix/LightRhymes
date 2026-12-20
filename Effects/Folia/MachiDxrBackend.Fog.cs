@@ -9,13 +9,16 @@ internal sealed unsafe partial class MachiDxrBackend
     // density, sources and every potential shadow caster stay accounted for.
     // Hits on animated surfaces, lyrics and moving lights are always sampled.
     private const int GuardShift = 3;
-    private const uint LiveFixture = 4;
+    private const uint LiveFixture = 4, AnimatedFixture = 1u << 31;
+    // Each cell stores a depth-keyed RGB sum, a 128-light mask and two
+    // 24-bit masks per cached fixture.
+    private const int FogCellBytes = 32 + MachiDxrShaders.FogCacheSlots * 8;
     private enum FogMode : uint { Full, Store, Reuse }
 
     private readonly record struct FogInputs(Matrix4x4 Rays, float Focus, float Density,
         float Artificial, float Headlights, int Beams, uint Patches, bool NoVacancy);
 
-    private bool _canCacheFog, _fogStored;
+    private bool _canCacheFog, _hasFogStorage, _fogStored;
     private FogInputs _fogInputs;
     private uint _fogCellOffset;
 
@@ -23,7 +26,7 @@ internal sealed unsafe partial class MachiDxrBackend
     {
         // A cutout in the static mesh can change opacity on every frame.
         // Animated cutouts in their own instances are covered by the bounds.
-        _canCacheFog = !cutouts && _oceanVertexCount == 0 && _instances.Length - 1 <= 32 - GuardShift;
+        _canCacheFog = _hasPaneRange && !cutouts && _oceanVertexCount == 0 && _instances.Length - 1 <= 31 - GuardShift;
         _fogStored = false;
         if (!_canCacheFog) return;
         for (int i = 1; i < _instances.Length; i++)
@@ -73,7 +76,8 @@ internal sealed unsafe partial class MachiDxrBackend
     }
 
     // Bits 0 and 1 hold the profile. Bit 2 marks live or moving emission.
-    // The remaining bits identify movable instances within light range.
+    // Bits 3 through 30 identify potential moving casters. Bit 31 marks
+    // a stationary emitter with time-varying radiance, including live text.
     private uint FogGuardMask(Vector3 center, float reach)
     {
         uint guards = 0;
@@ -90,7 +94,7 @@ internal sealed unsafe partial class MachiDxrBackend
 
     private FogMode SelectFogMode(in MachiDxrFrame frame, float headlights, bool reset)
     {
-        if (!_canCacheFog || _primaryHits == null || frame.Fog <= 0 ||
+        if (!_canCacheFog || !_hasFogStorage || _primaryHits == null || frame.Fog <= 0 ||
             _analyticCount + _fogEmitterCount > FogTableCapacity)
         {
             _fogStored = false;

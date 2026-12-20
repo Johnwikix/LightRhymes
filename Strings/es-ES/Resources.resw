@@ -414,6 +414,18 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaMachiSamplesPerPixel.Description" xml:space="preserve"><value>Muestras de iluminación por píxel renderizado por frame. Valores más altos reducen el ruido.</value></data>
   <data name="FoliaMachiMaxBounces.Header" xml:space="preserve"><value>Máximo de rebotes</value></data>
   <data name="FoliaMachiMaxBounces.Description" xml:space="preserve"><value>Reflacciones o refracciones permitidas por camino de luz. Valores más altos capturan más luz indirecta.</value></data>
+  <data name="FoliaMachiGeometry.Header" xml:space="preserve"><value>Modelos de escena y trazado de rayos</value></data>
+  <data name="FoliaMachiGeometry.Description" xml:space="preserve"><value>El detalle del modelo determina la geometría visible. Los modelos auxiliares para ciertos rayos pueden alterar las sombras y la luz indirecta. El rendimiento depende de la escena y la GPU.</value></data>
+  <data name="FoliaMachiLod.Header" xml:space="preserve"><value>Detalle del modelo (LOD)</value></data>
+  <data name="FoliaMachiLodFull.Content" xml:space="preserve"><value>Original</value></data>
+  <data name="FoliaMachiLodFine.Content" xml:space="preserve"><value>Alto (predeterminado)</value></data>
+  <data name="FoliaMachiLodBalanced.Content" xml:space="preserve"><value>Equilibrado</value></data>
+  <data name="FoliaMachiLodFast.Content" xml:space="preserve"><value>Bajo</value></data>
+  <data name="FoliaMachiBvhQuality.Header" xml:space="preserve"><value>Modelo auxiliar (BVH)</value></data>
+  <data name="FoliaMachiBvhFull.Content" xml:space="preserve"><value>No (predeterminado)</value></data>
+  <data name="FoliaMachiBvhFine.Content" xml:space="preserve"><value>Alto</value></data>
+  <data name="FoliaMachiBvhBalanced.Content" xml:space="preserve"><value>Equilibrado</value></data>
+  <data name="FoliaMachiBvhFast.Content" xml:space="preserve"><value>Bajo</value></data>
   <data name="FoliaMachiDenoiser.Header" xml:space="preserve"><value>Reducción de ruido del trazado de caminos</value></data>
   <data name="FoliaMachiDenoiserAuto.Content" xml:space="preserve"><value>Automático (prefiere DLSS RR)</value></data>
   <data name="FoliaMachiDenoiserNone.Content" xml:space="preserve"><value>Sin reducción de ruido</value></data>

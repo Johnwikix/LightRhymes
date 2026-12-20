@@ -110,7 +110,7 @@ internal sealed unsafe partial class MachiDxrBackend
                     try
                     {
                         passes[i] = GpuPipelineCache.CreateBackgroundCompute(device, description,
-                            $"Machi/Trace/root-v19/materials-v4/area-lights-v3/optical-queue-v1/triangle-info-v2/{pass}/{i}", cacheGeneration);
+                            $"Machi/Trace/root-v24/materials-v4/area-lights-v3/optical-queue-v2/triangle-info-v4/{pass}/{i}", cacheGeneration);
                     }
                     catch (SharpGenException error) when (MachiDxrShaders.FallbackPass(i) != i &&
                         error.HResult is unchecked((int)0x80070057) or unchecked((int)0x80004001) or unchecked((int)0x887A0004))

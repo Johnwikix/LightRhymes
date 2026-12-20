@@ -1,6 +1,9 @@
 """Paved blocks, road junctions, and covered traffic approaches for Machi."""
 
 
+# Project the road-facing side six millimetres past the pavement. Coplanar
+# vertical faces let a ray hit either the concrete or the stone after a BVH rebuild.
+CURB_LIP = .006
 SET_EDGE = 6.0
 GROUND_LIMIT = 180.0
 VISIBLE_CURBS = 46.0
@@ -99,7 +102,7 @@ def _street_edges(kit, along_x, extent, sides, low_line, high_line, gaps, curb, 
     for start, end in _runs(*extent, gaps):
         if end - start <= .18:
             continue
-        for band in ((sides[0] - .15, sides[0]), (sides[1], sides[1] + .15)):
+        for band in ((sides[0] - .15, sides[0] + CURB_LIP), (sides[1] - CURB_LIP, sides[1] + .15)):
             curbs(kit, "Junction curb stones", *_orient(along_x, start, end, *band), .134, curb,
                   length=1.05 if short else 1.35)
         for line in (low_line, high_line):
@@ -133,11 +136,11 @@ def _station_edges(kit, concrete, curb, paint, seal):
     # Drop whole stones in front of the reception bays and both overflow lots.
     entrances = ((-15.4, -9.9), (6, 8.50), (12.25, 17.10))
     for start, stop in _runs(-VISIBLE_CURBS, VISIBLE_CURBS, [(-6, 6), *branches]):
-        curbs(kit, "Forecourt service curb", start, stop, 2.19, 2.35, .126, curb, length=1.20,
+        curbs(kit, "Forecourt service curb", start, stop, 2.19, STATION_ROAD[0] + CURB_LIP, .126, curb, length=1.20,
               driveways=entrances)
     for start, stop in _runs(-VISIBLE_CURBS, VISIBLE_CURBS, [*STATION_DRIVES, *branches]):
         paving(kit, "Station/Supported roadside sidewalk", start, stop, *STATION_FAR_WALK, .120, concrete)
-        curbs(kit, "Station/Far roadside curb", start, stop, 6.80, 6.98, .126, curb, length=1.15)
+        curbs(kit, "Station/Far roadside curb", start, stop, STATION_FAR_WALK[0] - CURB_LIP, 6.98, .126, curb, length=1.15)
     for left, right in STATION_DRIVES:
         _driveway(kit, left, right, concrete)
     for start, stop in _runs(-17, 17, STATION_DRIVES):
@@ -171,12 +174,12 @@ def _portal(kit, along_x, direction, corridor, wall, liner, coping, lamp):
     center = (PORTAL_END + PORTAL_START) / 2
     for side, edge in ((-1, inner_left), (1, inner_right)):
         box("Continuous retaining wall", center, 2.045, edge + side * .30, length, 4.19, .60, liner)
-        box("Pier at tunnel mouth", PORTAL_START + .36, 2.08, edge + side * .34, .72, 4.24, .70, wall)
+        box("Pier at tunnel mouth", PORTAL_START + .32, 2.08, edge + side * .34, .72, 4.24, .70, wall)
         box("Roadside parapet", center, 4.78, edge + side * .39, length, .40, .25, coping)
         # The open approach retains a shoulder on both sides up to the mouth.
         box("Approach wing wall", PORTAL_START - 1.35, .48, edge + side * .30, 2.7, 1.04, .43, wall)
     box("Continuous opaque deck", center, 4.37, middle, length, .54, width + 1.22, wall)
-    box("End beam above the mouth", PORTAL_START + .25, 4.40, middle, .50, .61, width + 1.45, coping)
+    box("End beam above the mouth", PORTAL_START + .18, 4.40, middle, .50, .61, width + 1.45, coping)
     for along in (57, 68, 82, 97):
         box("Recessed tunnel light", along, 4.074, middle, .57, .045, .13, lamp)
 

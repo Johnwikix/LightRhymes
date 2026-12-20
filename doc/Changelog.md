@@ -2,6 +2,18 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-20 光迹万象五景增加模型细节与光追代理设置
+
+- `Build/FoliaMachi`、`External/Folia/Machi` 增加精细、均衡、精简三档离线网格，按两套镜头的广角、长焦及竖屏取景保护招牌、灯面、车轮、炊具反光和近船波浪。
+- `TownAdjustments.cs`、`station.machi.br` 将加油站重合的六罐机油分成两排，四档均保留罐底与货架的接触面。
+- `wide_streets.py`、`neighborhood.py`、`marine.py`、`cyberpunk.py` 错开路缘、隧道、外墙、舱室和斑马线重叠的表面，避免重新构建加速结构后材质交替闪烁。
+- `FoliaMachi.Lod.cs`、`FoliaScenePreparation.cs`、`RayscapeGpuEffect.cs` 按场景与档位异步加载，在渲染线程安全切换，丢弃过时请求。
+- `FoliaMachi.VertexLayout.cs`、`MachiDxrBackend.Geometry.cs`、`MachiTrace.hlsl`、`MachiOcean.hlsl` 合并重复的顶点材质属性，保留水面独立的波浪与运动数据。
+- `FoliaMachi.Bvh.cs`、`MachiDxrBackend.Geometry.cs`、`MachiTrace.hlsl` 将主体与细节放入互补的加速结构，部分阴影和后续反弹可选用三档代理。相机和首层镜面连接保留所选模型的完整细节。
+- `MachiDxrShaders.cs`、`MachiFog.hlsl`、`Machi.hlsl` 为无日月直射的画面精简着色计算，按采样相位安排雾光计算，固定镜头复用静态雾光，保留运动光源、动态遮挡和景深采样。
+- `AppSettings`、`SaveSetting`、`DataJsonService`、`SettingViewModel`、`WindowSettingsPage.xaml`、八份资源增加独立下拉框。旧配置默认精细模型、关闭代理，选择原始模型并关闭代理可恢复完整几何。
+- `MachiDxrShaders.cs`、`MachiTrace.hlsl`、`Machi.hlsl` 按灯面包围球排除光锥外的采样点，可见时才计算所选发光面的辐射，给日月直射均为零的光线重建帧增加专用着色器，景深复用互斥的背景累加器，第三维 Sobol 采样按位分组计算。
+
 ## 2026-12-19 光迹万象修复车轮、棕榈与五景远景，降低光追耗时和显存占用
 
 - `Build/FoliaMachi/wheels.py`、`TownPacker.cs`、`FoliaMachi.Actors.cs` 让便利店和加油站的过路车按行驶距离和轮胎半径滚动，卡钳随车身固定，四条行驶方向和前后轴共用车辆进出场时序。
