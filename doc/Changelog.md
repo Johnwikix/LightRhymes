@@ -2,6 +2,13 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-20 辞曲新境加入自动分离歌词翻译行逻辑
+
+- `Services/Lyrics/MixedTranslationSeparator.cs` 移植自 `music_player` 的混排翻译分离规则，仅作展示投影，不改写原始文件、数据库或手动选择。
+- `Services/Lyrics/OriginalSoundLyricsSource.cs`、`Services/FoliaPlaybackService.cs`、`App.xaml.cs` 按系统首选语言仅对手动导入/选择及播放器本地文件、数据库歌词启用自动分离；自动在线结果与缓存保持原样。
+- `External/Lyricify.Lyrics.Helper/Parsers/LrcParser.cs` 修复 `[offset:]` 负值及大小写解析，避免分离后的增强 LRC 与纯文本译轨时间戳错位。
+- `Model/AppSettings.cs`、`Model/SaveSetting.cs`、`Service/DataJsonService.cs`、`ViewModel/SettingViewModel*.cs`、`View/WindowSettingsPage.xaml` 及八种语言资源新增「自动分离歌词翻译」开关（默认开启，切换后即时重新投影）。
+
 ## 2026-12-20 光迹万象优化 NRD 和无降噪运镜
 
 - `MachiTrace.hlsl` 将 1 SPP 的间接光优化扩展到 NRD 和无降噪模式。NRD 保留玻璃反射与透射两路光照，无降噪额外保留湿面双路反射采样。

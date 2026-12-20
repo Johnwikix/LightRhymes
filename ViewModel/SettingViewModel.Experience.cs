@@ -20,6 +20,7 @@ public partial class SettingViewModel
 
     public bool OnlineLyricsEnabled { get => _settings.OnlineLyricsEnabled; set => _settings.OnlineLyricsEnabled = value; }
     public bool ShowLyricsTranslation { get => _settings.ShowLyricsTranslation; set => _settings.ShowLyricsTranslation = value; }
+    public bool AutoSeparateLyricTranslation { get => _settings.AutoSeparateLyricTranslation; set => _settings.AutoSeparateLyricTranslation = value; }
     public bool ReduceWhenSilent { get => _settings.ReduceWhenSilent; set => _settings.ReduceWhenSilent = value; }
     public bool ReduceOnBattery { get => _settings.ReduceOnBattery; set => _settings.ReduceOnBattery = value; }
     public bool PauseWhenCovered { get => _settings.PauseWhenCovered; set => _settings.PauseWhenCovered = value; }

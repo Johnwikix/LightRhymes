@@ -779,7 +779,7 @@ namespace WinExSpectrumTest.ViewModel
                 nameof(AppSettings.FoliaMachiGpuQualityOverride) or nameof(AppSettings.FoliaMachiGpuQuality) or
                 nameof(AppSettings.FoliaMachiSamplesPerPixel) or nameof(AppSettings.FoliaMachiMaxBounces)))
                 OnPropertyChanged(nameof(QualityIndex));
-            if (name is nameof(AppSettings.OnlineLyricsEnabled) or nameof(AppSettings.ShowLyricsTranslation))
+            if (name is nameof(AppSettings.OnlineLyricsEnabled) or nameof(AppSettings.ShowLyricsTranslation) or nameof(AppSettings.AutoSeparateLyricTranslation))
             {
                 _owner.FoliaPlayback.RefreshOptions();
                 OnPropertyChanged(name);

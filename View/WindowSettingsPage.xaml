@@ -254,6 +254,10 @@
                             <ToggleSwitch AutomationProperties.LabeledBy="{x:Bind ShowLyricsTranslationCard}"
                                 IsOn="{x:Bind ViewModel.ShowLyricsTranslation, Mode=TwoWay}" />
                         </controls:SettingsCard>
+                        <controls:SettingsCard x:Name="AutoSeparateLyricTranslationCard" x:Uid="AutoSeparateLyricTranslation">
+                            <ToggleSwitch AutomationProperties.LabeledBy="{x:Bind AutoSeparateLyricTranslationCard}"
+                                IsOn="{x:Bind ViewModel.AutoSeparateLyricTranslation, Mode=TwoWay}" />
+                        </controls:SettingsCard>
                         <controls:SettingsCard x:Name="OffsetCard" x:Uid="OffsetCard" IsEnabled="{x:Bind ViewModel.HasSong, Mode=OneWay}">
                             <NumberBox Minimum="-30" Maximum="30" SmallChange="0.1" LargeChange="1" Width="152"
                                 AutomationProperties.LabeledBy="{x:Bind OffsetCard}" SpinButtonPlacementMode="Inline"

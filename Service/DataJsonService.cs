@@ -52,6 +52,7 @@ namespace WinExSpectrumTest.Service
             runtime.SongOffsets = settings.SongOffsets;
             runtime.OnlineLyricsEnabled = settings.OnlineLyricsEnabled;
             runtime.ShowLyricsTranslation = settings.ShowLyricsTranslation;
+            runtime.AutoSeparateLyricTranslation = settings.AutoSeparateLyricTranslation;
             runtime.ReduceWhenSilent = settings.ReduceWhenSilent;
             runtime.ReduceOnBattery = settings.ReduceOnBattery;
             runtime.PauseWhenCovered = settings.PauseWhenCovered;
@@ -262,6 +263,7 @@ namespace WinExSpectrumTest.Service
                 SongOffsets = runtime.SongOffsets,
                 OnlineLyricsEnabled = runtime.OnlineLyricsEnabled,
                 ShowLyricsTranslation = runtime.ShowLyricsTranslation,
+                AutoSeparateLyricTranslation = runtime.AutoSeparateLyricTranslation,
                 ReduceWhenSilent = runtime.ReduceWhenSilent,
                 ReduceOnBattery = runtime.ReduceOnBattery,
                 PauseWhenCovered = runtime.PauseWhenCovered,

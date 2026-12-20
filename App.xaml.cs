@@ -20,6 +20,7 @@ namespace WinExSpectrumTest
     public partial class App : Application
     {
         internal static bool IsChineseLanguage { get; private set; }
+        internal static string? PreferredLanguage { get; private set; }
         public static MediaInfoService MediaInfoService { get; private set; } = new();
         private static VisualizerWindowManager? _windows;
         internal static Rendering.GpuShaderWarmup ShaderWarmup { get; } = new();
@@ -40,6 +41,7 @@ namespace WinExSpectrumTest
                 // Replace the persisted en/zh override before XAML resolves any resources.
                 var languages = GlobalizationPreferences.Languages;
                 string language = SelectLanguage(languages);
+                PreferredLanguage = languages.Count > 0 ? languages[0] : null;
                 IsChineseLanguage = languages.Count > 0 && languages[0].StartsWith("zh", StringComparison.OrdinalIgnoreCase);
                 if (Windows.Globalization.ApplicationLanguages.PrimaryLanguageOverride != language)
                     Windows.Globalization.ApplicationLanguages.PrimaryLanguageOverride = language;

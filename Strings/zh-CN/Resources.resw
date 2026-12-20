@@ -861,6 +861,8 @@ CPU 工作 {3:F2} ms | Present {4:F2} ms | GPU 等待 {5:F2} ms
   <data name="OnlineLyricsEnabled.Header" xml:space="preserve"><value>在线匹配歌词</value></data>
   <data name="OnlineLyricsEnabled.Description" xml:space="preserve"><value>将曲名、艺术家等信息发送给 QQ 音乐、酷狗、网易云或 LRCLIB。关闭后此窗口仅使用本地来源。</value></data>
   <data name="ShowLyricsTranslation.Header" xml:space="preserve"><value>显示译文</value></data>
+  <data name="AutoSeparateLyricTranslation.Header" xml:space="preserve"><value>自动分离歌词翻译</value></data>
+  <data name="AutoSeparateLyricTranslation.Description" xml:space="preserve"><value>尝试从导入的歌词以及播放器本地文件或数据库歌词中分离原文与译文。</value></data>
   <data name="OffsetCard.Header" xml:space="preserve"><value>本曲歌词偏移（秒）</value></data>
   <data name="OffsetCard.Description" xml:space="preserve"><value>正数延后显示，负数提前。按窗口和歌曲保存。</value></data>
   <data name="MatchCard.Header" xml:space="preserve"><value>本曲歌词</value></data>

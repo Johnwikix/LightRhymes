@@ -138,11 +138,11 @@ namespace Lyricify.Lyrics.Parsers
                         if (curChar == ']')
                         {
                             string attributeValue;
-                            if (attributeName == "offset")
+                            if (attributeName.Equals("offset", StringComparison.OrdinalIgnoreCase))
                             {
-                                offset = timeCalculationCache;
-                                timeCalculationCache = 0;
-                                attributeValue = offset.ToString();
+                                int.TryParse(input[curStateStartPosition..i], System.Globalization.NumberStyles.Integer,
+                                    System.Globalization.CultureInfo.InvariantCulture, out offset);
+                                attributeValue = offset.ToString(System.Globalization.CultureInfo.InvariantCulture);
                             }
                             else
                             {
@@ -170,11 +170,6 @@ namespace Lyricify.Lyrics.Parsers
                             attributeName = string.Empty;
                             state = CurrentState.None;
                             break;
-                        }
-                        if (attributeName == "offset")
-                        {
-                            timeCalculationCache = timeCalculationCache * 10 + curChar - '0';
-                            continue;
                         }
                         break;
                     case CurrentState.Timestamp:

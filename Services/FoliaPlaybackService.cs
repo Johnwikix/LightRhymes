@@ -494,6 +494,9 @@ internal sealed class FoliaPlaybackService
                 }
             }
             token.ThrowIfCancellationRequested();
+            bool separateMixed = _settings.AutoSeparateLyricTranslation && (manual is not null || player.SeparateMixedTranslation);
+            if (content is not null && separateMixed)
+                content = MixedTranslationSeparator.Separate(content, App.PreferredLanguage, token);
             var lines = content is null ? [] : FoliaSong.Parse(content.Original, content.Translation, track.Duration);
             // Online providers (including our cache) supply Chinese translations. Player files/database
             // are user-owned content, so retain their translations regardless of the app language.

@@ -10,7 +10,7 @@ using WinExSpectrumTest.Manager;
 namespace WinExSpectrumTest.Services.Lyrics;
 
 internal sealed record PlayerLyricsResult(LyricsContent? Content, bool AllowOnline = true, bool ShowTranslation = true,
-    int OffsetMs = 0, bool AllowCache = true, bool AwaitingDuration = false);
+    int OffsetMs = 0, bool AllowCache = true, bool AwaitingDuration = false, bool SeparateMixedTranslation = false);
 
 /// <summary>Reads the player's published on-disk contract without constructing any of its services.</summary>
 internal sealed class OriginalSoundLyricsSource
@@ -74,14 +74,14 @@ internal sealed class OriginalSoundLyricsSource
             {
                 case "database":
                     // Parsing begins after closing the transaction, which keeps the SQLite reader lock short.
-                    if (IsUsable(stored.Content, track.Duration)) return result with { Content = stored.Content };
-                    if (IsUsable(stored.LegacyFallback, track.Duration)) return result with { Content = stored.LegacyFallback };
+                    if (IsUsable(stored.Content, track.Duration)) return result with { Content = stored.Content, SeparateMixedTranslation = true };
+                    if (IsUsable(stored.LegacyFallback, track.Duration)) return result with { Content = stored.LegacyFallback, SeparateMixedTranslation = true };
                     break;
                 case "file" when !stored.Remote:
                     try
                     {
                         var local = await ReadLocalAsync(stored.Path, preferences.LocalLyricsFormatOrder, track.Duration, token).ConfigureAwait(false);
-                        if (local is not null) return result with { Content = local };
+                        if (local is not null) return result with { Content = local, SeparateMixedTranslation = true };
                     }
                     catch (Exception ex) when (IsReadFailure(ex)) { App.WriteCrashLog("OriginalSound sidecar path", ex.Message, ex); }
                     break;

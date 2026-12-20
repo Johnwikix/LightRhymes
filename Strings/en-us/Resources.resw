@@ -861,6 +861,8 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="OnlineLyricsEnabled.Header" xml:space="preserve"><value>Match lyrics online</value></data>
   <data name="OnlineLyricsEnabled.Description" xml:space="preserve"><value>Send track details such as title and artist to QQ Music, Kugou, NetEase or LRCLIB. Turn off for local sources only in this window.</value></data>
   <data name="ShowLyricsTranslation.Header" xml:space="preserve"><value>Show translations</value></data>
+  <data name="AutoSeparateLyricTranslation.Header" xml:space="preserve"><value>Automatically separate lyric translations</value></data>
+  <data name="AutoSeparateLyricTranslation.Description" xml:space="preserve"><value>Try to separate translations from original lyrics in imported lyrics, local lyric files, and player database lyrics.</value></data>
   <data name="OffsetCard.Header" xml:space="preserve"><value>Timing for this track (seconds)</value></data>
   <data name="OffsetCard.Description" xml:space="preserve"><value>Positive delays lyrics. Negative advances them. Saved by track and window.</value></data>
   <data name="MatchCard.Header" xml:space="preserve"><value>Lyrics for this track</value></data>

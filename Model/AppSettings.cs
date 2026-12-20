@@ -38,6 +38,8 @@ namespace WinExSpectrumTest.Model
         public bool OnlineLyricsEnabled { get => _onlineLyricsEnabled; set => Set(ref _onlineLyricsEnabled, value); }
         private bool _showLyricsTranslation = true;
         public bool ShowLyricsTranslation { get => _showLyricsTranslation; set => Set(ref _showLyricsTranslation, value); }
+        private bool _autoSeparateLyricTranslation = true;
+        public bool AutoSeparateLyricTranslation { get => _autoSeparateLyricTranslation; set => Set(ref _autoSeparateLyricTranslation, value); }
         private bool _reduceWhenSilent = false;
         public bool ReduceWhenSilent { get => _reduceWhenSilent; set => Set(ref _reduceWhenSilent, value); }
         private bool _reduceOnBattery = false;
