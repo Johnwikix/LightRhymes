@@ -2,6 +2,15 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-21 光迹万象雨雪跟随场景灯光
+
+- `MachiDxrBackend.Weather.cs`、`MachiEmission.hlsl` 按场景发光面和灯具建立局部灯光网格，五个场景的雨雪复用频谱屏、舷窗、霓虹和音量窗的实时发光参数，便利店与加油站还会受驶过车辆的前灯照亮。
+- `MachiWeather.hlsl`、`Machi.hlsl`、`RayscapeGpuEffect.cs` 为雨丝、滴水、溅雨和雪花加入环境光、日月光、闪电与阴影，插帧同步频谱变化。DXR 1.1 使用场景几何查询遮挡，兼容路径使用屋檐投影。
+
+## 2026-12-21 光迹万象移除海上邮轮窗帘
+
+- `marine.py`、`cruise.py` 和 `cruise.machi.br` 移除客舱、餐厅及船首船尾窗前的帘布与折帘，避免遮挡频谱窗光，保留玻璃、窗框及原有灯光映射。
+
 ## 2026-12-20 辞曲新境加入自动分离歌词翻译行逻辑
 
 - `Services/Lyrics/MixedTranslationSeparator.cs` 移植自 `music_player` 的混排翻译分离规则，仅作展示投影，不改写原始文件、数据库或手动选择。

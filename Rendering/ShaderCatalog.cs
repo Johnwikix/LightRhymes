@@ -29,7 +29,11 @@ internal static class ShaderCatalog
         compile(FoliaShaderLibrary.Background("Stage"), "MachiPanelVS", "vs_5_0");
         compile(FoliaShaderLibrary.Background("Stage"), "MachiPanelPS", "ps_5_0");
         Pair(FoliaShaderLibrary.Background("Machi"), "Fullscreen", "AtmospherePS", "LensPS", "MachiSdrOutputPS");
-        Pair(FoliaShaderLibrary.Background("Machi"), "WeatherVS", "WeatherPS");
+        Pair(FoliaShaderLibrary.Background("Machi"), "BowSprayVS", "WeatherPS");
+        compile(FoliaShaderLibrary.Background("Machi"), "WeatherVS", "vs_6_3");
+        compile(FoliaShaderLibrary.Background("Machi"), "WeatherPS", "ps_6_3");
+        compile(FoliaShaderLibrary.InlineWeather, "WeatherVS", "vs_6_5");
+        compile(FoliaShaderLibrary.InlineWeather, "WeatherPS", "ps_6_5");
         Pair(FoliaShaderLibrary.Background("Machi"), "SteamVS", "SteamPS");
         Pair(FoliaShaderLibrary.Background("Machi"), "TidegateLyricsVS", "TidegateLyricsPS");
         compile(FoliaShaderLibrary.Load("MachiOcean"), "Displace", "cs_6_0");

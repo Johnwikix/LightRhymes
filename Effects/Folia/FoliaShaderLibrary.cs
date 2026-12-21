@@ -15,7 +15,12 @@ internal static class FoliaShaderLibrary
         {
             string sky = name == "MachiOcean" ? "" : Read("MachiSky") + "\n";
             string surface = name == "MachiTrace" ? "" : Read("MachiSeaSurface") + "\n";
-            return sky + Read("MachiOceanHorizon") + "\n" + surface + Read(name);
+            string source = Read(name);
+            if (name == "Machi")
+                source = source.Replace("#include \"MachiWeather.hlsl\"", Read("MachiWeather"));
+            if (name != "MachiOcean")
+                source = source.Replace("#include \"MachiEmission.hlsl\"", Read("MachiEmission"));
+            return sky + Read("MachiOceanHorizon") + "\n" + surface + source;
         }
         return Read(name);
     }
@@ -27,6 +32,8 @@ internal static class FoliaShaderLibrary
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();
     }
+
+    internal static string InlineWeather => "#define WEATHER_INLINE 1\n" + Background("Machi");
 
     internal static string Background(string name)
     {

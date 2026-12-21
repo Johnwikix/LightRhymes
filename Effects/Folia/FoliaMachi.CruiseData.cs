@@ -1,5 +1,3 @@
-using System.Numerics;
-
 namespace WinExSpectrumTest.Effects.Folia;
 
 internal sealed partial class FoliaMachi
@@ -25,10 +23,5 @@ internal sealed partial class FoliaMachi
             new(0.20f, 2.86f, 2.24f, 0.02f, 1.38f, 0.82f),
             new(3.60f, 2.86f, 2.24f, 0.02f, 1.49f, 0.29f),
             new(6.80f, 2.74f, 2.24f, 0.02f, 1.34f, 0.65f)
-        ],
-        [
-            new(new Vector3(10.78f, 1.96f, 0f), 0.72f),
-            new(new Vector3(-1.90f, 4.58f, 0f), 0.78f),
-            new(new Vector3(-4.25f, 4.91f, 1.42f), 0.35f)
         ]);
 }

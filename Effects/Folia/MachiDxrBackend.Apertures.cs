@@ -47,15 +47,19 @@ internal sealed unsafe partial class MachiDxrBackend
         }
         _fogFixtures = fogSources.Build(this, builder);
 
-        // Both root SRVs refer to disjoint ranges of the same upload.
+        // The weather grid also rides the emitter upload into GPU-local memory.
+        var weather = fogSources.WeatherLights(this, vertices, indices);
+        // Root SRVs refer to disjoint ranges of the same upload.
         // Bind a valid dummy range even when a scene has no beam sources.
         _beamOffset = ((ulong)emitters.Count * (uint)sizeof(Emitter) + 255) & ~255UL;
-        _emitters = SceneBuffer(_beamOffset + (ulong)Math.Max(1, beams.Count) * (uint)sizeof(BeamFace));
+        _weatherOffset = _beamOffset + (ulong)Math.Max(1, beams.Count) * (uint)sizeof(BeamFace);
+        _emitters = SceneBuffer(_weatherOffset + (ulong)weather.Length * sizeof(uint));
         byte* mapped = _emitters.Map<byte>(0);
         try
         {
             CollectionsMarshal.AsSpan(emitters).CopyTo(new Span<Emitter>(mapped, emitters.Count));
             CollectionsMarshal.AsSpan(beams).CopyTo(new Span<BeamFace>(mapped + _beamOffset, beams.Count));
+            weather.CopyTo(new Span<uint>(mapped + _weatherOffset, weather.Length));
         }
         finally
         {
@@ -66,7 +70,7 @@ internal sealed unsafe partial class MachiDxrBackend
     // Rank complete light surfaces, not individual triangles. Shared corners
     // connect across UV seams. Disjoint windows never inherit a neighbour's
     // colour or its shadow, even if they share one draw call.
-    private sealed class FogSources
+    private sealed partial class FogSources
     {
         private sealed class Patch(int instance, uint material)
         {

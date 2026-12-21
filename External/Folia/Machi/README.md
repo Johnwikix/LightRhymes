@@ -26,7 +26,7 @@ Closed panes use 16 mm thickness for the former web glass planes. The RainyCorne
 | Convenience store | 2,546,724 | 2,166,591 | 2048 × 772 | 10 | 12 | 20,147,861 |
 | Gas station | 1,572,197 | 1,712,907 | 2048 × 1368 | 7 | 6 | 14,892,463 |
 | Kowloon | 1,561,379 | 1,387,466 | 2048 × 764 | 6 | 1 | 10,806,761 |
-| Ocean cruise | 3,005,081 | 4,233,475 | 2048 × 252 | 0 | 5 | 29,637,510 |
+| Ocean cruise | 2,883,289 | 4,041,895 | 2048 × 252 | 0 | 5 | 27,342,445 |
 | Night Shift | 1,466,826 | 1,260,315 | 1 × 1 | 20 | 3 | 10,362,935 |
 
 Night Shift is an original Blender scene built by `Build/FoliaMachi/cyberpunk.py`. The street in `night_market.py` runs under the twin arches, overhead equipment and platform of `tidegate.py`. The static set has 1,189,303 triangles. The extractor, train and two curved text strips use 872, 70,012 and 128 triangles respectively. The loader adds no geometry. Material 8 uses the live lyric texture and a cutout hit test for both text bands. The loader sets the auxiliary V tag to 6 for these strips. Material 22 uses the asphalt tile and localized wet-road reflections. The Sign resource remains a single transparent pixel. The material arrays are shared with the four other scenes.
@@ -74,6 +74,8 @@ Materials 24–38 index the props. The ray tracer projects the ground and wall s
 Material 40 marks the printed cloth on the street banners. It reserves part of the diffuse response for light transmitted from the back. Light connections trace visibility from that side of the fold. The poles and rigid signs keep their original materials. Paper lanterns use piecewise radiance along the shade, with opaque wire bindings and less transmission near both collars.
 
 The position of a shaped beam locates its diffuser. At scene load, `MachiDxrBackend.Apertures.cs` finds the connected emitting faces at that position and builds a triangle distribution proportional to their area. Headlamp lenses are tagged explicitly by `TownPacker` (material 11, overlay V = 65535). Each projector uses its emitting area, radiance and beam profile. The same surface and visibility test account for penumbrae in direct illumination and reflections. The sky disks have finite angular extent. Local fog samples up to 64 high-flux connected patches in addition to the beams.
+
+Rain, snow, drips and impact splashes sample a two-metre lighting grid built from the emitting geometry and static analytic lights at scene load. Each cell keeps up to four music-driven patches and four other sources. At the convenience store and service station the moving car contributes its two active headlight beams separately, with the same pose, profile and range as the path tracer. At sea the grid follows the hull and uses 1.5 m cells along and up the ship. The fittings of each spectrum cabin share one outward-facing light at its balcony opening. The particles share the scene's spectrum, meter and neon emission functions, sky illumination and lightning envelope. DXR 1.1 tests the sky and the strongest nearby source against the existing geometry. The visibility estimate treats glazing as opaque and leaves a short gap at the source for recessed emitters. The DXR 1.0 fallback tests roof planes. These particles do not enter the acceleration structures. Bow spray retains its separate wave and whitewater shading.
 
 Steam from the vents, street drains, wok and funnels uses four lighting samples along each plume. The Blender bake integrates the solid angle and visibility of the nearby steady emitters, including partial transmission through windows. The runtime combines their mean radiance and direction with daylight, sky and weather. Moving headlights and animated signage are outside this static approximation.
 
@@ -131,7 +133,7 @@ Each scene embeds one full-resolution `*.machi.br` asset. These triangle counts 
 | Konbini | 2,166,591 |
 | Station | 1,712,907 |
 | Kowloon | 1,387,466 |
-| Cruise | 4,233,475 |
+| Cruise | 4,041,895 |
 | Night Shift | 1,260,315 |
 
 The station export separates six overlapping oil cans into two staggered rows. The curb lip projects six millimetres past the footpath so a BVH rebuild cannot swap the paving and stone materials. The tunnel mouth, shop fronts, lane markings and cabin partitions use separate depths for the same reason.

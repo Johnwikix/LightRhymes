@@ -48,7 +48,7 @@ WINDOW_MATERIALS = {
     "Cabin amber": ("edbf82", .48, (.66, .34, .13)),
     "Cabin ivory": ("f3dec0", .48, (.70, .56, .34)),
     "Cabin moon": ("bfd2de", .48, (.33, .45, .54)),
-    "Cabin curtain": ("b9ab91", .75, (.052, .035, .023)),
+    "Cabin dim": ("b9ab91", .75, (.052, .035, .023)),
     "Gallery dim": ("b78960", .51, (.045, .026, .018)),
     "Gallery honey": ("dba376", .54, (.208, .110, .046)),
     "Gallery ivory": ("dfcaa8", .54, (.225, .182, .129)),
@@ -109,7 +109,6 @@ def palette():
     add("Salon lamp", "eaa760", .26, kind=11, glow=(.94, .43, .14))
     add("Gilded letters", "efc571", .29, kind=11, glow=(.48, .274, .082))
     add("Cabin recess", "283d46", .68)
-    add("Curtain", "b9ab91", .75)
     add("Tender vermilion", "d93f1d", .23, kind=13)
     add("Safety saffron", "f6a342", .32)
     add("Canvas cream", "fff1cf", .74)
@@ -1515,9 +1514,7 @@ def weather_layout():
                            (2.5,-1.29,7.93,4.68,1.12,.34), (-.2,1.364,5.38,4.68,1.28,.51),
                            (1.1,1.364,5.38,4.68,1.18,.73), (-6.4,2.86,2.24,.02,1.42,.11),
                            (-3.2,2.86,2.24,.02,1.56,.44), (.2,2.86,2.24,.02,1.38,.82),
-                           (3.6,2.86,2.24,.02,1.49,.29), (6.8,2.74,2.24,.02,1.34,.65)]],
-                glints=[dict(position=p,radius=r) for p,r in [
-                    ((10.78,1.96,0),.72), ((-1.9,4.58,0),.78), ((-4.25,4.91,1.42),.35)]])
+                           (3.6,2.86,2.24,.02,1.49,.29), (6.8,2.74,2.24,.02,1.34,.65)]])
 
 
 def read_attribute(sequence, key, width, dtype):

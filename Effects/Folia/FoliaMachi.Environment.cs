@@ -7,9 +7,8 @@ internal sealed partial class FoliaMachi
 {
     internal readonly record struct WeatherRoof(float X0, float Z0, float X1, float Z1, float Y);
     internal readonly record struct WeatherDrip(float X, float Z, float From, float To, float Period, float Phase);
-    internal readonly record struct WeatherGlint(Vector3 Position, float Radius);
     internal sealed record WeatherLayout(float Half, float GroundY, float WindYaw, float WindSlant,
-        WeatherRoof[] Roofs, WeatherDrip[] Drips, WeatherGlint[] Glints);
+        WeatherRoof[] Roofs, WeatherDrip[] Drips);
 
     internal readonly record struct SteamProbe(Vector3 Radiance, Vector3 MeanDirection);
     internal readonly record struct SteamEmitter(Vector3 Position, float Height, float BaseRadius, float TipRadius,
@@ -239,22 +238,6 @@ internal sealed partial class FoliaMachi
 
     private static Vector3 Overcast(Vector3 color, float amount, float grayGain) =>
         Vector3.Lerp(color, new Vector3(Vector3.Dot(color, new(.2126f, .7152f, .0722f)) * grayGain), amount);
-
-    // Match the three rain volumes in the baked weather layout, in order.
-    internal void WriteGlintColors(Span<Vector4> colors)
-    {
-        (int first, int second, int third) = SceneId switch
-        {
-            "konbini" => (0x80dfff, 0xffb971, 0xff6277),
-            "station" => (0xffd695, 0x76d9ff, 0xff4879),
-            "kowloon" => (0xff3858, 0x6e61ff, 0xffb551),
-            CyberpunkSceneId => (0xff7835, 0x37d9ff, 0xff974b),
-            _ => (0xffcf93, 0x9ccfff, 0xffb863)
-        };
-        colors[0] = new(Color(first), 0);
-        colors[1] = new(Color(second), 0);
-        colors[2] = new(Color(third), 0);
-    }
 
     private static Vector3 Color(int hex) => new(ToLinear((byte)(hex >> 16)), ToLinear((byte)(hex >> 8)), ToLinear((byte)hex));
 

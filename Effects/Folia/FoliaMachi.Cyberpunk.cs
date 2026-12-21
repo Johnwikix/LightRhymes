@@ -37,11 +37,6 @@ internal sealed partial class FoliaMachi
             new(5.27f, .73f, 2.77f, .14f, 2.02f, .63f),
             new(4.67f, .14f, 2.77f, .14f, 2.75f, .23f),
             new(3.95f, -.58f, 2.77f, 0, 1.67f, .49f)
-        ],
-        [
-            new(new(-4.72f, 2.68f, 3.64f), 1.78f),
-            new(new(4.64f, 2.69f, 1.27f), 1.70f),
-            new(new(-4.13f, 4.72f, 8.11f), 1.53f)
         ]);
 
     private static Matrix4x4 TidegateTrainPose(double ambientTime)

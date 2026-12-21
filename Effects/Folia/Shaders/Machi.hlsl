@@ -15,7 +15,7 @@ cbuffer MachiPost : register(b1) {
     float4 Scene; // Vertical view tangent, weather time, lightning, HDR neon coverage enabled.
     float3 SkyTop;
     float FocusDistance;
-    float4 Precipitation, RoofY, Roofs[4], Glints[3], Drips[192];
+    float4 Precipitation, RoofY, Roofs[4], Drips[192];
     float2 LightingUvOffset;
     float ChromaticAberrationEnabled, DepthOfFieldStrength;
     SteamEmitter Steam[2];
@@ -26,9 +26,10 @@ cbuffer MachiPost : register(b1) {
     float4 SteamMoonDirection, SteamMoonRadiance; // W: fog amount, sky reconstructed with scene.
     float4 BoardLighting; // white radiance, diffuse limit, face count, tidegate
     BoardFace BoardFaces[3];
-    float4 GlintColors[3];
     SeaMotion Water;
     float4 WaterPrimary, WaterSecondary;
+    float4 WeatherLighting, CruiseNeonColorShift, CruiseEndSpectrum, Spectrum[5];
+    float4 WeatherBeams[6]; // Two moving headlights, three vectors per beam.
 };
 // Lighting follows the jittered trace. With the lens enabled, surface
 // visibility is traced separately at pixel centres for all post passes.
@@ -447,7 +448,7 @@ float GroundHeight(float3 p,float2 slope) {
     }
     return y;
 }
-struct Particle {float4 pos:SV_Position;float2 uv:TEXCOORD0;nointerpolation uint kind:TEXCOORD1;float strength:TEXCOORD2;float3 glint:TEXCOORD3;};
+struct Particle {float4 pos:SV_Position;float2 uv:TEXCOORD0;nointerpolation uint kind:TEXCOORD1;float strength:TEXCOORD2;nointerpolation float3 color:TEXCOORD3;};
 // Paired with the instance count in RayscapeGpuEffect.RecordMachiWeather.
 static const uint RainParticles = 3072, SnowParticles = 6144, DripStart = RainParticles + SnowParticles;
 cbuffer WeatherDraw : register(b2) { uint FirstSkippedParticle; };
@@ -511,7 +512,7 @@ float SprayRandom(uint x)
     return ((x ^ (x >> 16)) & 0xffffffu) * (1.0/16777216.0);
 }
 
-Particle BowSpray(uint vertex, uint id)
+Particle BowSprayVS(uint vertex:SV_VertexID, uint id:SV_InstanceID)
 {
     Particle o = (Particle)0;
     float cycle = Water.time + SprayRandom(id + 71);
@@ -581,8 +582,9 @@ float2 DefocusParticle(float2 size, float viewZ, inout float strength)
     return spread;
 }
 
+#include "MachiWeather.hlsl"
+
 Particle WeatherVS(uint vertex:SV_VertexID,uint id:SV_InstanceID) {
-    [branch] if (FirstSkippedParticle == 0xfffffffeu) return BowSpray(vertex,id);
     // Keep the original particle seeds and drip indices when either layer is absent.
     if (id >= FirstSkippedParticle) id += FirstSkippedParticle == 0 ? RainParticles : SnowParticles;
     Particle o=(Particle)0;
@@ -604,6 +606,7 @@ Particle WeatherVS(uint vertex:SV_VertexID,uint id:SV_InstanceID) {
         o.strength=t<falling ? Weather.x : 0;
         o.pos=mul(float4(p,1),Camera);
         if (o.pos.w <= .01 || o.strength <= 0) return (Particle)0;
+        o.color=WeatherColor(p,float3(0,1,0),false);
         float2 size=float2(.025,.03+.05*t/max(falling,.001))*Screen.y/(2*Scene.x*o.pos.w);
         size=DefocusParticle(size,o.pos.w,o.strength);
         o.pos.xy+=(q-.5)*size*2*o.pos.w/Screen.xy;
@@ -647,10 +650,6 @@ Particle WeatherVS(uint vertex:SV_VertexID,uint id:SV_InstanceID) {
     o.strength=(snow?Weather.y:Weather.x)*visibility*opacity;
     if (o.strength<=0) return o;
 
-    [unroll]for(int i=0;i<3;i++){
-        float3 d=lightingPosition-Glints[i].xyz;
-        o.glint+=GlintColors[i].rgb*exp(-dot(d,d)/max(.001,Glints[i].w*Glints[i].w));
-    }
     float pixelsPerMeter=Screen.y/(2*Scene.x*clipPos.w);
     if (splash) {
         // A short fan leaves the same impact point as the incoming streak.
@@ -661,9 +660,16 @@ Particle WeatherVS(uint vertex:SV_VertexID,uint id:SV_InstanceID) {
         size=DefocusParticle(size,o.pos.w,o.strength);
         o.pos.xy+=(q-.5)*size*2*o.pos.w/Screen.xy;
         o.kind=3;
+        o.color=WeatherColor(head,float3(0,1,0),false);
         return o;
     }
     float3 upstream=float3(-velocity.x,speed,-velocity.y);
+    float3 axis=normalize(upstream);
+    if (snow) {
+        float tilt=seed*31+Scene.y*(1+phase);
+        axis=normalize(float3(sin(tilt),.6,cos(tilt)));
+    }
+    o.color=WeatherColor(head,axis,snow);
     float3 trail=upstream*(snow?.009:lerp(.017,.039,phase));
     float4 tail=mul(float4(head+trail,1),Camera);
     float2 delta=(tail.xy/tail.w-clipPos.xy/clipPos.w)*Screen.xy*.5;
@@ -680,7 +686,7 @@ Particle WeatherVS(uint vertex:SV_VertexID,uint id:SV_InstanceID) {
         float shutter=lerp(.64,.87,seed);
         float projected=span*shutter/limit;
         exposure=shutter*rsqrt(1+projected*projected);
-        float illumination=max(o.glint.r,max(o.glint.g,o.glint.b));
+        float illumination=max(o.color.r,max(o.color.g,o.color.b));
         o.strength*=lerp(.65,1,saturate(illumination*3));
     }
     float height=snow ? diameter+min(.75*diameter,span) : span*exposure;
@@ -698,8 +704,7 @@ float4 WeatherPS(Particle p):SV_Target {
     float depth=SurfaceDepth(p.pos.xy);
     clip(depth-p.pos.z);
     float2 q=p.uv*2-1;
-    float3 lit=saturate(p.glint)*(1-.78*Weather.w);
-    float3 color=lerp(float3(.21,.32,.49),float3(.63,.76,.88),Weather.w)+lit;
+    float3 color=p.color;
     float a;
     if(p.kind==0) {
         float core=1-smoothstep(.03,1,abs(q.x));
@@ -707,7 +712,6 @@ float4 WeatherPS(Particle p):SV_Target {
     } else if(p.kind==1) {
         float r2=dot(q,q);
         a=.87*(1-smoothstep(.09,1,r2));
-        color=lerp(float3(.57,.70,.91),float3(.92,.96,1),Weather.w)+.69*lit;
     } else if(p.kind==3) {
         a=.46*(1-smoothstep(.04,.34,abs(q.y-.95*abs(q.x)+.57)))*(1-abs(q.x));
     } else if (p.kind>=4) {

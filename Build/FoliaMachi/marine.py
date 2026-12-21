@@ -35,13 +35,10 @@ def palette(add):
     add("Rail wood", "7f502f", 0.24, kind=13)
     add("Walnut", "543426", 0.42)
     add("Damask", "b79c73", 0.78)
-    add("Blackout", "726756", 0.89)
     add("Bath towel", "e1ddd4", 0.93)
     add("Navigation screen", "529598", 0.19, kind=11, glow=(0.181, 0.572, 0.679))
     add("Chart table lamp", "8acde2", 0.23, kind=11, glow=(0.366, 0.952, 1.12))
     add("Boat deck lamp", "ffdeaf", 0.24, kind=11, glow=(3.42, 1.81, 0.827))
-    add("Voile", "d6bd99", 0.77, kind=11, glow=(0.086, 0.056, 0.032))
-    add("Silver voile", "adbaba", 0.72, kind=11, glow=(0.038, 0.058, 0.077))
     add("Pilot amber", "ffa267", 0.26, kind=11, glow=(0.68, 0.23, 0.045))
     add("Engine ochre", "e48321", 0.28, kind=13)
     add("Rust bloom", "8a5e3e", 0.7, 0.2)
@@ -487,31 +484,6 @@ def moorings(g, sheer):
         g.box((10.78 + dx, 1.937, 0), (0.062, 0.012, 0.361), "Safety saffron")
 
 
-def curtain(g, x0, x1, hue, phase, bow, height=0.390):
-    # The return at the tieback is stronger than the hem, so a pair of drawn
-    # drapes never look like a rectangular stencil against the luminous wall.
-    width = abs(x1 - x0)
-    folds = max(2, round(width / 0.045))
-    columns = folds * 6 + 1
-    rows = (0.0, 0.06, 0.22, 0.43, 0.60, 0.79, 0.952, 1.0)
-    data = []
-    for t in rows:
-        extent = (x1 - x0) * (1.0 - bow * sin(t * pi) ** 1.5)
-        for j in range(columns):
-            u = j / (columns - 1)
-            a = folds * tau * u + phase + 0.27 * sin(t * pi * 1.67)
-            x = x0 + u * extent
-            y = 0.018 + height * t + 0.005 * sin(a + 0.7) * (1 - t) ** 5
-            z = -0.400 + 0.016 * cos(a) + 0.003 * cos(2 * a) + 0.004 * sin(u * pi + t * 4)
-            data.append((x, y, z))
-    base = g.points(data)
-    for row in range(len(rows) - 1):
-        for col in range(columns - 1):
-            a = base + row * columns + col
-            quad = (a, a + 1, a + 1 + columns, a + columns)
-            g.face(quad if x1 > x0 else quad[::-1], hue, True)
-
-
 def veranda_seat(g, x, yaw, fabric):
     with g.frame((x, 0.002, -0.150), yaw):
         for s in (-1, 1):
@@ -617,7 +589,7 @@ def _room_shell(g, w, depth, mirror, hue, shade, variant):
     g.box((x, 0.329, back + 0.046), (w * 0.556, 0.032, 0.041), "Rail wood")
     _illuminated_panel(g, x, 0.334, back + 0.068, w * 0.495, 0.013, hue)
     g.box((x, 0.318, back + 0.068), (w * 0.555, 0.006, 0.011), BRASS)
-    # The eye reads this line through the curtains at grazing angles.
+    # The eye reads this line at grazing angles.
     g.box((0, 0.353, -0.447), (w * 0.898, 0.022, 0.038), "Walnut")
     _illuminated_panel(g, 0, 0.341, -0.427, w * 0.817, 0.009, shade)
 
@@ -784,7 +756,7 @@ def _suite_layout(g, w, depth, key, fabric, mirror, hue, dark, variant):
             stool = (-0.049 if variant == 2 else 0.049) * mirror * w
             case(g, (stool, 0.046, -0.679), (0.184 * w, 0.081, 0.105), 0.018, "Boucle", steps=2)
             case(g, (stool, 0.089, -0.679), (0.188 * w, 0.019, 0.108), 0.016, "Pique", steps=2)
-    # A luminous upright in the near reveal remains visible past the curtains
+    # A luminous upright in the near reveal remains visible
     # even when the rear door is beyond the sightline at an acute angle.
     for side in (-1, 1):
         u = side * w * 0.395
@@ -798,7 +770,7 @@ def suite(g, w, key, cafe_table, depth=1.06):
     rng = Random(key)
     roll = rng.random()
     dark = roll < 0.24
-    hue = "Cabin curtain" if dark else "Cabin amber" if roll < 0.59 else "Cabin ivory" if roll < 0.84 else "Cabin moon"
+    hue = "Cabin dim" if dark else "Cabin amber" if roll < 0.59 else "Cabin ivory" if roll < 0.84 else "Cabin moon"
     mirror = rng.choice((-1, 1))
     fabric = rng.choice(("Pique", "Lagoon upholstery", "Boucle", "Canvas cream"))
     # Split tempered lights, teak cap, stainless shoes, privacy divider with a rounded brow.
@@ -814,29 +786,17 @@ def suite(g, w, key, cafe_table, depth=1.06):
     g.box((-w * 0.492, 0.175, -0.205), (0.011, 0.346, 0.229), "Privacy glass")
     g.rod((-w * 0.492, 0.347, -0.318), (-w * 0.492, 0.347, -0.089), 0.007, IVORY, 7)
     g.box((-w * 0.492, 0.175, -0.091), (0.016, 0.347, 0.017), IVORY)
-    # Retain the original dark-room seed, curtain selection and balcony
-    # dressing while using two independent layout choices inside each bay.
     layout = rng.uniform(0.65, 0.865)
     bedroom = rng.random() < 0.67 and depth > 0.9
     variant = (0 if bedroom else 2) + int(layout > 0.768)
     _suite_layout(g, w, depth, key, fabric, mirror, hue, dark, variant)
-    # Independent left and right gathers. Dark rooms also have a blackout panel.
-    coverage = rng.uniform(0.71, 0.89) if dark else rng.uniform(0.132, 0.387)
-    ratio = rng.uniform(0.245, 0.755)
-    for s, k in ((-1, ratio), (1, 1 - ratio)):
-        width = w * coverage * k
-        material = rng.choice(("Linen", "Curtain", "Damask"))
-        if not dark and key % 4 != 0:
-            material = "Silver voile" if hue == "Cabin moon" else "Voile"
-        curtain(
-            g,
-            s * w * 0.443,
-            s * (w * 0.443 - width),
-            "Blackout" if dark else material,
-            rng.random() * tau,
-            rng.uniform(0.011, 0.184),
-            height=0.329,
-        )
+    # Preserve the balcony layout seeded after the former pair of drapes.
+    rng.random()  # coverage
+    rng.random()  # split
+    for _ in range(2):
+        rng.randrange(3)  # fabric
+        rng.random()  # phase
+        rng.random()  # bow
     for x in (-0.439, 0, 0.439):
         g.box((x * w, 0.184, -0.331), (0.017, 0.368, 0.028), DARK)
     for s in (-1, 1):
@@ -1194,8 +1154,7 @@ def stays(g):
 
 
 def dining_bay(g, k):
-    """Separate translucent dining partitions, draws and etched-glass rails."""
-    rng = Random(337 + k)
+    """Separate translucent dining partitions and etched-glass rails."""
     tone = (
         "Gallery ivory",
         "Gallery honey",
@@ -1219,19 +1178,8 @@ def dining_bay(g, k):
         g.box((0.022, 0.446, -0.572), (0.247, 0.224, 0.020), "Walnut")
         g.box((0.022, 0.448, -0.556), (0.221, 0.202, 0.013), "Lagoon upholstery")
         g.box((0.022, 0.491, -0.545), (0.198, 0.051, 0.009), "Linen")
-    # Folded Roman blinds recess just behind the glass at varied reveal heights.
-    folds = rng.randrange(2, 9)
-    for i in range(folds):
-        y = 0.721 - i * 0.039
-        g.box((0, y, -0.053), (0.701, 0.042, 0.027), "Damask")
-        g.rod((-0.337, y - 0.017, -0.042), (0.337, y - 0.017, -0.042), 0.006, "Linen", 7)
     g.box((-0.239, 0.392, -0.017), (0.013, 0.713, 0.021), BRASS)
     g.box((0, 0.597, -0.018), (0.716, 0.014, 0.022), CAST)
-    # Drawn curtain stacks frame table settings at the two ends of the saloon.
-    side = rng.choice((-1, 1))
-    width = rng.uniform(0.066, 0.269)
-    with g.frame((0, 0.038, 0.279), 0):
-        curtain(g, side * 0.361, side * (0.361 - width), "Voile" if k % 2 else "Linen", 0.51, 0.15, 0.701)
 
 
 def embarkation_light(g, u):
@@ -1254,10 +1202,6 @@ def fanlight(g, k, cafe_table):
     g.box((0, 0.381, -0.302), (0.417, 0.612, 0.012), tone)
     for h in (0.108, 0.227, 0.554, 0.678):
         g.box((0, h, -0.287), (0.419, 0.013, 0.017), HONEY)
-    for j in range(2 + k % 4):
-        g.box((0, 0.730 - 0.038 * j, -0.026), (0.432, 0.035, 0.027), "Damask")
-    with g.frame((0, 0.061, 0.328), 0):
-        curtain(g, -0.216, -0.142 + 0.035 * (k % 3), "Voile", 0.365 * k, 0.134, 0.629)
     if k % 3:
         cafe_table(g, 0.033, 0, -0.184, 0.104, 0.216, True)
         g.disc(0.087, 0.234, -0.159, 0.019, 0.028, IVORY, 12)
