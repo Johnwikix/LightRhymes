@@ -17,7 +17,7 @@ internal sealed unsafe partial class GpuGraphics : IMachiTraceSubmission
 
     private bool TryRecordBufferedMachi(double elapsed)
     {
-        if (!_machiSlots || _generationRequested || VerticalSyncEnabled || !_hasPresentedEffectFrame ||
+        if (!_machiSlots || (_generation == null && (_generationRequested || VerticalSyncEnabled)) || !_hasPresentedEffectFrame ||
             _effect is not IMachiRenderEffect { CanBufferMachiFrame: true } stage)
             return false;
 
@@ -55,9 +55,15 @@ internal sealed unsafe partial class GpuGraphics : IMachiTraceSubmission
     {
         RecordComposition(white, peak);
         Submit();
-        _machiRetire = SignalGpu();
+        ulong rendered = SignalGpu();
+        CommitAntialiasTiming(rendered);
+        RetireBufferedMachi(rendered);
+    }
+
+    private void RetireBufferedMachi(ulong fence)
+    {
+        _machiRetire = fence;
         _frames[_nextFrameIndex]!.RetireFenceValue = _machiRetire;
-        CommitAntialiasTiming(_machiRetire);
         _nextFrameIndex = (_nextFrameIndex + 1) % PipelineDepth;
         // A failed denoiser or upscaler can have recorded fallback work. Retire it
         // before the next frame releases or rebinds any associated resources.

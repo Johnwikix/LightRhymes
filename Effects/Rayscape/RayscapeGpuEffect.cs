@@ -1205,8 +1205,8 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         Vector4 weather = _currentWeather.Weather;
         if (fraction < 1)
         {
-            // Submissions are fenced individually. Keep the real constants untouched
-            // so even an interrupted NGX sequence can draw the retained frame.
+            // This subframe's veto fence also retires the previous overlay on
+            // the direct queue. Only the scratch region of this slot is reused.
             Vector4* data = _lightData + LightConstantsBytes / sizeof(Vector4);
             if (!_weatherConstantsCopied)
             {
@@ -1248,7 +1248,8 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
                 data[MachiSea + 1] = sea.Primary;
                 data[MachiSea + 2] = sea.Secondary;
             }
-            commands.SetGraphicsRootConstantBufferView(2, _constants.GPUVirtualAddress + LightConstantsOffset + LightConstantsBytes);
+            commands.SetGraphicsRootConstantBufferView(2, _constants.GPUVirtualAddress +
+                (uint)(_uploadSlot * FrameConstantBytes + LightConstantsOffset + LightConstantsBytes));
         }
         RecordMachiWeather(commands, weather);
         commands.ResourceBarrierTransition(depth, ResourceStates.PixelShaderResource, ResourceStates.NonPixelShaderResource);

@@ -529,12 +529,12 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             ResetHistory();
         }
         // A transition to FG can initialize NGX and reuse the real-frame resources.
-        if (_generationRequested) FinishBufferedMachi();
+        if (_generationRequested && _generation == null) FinishBufferedMachi();
         PrepareGeneration();
         BeginAntialiasTimingFrame();
         if (_effect is ITemporalGpuEffect { ResetHistoryRequested: true }) _temporal?.Reset();
         if (PipelineEnabled) return RenderPipelined(elapsed, white, peak);
-        if (unlimited && TryRecordBufferedMachi(elapsed))
+        if ((unlimited || _generation != null) && TryRecordBufferedMachi(elapsed))
         {
             if (!_effect.CanPresentFrame)
             {
@@ -543,6 +543,7 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
                 WaitForGpu(SignalGpu());
                 return false;
             }
+            if (_generation != null) return ComposeAndPresent(white, peak, _frames[_nextFrameIndex]);
             SubmitBufferedMachi(white, peak);
             return PresentFrame();
         }
@@ -607,12 +608,12 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
         if (_effect is IMachiRenderEffect machi) machi.ResetMachiHistory();
     }
 
-    private bool ComposeAndPresent(float white, float peak)
+    private bool ComposeAndPresent(float white, float peak, PipelineFrame? slot = null)
     {
         if (_generation != null && _effect is IDlssGenerationSource source)
         {
             var frame = source.GenerationFrame;
-            if (frame.Motion != 0) return GenerateAndPresent(_generation, frame, white, peak);
+            if (frame.Motion != 0) return GenerateAndPresent(_generation, frame, white, peak, slot);
             _resetGeneration = true;
             _generationStatus = DlssGenerationStatus.NoInputs;
         }

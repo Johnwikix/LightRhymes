@@ -101,13 +101,17 @@ float3 CruiseWindowEmission(float3 color, uint cell)
     float3 palette = hue <= .5 ? lerp(CruiseAmber, CruiseCoral, hue * 2)
         : lerp(CruiseCoral, CruiseIce, hue * 2 - 1);
 
-    // Cabin lights stay on underneath the spectrum. Reserve highlight headroom
-    // for the colored boost through the glass and use a gentler boost in SDR.
-    float peak = max(color.r, max(color.g, color.b));
-    float boost = NeonPeakEnabled != 0 ? 4.2 : max(.28, .94 - .62 * peak);
     float level = activity * fill;
-    return color + level * boost * palette / max(palette.r, max(palette.g, palette.b))
-        - nightReduction * (1 - level);
+    float palettePeak = max(palette.r, max(palette.g, palette.b));
+    if (NeonPeakEnabled != 0)
+        return color + level * 4.2 * palette / palettePeak - nightReduction * (1 - level);
+
+    // Bright cabins already sit on the SDR shoulder. Dim the steady light
+    // while the meter is active and give the colored cells room behind glass.
+    float3 lamp = (color - nightReduction) * (1 - .68 * activity);
+    float3 tint = palette / palettePeak;
+    float radiance = lerp(2.4, 1.65, saturate((Lighting.z - .55) / .90));
+    return lamp + level * radiance * lerp(tint, tint * tint, .45);
 }
 
 float3 DisplayRadiance(uint column, uint palette, float fill)

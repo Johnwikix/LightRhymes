@@ -2,6 +2,12 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-21 光迹万象增强邮轮 SDR 频谱并减少 DLSS 插帧等待
+
+- `MachiEmission.hlsl` 在频谱活跃时压低邮轮舷窗底光，按昼夜增强亮格的颜色和亮度，保留原有 HDR、静音和未参与频谱的窗光。
+- `GpuGraphics.FrameGeneration.cs`、`GpuGraphics.Machi.cs`、`GpuGraphics.cs` 让各 DXR 场景复用双帧缓冲，在同一 D3D12 队列连续提交真实帧、NGX 求值和输出，保留插帧否决检查与资源回收围栏。
+- `RayscapeGpuEffect.cs` 按当前帧槽绑定雨雪和船首浪花的插值常量。
+
 ## 2026-12-21 光迹万象雨雪跟随场景灯光
 
 - `MachiDxrBackend.Weather.cs`、`MachiEmission.hlsl` 按场景发光面和灯具建立局部灯光网格，五个场景的雨雪复用频谱屏、舷窗、霓虹和音量窗的实时发光参数，便利店与加油站还会受驶过车辆的前灯照亮。

@@ -21,7 +21,7 @@ internal interface IDlssGenerationSource
 }
 
 // Matches DlssGenerationFrame in Native/Reconstruction/DlssFrameGeneration.inl.
-// Depth and motion are borrowed until the single ordered DXR frame retires.
+// Depth and motion are borrowed through the last evaluation on the DXR queue.
 [StructLayout(LayoutKind.Sequential)]
 internal struct DlssGenerationFrame
 {
@@ -210,12 +210,15 @@ internal sealed unsafe partial class GpuGraphics
         AppLog.Info($"DLSS FG initialized max={session.MaxMultiplier}x, {_machiRenderSize.Width}x{_machiRenderSize.Height} -> {Width}x{Height}, HDR={_hdr}");
     }
 
-    private bool GenerateAndPresent(GenerationSession session, DlssGenerationFrame frame, float white, float peak)
+    private bool GenerateAndPresent(GenerationSession session, DlssGenerationFrame frame, float white, float peak,
+        PipelineFrame? slot)
     {
+        // Reset only the list between submissions. The allocator keeps all recordings
+        // alive until the real output retires, including any skipped generated frames.
+        var allocator = slot?.PostAllocator ?? _allocator;
         RecordComposition(white, peak, session.Real);
         Submit();
-        ulong rendered = SignalGpu();
-        CommitAntialiasTiming(rendered);
+        if (_aaRecorded) CommitAntialiasTiming(SignalGpu());
         // Isolate NGX recording. If it fails we discard only this list and still have the real image.
         frame.Color = session.Real.NativePointer;
         frame.Interpolated = session.Generated.NativePointer;
@@ -239,12 +242,19 @@ internal sealed unsafe partial class GpuGraphics
                 RenderWoken = true;
                 break;
             }
-            if (!EvaluateGeneration(session, frame, index)) break;
-            if (skipOutput || frame.Reset != 0 || *session.Veto != 0) continue;
+            _commands.Reset(allocator);
+            bool needOutput = !skipOutput && frame.Reset == 0;
+            if (!EvaluateGeneration(session, frame, index, needOutput)) break;
+            if (!needOutput) continue;
+            // Also retires any previous subframe's use of the weather constants.
+            WaitForGpu(SignalGpu());
+            if (*session.Veto != 0) continue;
             if ((generated || DeferGenerationSlot) && !WaitForGenerationOutput(deadline)) break;
             deadline = 0;
-            if (!CopyGenerationOutput(session.Generated, ResourceStates.UnorderedAccess, true,
-                (float)index / session.Multiplier, white, peak, out bool busy))
+            _commands.Reset(allocator);
+            RecordGenerationOutput(session.Generated, true, (float)index / session.Multiplier, white, peak);
+            Submit();
+            if (!PresentFrame(true, out bool busy))
             {
                 // At most one short non-vblank retry for the entire sequence.
                 // Keep most of the remaining budget for the retained real frame.
@@ -267,6 +277,8 @@ internal sealed unsafe partial class GpuGraphics
         if (RenderWoken)
         {
             LastFrameRendered = true;
+            // A copy or an evaluation without readback may still own the session.
+            WaitForGpu(SignalGpu());
             ReleaseGeneration();
             _generationStatus = DlssGenerationStatus.Waiting;
             return false;
@@ -277,7 +289,21 @@ internal sealed unsafe partial class GpuGraphics
             session.Skipped++;
             if (session.ConsecutiveSkips < 4) session.ConsecutiveSkips++;
         }
-        bool submitted = CopyGenerationOutput(session.Real, ResourceStates.NonPixelShaderResource, false, 1, white, peak, out _);
+        _commands.Reset(allocator);
+        RecordGenerationOutput(session.Real, false, 1, white, peak);
+        Submit();
+        ulong retire = SignalGpu();
+        bool submitted = PresentFrame(false, out bool realBusy);
+        // DO_NOT_WAIT leaves the same buffer current on WAS_STILL_DRAWING.
+        if (realBusy)
+        {
+            RenderWoken = !WaitForPresentationSlot(_renderWake!, long.MaxValue, retryReal: true);
+            if (!RenderWoken) submitted = PresentFrame();
+        }
+        if (slot != null && _generationFailure == DlssGenerationStatus.Off)
+            RetireBufferedMachi(retire);
+        else
+            WaitForGpu(retire);
         if (submitted)
         {
             session.RealSubmissions++;
@@ -328,9 +354,8 @@ internal sealed unsafe partial class GpuGraphics
         return ready;
     }
 
-    private bool EvaluateGeneration(GenerationSession session, DlssGenerationFrame frame, int index)
+    private bool EvaluateGeneration(GenerationSession session, DlssGenerationFrame frame, int index, bool readVeto)
     {
-        BeginCommands();
         // Buffers decay to COMMON at the end of each ExecuteCommandLists batch.
         Transition(session.Disable, ResourceStates.Common, ResourceStates.UnorderedAccess);
         int result;
@@ -342,12 +367,13 @@ internal sealed unsafe partial class GpuGraphics
         }
         if (result == 0)
         {
-            Transition(session.Disable, ResourceStates.UnorderedAccess, ResourceStates.CopySource);
-            _commands.CopyResource(session.Readback, session.Disable);
-            Transition(session.Disable, ResourceStates.CopySource, ResourceStates.UnorderedAccess);
+            if (readVeto)
+            {
+                Transition(session.Disable, ResourceStates.UnorderedAccess, ResourceStates.CopySource);
+                _commands.CopyResource(session.Readback, session.Disable);
+            }
             _commands.ResourceBarrierUnorderedAccessView(session.Generated);
             Submit();
-            WaitForGpu(SignalGpu());
             session.Evaluations++;
             return true;
         }
@@ -360,12 +386,11 @@ internal sealed unsafe partial class GpuGraphics
         }
     }
 
-    private bool CopyGenerationOutput(ID3D12Resource source, ResourceStates before, bool generated,
-        float fraction, float white, float peak, out bool busy)
+    private void RecordGenerationOutput(ID3D12Resource source, bool generated, float fraction, float white, float peak)
     {
-        BeginCommands();
         int index = (int)_swapChain.CurrentBackBufferIndex;
         var target = _backBuffers[index]!;
+        var before = generated ? ResourceStates.UnorderedAccess : ResourceStates.NonPixelShaderResource;
         var after = generated ? ResourceStates.UnorderedAccess : ResourceStates.Common;
         if (_effect is IDlssGenerationSource { HasGenerationOverlay: true } overlay)
         {
@@ -401,18 +426,6 @@ internal sealed unsafe partial class GpuGraphics
             Transition(target, ResourceStates.CopyDest, ResourceStates.Common);
             Transition(source, ResourceStates.CopySource, after);
         }
-        Submit();
-        ulong copied = SignalGpu();
-        bool submitted = PresentFrame(generated, out busy);
-        // DO_NOT_WAIT leaves the same buffer current on WAS_STILL_DRAWING.
-        // Retry the real frame once, without duplicating simulation or NGX evaluation.
-        if (!generated && busy && !RenderWoken)
-        {
-            RenderWoken = !WaitForPresentationSlot(_renderWake!, long.MaxValue, retryReal: true);
-            if (!RenderWoken) submitted = PresentFrame();
-        }
-        WaitForGpu(copied);
-        return submitted;
     }
 
     internal void SuspendGeneration()
@@ -426,6 +439,7 @@ internal sealed unsafe partial class GpuGraphics
         _resetGeneration = true;
         var session = _generation;
         if (session == null) return;
+        if (!_disposed) FinishBufferedMachi();
         _generation = null;
         DisposeResource(session);
         AppLog.Info($"DLSS FG retired: evaluations={session.Evaluations}, generatedSubmitted={session.GeneratedSubmissions}, realSubmitted={session.RealSubmissions}, skipped={session.Skipped}");
