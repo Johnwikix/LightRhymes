@@ -100,11 +100,11 @@ public sealed partial class WindowSettingsPage
         {
             for (int i = 0; i < SectionSelector.Items.Count; i++) _search[SectionSelector.Items[i].Text] = (i, null);
             AddSearchEntries(0, "Presets", "Effects", "Audio", "Subtitle", "Lyrics", "Cache", "Appearance",
-                "Quality", "Hdr", "Advanced", "Location", "Tray");
+                "Quality", "Hdr", "Advanced", "Tray");
             AddSearchEntries(1, "Spectrum", "Rotation");
             AddSearchEntries(2, "Sonic");
             AddSearchEntries(3, "FoliaTheme");
-            AddSearchEntries(4, "Environment", "Board", "Camera", "Dxr");
+            AddSearchEntries(4, "Environment", "Location", "Board", "Camera", "Dxr");
             _search[_resources.GetString("SearchRendering")] = (0, "RenderExpander");
             _search[_resources.GetString("SearchFoliaMotion")] = (3, "FoliaAudioResponseCard");
             foreach (var mode in Model.FoliaSettings.LyricModes)

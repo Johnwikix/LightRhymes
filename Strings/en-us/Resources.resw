@@ -829,6 +829,8 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="ShortcutSettings" xml:space="preserve"><value>Open settings</value></data>
   <data name="ShortcutPreviousEffect" xml:space="preserve"><value>Previous effect</value></data>
   <data name="ShortcutNextEffect" xml:space="preserve"><value>Next effect</value></data>
+  <data name="ShortcutPreviousRayscapeScene" xml:space="preserve"><value>Previous Rayscape scene</value></data>
+  <data name="ShortcutNextRayscapeScene" xml:space="preserve"><value>Next Rayscape scene</value></data>
   <data name="ShortcutUnassigned" xml:space="preserve"><value>Not assigned</value></data>
   <data name="ShortcutRecording" xml:space="preserve"><value>Press a shortcut…</value></data>
   <data name="ShortcutCancelHint" xml:space="preserve"><value>Press Esc to cancel or Delete to clear.</value></data>
@@ -859,7 +861,6 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="MediaChoice.Description" xml:space="preserve"><value>Pin or ignore one player for all windows until restart.</value></data>
   <data name="PickSource.Content" xml:space="preserve"><value>Select source</value></data>
   <data name="OnlineLyricsEnabled.Header" xml:space="preserve"><value>Match lyrics online</value></data>
-  <data name="OnlineLyricsEnabled.Description" xml:space="preserve"><value>Send track details such as title and artist to QQ Music, Kugou, NetEase or LRCLIB. Turn off for local sources only in this window.</value></data>
   <data name="ShowLyricsTranslation.Header" xml:space="preserve"><value>Show translations</value></data>
   <data name="AutoSeparateLyricTranslation.Header" xml:space="preserve"><value>Automatically separate lyric translations</value></data>
   <data name="AutoSeparateLyricTranslation.Description" xml:space="preserve"><value>Try to separate translations from original lyrics in imported lyrics, local lyric files, and player database lyrics.</value></data>

@@ -101,6 +101,21 @@ public partial class SettingViewModel
         VisualEffect = RayscapeGpuEffect.EffectId;
     }
 
+    [RelayCommand]
+    private void NextRayscapeScene() => SwitchRayscapeScene(1);
+
+    [RelayCommand]
+    private void PreviousRayscapeScene() => SwitchRayscapeScene(-1);
+
+    private void SwitchRayscapeScene(int direction)
+    {
+        if (_disposed || !MachiAvailable) return;
+        int index = System.Math.Max(0, System.Array.IndexOf(FoliaMachiScenes, _settings.FoliaMachiScene));
+        int step = direction < 0 ? -1 : 1;
+        FoliaMachiScene = FoliaMachiScenes[(index + step + FoliaMachiScenes.Length) % FoliaMachiScenes.Length];
+        VisualEffect = RayscapeGpuEffect.EffectId;
+    }
+
     private ObservableCollection<MenuModel> CreateSceneMenu()
     {
         string active = EffectRegistry.Resolve(_settings.VisualEffect).Id;

@@ -4,7 +4,17 @@ using Windows.System;
 namespace WinExSpectrumTest.Model;
 
 // Persist action names, not the position of a card or a transient RegisterHotKey id.
-internal enum ShortcutAction { PauseAll, Wallpaper, EcoMode, Settings, PreviousEffect, NextEffect }
+internal enum ShortcutAction
+{
+    PauseAll,
+    Wallpaper,
+    EcoMode,
+    Settings,
+    PreviousEffect,
+    NextEffect,
+    PreviousRayscapeScene,
+    NextRayscapeScene
+}
 
 internal sealed class ShortcutSettings
 {
@@ -25,6 +35,8 @@ internal readonly record struct ShortcutChord(uint Modifiers, VirtualKey Key)
         ShortcutAction.Settings => new(Control | Alt | Shift, VirtualKey.S),
         ShortcutAction.PreviousEffect => new(Control | Alt | Shift, VirtualKey.Left),
         ShortcutAction.NextEffect => new(Control | Alt | Shift, VirtualKey.Right),
+        ShortcutAction.PreviousRayscapeScene => new(Control | Alt | Shift, VirtualKey.Up),
+        ShortcutAction.NextRayscapeScene => new(Control | Alt | Shift, VirtualKey.Down),
         _ => default
     };
 

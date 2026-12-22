@@ -2,6 +2,14 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-22 全局快捷键、托盘菜单与设置页调整
+
+- `Model/ShortcutSettings.cs`、`ViewModel/SettingViewModel.TrayMenu.cs`、`VisualizerWindowManager.Policies.cs` 新增「光迹万象上一个/下一个场景」全局快捷键（默认 `Ctrl+Alt+Shift+Up` / `Down`，与既有绑定冲突时保留原绑定并置空新项）。
+- `Control/TrayMenuHost.cs`、`Control/NotifyIconControl.xaml.cs` 在首次打开托盘菜单时等待宿主窗口完成首帧激活与 DPI/布局后再弹出，并在 `ShowAt` 之前完成动态项与快捷键文案填充，避免首次展开尺寸异常。
+- `View/AboutPage.xaml`、`ViewModel/AboutViewModel.cs`、`View/WindowSettingsPage.xaml`、`ViewModel/SettingViewModel.Diagnostics.cs` 将诊断日志入口及路径移至「关于」页，并将「关于」页卡片间距统一为 `4`、折叠空反馈文本以对齐其他页面。
+- `View/WindowSettingsPage.xaml`、`View/WindowSettingsPage.xaml.cs`、`View/WindowSettingsPage.Experience.cs`、`ViewModel/SettingViewModel.cs` 将「使用精准地理位置」移至「光迹万象」页并同步定位激活判定与搜索入口；开启时描述与定位状态拼为一行显示。
+- 八种语言 `Resources.resw` 同步新增光迹万象切换快捷键词条，并移除「在线匹配歌词」的描述文案。
+
 ## 2026-12-22 光迹万象移除便利店招牌竖条接缝
 
 - `Build/FoliaMachi/frontages.py`、`External/Folia/Machi/konbini.machi.br` 移除便利店正面店招前方的 4 条深色竖向压条接缝（`u = -5.33 / -4.49 / 0.07 / 0.81`，共减少 112 个静态三角形），并保留原有贴图图集、动态对象及其他场景资源不变。

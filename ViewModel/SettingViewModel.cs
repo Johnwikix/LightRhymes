@@ -311,7 +311,7 @@ namespace WinExSpectrumTest.ViewModel
                     ? string.Format(CultureInfo.CurrentCulture, resources.GetString("PreciseLocationCurrent"),
                         observer.Latitude, observer.Longitude)
                     : resources.GetString("PreciseLocationPending");
-                return description + "\n" + status;
+                return description.EndsWith('。') ? description + status : description + " " + status;
             }
         }
 

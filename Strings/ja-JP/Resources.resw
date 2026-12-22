@@ -757,6 +757,8 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="ShortcutSettings" xml:space="preserve"><value>設定を開く</value></data>
   <data name="ShortcutPreviousEffect" xml:space="preserve"><value>前の効果</value></data>
   <data name="ShortcutNextEffect" xml:space="preserve"><value>次の効果</value></data>
+  <data name="ShortcutPreviousRayscapeScene" xml:space="preserve"><value>前の Rayscape シーン</value></data>
+  <data name="ShortcutNextRayscapeScene" xml:space="preserve"><value>次の Rayscape シーン</value></data>
   <data name="ShortcutUnassigned" xml:space="preserve"><value>未割り当て</value></data>
   <data name="ShortcutRecording" xml:space="preserve"><value>ショートカットを押してください…</value></data>
   <data name="ShortcutCancelHint" xml:space="preserve"><value>Escキーを押すか、Deleteキーを押してキャンセルしてください。</value></data>
@@ -787,7 +789,6 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="MediaChoice.Description" xml:space="preserve"><value>アプリを再起動するまで、すべてのウィンドウで特定のプレーヤーを固定または無視します。</value></data>
   <data name="PickSource.Content" xml:space="preserve"><value>ソースを選択</value></data>
   <data name="OnlineLyricsEnabled.Header" xml:space="preserve"><value>オンラインで歌詞を検索</value></data>
-  <data name="OnlineLyricsEnabled.Description" xml:space="preserve"><value>曲名やアーティスト名などを QQ Music、Kugou、NetEase、LRCLIB に送信します。このウィンドウでローカルの歌詞のみを使用する場合はオフにしてください。</value></data>
   <data name="ShowLyricsTranslation.Header" xml:space="preserve"><value>翻訳を表示</value></data>
   <data name="AutoSeparateLyricTranslation.Header" xml:space="preserve"><value>歌詞の翻訳を自動分離</value></data>
   <data name="AutoSeparateLyricTranslation.Description" xml:space="preserve"><value>インポートした歌詞や、プレーヤーのローカル歌詞ファイル・データベースの歌詞から原文と訳文を可能な範囲で分離します。</value></data>

@@ -87,6 +87,8 @@ internal sealed partial class VisualizerWindowManager
             case ShortcutAction.Wallpaper: vm.ToggleWallpaperModeCommand.Execute(null); break;
             case ShortcutAction.PreviousEffect: vm.PreviousEffectCommand.Execute(null); break;
             case ShortcutAction.NextEffect: vm.NextEffectCommand.Execute(null); break;
+            case ShortcutAction.PreviousRayscapeScene: vm.PreviousRayscapeSceneCommand.Execute(null); break;
+            case ShortcutAction.NextRayscapeScene: vm.NextRayscapeSceneCommand.Execute(null); break;
         }
     }
 

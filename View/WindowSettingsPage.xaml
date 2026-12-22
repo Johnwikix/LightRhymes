@@ -621,28 +621,6 @@
                                 AutomationProperties.AutomationId="RunInBackground"
                                 IsOn="{x:Bind ViewModel.IsRunningBackend, Mode=TwoWay}" />
                         </controls:SettingsCard>
-                        <controls:SettingsCard
-                            x:Uid="UsePreciseLocation" x:Name="LocationAnchor"
-                            Description="{x:Bind ViewModel.UsePreciseLocationDescription, Mode=OneWay}">
-                            <ToggleSwitch
-                                x:Uid="UsePreciseLocationToggle"
-                                VerticalAlignment="Center"
-                                AutomationProperties.AutomationId="UsePreciseLocation"
-                                IsOn="{x:Bind ViewModel.UsePreciseLocation, Mode=TwoWay}" />
-                        </controls:SettingsCard>
-                        <controls:SettingsCard x:Uid="DiagnosticLogs" Margin="0,0,0,4">
-                            <Button
-                                x:Uid="OpenLogDirectory"
-                                VerticalAlignment="Center"
-                                AutomationProperties.AutomationId="OpenLogDirectory"
-                                Command="{x:Bind ViewModel.OpenLogDirectoryCommand}" />
-                        </controls:SettingsCard>
-                        <TextBlock
-                            Margin="0,4,0,12"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            IsTextSelectionEnabled="True"
-                            Text="{x:Bind ViewModel.LogDirectory}"
-                            TextWrapping="Wrap" />
                         <controls:SettingsCard x:Uid="ResetSettings">
                             <Button
                                 x:Uid="ResetSettingsButton"
@@ -2423,6 +2401,15 @@
                                 <ComboBoxItem x:Uid="FoliaMachiWeather_snow" />
                                 <ComboBoxItem x:Uid="FoliaMachiWeather_fog" />
                             </ComboBox>
+                        </controls:SettingsCard>
+                        <controls:SettingsCard
+                            x:Uid="UsePreciseLocation" x:Name="LocationAnchor"
+                            Description="{x:Bind ViewModel.UsePreciseLocationDescription, Mode=OneWay}">
+                            <ToggleSwitch
+                                x:Uid="UsePreciseLocationToggle"
+                                VerticalAlignment="Center"
+                                AutomationProperties.AutomationId="UsePreciseLocation"
+                                IsOn="{x:Bind ViewModel.UsePreciseLocation, Mode=TwoWay}" />
                         </controls:SettingsCard>
                         <controls:SettingsExpander x:Uid="RayscapeBoardLyrics" x:Name="BoardAnchor" IsExpanded="False">
                             <controls:SettingsExpander.Items>

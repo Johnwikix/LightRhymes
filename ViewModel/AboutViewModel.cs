@@ -31,7 +31,16 @@ internal sealed partial class AboutViewModel : ObservableObject, IDisposable
     }
 
     public string LicenseText { get => _license; private set => SetProperty(ref _license, value); }
-    public string Feedback { get => _feedback; private set => SetProperty(ref _feedback, value); }
+    public string Feedback
+    {
+        get => _feedback;
+        private set
+        {
+            if (SetProperty(ref _feedback, value))
+                OnPropertyChanged(nameof(HasFeedback));
+        }
+    }
+    public bool HasFeedback => !string.IsNullOrEmpty(_feedback);
     public bool ShowPurchase => _checked && !_owned && !_purchaseConfirmed && Idle;
     public bool Idle => !_busy && !_disposed;
 
@@ -171,6 +180,24 @@ internal sealed partial class AboutViewModel : ObservableObject, IDisposable
         {
             AppLog.Caught(error);
             Feedback = _resources.GetString("DiagnosticsFailed");
+        }
+    }
+
+    public string LogDirectory => AppLog.DirectoryPath;
+
+    [RelayCommand]
+    private async Task OpenLogDirectoryAsync()
+    {
+        try
+        {
+            System.IO.Directory.CreateDirectory(LogDirectory);
+            if (!await Launcher.LaunchFolderPathAsync(LogDirectory))
+                throw new InvalidOperationException("Windows did not open the log folder.");
+        }
+        catch (Exception error)
+        {
+            AppLog.Caught(error, "Opening the log folder failed.");
+            if (!_disposed) Feedback = _resources.GetString("ActionRetry");
         }
     }
 

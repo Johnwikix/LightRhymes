@@ -757,6 +757,8 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="ShortcutSettings" xml:space="preserve"><value>Abrir ajustes</value></data>
   <data name="ShortcutPreviousEffect" xml:space="preserve"><value>Efecto anterior</value></data>
   <data name="ShortcutNextEffect" xml:space="preserve"><value>Efecto siguiente</value></data>
+  <data name="ShortcutPreviousRayscapeScene" xml:space="preserve"><value>Escena anterior de Rayscape</value></data>
+  <data name="ShortcutNextRayscapeScene" xml:space="preserve"><value>Escena siguiente de Rayscape</value></data>
   <data name="ShortcutUnassigned" xml:space="preserve"><value>No asignado</value></data>
   <data name="ShortcutRecording" xml:space="preserve"><value>Presiona una combinación de teclas…</value></data>
   <data name="ShortcutCancelHint" xml:space="preserve"><value>Presiona Esc para cancelar o Delete para limpiar.</value></data>
@@ -787,7 +789,6 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="MediaChoice.Description" xml:space="preserve"><value>Fija o ignora un reproductor en todas las ventanas hasta reiniciar la aplicación.</value></data>
   <data name="PickSource.Content" xml:space="preserve"><value>Seleccionar fuente</value></data>
   <data name="OnlineLyricsEnabled.Header" xml:space="preserve"><value>Buscar letras en línea</value></data>
-  <data name="OnlineLyricsEnabled.Description" xml:space="preserve"><value>Envía el título, el artista y otros datos a QQ Music, Kugou, NetEase o LRCLIB. Desactiva esta opción para usar solo fuentes locales en esta ventana.</value></data>
   <data name="ShowLyricsTranslation.Header" xml:space="preserve"><value>Mostrar traducciones</value></data>
   <data name="AutoSeparateLyricTranslation.Header" xml:space="preserve"><value>Separar las traducciones automáticamente</value></data>
   <data name="AutoSeparateLyricTranslation.Description" xml:space="preserve"><value>Intenta separar la traducción de la letra original en las letras importadas, archivos locales y la base de datos del reproductor.</value></data>

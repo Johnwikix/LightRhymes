@@ -45,7 +45,7 @@ public sealed partial class NotifyIconControl : UserControl
 
     internal void InitializeTray(Window host)
     {
-        _menuHost = new TrayMenuHost(host, this, TrayMenu, NotifyIcon.TrayIcon.MessageWindow);
+        _menuHost = new TrayMenuHost(host, this, TrayMenu, NotifyIcon.TrayIcon.MessageWindow, PrepareMenu);
         NotifyIcon.ForceCreate(false);
     }
 
@@ -71,7 +71,7 @@ public sealed partial class NotifyIconControl : UserControl
     private void OnEco(object sender, RoutedEventArgs args) => _windows.SetEco(!_windows.EcoMode);
     private void OnKeys(object sender, RoutedEventArgs args) => _windows.ShowShortcuts();
 
-    private void OnMenuOpening(object? sender, object args)
+    private void PrepareMenu()
     {
         if (_disposed || App.IsExiting) return;
         RefreshPolicies();
@@ -80,6 +80,8 @@ public sealed partial class NotifyIconControl : UserControl
         _windowListInitialized = true;
         _windows.WindowsChanged += OnWindowsChanged;
     }
+
+    private void OnMenuOpening(object? sender, object args) => PrepareMenu();
 
     private void OnWindowsChanged(object? sender, EventArgs args) => UpdateWindowList();
 

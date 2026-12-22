@@ -829,6 +829,8 @@ CPU 工作 {3:F2} ms | Present {4:F2} ms | GPU 等待 {5:F2} ms
   <data name="ShortcutSettings" xml:space="preserve"><value>打开设置</value></data>
   <data name="ShortcutPreviousEffect" xml:space="preserve"><value>上一个效果</value></data>
   <data name="ShortcutNextEffect" xml:space="preserve"><value>下一个效果</value></data>
+  <data name="ShortcutPreviousRayscapeScene" xml:space="preserve"><value>光迹万象上一个场景</value></data>
+  <data name="ShortcutNextRayscapeScene" xml:space="preserve"><value>光迹万象下一个场景</value></data>
   <data name="ShortcutUnassigned" xml:space="preserve"><value>未设置</value></data>
   <data name="ShortcutRecording" xml:space="preserve"><value>请按下组合键…</value></data>
   <data name="ShortcutCancelHint" xml:space="preserve"><value>按 Esc 取消，按 Delete 清除。</value></data>
@@ -859,7 +861,6 @@ CPU 工作 {3:F2} ms | Present {4:F2} ms | GPU 等待 {5:F2} ms
   <data name="MediaChoice.Description" xml:space="preserve"><value>为所有窗口指定或忽略一个播放器，重启后恢复自动选择。</value></data>
   <data name="PickSource.Content" xml:space="preserve"><value>选择来源</value></data>
   <data name="OnlineLyricsEnabled.Header" xml:space="preserve"><value>在线匹配歌词</value></data>
-  <data name="OnlineLyricsEnabled.Description" xml:space="preserve"><value>将曲名、艺术家等信息发送给 QQ 音乐、酷狗、网易云或 LRCLIB。关闭后此窗口仅使用本地来源。</value></data>
   <data name="ShowLyricsTranslation.Header" xml:space="preserve"><value>显示译文</value></data>
   <data name="AutoSeparateLyricTranslation.Header" xml:space="preserve"><value>自动分离歌词翻译</value></data>
   <data name="AutoSeparateLyricTranslation.Description" xml:space="preserve"><value>尝试从导入的歌词以及播放器本地文件或数据库歌词中分离原文与译文。</value></data>

@@ -6,9 +6,10 @@
     xmlns:controls="using:CommunityToolkit.WinUI.Controls"
     xmlns:ui="using:CommunityToolkit.WinUI">
     <ScrollView>
-        <StackPanel Margin="{StaticResource SettingsPageMargin}" Spacing="12">
+        <StackPanel Margin="{StaticResource SettingsPageMargin}" Spacing="4">
             <TextBlock
                 x:Uid="SettingsAbout"
+                Margin="0,0,0,8"
                 AutomationProperties.HeadingLevel="Level1"
                 Style="{ThemeResource TitleTextBlockStyle}"
                 TextWrapping="Wrap" />
@@ -36,8 +37,17 @@
                             Command="{x:Bind ViewModel.RefreshCommand}" />
                 </StackPanel>
             </controls:SettingsCard>
-            <TextBlock Text="{x:Bind ViewModel.LicenseText, Mode=OneWay}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
-            <TextBlock Text="{x:Bind ViewModel.Feedback, Mode=OneWay}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+            <TextBlock
+                Margin="0,4,0,4"
+                AutomationProperties.LiveSetting="Polite"
+                Text="{x:Bind ViewModel.LicenseText, Mode=OneWay}"
+                TextWrapping="Wrap" />
+            <TextBlock
+                Margin="0,0,0,4"
+                AutomationProperties.LiveSetting="Polite"
+                Text="{x:Bind ViewModel.Feedback, Mode=OneWay}"
+                TextWrapping="Wrap"
+                Visibility="{x:Bind ViewModel.HasFeedback, Mode=OneWay}" />
             <controls:SettingsCard x:Uid="AboutHome">
                 <HyperlinkButton x:Uid="VisitLink" NavigateUri="https://johnwikix.github.io/sincerus-lightrhymes/lightrhymes" />
             </controls:SettingsCard>
@@ -53,9 +63,24 @@
             <controls:SettingsCard x:Uid="AboutDiagnostics">
                 <Button x:Uid="CopyDiagnostics" Command="{x:Bind ViewModel.CopyDiagnosticsCommand}" />
             </controls:SettingsCard>
+            <controls:SettingsCard x:Uid="DiagnosticLogs">
+                <Button
+                    x:Uid="OpenLogDirectory"
+                    VerticalAlignment="Center"
+                    AutomationProperties.AutomationId="OpenLogDirectory"
+                    Command="{x:Bind ViewModel.OpenLogDirectoryCommand}" />
+            </controls:SettingsCard>
+            <TextBlock
+                Margin="0,0,0,4"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                IsTextSelectionEnabled="True"
+                Style="{ThemeResource CaptionTextBlockStyle}"
+                Text="{x:Bind ViewModel.LogDirectory}"
+                TextWrapping="Wrap" />
             <controls:SettingsCard x:Uid="AboutPrivacy" />
             <TextBlock
                 x:Uid="MusicPlayer"
+                Margin="0,16,0,6"
                 AutomationProperties.HeadingLevel="Level2"
                 Style="{ThemeResource SubtitleTextBlockStyle}" />
             <controls:SettingsCard
@@ -66,6 +91,7 @@
                 IsClickEnabled="True" />
             <TextBlock
                 x:Uid="GraphicsAttribution"
+                Margin="0,8,0,0"
                 Style="{ThemeResource CaptionTextBlockStyle}"
                 TextWrapping="Wrap" />
         </StackPanel>

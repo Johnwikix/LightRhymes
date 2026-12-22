@@ -757,6 +757,8 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="ShortcutSettings" xml:space="preserve"><value>Открыть настройки</value></data>
   <data name="ShortcutPreviousEffect" xml:space="preserve"><value>Предыдущий эффект</value></data>
   <data name="ShortcutNextEffect" xml:space="preserve"><value>Следующий эффект</value></data>
+  <data name="ShortcutPreviousRayscapeScene" xml:space="preserve"><value>Предыдущая сцена Rayscape</value></data>
+  <data name="ShortcutNextRayscapeScene" xml:space="preserve"><value>Следующая сцена Rayscape</value></data>
   <data name="ShortcutUnassigned" xml:space="preserve"><value>Не привязан</value></data>
   <data name="ShortcutRecording" xml:space="preserve"><value>Нажмите горячую клавишу…</value></data>
   <data name="ShortcutCancelHint" xml:space="preserve"><value>Нажмите Esc, чтобы отменить, или Delete, чтобы очистить.</value></data>
@@ -787,7 +789,6 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="MediaChoice.Description" xml:space="preserve"><value>Закрепите или исключите проигрыватель для всех окон до перезапуска приложения.</value></data>
   <data name="PickSource.Content" xml:space="preserve"><value>Выбрать источник</value></data>
   <data name="OnlineLyricsEnabled.Header" xml:space="preserve"><value>Искать тексты песен в сети</value></data>
-  <data name="OnlineLyricsEnabled.Description" xml:space="preserve"><value>Отправляет название песни, имя исполнителя и другие сведения в QQ Music, Kugou, NetEase или LRCLIB. Отключите, чтобы в этом окне использовать только локальные источники.</value></data>
   <data name="ShowLyricsTranslation.Header" xml:space="preserve"><value>Показать переводы</value></data>
   <data name="AutoSeparateLyricTranslation.Header" xml:space="preserve"><value>Автоматически отделять перевод</value></data>
   <data name="AutoSeparateLyricTranslation.Description" xml:space="preserve"><value>Пытаться отделить перевод от оригинала в импортированных текстах, локальных файлах и базе данных плеера.</value></data>

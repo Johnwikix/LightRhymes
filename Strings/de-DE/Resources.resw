@@ -757,6 +757,8 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="ShortcutSettings" xml:space="preserve"><value>Einstellungen öffnen</value></data>
   <data name="ShortcutPreviousEffect" xml:space="preserve"><value>Vorheriger Effekt</value></data>
   <data name="ShortcutNextEffect" xml:space="preserve"><value>Nächster Effekt</value></data>
+  <data name="ShortcutPreviousRayscapeScene" xml:space="preserve"><value>Vorherige Rayscape-Szene</value></data>
+  <data name="ShortcutNextRayscapeScene" xml:space="preserve"><value>Nächste Rayscape-Szene</value></data>
   <data name="ShortcutUnassigned" xml:space="preserve"><value>Nicht zugewiesen</value></data>
   <data name="ShortcutRecording" xml:space="preserve"><value>Drücken Sie eine Tastenkombination…</value></data>
   <data name="ShortcutCancelHint" xml:space="preserve"><value>Drücken Sie Esc, um abzubrechen, oder Delete, um zu löschen.</value></data>
@@ -787,7 +789,6 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="MediaChoice.Description" xml:space="preserve"><value>Einen Player bis zum Neustart der App für alle Fenster anheften oder ignorieren.</value></data>
   <data name="PickSource.Content" xml:space="preserve"><value>Quelle auswählen</value></data>
   <data name="OnlineLyricsEnabled.Header" xml:space="preserve"><value>Liedtexte online suchen</value></data>
-  <data name="OnlineLyricsEnabled.Description" xml:space="preserve"><value>Sendet Titel, Interpret und weitere Angaben an QQ Music, Kugou, NetEase oder LRCLIB. Deaktivieren Sie diese Option, um für dieses Fenster nur lokale Quellen zu verwenden.</value></data>
   <data name="ShowLyricsTranslation.Header" xml:space="preserve"><value>Übersetzungen anzeigen</value></data>
   <data name="AutoSeparateLyricTranslation.Header" xml:space="preserve"><value>Übersetzungen automatisch trennen</value></data>
   <data name="AutoSeparateLyricTranslation.Description" xml:space="preserve"><value>Versucht, Übersetzungen in importierten Liedtexten, lokalen Liedtextdateien und Datenbank-Liedtexten des Players vom Original zu trennen.</value></data>

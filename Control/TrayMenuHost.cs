@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using H.NotifyIcon.Core;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -19,16 +20,20 @@ internal sealed class TrayMenuHost : IDisposable
     private readonly FrameworkElement _anchor;
     private readonly MenuFlyout _menu;
     private readonly MessageWindow _messages;
+    private readonly Action? _beforeOpen;
     private readonly nint _handle;
+    private RectInt32 _pendingPosition;
     private bool _opening;
     private bool _disposed;
 
-    internal TrayMenuHost(Window window, FrameworkElement anchor, MenuFlyout menu, MessageWindow messages)
+    internal TrayMenuHost(Window window, FrameworkElement anchor, MenuFlyout menu, MessageWindow messages,
+        Action? beforeOpen = null)
     {
         _window = window;
         _anchor = anchor;
         _menu = menu;
         _messages = messages;
+        _beforeOpen = beforeOpen;
         _handle = WindowNative.GetWindowHandle(window);
 
         _window.AppWindow.IsShownInSwitchers = false;
@@ -74,8 +79,9 @@ internal sealed class TrayMenuHost : IDisposable
         try
         {
             _opening = true;
+            _pendingPosition = new RectInt32(x, y, 1, 1);
             // Move the anchor first so WinUI lays out the menu using the target monitor's DPI.
-            _window.AppWindow.MoveAndResize(new RectInt32(x, y, 1, 1));
+            _window.AppWindow.MoveAndResize(_pendingPosition);
             if (!_anchor.IsLoaded)
             {
                 _window.Activate();
@@ -90,19 +96,28 @@ internal sealed class TrayMenuHost : IDisposable
         }
     }
 
-    private void OnAnchorLoaded(object sender, RoutedEventArgs args) => OpenAtAnchor();
+    private void OnAnchorLoaded(object sender, RoutedEventArgs args)
+    {
+        if (!_opening || _disposed || App.IsExiting) return;
+        // Let the first activation finish applying monitor DPI and window bounds before measuring the popup.
+        _window.DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Normal, OpenAtAnchor);
+    }
 
     private void OpenAtAnchor()
     {
         if (!_opening) return;
         _opening = false;
-        if (App.IsExiting)
+        if (_disposed || App.IsExiting)
         {
             Hide();
             return;
         }
         try
         {
+            _window.AppWindow.MoveAndResize(_pendingPosition);
+            // Populate dynamic items and accelerator text before ShowAt starts measuring the presenter.
+            _beforeOpen?.Invoke();
+            _anchor.UpdateLayout();
             _ = WindowUtilities.SetForegroundWindow(_handle);
             _menu.ShowAt(_anchor, new FlyoutShowOptions
             {

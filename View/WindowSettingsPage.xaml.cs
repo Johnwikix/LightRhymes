@@ -40,7 +40,7 @@ public sealed partial class WindowSettingsPage : UserControl
     public SettingViewModel? ViewModel { get; private set; }
     internal MainWindow Target { get; }
     internal string? Section => SectionSelector.SelectedItem?.Tag as string;
-    internal bool NeedsMachiLocation => Section == "General" && Target.Settings.UsePreciseLocation;
+    internal bool NeedsMachiLocation => Section == "Rayscape" && Target.Settings.UsePreciseLocation;
 
     private void OnLoaded(object sender, RoutedEventArgs args)
     {
