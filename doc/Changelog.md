@@ -2,6 +2,10 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-22 光迹万象移除便利店招牌竖条接缝
+
+- `Build/FoliaMachi/frontages.py`、`External/Folia/Machi/konbini.machi.br` 移除便利店正面店招前方的 4 条深色竖向压条接缝（`u = -5.33 / -4.49 / 0.07 / 0.81`，共减少 112 个静态三角形），并保留原有贴图图集、动态对象及其他场景资源不变。
+
 ## 2026-12-22 光迹万象优化冷启动与启动并行度
 
 - `Native/Reconstruction/Reconstruction.cpp` 在 `SupportsNgxFeature` 中对已保留的设备会话直接复用 `InitNgx`，消除首次能力探测与创建 DLSS-RR 之间的重复 NGX 初始化。

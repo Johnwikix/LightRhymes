@@ -35,9 +35,7 @@ def corner(group):
         label(p, ("HOT", "198", "DELI", "24h")[k % 4], (x, 2.12, -0.396), 0.41, 0.15, "Linen")
     for i in range(23):
         p.box((-5.24 + i * 0.059, 1.42, 0.471), (0.041, 1.94, 0.083), "Sugi", 0.006)
-    # Framed ventilated roof, seams in the sheet-metal trim and conduits.
-    for u in (-5.33, -4.49, 0.07, 0.81):
-        p.box((u, 2.916, 0.578), (0.016, 0.57, 0.023), "Exterior Gutter", 0.003)
+    # Framed ventilated roof and conduits.
     for j in range(3):
         p.pipe(
             [
