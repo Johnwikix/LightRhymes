@@ -141,6 +141,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
     private int _machiDrips, _machiSteamCount;
 
     private bool _machiActive, _hardwareRaytracing;
+    private uint _adapterVendorId;
     private GpuRenderSize _machiTraceSize;
     private ReconstructionMode _machiSuperResolutionMode;
     private string _machiDlssPreset = "k";
@@ -226,13 +227,16 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
     public void Initialize(in GpuEffectServices services)
     {
         _device = services.Device;
+        _adapterVendorId = services.AdapterVendorId;
         _publishMachiFrameStatus = services.PublishMachiFrameStatus;
         _hardwareRaytracing = services.HardwareRaytracing;
-        if (_hardwareRaytracing) BeginMachiPipelinePreparation();
-        else SetMachiFrameStatus(MachiFrameStatus.Unsupported);
         _analyzer = services.Analyzer;
         if (services.InitialSize.OutputWidth > 0 && services.InitialSize.OutputHeight > 0)
             RequestScene(DesiredScene(_playback.Song, services.InitialSize));
+        else if (_hardwareRaytracing)
+            BeginMachiPipelinePreparation();
+        if (!_hardwareRaytracing)
+            SetMachiFrameStatus(MachiFrameStatus.Unsupported);
         _glyphAtlas = new(_device, _glyphStore, _forceCpuGlyphs);
         _srvStride = (int)_device.GetDescriptorHandleIncrementSize(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView);
         _rtvStride = (int)_device.GetDescriptorHandleIncrementSize(DescriptorHeapType.RenderTargetView);
@@ -247,19 +251,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         _instanceBase = _instances.Map<FoliaInstance>(0);
         SelectUploadSlot(0);
         _prepared = new FoliaInstance[Capacity];
-        _root = GpuPipelineCache.CreateRootSignature(_device, new RootSignatureDescription1(RootSignatureFlags.None,
-            [new RootParameter1(RootParameterType.ConstantBufferView, new RootDescriptor1(0, 0), ShaderVisibility.All),
-             new RootParameter1(new RootDescriptorTable1([
-                 new DescriptorRange1(DescriptorRangeType.ShaderResourceView, 5, 0, 0, 0, DescriptorRangeFlags.None),
-                 new DescriptorRange1(DescriptorRangeType.ShaderResourceView, 1, 6, 0, 6, DescriptorRangeFlags.None),
-                 new DescriptorRange1(DescriptorRangeType.ShaderResourceView, 1, 8, 0, 7, DescriptorRangeFlags.None),
-                 new DescriptorRange1(DescriptorRangeType.ShaderResourceView, 1, 9, 0, 5, DescriptorRangeFlags.None),
-                 new DescriptorRange1(DescriptorRangeType.ShaderResourceView, 1, 10, 0, 8, DescriptorRangeFlags.None)]), ShaderVisibility.Pixel),
-             new RootParameter1(RootParameterType.ConstantBufferView, new RootDescriptor1(1, 0), ShaderVisibility.All),
-             new RootParameter1(new RootConstants(2, 0, 1), ShaderVisibility.Vertex),
-             new RootParameter1(RootParameterType.ShaderResourceView, new RootDescriptor1(5, 0), ShaderVisibility.All),
-             new RootParameter1(RootParameterType.ShaderResourceView, new RootDescriptor1(11, 0), ShaderVisibility.Vertex)],
-            [Sampler(0, TextureAddressMode.Clamp), Sampler(1, TextureAddressMode.Wrap)]), out _rootLayoutKey);
+        _root = CreateStageRootSignature(_device, out _rootLayoutKey);
 
         _copy = Pipeline("Stage", "Fullscreen", "CopyPS");
         _sprites = Pipeline("Stage", "SpriteVS", "SpritePS", sprites: true);
@@ -684,11 +676,18 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         }
         _ = MachiAccelerationWarmup.Begin(_device);
         long cacheGeneration = GpuPipelineCache.Generation;
+        string sceneId = _machiRequestedScene ?? FoliaMachi.ResolveSceneId(_settings.FoliaMachiScene, _playback.Song);
+        int[] priorityPasses = MachiDxrBackend.PriorityInlinePasses(
+            sceneId,
+            RequestedMachiDenoising,
+            _settings.FoliaMachiSamplesPerPixel,
+            _settings.EffectiveFoliaMachiGpuQuality.IsTemporal,
+            _adapterVendorId == 0x10DE);
         // Build the trace pipeline concurrently with startup and scene decoding.
         // A separate device reference keeps the work independent of effect teardown.
         _machiPipelinePreparation = Task.Run(() =>
         {
-            using (device) return new MachiDxrBackend.TracePipeline(device, cacheGeneration);
+            using (device) return new MachiDxrBackend.TracePipeline(device, cacheGeneration, priorityPasses);
         });
     }
 
@@ -756,7 +755,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         SetMachiFrameStatus(MachiFrameStatus.Failed);
     }
 
-    private static MachiDenoisingMode ResolveMachiDenoising(string requested) => requested switch
+    internal static MachiDenoisingMode ResolveMachiDenoising(string requested) => requested switch
     {
         "none" => MachiDenoisingMode.None,
         "auto" or "dlss-rr" => MachiDenoisingMode.RayReconstruction,
@@ -772,8 +771,42 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
 
     private void PrepareMachiTargets(bool active)
     {
-        // Scene decoding and uploads can progress while background SDK users release their contexts.
-        if (WaitingForMachiVendorInitialization) return;
+        // Scene decoding, uploads, and graphics PSOs can progress while background SDK users release their contexts.
+        if (WaitingForMachiVendorInitialization)
+        {
+            if (_machiRequestedScene != null && _failedMachiSelection == null)
+            {
+                try
+                {
+                    _machiPanel ??= Pipeline("Stage", "MachiPanelVS", "MachiPanelPS", sprites: true);
+                    _machiAtmosphere ??= Pipeline("Machi", "Fullscreen", "AtmospherePS");
+                    _machiLens ??= Pipeline("Machi", "Fullscreen", "LensPS");
+                    _machiSdrOutput ??= Pipeline("Machi", "Fullscreen", "MachiSdrOutputPS");
+                    _machiSteam ??= StagePipeline("Machi", "SteamVS", "SteamPS",
+                        new BlendDescription(Blend.One, Blend.InverseSourceAlpha, Blend.One, Blend.InverseSourceAlpha),
+                        Format.R16G16B16A16_Float);
+                    if (_machiTracePipeline != null)
+                        _machiWeather ??= CreateWeatherPipeline();
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Caught(ex, "Machi DXR startup graphics preparation");
+                }
+                if (_machiBackend == null && !_machiStartupBackendFailed &&
+                    _preparation.MachiGeometry is { } earlyAsset &&
+                    earlyAsset.SceneId == _machiRequestedScene)
+                {
+                    try { CreateMachiBackend(earlyAsset, _machiTracePipeline, deferVendorInitialization: true); }
+                    catch (Exception ex)
+                    {
+                        App.WriteCrashLog("Machi DXR startup preparation", ex.Message, ex);
+                        _machiStartupBackendFailed = true;
+                        ReleaseMachiTargets();
+                    }
+                }
+            }
+            return;
+        }
         if (!active)
         {
             if (_machiRequestedScene == null || _failedMachiSelection != null)
@@ -871,7 +904,8 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         Descriptors();
     }
 
-    private void CreateMachiBackend(FoliaMachi asset, MachiDxrBackend.TracePipeline? tracePipeline)
+    private void CreateMachiBackend(FoliaMachi asset, MachiDxrBackend.TracePipeline? tracePipeline,
+        bool deferVendorInitialization = false)
     {
         _stageRtv = _device.CreateDescriptorHeap(new(DescriptorHeapType.RenderTargetView, 1));
         _panelTexture = StageTarget(Format.R16G16B16A16_Float, FoliaMachi.PanelRasterWidth, FoliaMachi.PanelRasterHeight, 0);
@@ -882,7 +916,8 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             outputWidth: traceSize.OutputWidth, outputHeight: traceSize.OutputHeight,
             superResolutionMode: _machiSuperResolutionMode, preset: _machiDlssPreset,
             disableDenoising: MachiDenoisingRequested == MachiDenoisingMode.None, tracePipeline: tracePipeline,
-            dynamicLights: asset.DynamicLights, layout: asset.Layout);
+            dynamicLights: asset.DynamicLights, layout: asset.Layout,
+            deferVendorInitialization: deferVendorInitialization);
         _installedMachi = asset;
     }
 
@@ -1335,7 +1370,75 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
     private static StaticSamplerDescription Sampler(uint index, TextureAddressMode address) =>
         new(index, Filter.MinMagMipLinear, address, address, address, 0, 0, ComparisonFunction.Never, StaticBorderColor.TransparentBlack, 0, float.MaxValue, ShaderVisibility.All, 0);
 
-    private ID3D12PipelineState Pipeline(string file, string vs, string ps, bool sprites = false)
+    internal static ID3D12RootSignature CreateStageRootSignature(ID3D12Device device, out string layoutKey) =>
+        GpuPipelineCache.CreateRootSignature(device, new RootSignatureDescription1(RootSignatureFlags.None,
+            [new RootParameter1(RootParameterType.ConstantBufferView, new RootDescriptor1(0, 0), ShaderVisibility.All),
+             new RootParameter1(new RootDescriptorTable1([
+                 new DescriptorRange1(DescriptorRangeType.ShaderResourceView, 5, 0, 0, 0, DescriptorRangeFlags.None),
+                 new DescriptorRange1(DescriptorRangeType.ShaderResourceView, 1, 6, 0, 6, DescriptorRangeFlags.None),
+                 new DescriptorRange1(DescriptorRangeType.ShaderResourceView, 1, 8, 0, 7, DescriptorRangeFlags.None),
+                 new DescriptorRange1(DescriptorRangeType.ShaderResourceView, 1, 9, 0, 5, DescriptorRangeFlags.None),
+                 new DescriptorRange1(DescriptorRangeType.ShaderResourceView, 1, 10, 0, 8, DescriptorRangeFlags.None)]), ShaderVisibility.Pixel),
+             new RootParameter1(RootParameterType.ConstantBufferView, new RootDescriptor1(1, 0), ShaderVisibility.All),
+             new RootParameter1(new RootConstants(2, 0, 1), ShaderVisibility.Vertex),
+             new RootParameter1(RootParameterType.ShaderResourceView, new RootDescriptor1(5, 0), ShaderVisibility.All),
+             new RootParameter1(RootParameterType.ShaderResourceView, new RootDescriptor1(11, 0), ShaderVisibility.Vertex)],
+            [Sampler(0, TextureAddressMode.Clamp), Sampler(1, TextureAddressMode.Wrap)]), out layoutKey);
+
+    internal static void WarmupGraphicsPipelines(ID3D12Device device, ID3D12RootSignature root, string rootLayoutKey,
+        in MachiStartupHint hint, bool inlineWeather, long cacheGeneration)
+    {
+        using (CreatePipeline(device, root, rootLayoutKey, "Stage", "Fullscreen", "CopyPS", sprites: false, background: true, cacheGeneration)) { }
+        using (CreatePipeline(device, root, rootLayoutKey, "Stage", "SpriteVS", "SpritePS", sprites: true, background: true, cacheGeneration)) { }
+        using (CreatePipeline(device, root, rootLayoutKey, "Stage", "MachiPanelVS", "MachiPanelPS", sprites: true, background: true, cacheGeneration)) { }
+        using (CreatePipeline(device, root, rootLayoutKey, "Machi", "Fullscreen", "AtmospherePS", sprites: false, background: true, cacheGeneration)) { }
+        using (CreatePipeline(device, root, rootLayoutKey, "Machi", "Fullscreen", "LensPS", sprites: false, background: true, cacheGeneration)) { }
+        using (CreatePipeline(device, root, rootLayoutKey, "Machi", "Fullscreen", "MachiSdrOutputPS", sprites: false, background: true, cacheGeneration)) { }
+        using (CreateStagePipeline(device, root, rootLayoutKey, "Machi", "SteamVS", "SteamPS",
+            new BlendDescription(Blend.One, Blend.InverseSourceAlpha, Blend.One, Blend.InverseSourceAlpha),
+            Format.R16G16B16A16_Float, Format.Unknown, depth: true, inlineWeather: false, background: true, cacheGeneration)) { }
+        bool warmedWeather = false;
+        if (inlineWeather)
+        {
+            try
+            {
+                using (CreateStagePipeline(device, root, rootLayoutKey, "Machi", "WeatherVS", "WeatherPS",
+                    BlendDescription.AlphaBlend, Format.R16G16B16A16_Float, Format.Unknown, depth: true,
+                    inlineWeather: true, background: true, cacheGeneration)) { }
+                warmedWeather = true;
+            }
+            catch (SharpGen.Runtime.SharpGenException error) when (error.HResult is
+                unchecked((int)0x80070057) or unchecked((int)0x80004001) or unchecked((int)0x887A0004))
+            {
+                AppLog.Caught(error, "Using roof planes for weather shadows");
+            }
+        }
+        if (!warmedWeather)
+        {
+            using (CreateStagePipeline(device, root, rootLayoutKey, "Machi", "WeatherVS", "WeatherPS",
+                BlendDescription.AlphaBlend, Format.R16G16B16A16_Float, Format.Unknown, depth: true,
+                inlineWeather: false, background: true, cacheGeneration)) { }
+        }
+        if (hint.SceneId == "cruise")
+        {
+            using (CreateStagePipeline(device, root, rootLayoutKey, "Machi", "BowSprayVS", "WeatherPS",
+                BlendDescription.AlphaBlend, Format.R16G16B16A16_Float, Format.Unknown, depth: true,
+                inlineWeather: false, background: true, cacheGeneration)) { }
+        }
+        else if (hint.SceneId == FoliaMachi.CyberpunkSceneId)
+        {
+            using (CreateStagePipeline(device, root, rootLayoutKey, "Machi", "TidegateLyricsVS", "TidegateLyricsPS",
+                new BlendDescription(Blend.One, Blend.InverseSourceAlpha, Blend.One, Blend.One),
+                Format.R16G16B16A16_Float, Format.Unknown, depth: true,
+                inlineWeather: false, background: true, cacheGeneration)) { }
+        }
+    }
+
+    private ID3D12PipelineState Pipeline(string file, string vs, string ps, bool sprites = false) =>
+        CreatePipeline(_device, _root, _rootLayoutKey, file, vs, ps, sprites, background: false, cacheGeneration: 0);
+
+    private static ID3D12PipelineState CreatePipeline(ID3D12Device device, ID3D12RootSignature root, string rootLayoutKey,
+        string file, string vs, string ps, bool sprites, bool background, long cacheGeneration)
     {
         string shader = FoliaShaderLibrary.Background(file);
         int pipelineVersion = ps switch
@@ -1346,9 +1449,9 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             "CopyPS" or "SpritePS" => 12,
             _ => file == "Machi" ? 19 : 10
         };
-        return GpuPipelineCache.Create(_device, new GraphicsPipelineStateDescription
+        var description = new GraphicsPipelineStateDescription
         {
-            RootSignature = _root,
+            RootSignature = root,
             VertexShader = ShaderCompiler.Compile(shader, vs, "vs_5_0"),
             PixelShader = ShaderCompiler.Compile(shader, ps, "ps_5_0"),
             PrimitiveTopologyType = PrimitiveTopologyType.Triangle,
@@ -1359,7 +1462,11 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             BlendState = sprites ? BlendDescription.AlphaBlend : BlendDescription.Opaque,
             RasterizerState = new() { CullMode = CullMode.None, FillMode = FillMode.Solid },
             DepthStencilState = new() { DepthEnable = false, DepthWriteMask = DepthWriteMask.All, DepthFunc = ComparisonFunction.Always, StencilEnable = false }
-        }, $"Folia/{_rootLayoutKey}/v{pipelineVersion}/{file}/{vs}/{ps}/{sprites}/False/False");
+        };
+        string layout = $"Folia/{rootLayoutKey}/v{pipelineVersion}/{file}/{vs}/{ps}/{sprites}/False/False";
+        return background
+            ? GpuPipelineCache.CreateBackgroundGraphics(device, description, layout, cacheGeneration)
+            : GpuPipelineCache.Create(device, description, layout);
     }
 
     private ID3D12PipelineState CreateWeatherPipeline()
@@ -1385,7 +1492,12 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             Format.R16G16B16A16_Float);
     }
 
-    private ID3D12PipelineState StagePipeline(string file, string vs, string ps, in BlendDescription blend, Format color, Format geometry = Format.Unknown, bool depth = true, bool inlineWeather = false)
+    private ID3D12PipelineState StagePipeline(string file, string vs, string ps, in BlendDescription blend, Format color, Format geometry = Format.Unknown, bool depth = true, bool inlineWeather = false) =>
+        CreateStagePipeline(_device, _root, _rootLayoutKey, file, vs, ps, blend, color, geometry, depth, inlineWeather, background: false, cacheGeneration: 0);
+
+    private static ID3D12PipelineState CreateStagePipeline(ID3D12Device device, ID3D12RootSignature root, string rootLayoutKey,
+        string file, string vs, string ps, in BlendDescription blend, Format color, Format geometry, bool depth, bool inlineWeather,
+        bool background, long cacheGeneration)
     {
         string source = inlineWeather ? FoliaShaderLibrary.InlineWeather : FoliaShaderLibrary.Background(file);
         // Keep both stages on DXIL. The DXR 1.0 path uses SM 6.3 without
@@ -1401,9 +1513,9 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             ("Machi", _) => 18,
             _ => 10
         };
-        return GpuPipelineCache.Create(_device, new GraphicsPipelineStateDescription
+        var description = new GraphicsPipelineStateDescription
         {
-            RootSignature = _root,
+            RootSignature = root,
             VertexShader = ShaderCompiler.Compile(source, vs, inlineWeather ? "vs_6_5" : weather ? "vs_6_3" : "vs_5_0"),
             PixelShader = ShaderCompiler.Compile(source, ps, inlineWeather ? "ps_6_5" : weather ? "ps_6_3" : "ps_5_0"),
             PrimitiveTopologyType = PrimitiveTopologyType.Triangle,
@@ -1414,7 +1526,11 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             SampleMask = uint.MaxValue,
             RasterizerState = new() { CullMode = CullMode.None, FillMode = FillMode.Solid },
             DepthStencilState = new() { DepthEnable = mesh, DepthWriteMask = DepthWriteMask.All, DepthFunc = ComparisonFunction.LessEqual, StencilEnable = false }
-        }, $"Folia/{_rootLayoutKey}/v{pipelineVersion}/{file}/{vs}/{ps}/{color}/{geometry}/{mesh}");
+        };
+        string layout = $"Folia/{rootLayoutKey}/v{pipelineVersion}/{file}/{vs}/{ps}/{color}/{geometry}/{mesh}";
+        return background
+            ? GpuPipelineCache.CreateBackgroundGraphics(device, description, layout, cacheGeneration)
+            : GpuPipelineCache.Create(device, description, layout);
     }
 
     private ID3D12Resource Texture(Format format, ResourceStates state, ResourceFlags flags) =>

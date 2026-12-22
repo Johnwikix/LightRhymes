@@ -2,6 +2,14 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-22 光迹万象优化冷启动与启动并行度
+
+- `Native/Reconstruction/Reconstruction.cpp` 在 `SupportsNgxFeature` 中对已保留的设备会话直接复用 `InitNgx`，消除首次能力探测与创建 DLSS-RR 之间的重复 NGX 初始化。
+- `Rendering/GpuPipelineCache.cs` 缓存后台路径的驱动标识并增加按 `(device, key, generation)` 的信号单飞去重（不共享 COM 引用），避免并发预热与首帧重复编译同一 PSO。
+- `Effects/Folia/FoliaMachi.Assets.cs`、`App.xaml.cs` 在启动设置读取完成后立即单飞预加载目标场景，并向 `GpuShaderWarmup` 传入 `MachiStartupHint`（退出时清理预加载引用）。
+- `Effects/Folia/MachiDxrBackend.Pipelines.cs`、`Effects/Folia/MachiDxrBackend.cs`、`Effects/Folia/MachiDxrBackend.Geometry.cs` 将 `TracePipeline` 拆为首帧必需优先变体与后台低并发补齐两阶段（保持热路径 `GetInlinePass` 零分配及回退语义一致），新增 `BeginStartupWarmup` 并行预热优先 DXR、Resolve、海面、舞台图形及泛光 PSO，并为 `MachiDxrBackend` 增加 `deferVendorInitialization`。
+- `Rendering/IGpuVisualizerEffect.cs`、`Rendering/GpuGraphics.cs`、`Rendering/GpuShaderWarmup.cs`、`Effects/Rayscape/RayscapeGpuEffect.cs` 传递适配器厂商标识，非 sweep 预热不再降级线程优先级，等待厂商初始化期间同步推进场景上传、BLAS/TLAS 构建与舞台图形 PSO 准备；所有视觉、相机、着色器及回退行为保持不变。
+
 ## 2026-12-22 光迹万象修复竖屏下广告牌横向裁切与广角失效
 
 - `FoliaMachi.Assets.cs`、`FoliaMachi.ClassicCamera.cs` 预计算街景招牌、歌词/译文/标题板与频谱屏（含加高后的便利店塔顶标志）的 3D 边界点，电影与经典机位在窄画幅下按静态朝向居中对齐招牌中点，并以 3D 深度敏感、随焦距缩放的包络约束替代固定宽度下限（广角 28 mm 真正放宽视野，长焦 105 mm 保留核心屏幕）；经典机位覆盖全部三个街景且默认 55 mm 不再偏拉向单侧歌词板；邮轮竖屏横向填充率改为随焦距过渡以保留船体标题/歌手牌。

@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using SharpGen.Runtime;
 using Vortice.Direct3D12;
 using Vortice.DXGI;
@@ -28,12 +29,16 @@ internal static class GpuPipelineCache
         }
     }
     private static readonly Dictionary<(nint Device, string Key), ID3D12PipelineState> Pipelines = new();
+    private static readonly Dictionary<((nint Device, string Key) Identity, long Generation), TaskCompletionSource> InFlight = new();
     private static readonly Dictionary<nint, (string Key, bool Persistent)> Drivers = new();
-    private static (string Key, bool Persistent) DriverIdentity(ID3D12Device device)
+    private static (string Key, bool Persistent) CachedDriverIdentity(ID3D12Device device)
     {
-        if (Drivers.TryGetValue(device.NativePointer, out var known)) return known;
+        nint pointer = device.NativePointer;
+        lock (Gate)
+            if (Drivers.TryGetValue(pointer, out var known)) return known;
         var identity = ReadDriverIdentity(device);
-        Drivers.Add(device.NativePointer, identity);
+        lock (Gate)
+            Drivers.TryAdd(pointer, identity);
         return identity;
     }
 
@@ -68,45 +73,62 @@ internal static class GpuPipelineCache
 
     // layout identifies the root signature and fixed pipeline variant at the call site. Shader edits invalidate automatically.
     internal static ID3D12PipelineState Create(ID3D12Device device, GraphicsPipelineStateDescription description, string layout)
-    {
-        lock (Gate)
-        {
-            var driver = DriverIdentity(device);
-            string key = GraphicsKey(driver.Key, layout, description);
-            var identity = (device.NativePointer, key);
-            if (Pipelines.TryGetValue(identity, out var existing))
-            {
-                MemoryHits++;
-                return existing.QueryInterface<ID3D12PipelineState>();
-            }
-            var pipeline = BuildGraphics(device, description, key, driver.Persistent, _cacheGeneration);
-            Pipelines.Add(identity, pipeline.QueryInterface<ID3D12PipelineState>());
-            return pipeline;
-        }
-    }
+        => CreateGraphicsCore(device, description, layout, Generation);
 
     internal static ID3D12PipelineState CreateBackgroundGraphics(ID3D12Device device, GraphicsPipelineStateDescription description,
         string layout, long generation)
+        => CreateGraphicsCore(device, description, layout, generation);
+
+    private static ID3D12PipelineState CreateGraphicsCore(ID3D12Device device, GraphicsPipelineStateDescription description,
+        string layout, long generation)
     {
-        var driver = ReadDriverIdentity(device);
+        var driver = CachedDriverIdentity(device);
         string key = GraphicsKey(driver.Key, layout, description);
         var identity = (device.NativePointer, key);
-        lock (Gate)
+        var flightKey = (identity, generation);
+        while (true)
         {
-            if (generation == _cacheGeneration && Pipelines.TryGetValue(identity, out var existing))
+            TaskCompletionSource? waiter;
+            TaskCompletionSource? owner = null;
+            lock (Gate)
             {
-                MemoryHits++;
-                return existing.QueryInterface<ID3D12PipelineState>();
+                if (generation == _cacheGeneration && Pipelines.TryGetValue(identity, out var existing))
+                {
+                    MemoryHits++;
+                    return existing.QueryInterface<ID3D12PipelineState>();
+                }
+                if (!InFlight.TryGetValue(flightKey, out waiter))
+                {
+                    owner = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    InFlight.Add(flightKey, owner);
+                }
+            }
+            if (owner == null)
+            {
+                waiter!.Task.GetAwaiter().GetResult();
+                continue;
+            }
+            try
+            {
+                // Graphics stages on other workers may still need the cache while the driver builds this PSO.
+                var pipeline = BuildGraphics(device, description, key, driver.Persistent, generation);
+                lock (Gate)
+                {
+                    if (generation == _cacheGeneration && !Pipelines.ContainsKey(identity))
+                        Pipelines.Add(identity, pipeline.QueryInterface<ID3D12PipelineState>());
+                }
+                return pipeline;
+            }
+            finally
+            {
+                lock (Gate)
+                {
+                    if (InFlight.TryGetValue(flightKey, out var current) && ReferenceEquals(current, owner))
+                        InFlight.Remove(flightKey);
+                }
+                owner.TrySetResult();
             }
         }
-        // Graphics stages on other workers may still need the cache while the driver builds this PSO.
-        var pipeline = BuildGraphics(device, description, key, driver.Persistent, generation);
-        lock (Gate)
-        {
-            if (generation == _cacheGeneration && !Pipelines.ContainsKey(identity))
-                Pipelines.Add(identity, pipeline.QueryInterface<ID3D12PipelineState>());
-        }
-        return pipeline;
     }
 
     private static string GraphicsKey(string driver, string layout, GraphicsPipelineStateDescription description)
@@ -154,38 +176,59 @@ internal static class GpuPipelineCache
     // and must not serialize unrelated graphics/preview PSOs behind that driver call.
     internal static ID3D12PipelineState CreateBackgroundCompute(ID3D12Device device, ComputePipelineStateDescription description,
         string layout, long generation)
-    {
-        var driver = ReadDriverIdentity(device);
-        string key = ComputeKey(driver.Key, layout, description);
-        var identity = (device.NativePointer, key);
-        lock (Gate)
-        {
-            if (generation == _cacheGeneration && Pipelines.TryGetValue(identity, out var existing))
-            {
-                MemoryHits++;
-                return existing.QueryInterface<ID3D12PipelineState>();
-            }
-        }
-        var pipeline = BuildCompute(device, description, key, driver.Persistent, generation);
-        lock (Gate)
-        {
-            if (generation == _cacheGeneration && !Pipelines.ContainsKey(identity))
-                Pipelines.Add(identity, pipeline.QueryInterface<ID3D12PipelineState>());
-        }
-        return pipeline;
-    }
+        => CreateComputeCore(device, description, layout, generation);
 
     internal static ID3D12PipelineState Create(ID3D12Device device, ComputePipelineStateDescription description, string layout)
+        => CreateComputeCore(device, description, layout, Generation);
+
+    private static ID3D12PipelineState CreateComputeCore(ID3D12Device device, ComputePipelineStateDescription description,
+        string layout, long generation)
     {
-        lock (Gate)
+        var driver = CachedDriverIdentity(device);
+        string key = ComputeKey(driver.Key, layout, description);
+        var identity = (device.NativePointer, key);
+        var flightKey = (identity, generation);
+        while (true)
         {
-            var driver = DriverIdentity(device);
-            string key = ComputeKey(driver.Key, layout, description);
-            var identity = (device.NativePointer, key);
-            if (Pipelines.TryGetValue(identity, out var existing)) { MemoryHits++; return existing.QueryInterface<ID3D12PipelineState>(); }
-            var pipeline = BuildCompute(device, description, key, driver.Persistent, _cacheGeneration);
-            Pipelines.Add(identity, pipeline.QueryInterface<ID3D12PipelineState>());
-            return pipeline;
+            TaskCompletionSource? waiter;
+            TaskCompletionSource? owner = null;
+            lock (Gate)
+            {
+                if (generation == _cacheGeneration && Pipelines.TryGetValue(identity, out var existing))
+                {
+                    MemoryHits++;
+                    return existing.QueryInterface<ID3D12PipelineState>();
+                }
+                if (!InFlight.TryGetValue(flightKey, out waiter))
+                {
+                    owner = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    InFlight.Add(flightKey, owner);
+                }
+            }
+            if (owner == null)
+            {
+                waiter!.Task.GetAwaiter().GetResult();
+                continue;
+            }
+            try
+            {
+                var pipeline = BuildCompute(device, description, key, driver.Persistent, generation);
+                lock (Gate)
+                {
+                    if (generation == _cacheGeneration && !Pipelines.ContainsKey(identity))
+                        Pipelines.Add(identity, pipeline.QueryInterface<ID3D12PipelineState>());
+                }
+                return pipeline;
+            }
+            finally
+            {
+                lock (Gate)
+                {
+                    if (InFlight.TryGetValue(flightKey, out var current) && ReferenceEquals(current, owner))
+                        InFlight.Remove(flightKey);
+                }
+                owner.TrySetResult();
+            }
         }
     }
 

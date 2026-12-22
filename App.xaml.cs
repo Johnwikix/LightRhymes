@@ -130,7 +130,25 @@ namespace WinExSpectrumTest
                 }
             }
             if (settings.Count > 0)
-                _ = ShaderWarmup.Start(Effects.EffectRegistry.Resolve(settings[0].VisualEffect).Host);
+            {
+                var descriptor = Effects.EffectRegistry.Resolve(settings[0].VisualEffect);
+                if (descriptor.Id == Effects.Rayscape.RayscapeGpuEffect.EffectId)
+                {
+                    string sceneId = Effects.Folia.FoliaMachi.ResolveSceneId(settings[0].FoliaMachiScene, Effects.Folia.FoliaSong.Empty);
+                    Effects.Folia.FoliaMachi.Preload(sceneId);
+                    var hint = new Rendering.MachiStartupHint(
+                        sceneId,
+                        settings[0].FoliaMachiDenoiser,
+                        settings[0].FoliaMachiSamplesPerPixel,
+                        settings[0].EffectiveFoliaMachiGpuQuality.IsTemporal,
+                        settings[0].FoliaMachiBloom);
+                    _ = ShaderWarmup.Start(descriptor.Host, hint);
+                }
+                else
+                {
+                    _ = ShaderWarmup.Start(descriptor.Host);
+                }
+            }
 
             var dispatcher = DispatcherQueue.GetForCurrentThread();
             var windows = new VisualizerWindowManager(dispatcher, _analyzer);
@@ -182,6 +200,8 @@ namespace WinExSpectrumTest
             catch (Exception error) { AppLog.Caught(error, "Folia mesh cache cleanup failed."); }
             try { Effects.Folia.FoliaGlyphCache.ClearMemory(); }
             catch (Exception error) { AppLog.Caught(error, "Folia glyph cache cleanup failed."); }
+            try { Effects.Folia.FoliaMachi.ClearPreload(); }
+            catch (Exception error) { AppLog.Caught(error, "Folia Machi preload cleanup failed."); }
             AppLog.Info("Application shutdown completed.");
             await Task.Run(AppLog.Shutdown);
             Environment.Exit(exitCode);

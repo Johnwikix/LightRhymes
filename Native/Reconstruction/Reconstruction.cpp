@@ -238,6 +238,12 @@ static bool SupportsNgxFeature(ID3D12Device* device, NVSDK_NGX_Feature feature)
     if (!adapter) return false;
     Context context;
     context.device = device;
+    {
+        NgxLock lock;
+        auto entry = ngxSessions.find(device);
+        if (entry != ngxSessions.end() && entry->second.retained)
+            return InitNgx(context, feature == NVSDK_NGX_Feature_RayReconstruction);
+    }
     NgxSession discoveryPaths;
     if (!PrepareNgxInfo(discoveryPaths)) return false;
     NVSDK_NGX_FeatureDiscoveryInfo discovery{};

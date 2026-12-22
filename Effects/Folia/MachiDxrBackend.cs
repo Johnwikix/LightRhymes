@@ -183,6 +183,16 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     internal Vector2 LightingUvOffset => new(-_previousJitter.X / _width, -_previousJitter.Y / _height);
     private ID3D12Resource Signal(MachiDxrSignal slot) => _signals[(int)slot];
 
+    internal const string ResolvePipelineKeyPrefix = "Machi/Resolve/root-v14/celestial-v4/scale-v2/snow-shelters-v1/";
+
+    internal static ID3D12RootSignature CreateResolveRootSignature(ID3D12Device device) =>
+        device.CreateRootSignature(new RootSignatureDescription1(RootSignatureFlags.None,
+            [Table(DescriptorRangeType.ShaderResourceView, ResolveDenoiserInputs, 0),
+                Table(DescriptorRangeType.ShaderResourceView, 1, ResolveDenoiserInputs),
+                Table(DescriptorRangeType.ShaderResourceView, 1, ResolveDenoiserInputs + 1),
+                Table(DescriptorRangeType.UnorderedAccessView, 1, 0),
+                new RootParameter1(RootParameterType.ConstantBufferView, new RootDescriptor1(0, 0), ShaderVisibility.All)]));
+
     internal MachiDxrBackend(ID3D12Device device, int width, int height,
         ReadOnlySpan<FoliaMachi.Vertex> vertices, ReadOnlySpan<uint> indices,
         ReadOnlySpan<byte> signPixels = default, int signWidth = 0, int signHeight = 0,
@@ -190,7 +200,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         ReadOnlySpan<FoliaMachi.Light> lights = default, int outputWidth = 0, int outputHeight = 0,
         ReconstructionMode superResolutionMode = ReconstructionMode.Off, string preset = "k", bool disableDenoising = false,
         TracePipeline? tracePipeline = null, ReadOnlySpan<FoliaMachi.DynamicLight> dynamicLights = default,
-        FoliaMachi.VertexLayout? layout = null)
+        FoliaMachi.VertexLayout? layout = null, bool deferVendorInitialization = false)
     {
         _device = device.QueryInterface<ID3D12Device5>();
         try
@@ -200,12 +210,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
                 FrameSlots * DescriptorsPerFrame + TraceOutputs, DescriptorHeapFlags.ShaderVisible)));
             _tracePipeline = tracePipeline;
             _dispatch = tracePipeline?.Dispatch ?? default;
-            _resolveRoot = Keep(device.CreateRootSignature(new RootSignatureDescription1(RootSignatureFlags.None,
-                [Table(DescriptorRangeType.ShaderResourceView, ResolveDenoiserInputs, 0),
-                    Table(DescriptorRangeType.ShaderResourceView, 1, ResolveDenoiserInputs),
-                    Table(DescriptorRangeType.ShaderResourceView, 1, ResolveDenoiserInputs + 1),
-                    Table(DescriptorRangeType.UnorderedAccessView, 1, 0),
-                    new RootParameter1(RootParameterType.ConstantBufferView, new RootDescriptor1(0, 0), ShaderVisibility.All)])));
+            _resolveRoot = Keep(CreateResolveRootSignature(device));
             string resolveShader = MachiDxrShaders.Resolve;
             _resolve = ResolvePipeline("Resolve");
             _resolveRaw = ResolvePipeline("ResolveRaw");
@@ -214,12 +219,12 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             {
                 RootSignature = _resolveRoot,
                 ComputeShader = ShaderCompiler.Compile(resolveShader, entry, "cs_6_0")
-            }, "Machi/Resolve/root-v14/celestial-v4/scale-v2/snow-shelters-v1/" + entry));
+            }, ResolvePipelineKeyPrefix + entry));
             _constantBuffer = Buffer((ulong)(FrameSlots * 2 * ConstantsStride));
             _mapped = _constantBuffer.Map<byte>(0);
             ReplaceScene(vertices, indices, signPixels, signWidth, signHeight, staticIndexCount, actors, lights, dynamicLights, layout);
             Resize(new(outputWidth > 0 ? outputWidth : width, outputHeight > 0 ? outputHeight : height, width, height),
-                superResolutionMode, preset, preferRayReconstruction, disableDenoising);
+                superResolutionMode, preset, preferRayReconstruction, disableDenoising, deferVendorInitialization);
         }
         catch
         {
@@ -271,12 +276,13 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     internal void Resize(int width, int height) =>
         Resize(new(width, height, width, height), _superResolutionMode, _preset, _preferRayReconstruction, DenoisingDisabled);
 
-    internal void Resize(in GpuRenderSize size, ReconstructionMode mode, string preset, bool preferRayReconstruction, bool disableDenoising = false)
+    internal void Resize(in GpuRenderSize size, ReconstructionMode mode, string preset, bool preferRayReconstruction,
+        bool disableDenoising = false, bool deferVendorInitialization = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         int width = size.Width, height = size.Height;
         if (width <= 0 || height <= 0) throw new ArgumentOutOfRangeException(nameof(size));
-        if (_renderSize == size && _superResolutionMode == mode && _preset == preset &&
+        if (!deferVendorInitialization && _renderSize == size && _superResolutionMode == mode && _preset == preset &&
             _preferRayReconstruction == preferRayReconstruction && DenoisingDisabled == disableDenoising && _sizeReady) return;
 
         bool reuseTraceTargets = _sizeReady && _width == width && _height == height && DenoisingDisabled == disableDenoising;
@@ -317,6 +323,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         try
         {
             if (_tracePipeline?.UsesInlineTraversal == true) _primaryHits ??= CreatePrimaryHits();
+            if (deferVendorInitialization) return;
             if (!disableDenoising && _preferRayReconstruction && !_rayReconstructionChecked)
             {
                 if (rayReconstructionSupported && width >= 32 && height >= 32)
@@ -878,7 +885,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         if (resample) list.ResourceBarrierUnorderedAccessView(_reservoirs!);
         // The lib_6_3 ray generator shares this root argument even when reuse is disabled.
         list.SetComputeRootUnorderedAccessView(11, (_reservoirs ?? _tlasScratch).GPUVirtualAddress);
-        if (tracePipeline.InlineTrace is { } inline)
+        if (tracePipeline.UsesInlineTraversal)
         {
             uint x = (uint)(_width + 7) / 8, y = (uint)(_height + 7) / 8;
             list.SetComputeRootUnorderedAccessView(10, _primaryHits!.GPUVirtualAddress);
@@ -886,11 +893,11 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             list.ResourceBarrierUnorderedAccessView(_primaryHits);
             if (samplesPerPixel == 1)
             {
-                list.SetPipelineState(inline[MachiDxrShaders.ResetOpticalPass]);
+                list.SetPipelineState(tracePipeline.GetInlinePass(MachiDxrShaders.ResetOpticalPass));
                 list.Dispatch(1, 1, 1);
                 list.ResourceBarrierUnorderedAccessView(_primaryHits);
             }
-            list.SetPipelineState(inline[0]);
+            list.SetPipelineState(tracePipeline.GetInlinePass(0));
             list.Dispatch(x, y, 1);
             list.ResourceBarrierUnorderedAccessView(_primaryHits);
             int solidPass = resample ? MachiDxrShaders.ResampledPass : MachiDxrShaders.SolidPass;
@@ -915,7 +922,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
                     MachiDxrShaders.OpticalPass => opticalPass,
                     _ => oceanPass
                 };
-                list.SetPipelineState(inline[pass]);
+                list.SetPipelineState(tracePipeline.GetInlinePass(pass));
                 // ShadeOptical covers a 4x4 tile with four consecutive lanes per pixel at high spp.
                 if (i == MachiDxrShaders.OpticalPass && samplesPerPixel >= 4)
                     list.Dispatch(((uint)_width + 3) / 4, ((uint)_height + 3) / 4, 1);
@@ -934,11 +941,11 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             // Both traversal modes share all light, geometry and camera bindings.
             list.ResourceBarrierUnorderedAccessView(SurfaceDepth);
             list.ResourceBarrierTransition(FogLight, Read, Write);
-            if (tracePipeline.InlineTrace is { } fogPasses)
+            if (tracePipeline.UsesInlineTraversal)
             {
                 int pass = fogMode != FogMode.Full ? MachiDxrShaders.CachedFogPass
                     : _hasPaneRange ? MachiDxrShaders.PaneFogPass : MachiDxrShaders.FogPass;
-                list.SetPipelineState(fogPasses[pass]);
+                list.SetPipelineState(tracePipeline.GetInlinePass(pass));
                 list.Dispatch((FogWidth + 7) / 8, (FogHeight + 7) / 8, 1);
             }
             else

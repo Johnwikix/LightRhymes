@@ -23,6 +23,7 @@ internal readonly record struct GpuEffectServices(GraphicsDevice Compute, ID3D12
     internal GpuRenderSize InitialSize { get; init; }
     internal int InitialDetail { get; init; }
     internal bool CanBufferMachi { get; init; }
+    internal uint AdapterVendorId { get; init; }
     internal Action<MachiFrameStatus>? PublishMachiFrameStatus { get; init; }
 }
 

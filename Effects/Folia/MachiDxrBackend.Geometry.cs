@@ -10,6 +10,13 @@ namespace WinExSpectrumTest.Effects.Folia;
 
 internal sealed unsafe partial class MachiDxrBackend
 {
+    internal const string OceanPipelineKey = "Machi/Ocean/root-v4/wave-packets/v4";
+
+    internal static ID3D12RootSignature CreateOceanRootSignature(ID3D12Device device) =>
+        device.CreateRootSignature(new RootSignatureDescription1(RootSignatureFlags.None,
+            [new RootParameter1(new RootConstants(0, 0, 14), ShaderVisibility.All),
+             new RootParameter1(RootParameterType.UnorderedAccessView, new RootDescriptor1(0, 0), ShaderVisibility.All)]));
+
     private const uint ModelMask = 1, OceanMask = 2, TidegateLyricMask = 4, MovingMask = 16;
 
     private sealed class Mesh(uint firstIndex, uint kind, uint mask, ID3D12Resource blas, ID3D12Resource scratch,
@@ -194,14 +201,12 @@ internal sealed unsafe partial class MachiDxrBackend
         _oceanVertexCount = (uint)layout.WaterCount;
         if (_oceanVertexCount > 0 && _oceanPipeline == null)
         {
-            _oceanRoot = Keep(_device.CreateRootSignature(new RootSignatureDescription1(RootSignatureFlags.None,
-                [new RootParameter1(new RootConstants(0, 0, 14), ShaderVisibility.All),
-                 new RootParameter1(RootParameterType.UnorderedAccessView, new RootDescriptor1(0, 0), ShaderVisibility.All)])));
+            _oceanRoot = Keep(CreateOceanRootSignature(_device));
             _oceanPipeline = Keep(GpuPipelineCache.Create(_device, new ComputePipelineStateDescription
             {
                 RootSignature = _oceanRoot,
                 ComputeShader = ShaderCompiler.Compile(FoliaShaderLibrary.Load("MachiOcean"), "Displace", "cs_6_0")
-            }, "Machi/Ocean/root-v4/wave-packets/v4"));
+            }, OceanPipelineKey));
         }
         _vertices = SceneBuffer(_verticesUpload.Description.Width, HeapType.Default, ResourceStates.CopyDest,
             _oceanVertexCount > 0 ? ResourceFlags.AllowUnorderedAccess : ResourceFlags.None);

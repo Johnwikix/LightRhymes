@@ -8,6 +8,9 @@ using WinExSpectrumTest.Effects.Sonic;
 
 namespace WinExSpectrumTest.Rendering;
 
+internal readonly record struct MachiStartupHint(string SceneId, string Denoiser, int SamplesPerPixel,
+    bool SuperResolution, bool Bloom);
+
 /// <summary>One startup warmup, with no window, audio capture, or UI-thread GPU work.</summary>
 internal sealed class GpuShaderWarmup
 {
@@ -17,6 +20,7 @@ internal sealed class GpuShaderWarmup
     private Task? _shutdown;
     private GpuDeviceLease? _device;
     private bool _sweep;
+    private MachiStartupHint? _machiHint;
     internal uint PreparedModes { get; private set; }
     internal uint PreparedDlssPresets { get; private set; }
 
@@ -24,13 +28,14 @@ internal sealed class GpuShaderWarmup
     // NGX initialization/shutdown is device-wide and must not race the warmup contexts.
     internal bool IsReady => Volatile.Read(ref _work)?.IsCompleted ?? true;
 
-    internal Task Start(EffectHost startupHost)
+    internal Task Start(EffectHost startupHost, MachiStartupHint? machiHint = null)
     {
         lock (_gate)
         {
             if (_shutdown != null) return _shutdown;
             if (_work != null) return _work;
             _sweep = startupHost == EffectHost.Win2D;
+            _machiHint = _sweep ? null : machiHint;
             return _work = Task.Factory.StartNew(Run, CancellationToken.None,
                 TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
@@ -46,16 +51,18 @@ internal sealed class GpuShaderWarmup
     {
         try
         {
-            Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
             if (Volatile.Read(ref _stopRequested) != 0) return;
             // Keep pipeline caches until a live renderer takes ownership, or application shutdown.
             _device = GpuDeviceLease.Acquire();
             if (!_sweep)
             {
                 using var native = _device.OpenNativeDevice();
+                if (_machiHint is { } hint)
+                    Effects.Folia.MachiDxrBackend.BeginStartupWarmup(native, hint);
                 _device.GetReconstructionCapabilities(native);
                 return;
             }
+            Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
             // 仅用静默合成输入预热；禁止为了预热启动 WASAPI 环回采集。
             using var analyzer = new SpectrumAnalyzer(captureAudio: false);
             using var graphics = new GpuGraphics(analyzer, static (_, _, _) => { }, 256, 144,

@@ -7,7 +7,9 @@ using System.IO.Compression;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using WinExSpectrumTest.Model;
+using WinExSpectrumTest.Service;
 
 namespace WinExSpectrumTest.Effects.Folia;
 
@@ -25,6 +27,8 @@ internal sealed partial class FoliaMachi
         HalfDiagonalMm / (focalLengthMm * MathF.Sqrt(1 + aspect * aspect));
     private const float FullPortraitAspect = .62f;
     private static readonly ConcurrentDictionary<string, WeakReference<FoliaMachi>> DecodedScenes = new();
+    private static readonly ConcurrentDictionary<string, Task<FoliaMachi>> InFlightPreloads = new(StringComparer.Ordinal);
+    private static FoliaMachi? _preloadedScene;
 
     [StructLayout(LayoutKind.Sequential, Pack = 1)]
     private readonly record struct PackedVertex(
@@ -235,9 +239,67 @@ internal sealed partial class FoliaMachi
         return tail;
     }
 
+    internal static void Preload(string sceneId)
+    {
+        sceneId = NormalizeSceneId(sceneId);
+        if (DecodedScenes.TryGetValue(sceneId, out var cached) && cached.TryGetTarget(out _))
+            return;
+        InFlightPreloads.GetOrAdd(sceneId, static id => Task.Run(() =>
+        {
+            try
+            {
+                var scene = LoadCore(id, CancellationToken.None);
+                Volatile.Write(ref _preloadedScene, scene);
+                return scene;
+            }
+            catch (Exception error)
+            {
+                AppLog.Caught(error);
+                throw;
+            }
+            finally
+            {
+                InFlightPreloads.TryRemove(id, out _);
+            }
+        }));
+    }
+
+    internal static void ClearPreload() => Volatile.Write(ref _preloadedScene, null);
+
     internal static FoliaMachi Load(string sceneId, CancellationToken cancellationToken = default)
     {
-        sceneId = sceneId is "station" or "kowloon" or "cruise" or CyberpunkSceneId ? sceneId : "konbini";
+        sceneId = NormalizeSceneId(sceneId);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (DecodedScenes.TryGetValue(sceneId, out var cached) && cached.TryGetTarget(out var decoded))
+        {
+            Interlocked.CompareExchange(ref _preloadedScene, null, decoded);
+            return decoded;
+        }
+        if (InFlightPreloads.TryGetValue(sceneId, out var preloading))
+        {
+            try
+            {
+                var loaded = preloading.WaitAsync(cancellationToken).GetAwaiter().GetResult();
+                Interlocked.CompareExchange(ref _preloadedScene, null, loaded);
+                return loaded;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception error)
+            {
+                AppLog.Caught(error);
+            }
+        }
+        return LoadCore(sceneId, cancellationToken);
+    }
+
+    private static string NormalizeSceneId(string sceneId) =>
+        sceneId is "station" or "kowloon" or "cruise" or CyberpunkSceneId ? sceneId : "konbini";
+
+    private static FoliaMachi LoadCore(string sceneId, CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
         if (DecodedScenes.TryGetValue(sceneId, out var cached) && cached.TryGetTarget(out var decoded))
             return decoded;

@@ -311,6 +311,7 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             InitialSize = CreateRenderSize(width, height, options),
             InitialDetail = options.Detail,
             CanBufferMachi = CanBufferMachi,
+            AdapterVendorId = _adapterVendorId,
             PublishMachiFrameStatus = _publishMachiFrameStatus
         });
 
