@@ -25,6 +25,7 @@ internal sealed partial class FoliaMachi
         float elevation = _elevation - Degrees * (hasSpectrumTower ? 8.5f : hasCanopyDisplay ? 7 : 5.5f);
         float dolly = 1;
         float weight = motionWeight * motionWeight * (3 - 2 * motionWeight);
+        Vector3 panOffset = default;
         if (motionWeight > 0)
         {
             // A single elliptical move per set. The inward pass descends to
@@ -36,7 +37,8 @@ internal sealed partial class FoliaMachi
             elevation -= Degrees * (hasCanopyDisplay ? 2.25f : 3) * approach;
             dolly -= .075f * approach;
             var panRight = new Vector3(MathF.Cos(_azimuth), 0, -MathF.Sin(_azimuth));
-            target += panRight * ((hasCanopyDisplay ? .62f : .32f) * travel);
+            panOffset = panRight * ((hasCanopyDisplay ? .62f : .32f) * travel);
+            target += panOffset;
         }
 
         // The 43.27 mm diagonal of a 35 mm full-frame gate sets the field of view at any aspect.
@@ -46,12 +48,11 @@ internal sealed partial class FoliaMachi
         // A wider lens adds room below the set while keeping the top edge aimed
         // into the modeled district, even at the shallowest point of the orbit.
         elevation += MathF.Max(0, halfFov - defaultHalfFov);
+        (float wide, float tele) = LensWeights(focalLengthMm);
         Vector3 lyricBoardCenter = (_lyricBoardMin + _lyricBoardMax) * .5f;
         if (portrait > 0)
         {
-            float zoomIn = FoliaPainter.Ease((focalLengthMm - AppSettings.MachiMinimumFocalLengthMm) /
-                (float)(AppSettings.MachiMaximumFocalLengthMm - AppSettings.MachiMinimumFocalLengthMm));
-            float boardPriority = float.Lerp(.07f, .64f, zoomIn);
+            float boardPriority = float.Lerp(.07f, .64f, tele);
             target += (lyricBoardCenter - _fitCenter) * (portrait * boardPriority);
         }
         Vector3 back = OrbitDirection(azimuth, elevation);
@@ -59,20 +60,17 @@ internal sealed partial class FoliaMachi
         Vector3 up = Vector3.Cross(back, right);
         if (hasSpectrumTower)
         {
-            float closeUp = FoliaPainter.Ease((focalLengthMm - AppSettings.MachiDefaultFocalLengthMm) /
-                (float)(AppSettings.MachiMaximumFocalLengthMm - AppSettings.MachiDefaultFocalLengthMm));
-            target += up * (.52f * closeUp * (1 - portrait));
+            target += up * (.52f * tele * (1 - portrait));
         }
-        if (hasCanopyDisplay)
+        float narrow = 1 - FoliaPainter.Ease((aspect - FullPortraitAspect) / (1.5f - FullPortraitAspect));
+        if (narrow > 0)
         {
-            // The canopy and the truck's lyric board sit on opposite sides of this scene.
-            // Center between their outside edges as horizontal space runs out.
-            float narrow = 1 - FoliaPainter.Ease((aspect - FullPortraitAspect) / (1.5f - FullPortraitAspect));
-            float lyricEdge = Vector3.Dot(lyricBoardCenter - target, right)
-                - Vector3.Dot((_lyricBoardMax - _lyricBoardMin) * .5f, Vector3.Abs(right));
-            float canopyEdge = Vector3.Dot(SpectrumDisplay.StationCenter - target, right)
-                + MathF.Abs(right.X) * SpectrumDisplay.StationSize.X * .5f;
-            target += right * (.5f * (lyricEdge + canopyEdge) * narrow);
+            // Center narrow crops on the full billboard span using the static heading
+            // while preserving camera pan parallax and keeping telephoto framing symmetric.
+            float baseAzimuth = _azimuth + Degrees * (hasSpectrumTower ? -3 : hasCanopyDisplay ? -4 : 3);
+            Vector3 baseRight = Vector3.Cross(Vector3.UnitY, OrbitDirection(baseAzimuth, 0));
+            float signMid = BillboardLateralMidpoint(target - panOffset, baseRight);
+            target += right * (signMid * narrow);
         }
 
         // Fit the wide end to the actual portrait view. Increase the dolly distance
@@ -154,10 +152,9 @@ internal sealed partial class FoliaMachi
             // Extremely narrow windows can run out of depth before the entire set fits.
             distance = MathF.Min(float.Lerp(distance, boardDistance, portrait), Far - 20);
         }
-        if (hasSpectrumTower || hasCanopyDisplay)
         {
-            // Fit the physical display against the final focal length, which can
-            // frame a tighter shot than the district fit above.
+            // Fit the physical displays and billboards against the final focal length,
+            // which can frame a tighter shot than the district fit above.
             const float edgeLimit = .94f;
             float horizontal = 1 / (tanHalfFov * edgeLimit * aspect);
             float upper = edgeLimit - reserve;
@@ -172,7 +169,7 @@ internal sealed partial class FoliaMachi
                 FitDisplayCorner(SpectrumDisplay.TowerB with { Y = SpectrumDisplay.TowerTop });
                 FitDisplayCorner(SpectrumDisplay.TowerC with { Y = SpectrumDisplay.TowerTop });
             }
-            else
+            else if (hasCanopyDisplay)
             {
                 Vector3 canopy = SpectrumDisplay.StationCenter;
                 Vector3 half = SpectrumDisplay.StationSize * .5f;
@@ -184,11 +181,26 @@ internal sealed partial class FoliaMachi
                 if (float.IsFinite(_translationMin.X))
                     FitDisplayBounds(_translationMin, _translationMax);
             }
+            else
+            {
+                foreach (ref readonly Vector3 point in _coreDisplayPoints.AsSpan())
+                    FitDisplayCorner(point);
+            }
+            float signLimit = wide > 0 ? float.Lerp(.92f, .80f, wide) : float.Lerp(.92f, 1.15f, tele);
+            float signHorizontal = 1 / (tanHalfFov * signLimit * aspect);
+            float leftSign = Near, rightSign = Near;
+            foreach (ref readonly Vector3 point in _billboardPoints.AsSpan())
+            {
+                Vector3 offset = point - target;
+                float depth = Vector3.Dot(offset, back);
+                float lateral = Vector3.Dot(offset, right);
+                leftSign = MathF.Max(leftSign, depth - lateral * signHorizontal);
+                rightSign = MathF.Max(rightSign, depth + lateral * signHorizontal);
+            }
+            displayDistance = MathF.Max(displayDistance, SmoothMax(leftSign, rightSign, .4f));
             // A quadratic transition avoids a visible change in dolly velocity
             // where the display first meets the framing constraint.
-            const float transition = .4f;
-            float blendDistance = MathF.Max(0, transition - MathF.Abs(distance - displayDistance));
-            distance = MathF.Min(MathF.Max(distance, displayDistance) + blendDistance * blendDistance / (4 * transition), Far - 20);
+            distance = MathF.Min(SmoothMax(distance, displayDistance, .4f), Far - 20);
 
             void FitDisplayBounds(Vector3 min, Vector3 max)
             {

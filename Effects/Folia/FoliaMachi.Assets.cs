@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Numerics;
@@ -36,6 +37,8 @@ internal sealed partial class FoliaMachi
     private readonly Vector3 _fitCenter;
     private readonly Vector3 _lyricBoardMin, _lyricBoardMax;
     private readonly Vector3 _translationMin, _translationMax;
+    private readonly Vector3[] _billboardPoints;
+    private readonly Vector3[] _coreDisplayPoints;
     private readonly FramingPoint[] _framingPoints;
     private readonly float _azimuth, _elevation, _zoom;
     private readonly uint _trafficSeed;
@@ -139,9 +142,21 @@ internal sealed partial class FoliaMachi
         }
 
         Mesh = ReadVertices(reader.BaseStream, vertexCount, extraVertices, sceneId, cancellationToken,
-            out var boardMin, out var boardMax, out _translationMin, out _translationMax);
+            out var boardMin, out var boardMax, out _translationMin, out _translationMax,
+            out var billboardPoints, out var coreDisplayPoints);
         _lyricBoardMin = float.IsFinite(boardMin.X) ? boardMin : _fitCenter;
         _lyricBoardMax = float.IsFinite(boardMax.X) ? boardMax : _fitCenter;
+        if (!isCruise && sceneId != CyberpunkSceneId)
+        {
+            AddSpectrumDisplayCorners(sceneId, billboardPoints, coreDisplayPoints);
+            _billboardPoints = DeduplicatePoints(billboardPoints);
+            _coreDisplayPoints = DeduplicatePoints(coreDisplayPoints);
+        }
+        else
+        {
+            _billboardPoints = [];
+            _coreDisplayPoints = [];
+        }
         Indices = new uint[indexCount + extraIndices];
         reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(Indices.AsSpan(0, indexCount)));
         foreach (uint index in Indices.AsSpan(0, indexCount))
@@ -276,7 +291,82 @@ internal sealed partial class FoliaMachi
     // The aim is in world metres. Horizontal travel is measured in degrees
     // about that point, independent of camera height and lens distance.
     private readonly record struct StreetView(Vector3 Aim, float Height, float Heading, float Sweep,
-        float Seconds, float HalfHeight, float MinimumHalfWidth);
+        float Seconds, float HalfHeight);
+
+    private static float SmoothMax(float a, float b, float radius)
+    {
+        float d = MathF.Max(0, radius - MathF.Abs(a - b));
+        return MathF.Max(a, b) + d * d / (4 * radius);
+    }
+
+    private float BillboardLateralMidpoint(Vector3 origin, Vector3 right)
+    {
+        if (_billboardPoints.Length == 0) return 0;
+        float minimum = float.PositiveInfinity;
+        float maximum = float.NegativeInfinity;
+        foreach (ref readonly Vector3 point in _billboardPoints.AsSpan())
+        {
+            float lateral = Vector3.Dot(point - origin, right);
+            minimum = MathF.Min(minimum, lateral);
+            maximum = MathF.Max(maximum, lateral);
+        }
+        return (minimum + maximum) * .5f;
+    }
+
+    private static void AddSpectrumDisplayCorners(string sceneId, List<Vector3> billboardPoints, List<Vector3> coreDisplayPoints)
+    {
+        switch (sceneId)
+        {
+            case "konbini":
+                Add(SpectrumDisplay.TowerA);
+                Add(SpectrumDisplay.TowerB);
+                Add(SpectrumDisplay.TowerC);
+                Add(SpectrumDisplay.TowerA with { Y = SpectrumDisplay.TowerTop });
+                Add(SpectrumDisplay.TowerB with { Y = SpectrumDisplay.TowerTop });
+                Add(SpectrumDisplay.TowerC with { Y = SpectrumDisplay.TowerTop });
+                break;
+            case "station":
+                AddRect(SpectrumDisplay.StationCenter, SpectrumDisplay.StationSize);
+                break;
+            case "kowloon":
+                AddRect(SpectrumDisplay.KowloonCenter, SpectrumDisplay.KowloonSize);
+                break;
+        }
+
+        void AddRect(Vector3 center, Vector3 size)
+        {
+            Vector3 half = size * .5f;
+            for (int corner = 0; corner < 4; corner++)
+                Add(center + new Vector3((corner & 1) == 0 ? -half.X : half.X,
+                    (corner & 2) == 0 ? -half.Y : half.Y, 0));
+        }
+
+        void Add(Vector3 point)
+        {
+            billboardPoints.Add(point);
+            coreDisplayPoints.Add(point);
+        }
+    }
+
+    private static Vector3[] DeduplicatePoints(List<Vector3> source)
+    {
+        if (source.Count == 0) return [];
+        var unique = new List<Vector3>(source.Count);
+        foreach (Vector3 point in source)
+        {
+            bool duplicate = false;
+            for (int i = 0; i < unique.Count; i++)
+            {
+                if (Vector3.DistanceSquared(unique[i], point) < 1e-4f)
+                {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (!duplicate) unique.Add(point);
+        }
+        return unique.ToArray();
+    }
 
     internal MachiCamera CreateCamera(float aspect, double ambientTime = 0, float motionWeight = 0,
         int focalLengthMm = AppSettings.MachiDefaultFocalLengthMm, bool classic = false)
@@ -291,9 +381,9 @@ internal sealed partial class FoliaMachi
         (float wide, float tele) = LensWeights(focalLengthMm);
         StreetView shot = SceneId switch
         {
-            "konbini" => new(new(-1.14f, 3.26f, -1.48f), 1.82f + .34f * wide, 39, 7, 64, 4.98f, 3.84f),
-            "station" => new(new(-.48f, 2.72f, -1.75f), 4.12f, 17, 5, 72, 4.98f, 6.68f),
-            _ => new(new(.63f, 3.27f, -.37f), 2.12f, 18, -6, 78, 4.95f, 4.12f)
+            "konbini" => new(new(-1.14f, 3.26f, -1.48f), 1.82f + .34f * wide, 39, 7, 64, 4.98f),
+            "station" => new(new(-.48f, 2.72f, -1.75f), 4.12f, 17, 5, 72, 4.98f),
+            _ => new(new(.63f, 3.27f, -.37f), 2.12f, 18, -6, 78, 4.95f)
         };
         float weight = motionWeight * motionWeight * (3 - 2 * motionWeight);
         float slide = weight * Wave(ambientTime, shot.Seconds, 0);
@@ -304,20 +394,18 @@ internal sealed partial class FoliaMachi
         Vector3 board = (_lyricBoardMin + _lyricBoardMax) * .5f;
         Vector3 target = shot.Aim + right * (.24f * slide);
         float cameraHeight = shot.Height + .29f * slide - .24f * push;
+        // Center narrow crops on the full billboard span using the static heading
+        // so the lateral sweep stays smooth while preserving parallax.
+        Vector3 baseRight = Vector3.Cross(Vector3.UnitY, OrbitDirection(shot.Heading * (MathF.PI / 180), 0));
+        float signMid = BillboardLateralMidpoint(shot.Aim, baseRight);
+        target += right * (signMid * narrow);
         if (SceneId == "station")
         {
-            // The lyric truck and the pump canopy sit at different depths.
-            float left = Vector3.Dot(_lyricBoardMin - target, right);
-            float east = Vector3.Dot(SpectrumDisplay.StationCenter - target, right)
-                + right.X * SpectrumDisplay.StationSize.X * .5f;
-            target += right * ((left + east) * .5f * narrow);
             target.Y += .80f * narrow;
         }
         else
         {
-            // Keep the Kowloon projection beside the lyric board in a tall crop.
-            float centering = SceneId == "konbini" ? .80f * narrow : .11f * narrow;
-            target += right * (Vector3.Dot(board - target, right) * (centering + .15f * tele));
+            target += right * (Vector3.Dot(board - target, right) * (.15f * tele));
             target.Y += .52f * tele;
         }
 
@@ -329,10 +417,30 @@ internal sealed partial class FoliaMachi
         if (SceneId == "station") halfHeight += .19f * (1 - wide);
         halfHeight *= 1 - .042f * push;
         float distance = halfHeight / tanHalfFov;
-        float widthFit = shot.MinimumHalfWidth / (aspect * tanHalfFov);
-        // Smooth the crossover between lens and width constraints.
-        float d = MathF.Max(0, 1 - MathF.Abs(distance - widthFit));
-        distance = MathF.Min(Far - 20, MathF.Max(distance, widthFit) + .25f * d * d);
+        // Fit billboards in 3D with lens-responsive margin so wide lenses genuinely
+        // widen narrow viewports instead of magnifying foreground signs out of frame.
+        float signFill = (.92f - .10f * wide + .14f * tele) * (1 + .042f * push);
+        float invSignSlope = 1 / (aspect * tanHalfFov * signFill);
+        float invCoreSlope = 1 / (aspect * tanHalfFov * .94f);
+        float leftFit = Near, rightFit = Near;
+        foreach (ref readonly Vector3 point in _billboardPoints.AsSpan())
+        {
+            Vector3 offset = point - target;
+            float depth = Vector3.Dot(offset, outward);
+            float lateral = Vector3.Dot(offset, right);
+            leftFit = MathF.Max(leftFit, depth - lateral * invSignSlope);
+            rightFit = MathF.Max(rightFit, depth + lateral * invSignSlope);
+        }
+        float coreFit = Near;
+        foreach (ref readonly Vector3 point in _coreDisplayPoints.AsSpan())
+        {
+            Vector3 offset = point - target;
+            float depth = Vector3.Dot(offset, outward);
+            float lateral = MathF.Abs(Vector3.Dot(offset, right));
+            coreFit = MathF.Max(coreFit, depth + lateral * invCoreSlope);
+        }
+        float widthFit = SmoothMax(SmoothMax(leftFit, rightFit, .5f), coreFit, .4f);
+        distance = MathF.Min(Far - 20, SmoothMax(distance, widthFit, 1f));
         Vector3 eye = (target + outward * distance) with { Y = cameraHeight };
         Vector3 back = Vector3.Normalize(eye - target);
         return BuildCamera(eye, target, aspect, MathF.Atan(tanHalfFov), Vector3.Dot(eye - board, back));
@@ -390,7 +498,7 @@ internal sealed partial class FoliaMachi
         // The long end is allowed to crop both ends of the hull in tall viewports.
         float horizontalFill = classic
             ? .86f + .22f * lens + .22f * closeUp
-            : .81f + .24f * lens + .21f * closeUp + .50f * portrait;
+            : .81f + .24f * lens + .21f * closeUp + (.05f + .45f * lens) * portrait;
         // Leave water beyond the stern and bow at 105 mm. Keep the tall
         // viewport close-up and the original 28–55 mm framing unchanged.
         float breathingRoom = 1 - .046f * closeUp * (1 - portrait);
@@ -472,14 +580,18 @@ internal sealed partial class FoliaMachi
     }
 
     private static Vertex[] ReadVertices(Stream stream, int count, int extraVertices, string sceneId, CancellationToken cancellationToken,
-        out Vector3 boardMin, out Vector3 boardMax, out Vector3 translationMin, out Vector3 translationMax)
+        out Vector3 boardMin, out Vector3 boardMax, out Vector3 translationMin, out Vector3 translationMax,
+        out List<Vector3> billboardPoints, out List<Vector3> coreDisplayPoints)
     {
         const int BlockVertices = 2048;
         const int Stride = 32;
         var result = new Vertex[count + extraVertices];
         bool isKowloon = sceneId == "kowloon";
         bool isKonbini = sceneId == "konbini";
+        bool isCruise = sceneId == "cruise";
         bool isTidegate = sceneId == CyberpunkSceneId;
+        billboardPoints = !isCruise && !isTidegate ? new List<Vector3>(64) : [];
+        coreDisplayPoints = !isCruise && !isTidegate ? new List<Vector3>(16) : [];
         boardMin = new(float.PositiveInfinity);
         boardMax = new(float.NegativeInfinity);
         translationMin = boardMin;
@@ -522,6 +634,16 @@ internal sealed partial class FoliaMachi
                     // Carry the original roof artwork and its atlas mapping onto the raised cap.
                     float y = isKonbini && IsKonbiniTowerLogo(in source)
                         ? source.Y + (SpectrumDisplay.TowerTop - SpectrumDisplay.TowerBase) : source.Y;
+                    if (!isCruise && !isTidegate)
+                    {
+                        bool lyricFront = source.Material == 2 && (!isKonbini || source.Nz > 0 && source.Nx > 0);
+                        if (lyricFront || source.Material is 5 or 6 or 7)
+                        {
+                            var point = new Vector3(source.X, y, source.Z);
+                            billboardPoints.Add(point);
+                            if (lyricFront) coreDisplayPoints.Add(point);
+                        }
+                    }
                     bool fixture = source.Material is 11 or CruiseWindowMaterial;
                     // MCH4 overlay UVs normally map to [-2, 2]. The tidegate lamps
                     // store the integer band plus one (zero for grouped or fixed

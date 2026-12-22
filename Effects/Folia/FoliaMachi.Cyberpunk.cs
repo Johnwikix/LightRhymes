@@ -60,10 +60,21 @@ internal sealed partial class FoliaMachi
             ? float.Lerp(classic ? 5.60f : 5.98f, normalHeight, (float)(focalLengthMm - wide) / (normal - wide))
             : float.Lerp(normalHeight, classic ? 4.88f : 4.94f, (float)(focalLengthMm - normal) / (tele - normal));
         float tanHalfFov = TanHalfVerticalFov(focalLengthMm, aspect);
-        float distance = MathF.Min(132, MathF.Max(halfHeight, 6.05f / aspect) / tanHalfFov);
+        float narrow = 1 - FoliaPainter.Ease((aspect - FullPortraitAspect) / (1.55f - FullPortraitAspect));
+        (float wideWeight, float teleWeight) = LensWeights(focalLengthMm);
+        float baseEyeX = (classic ? -.18f : -.78f) * (1 - .65f * narrow);
+        float signFill = .92f - .08f * wideWeight + .14f * teleWeight;
+        float invSignSlope = 1 / (aspect * tanHalfFov * signFill);
+        float invCoreSlope = 1 / (aspect * tanHalfFov * .94f);
+        // Foreground shop awning light bars sit at (-6.10, Z=+3.82) and (+7.00, Z=+2.49).
+        float leftShop = 3.82f + MathF.Abs(-6.10f - baseEyeX) * invSignSlope;
+        float rightShop = 2.49f + MathF.Abs(7.00f - baseEyeX) * invSignSlope;
+        float coreWidth = MathF.Max(6.05f / (aspect * tanHalfFov), .12f + 4.20f * invCoreSlope);
+        float widthFit = SmoothMax(SmoothMax(leftShop, rightShop, .5f), coreWidth, .4f);
+        float distance = MathF.Min(132, SmoothMax(halfHeight / tanHalfFov, widthFit, 1f));
         // Just above the wet road, with enough headroom for the carriages
         // above the bridge on the long end of the lens.
-        Vector3 eye = classic ? new(-.18f, 1.16f, distance) : new(-.78f, 1.38f, distance);
+        Vector3 eye = new(baseEyeX, classic ? 1.16f : 1.38f, distance);
         if (motionWeight > 0)
         {
             float weight = motionWeight * motionWeight * (3 - 2 * motionWeight);

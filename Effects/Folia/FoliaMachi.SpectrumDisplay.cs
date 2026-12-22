@@ -36,6 +36,8 @@ internal sealed partial class FoliaMachi
         internal const float TowerTop = 7.23f;
         internal static readonly Vector3 StationCenter = new(3.65f, 4.765f, -1.39f);
         internal static readonly Vector3 StationSize = new(4.52f, .94f, .13f);
+        internal static readonly Vector3 KowloonCenter = new(2.10f, 6.30f, -1.40f);
+        internal static readonly Vector3 KowloonSize = new(3.96f, .64f, .22f);
 
         // The corners of the packed lyric tower's roof cap, in winding order.
         internal static readonly Vector3 TowerA = new(-3.0451717f, TowerBase, .5042242f);
@@ -63,7 +65,7 @@ internal sealed partial class FoliaMachi
                     break;
                 case "kowloon":
                     // Seat the back of the casing in the parapet at z=-1.50.
-                    WriteBox(vertices, indices, firstVertex, new(2.10f, 6.30f, -1.40f), new(3.96f, .64f, .22f),
+                    WriteBox(vertices, indices, firstVertex, KowloonCenter, KowloonSize,
                         new(.068f, .027f, .056f), 2);
                     break;
             }

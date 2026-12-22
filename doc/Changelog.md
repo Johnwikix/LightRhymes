@@ -2,6 +2,12 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-22 光迹万象修复竖屏下广告牌横向裁切与广角失效
+
+- `FoliaMachi.Assets.cs`、`FoliaMachi.ClassicCamera.cs` 预计算街景招牌、歌词/译文/标题板与频谱屏（含加高后的便利店塔顶标志）的 3D 边界点，电影与经典机位在窄画幅下按静态朝向居中对齐招牌中点，并以 3D 深度敏感、随焦距缩放的包络约束替代固定宽度下限（广角 28 mm 真正放宽视野，长焦 105 mm 保留核心屏幕）；经典机位覆盖全部三个街景且默认 55 mm 不再偏拉向单侧歌词板；邮轮竖屏横向填充率改为随焦距过渡以保留船体标题/歌手牌。
+- `FoliaMachi.Cyberpunk.cs` 为霓虹潮闸在窄画幅下收窄水平偏置，并加入前景店招灯带（`Z=+3.82/+2.49`）与歌词条的三维深度包络及焦距缩放。
+- `FoliaMachi.SpectrumDisplay.cs` 提取 `KowloonCenter`、`KowloonSize` 常量供网格生成与机位包络共用。
+
 ## 2026-12-22 光迹万象镜头焦距改为 35 mm 全画幅对角线换算
 
 - `FoliaMachi.Assets.cs`、`FoliaMachi.ClassicCamera.cs`、`FoliaMachi.Cyberpunk.cs` 将固定 24 mm 成像高度替换为恒定 43.27 mm 对角线（`HalfDiagonalMm = 21.633308f`）的 `TanHalfVerticalFov`，横竖屏对称、任意窗口比例平滑过渡，并避免竖屏窄视野迫使机位大幅拉远。经典机位的广角仰角补偿与取景基准同步按当前画幅计算。
