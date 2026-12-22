@@ -18,7 +18,10 @@ internal sealed partial class FoliaMachi
     private const uint SceneMagic = 0x3448434D;
     internal const byte CruiseWindowMaterial = 19;
     internal const int CruiseWindowIdBits = 9;
-    private const float HalfFrameHeightMm = 12;
+    private const float HalfDiagonalMm = 21.633308f; // 0.5 * sqrt(36^2 + 24^2)
+
+    private static float TanHalfVerticalFov(float focalLengthMm, float aspect) =>
+        HalfDiagonalMm / (focalLengthMm * MathF.Sqrt(1 + aspect * aspect));
     private const float FullPortraitAspect = .62f;
     private static readonly ConcurrentDictionary<string, WeakReference<FoliaMachi>> DecodedScenes = new();
 
@@ -318,7 +321,7 @@ internal sealed partial class FoliaMachi
             target.Y += .52f * tele;
         }
 
-        float tanHalfFov = HalfFrameHeightMm / focalLengthMm;
+        float tanHalfFov = TanHalfVerticalFov(focalLengthMm, aspect);
         float halfHeight = shot.HalfHeight + 1.05f * wide - .86f * tele;
         // Give the foreground crossing and pump island room in the street
         // composition. Keep the original wide-lens coverage.
@@ -383,7 +386,7 @@ internal sealed partial class FoliaMachi
         Vector3 back = OrbitDirection(azimuth, elevation);
         Vector3 right = Vector3.Normalize(Vector3.Cross(Vector3.UnitY, back));
         Vector3 up = Vector3.Cross(back, right);
-        float tanHalfFov = HalfFrameHeightMm / focalLengthMm;
+        float tanHalfFov = TanHalfVerticalFov(focalLengthMm, aspect);
         // The long end is allowed to crop both ends of the hull in tall viewports.
         float horizontalFill = classic
             ? .86f + .22f * lens + .22f * closeUp

@@ -246,18 +246,20 @@ float4 TidegateLyricsPS(TidegateVertex input):SV_Target {
     return float4(rgb*(1+.18*Scene.z),ink.a);
 }
 
-// Radius of the thin-lens circle of confusion on a 24 mm high gate.
+// Radius of the thin-lens circle of confusion on a 35 mm full-frame diagonal (43.27 mm).
 // Positive values lie behind focus. Device Z is affine in reciprocal depth,
 // so there is no need to reconstruct a world position for every lens tap.
 float InfinityRadius()
 {
-    float focalMm = 12 / max(Scene.x, .001);
+    const float halfDiagonalMm = 21.633308;
+    float diagonalSlope = length(Scene.x * float2(Screen.z / max(Screen.w, 1), 1));
+    float focalMm = halfDiagonalMm / max(diagonalSlope, .001);
     const float fNumber = 2.4;
-    float optical = focalMm * focalMm / (48 * fNumber * max(1, 1000 * FocusDistance - focalMm));
+    float optical = focalMm * focalMm / (4 * halfDiagonalMm * fNumber * max(1, 1000 * FocusDistance - focalMm));
     // The camera pulls back to fit the lyric board, especially in portrait.
     // Add a screen-relative aperture so distant streets still separate from
     // the subject. CoC keeps the focus plane sharp at every strength.
-    return Screen.y * (optical + .0035) * DepthOfFieldStrength;
+    return length(Screen.xy) * (optical + .0019) * DepthOfFieldStrength;
 }
 
 float CoC(float z, float infinityRadius, float limit)
@@ -266,9 +268,14 @@ float CoC(float z, float infinityRadius, float limit)
     return clamp(infinityRadius * (1 - FocusDistance * inverseDepth), -limit, limit);
 }
 
+float MaxLensRadius()
+{
+    return .0075 * length(Screen.xy);
+}
+
 float LensLimit(float infinityRadius)
 {
-    return min(.014 * Screen.y, max(1, 5 * infinityRadius));
+    return min(MaxLensRadius(), max(1, 5 * infinityRadius));
 }
 
 // Detect a near silhouette before the colour gather. The outer edge of its
@@ -637,7 +644,7 @@ Particle WeatherVS(uint vertex:SV_VertexID,uint id:SV_InstanceID) {
     float opacity;
     float3 head=WeatherPosition(float3(Hash(float2(id,3)),phase,Hash(float2(id,8))),motion,center,opacity);
     float4 clipPos=mul(float4(head,1),Camera);
-    float padding=(snow ? 12 : .065*Screen.y+1)+.014*Screen.y;
+    float padding=(snow ? 12 : .065*Screen.y+1)+MaxLensRadius();
     [branch] if (clipPos.w<=1.5 || any((abs(clipPos.xy)-clipPos.w)*Screen.xy > 2*padding*clipPos.w)) return o;
     opacity*=smoothstep(1.5,3.3,clipPos.w);
     float3 lightingPosition=cruise ? HullSpace(head) : head;

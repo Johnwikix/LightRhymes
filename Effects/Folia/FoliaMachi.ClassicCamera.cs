@@ -6,7 +6,6 @@ namespace WinExSpectrumTest.Effects.Folia;
 
 internal sealed partial class FoliaMachi
 {
-    private static readonly float DefaultHalfFov = MathF.Atan(HalfFrameHeightMm / AppSettings.MachiDefaultFocalLengthMm);
     private const float SubtitleReserve = .05f;
     private const float FramingLimit = .96f;
     private const float MovingFramingBlend = .15f;
@@ -40,12 +39,13 @@ internal sealed partial class FoliaMachi
             target += panRight * ((hasCanopyDisplay ? .62f : .32f) * travel);
         }
 
-        // The 24 mm height of a 35 mm frame sets the vertical angle at any aspect.
-        float tanHalfFov = HalfFrameHeightMm / focalLengthMm;
+        // The 43.27 mm diagonal of a 35 mm full-frame gate sets the field of view at any aspect.
+        float tanHalfFov = TanHalfVerticalFov(focalLengthMm, aspect);
         float halfFov = MathF.Atan(tanHalfFov);
+        float defaultHalfFov = MathF.Atan(TanHalfVerticalFov(AppSettings.MachiDefaultFocalLengthMm, aspect));
         // A wider lens adds room below the set while keeping the top edge aimed
         // into the modeled district, even at the shallowest point of the orbit.
-        elevation += MathF.Max(0, halfFov - DefaultHalfFov);
+        elevation += MathF.Max(0, halfFov - defaultHalfFov);
         Vector3 lyricBoardCenter = (_lyricBoardMin + _lyricBoardMax) * .5f;
         if (portrait > 0)
         {
@@ -77,10 +77,10 @@ internal sealed partial class FoliaMachi
 
         // Fit the wide end to the actual portrait view. Increase the dolly distance
         // more slowly than the focal length so a longer lens can frame a detail.
-        float framingTanHalfFov = HalfFrameHeightMm / MathF.Sqrt(AppSettings.MachiDefaultFocalLengthMm * focalLengthMm);
+        float framingTanHalfFov = TanHalfVerticalFov(MathF.Sqrt(AppSettings.MachiDefaultFocalLengthMm * focalLengthMm), aspect);
         if (portrait > 0)
             framingTanHalfFov = float.Lerp(framingTanHalfFov,
-                HalfFrameHeightMm / MathF.Sqrt(AppSettings.MachiMinimumFocalLengthMm * focalLengthMm), portrait);
+                TanHalfVerticalFov(MathF.Sqrt(AppSettings.MachiMinimumFocalLengthMm * focalLengthMm), aspect), portrait);
         float reserve = float.Lerp(SubtitleReserve, .025f, portrait);
         float verticalFill = float.Lerp(FramingLimit, .84f, portrait);
         float horizontalFill = float.Lerp(FramingLimit, .89f, portrait);

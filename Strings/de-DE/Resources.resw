@@ -409,7 +409,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaMachiCameraClassic.Content" xml:space="preserve"><value>Klassisch</value></data>
   <data name="FoliaMachiMotion.Header" xml:space="preserve"><value>Kameradrift</value></data>
   <data name="FoliaMachiFocalLength.Header" xml:space="preserve"><value>Brennweitte (mm)</value></data>
-  <data name="FoliaMachiFocalLength.Description" xml:space="preserve"><value>35 mm Full-Frame-Äquivalent basierend auf der 24 mm Frame-Höhe. Längere Brennweiten geben einen engeren Blick.</value></data>
+  <data name="FoliaMachiFocalLength.Description" xml:space="preserve"><value>35-mm-Vollformat-Äquivalent basierend auf dem diagonalen Sichtfeld bei jedem Fensterseitenverhältnis. Längere Brennweiten ergeben einen engeren Bildausschnitt.</value></data>
   <data name="FoliaMachiSamplesPerPixel.Header" xml:space="preserve"><value>Proben pro Pixel (SPP)</value></data>
   <data name="FoliaMachiSamplesPerPixel.Description" xml:space="preserve"><value>Lichtproben pro gerendertem Pixel pro Frame. Höhere Werte verringern den Rauschen.</value></data>
   <data name="FoliaMachiMaxBounces.Header" xml:space="preserve"><value>Maximale Reflexionen</value></data>

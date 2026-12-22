@@ -409,7 +409,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaMachiCameraClassic.Content" xml:space="preserve"><value>Clássico</value></data>
   <data name="FoliaMachiMotion.Header" xml:space="preserve"><value>Drift da câmera</value></data>
   <data name="FoliaMachiFocalLength.Header" xml:space="preserve"><value>Comprimento focal (mm)</value></data>
-  <data name="FoliaMachiFocalLength.Description" xml:space="preserve"><value>Equivalente a 35 mm full-frame baseado na altura de 24 mm. Focais mais longos dão uma visão mais apertada.</value></data>
+  <data name="FoliaMachiFocalLength.Description" xml:space="preserve"><value>Equivalente a 35 mm full-frame baseado no campo de visão diagonal em qualquer proporção de janela. Distâncias focais maiores oferecem um enquadramento mais fechado.</value></data>
   <data name="FoliaMachiSamplesPerPixel.Header" xml:space="preserve"><value>Amostras por pixel (SPP)</value></data>
   <data name="FoliaMachiSamplesPerPixel.Description" xml:space="preserve"><value>Amostras de iluminação por pixel renderizado por frame. Valores mais altos reduzem o ruído.</value></data>
   <data name="FoliaMachiMaxBounces.Header" xml:space="preserve"><value>Máximo de reflexões e refrações</value></data>

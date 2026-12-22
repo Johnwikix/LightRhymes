@@ -2,6 +2,12 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-22 光迹万象镜头焦距改为 35 mm 全画幅对角线换算
+
+- `FoliaMachi.Assets.cs`、`FoliaMachi.ClassicCamera.cs`、`FoliaMachi.Cyberpunk.cs` 将固定 24 mm 成像高度替换为恒定 43.27 mm 对角线（`HalfDiagonalMm = 21.633308f`）的 `TanHalfVerticalFov`，横竖屏对称、任意窗口比例平滑过渡，并避免竖屏窄视野迫使机位大幅拉远。经典机位的广角仰角补偿与取景基准同步按当前画幅计算。
+- `Machi.hlsl` 的 `InfinityRadius`、`LensLimit` 改为按对角线斜率与像素长度换算，新增 `MaxLensRadius` 并同步 `WeatherVS` 视锥裁剪边距，保持景深强度和天气裁剪一致（未改动常量缓冲结构）。
+- 八种语言 `Resources.resw` 同步更新 `FoliaMachiFocalLength.Description` 说明。
+
 ## 2026-12-21 光迹万象增强邮轮 SDR 频谱并减少 DLSS 插帧等待
 
 - `MachiEmission.hlsl` 在频谱活跃时压低邮轮舷窗底光，按昼夜增强亮格的颜色和亮度，保留原有 HDR、静音和未参与频谱的窗光。

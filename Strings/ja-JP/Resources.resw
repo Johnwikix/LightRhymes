@@ -409,7 +409,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaMachiCameraClassic.Content" xml:space="preserve"><value>クラシック</value></data>
   <data name="FoliaMachiMotion.Header" xml:space="preserve"><value>カメラの移動</value></data>
   <data name="FoliaMachiFocalLength.Header" xml:space="preserve"><value>焦点距離（mm）</value></data>
-  <data name="FoliaMachiFocalLength.Description" xml:space="preserve"><value>24mmの高さに基づく35mmフルフレーム相当です。焦点距離が長いほど視界は狭くなります。</value></data>
+  <data name="FoliaMachiFocalLength.Description" xml:space="preserve"><value>任意のウィンドウ比率で対角画角に基づく 35 mm フルフレーム相当に換算します。焦点距離が長いほど視界は狭くなります。</value></data>
   <data name="FoliaMachiSamplesPerPixel.Header" xml:space="preserve"><value>ピクセルあたりのサンプル数 (SPP)</value></data>
   <data name="FoliaMachiSamplesPerPixel.Description" xml:space="preserve"><value>レンダリングされる每个ピクセルあたりの照明サンプル数。値が高くなるほどノイズが減少します。</value></data>
   <data name="FoliaMachiMaxBounces.Header" xml:space="preserve"><value>最大反射回数</value></data>

@@ -409,7 +409,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaMachiCameraClassic.Content" xml:space="preserve"><value>Классический</value></data>
   <data name="FoliaMachiMotion.Header" xml:space="preserve"><value>Смещение камеры</value></data>
   <data name="FoliaMachiFocalLength.Header" xml:space="preserve"><value>Фокусное расстояние (мм)</value></data>
-  <data name="FoliaMachiFocalLength.Description" xml:space="preserve"><value>35 мм эквивалент full-frame на основе высоты кадра 24 мм. Большие фокусные расстояния дают более узкий вид.</value></data>
+  <data name="FoliaMachiFocalLength.Description" xml:space="preserve"><value>Эквивалент полного кадра 35 мм по диагональному углу обзора при любом соотношении сторон окна. Большие фокусные расстояния дают более узкий кадр.</value></data>
   <data name="FoliaMachiSamplesPerPixel.Header" xml:space="preserve"><value>Количество образцов на пиксель (SPP)</value></data>
   <data name="FoliaMachiSamplesPerPixel.Description" xml:space="preserve"><value>Количество образцов освещения на пиксель за кадр. Высшие значения снижают шум.</value></data>
   <data name="FoliaMachiMaxBounces.Header" xml:space="preserve"><value>Максимальное количество отражений</value></data>

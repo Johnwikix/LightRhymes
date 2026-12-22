@@ -59,7 +59,7 @@ internal sealed partial class FoliaMachi
         float halfHeight = focalLengthMm <= normal
             ? float.Lerp(classic ? 5.60f : 5.98f, normalHeight, (float)(focalLengthMm - wide) / (normal - wide))
             : float.Lerp(normalHeight, classic ? 4.88f : 4.94f, (float)(focalLengthMm - normal) / (tele - normal));
-        float tanHalfFov = HalfFrameHeightMm / focalLengthMm;
+        float tanHalfFov = TanHalfVerticalFov(focalLengthMm, aspect);
         float distance = MathF.Min(132, MathF.Max(halfHeight, 6.05f / aspect) / tanHalfFov);
         // Just above the wet road, with enough headroom for the carriages
         // above the bridge on the long end of the lens.
