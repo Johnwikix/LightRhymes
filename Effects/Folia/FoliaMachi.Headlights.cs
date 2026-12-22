@@ -149,14 +149,14 @@ internal sealed partial class FoliaMachi
         Vector3 lensEmission;
         if (isTraffic)
         {
-            projectorGain = 44;
+            projectorGain = 480;
             range = 24f;
             pitchDeg = -6.2f;
             lensEmission = new(24f, 22.0f, 19.0f);
         }
         else if (isTruck)
         {
-            projectorGain = 26;
+            projectorGain = 260;
             range = 22f;
             pitchDeg = -8.2f;
             lensEmission = new(22f, 19.0f, 14.0f);
@@ -165,7 +165,7 @@ internal sealed partial class FoliaMachi
         {
             // Parked cars run dipped beams. The lower cutoff keeps the
             // foreground road markings readable in specular reflections.
-            projectorGain = 17.5f;
+            projectorGain = 360f;
             range = 13f;
             pitchDeg = -10.8f;
             lensEmission = new(13f, 11.6f, 8.7f);
@@ -213,7 +213,7 @@ internal sealed partial class FoliaMachi
         int[] faces = lamp.Triangles.ToArray();
         Vector3 lensEmission = new(19f, 16f, 11f);
         Vector3 color = lensEmission / lensEmission.X;
-        float intensity = lamp.Area * lensEmission.X * 32;
+        float intensity = lamp.Area * lensEmission.X * 760;
         float cosInner = MathF.Cos(14f * (MathF.PI / 180f));
         if (lamp.ActorIndex >= 0)
             dynamicLights.Add(new(lamp.ActorIndex, pos, aimDir, color, intensity, 16f, cosInner, .92f, ScooterHeadlightProfile, faces));

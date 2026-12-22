@@ -2,6 +2,10 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-22 光迹万象提升各场景车灯投影强度
+
+- `Effects/Folia/FoliaMachi.Headlights.cs` 提高按真实灯面面积缩放的 `projectorGain`（保留灯罩发光亮度 `lensEmission` 与面积比例关系不变）：动态过路车 `44 → 480`（`konbini`、`station`，单灯强度 `8.06 → 88.0`）、广告卡车 `26 → 260`（`station`，`8.63 → 86.3`）、停靠轿车/出租车 `17.5 → 360`（`station`，`1.79–1.82 → 36.9–37.5`）、踏板车 `32 → 760`（`kowloon`，`1.68 → 39.9`）；`cruise` 无车辆，`cyberpunk` 现有车辆无发光车头灯。
+
 ## 2026-12-22 全局快捷键、托盘菜单与设置页调整
 
 - `Model/ShortcutSettings.cs`、`ViewModel/SettingViewModel.TrayMenu.cs`、`VisualizerWindowManager.Policies.cs` 新增「光迹万象上一个/下一个场景」全局快捷键（默认 `Ctrl+Alt+Shift+Up` / `Down`，与既有绑定冲突时保留原绑定并置空新项）。
