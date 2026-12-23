@@ -72,9 +72,6 @@ namespace WinExSpectrumTest.Effects
         private string? _title;
         private string? _artist;
         private IRandomAccessStreamReference? _lastThumbnailRef;   // 相同推送去重
-        private bool _isPlaying;
-        private readonly System.Diagnostics.Stopwatch _timelineWatch = new();
-        private TimeSpan _timelineBase;
         private float _textFade;
         private CanvasBitmap? _albumArt;
         private CanvasBitmap? _previousAlbumArt;
@@ -130,7 +127,6 @@ namespace WinExSpectrumTest.Effects
         private Color _shadowTextColor;
         private float _shadowStrength;
         private CanvasGeometry? _clipCircle;
-        private float _clipCircleRadius = -1f;
         private bool _clipDirty = true;
         private readonly Vector2[] _progressArc = new Vector2[ProgressArcSegments + 1];
 
@@ -200,11 +196,6 @@ namespace WinExSpectrumTest.Effects
                 if (track.Title is not null || track.Artist is not null)
                     OnMediaTextChanged(track.Title, track.Artist, track.Thumbnail);
             }
-            media.PlaybackChanged += OnPlaybackChanged;
-            media.TimelineChanged += OnTimelineChanged;
-            _isPlaying = media.IsPlaying;
-            _timelineBase = media.Position;
-            if (_isPlaying) _timelineWatch.Start();
 
             // 背景亮度轮询：驱动文字黑/白自适应
             if (_services.WindowHandle != 0)
@@ -303,28 +294,6 @@ namespace WinExSpectrumTest.Effects
                     _pendingCover = CoverChange.Empty;
             }
             if (change?.Thumbnail is { } thumbnail) QueueThumbnailLoad(thumbnail, change.Version);
-        }
-
-        private void OnPlaybackChanged(bool playing)
-        {
-            _control.DispatcherQueue.TryEnqueue(() =>
-            {
-                if (_disposed) return;
-                _isPlaying = playing;
-                if (!playing) _timelineWatch.Reset();
-                else if (!_timelineWatch.IsRunning) _timelineWatch.Start();
-            });
-        }
-
-        private void OnTimelineChanged(TimeSpan position, TimeSpan duration)
-        {
-            _control.DispatcherQueue.TryEnqueue(() =>
-            {
-                if (_disposed) return;
-                _timelineBase = position;
-                _timelineWatch.Reset();
-                if (_isPlaying) _timelineWatch.Start();
-            });
         }
 
         private void QueueThumbnailLoad(IRandomAccessStreamReference thumbnail, int version)
@@ -585,10 +554,11 @@ namespace WinExSpectrumTest.Effects
 
         private void UpdateTimeLayout(bool drawTrackText)
         {
-            double duration = _services.Media.Duration.TotalSeconds;
+            var clock = _services.Media.Clock;
+            double duration = clock.Duration;
             if (drawTrackText && duration > 1.0)
             {
-                double elapsed = _timelineBase.TotalSeconds + (_timelineWatch.IsRunning ? _timelineWatch.Elapsed.TotalSeconds : 0);
+                double elapsed = clock.Now;
                 int currentSecond = (int)elapsed;
                 float width = TextFrameWidth;
                 float fontSize = TrackFontSize * 0.68f;
@@ -701,9 +671,10 @@ namespace WinExSpectrumTest.Effects
 
         private void DrawProgressRing(CanvasDrawingSession session)
         {
-            double duration = _services.Media.Duration.TotalSeconds;
+            var clock = _services.Media.Clock;
+            double duration = clock.Duration;
             if (duration <= 1.0) return;
-            double elapsed = _timelineBase.TotalSeconds + (_timelineWatch.IsRunning ? _timelineWatch.Elapsed.TotalSeconds : 0);
+            double elapsed = clock.Now;
             float fraction = (float)Math.Clamp(elapsed / duration, 0.0, 1.0);
 
             float radius = (_albumRadius + _spectrumInner) * 0.5f;
@@ -734,18 +705,18 @@ namespace WinExSpectrumTest.Effects
                 _centerX + MathF.Cos(startAngle + fractionAngle) * radius,
                 _centerY + MathF.Sin(startAngle + fractionAngle) * radius);
 
-            for (int i = 0; i < fullSteps - 1; i++)
+            for (int i = 0; i < fullSteps; i++)
             {
                 session.DrawLine(_progressArc[i], _progressArc[i + 1], glow, 5f);
             }
-            for (int i = 0; i < fullSteps - 1; i++)
+            for (int i = 0; i < fullSteps; i++)
             {
                 session.DrawLine(_progressArc[i], _progressArc[i + 1], c, 2f);
             }
 
-            // 部分段：从最后一条整段边到圆点
-            session.DrawLine(_progressArc[fullSteps - 1], tip, glow, 5f);
-            session.DrawLine(_progressArc[fullSteps - 1], tip, c, 2f);
+            // 部分段：从最后一条整段顶点到圆点
+            session.DrawLine(_progressArc[fullSteps], tip, glow, 5f);
+            session.DrawLine(_progressArc[fullSteps], tip, c, 2f);
 
             c.A = 255;
             session.FillCircle(tip, 3f, c);
@@ -824,28 +795,23 @@ namespace WinExSpectrumTest.Effects
         private void DrawAlbumArt(CanvasDrawingSession session)
         {
             if (_albumArt == null && _previousAlbumArt == null) return;
-            // Quantize the pulse radius so the clip geometry is only rebuilt when the
-            // quantized value flips (avoids allocating a new geometry every frame).
-            float radius = MathF.Round(_albumRadius * (1f + (_services.Settings.CoverPulseEnabled ? Math.Clamp(_bass, 0f, 1f) * 0.05f : 0f)) * 2f) * 0.5f;
-            if (_clipDirty || _clipCircleRadius != radius)
+            if (_clipDirty || _clipCircle == null)
             {
                 _clipCircle?.Dispose();
-                _clipCircle = CanvasGeometry.CreateCircle(session, _centerX, _centerY, radius);
-                _clipCircleRadius = radius;
+                _clipCircle = CanvasGeometry.CreateCircle(session, _centerX, _centerY, _albumRadius);
                 _clipDirty = false;
             }
 
+            float pulse = 1f + (_services.Settings.CoverPulseEnabled ? Math.Clamp(_bass, 0f, 1f) * 0.05f : 0f);
             float progress = 1f - MathF.Pow(1f - _coverTransition, 3);
+            var center = new Vector2(_centerX, _centerY);
             Matrix3x2 transform = session.Transform;
             try
             {
-                session.Transform = Matrix3x2.CreateRotation(_rotation * 0.25f, new Vector2(_centerX, _centerY)) * transform;
-                using (session.CreateLayer(1f, _clipCircle))
-                {
-                    // ImageSwitcher.ScaleInOut: old 1 → .8, new .85 → 1, over 350 ms.
-                    DrawCover(session, _previousAlbumArt, radius, 1f - 0.2f * progress, 1f - progress);
-                    DrawCover(session, _albumArt, radius, 0.85f + 0.15f * progress, progress);
-                }
+                session.Transform = Matrix3x2.CreateScale(pulse, center) * Matrix3x2.CreateRotation(_rotation * 0.25f, center) * transform;
+                // ImageSwitcher.ScaleInOut: old 1 → .8, new .85 → 1, over 350 ms.
+                DrawCover(session, _previousAlbumArt, _albumRadius, 1f - 0.2f * progress, 1f - progress);
+                DrawCover(session, _albumArt, _albumRadius, 0.85f + 0.15f * progress, progress);
             }
             finally { session.Transform = transform; }
         }
@@ -1101,7 +1067,7 @@ namespace WinExSpectrumTest.Effects
                 _artistText.Draw(session, artistPos, artistColor);
             }
 
-            double duration = _services.Media.Duration.TotalSeconds;
+            double duration = _services.Media.Clock.Duration;
             if (duration > 1.0 && _timeLayout != null)
             {
                 Color timeColor = textColor;
@@ -1406,8 +1372,6 @@ namespace WinExSpectrumTest.Effects
                 _pendingCover = null;
             }
             _services.Media.MediaTextChanged -= OnMediaTextChanged;
-            _services.Media.PlaybackChanged -= OnPlaybackChanged;
-            _services.Media.TimelineChanged -= OnTimelineChanged;
             if (_adaptiveColorTimer is { } timer)
             {
                 timer.Stop();

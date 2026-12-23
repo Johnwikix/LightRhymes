@@ -10,20 +10,20 @@ using Windows.UI;
 
 namespace AnimatedWin2dControls.Controls.AnimatedTextBlock.Effects;
 
-public sealed class TextFadeEffect : ITextEffect
+public sealed class TextFadeEffect : IWholeLayoutTextEffect
 {
     // DelayPerCluster 对此 effect 无意义，设 Zero 让宿主 diff 路径尽快结束
     public TimeSpan AnimationDuration { get; set; } = TimeSpan.FromMilliseconds(1000);
     public TimeSpan DelayPerCluster { get; set; } = TimeSpan.Zero;
 
-    internal float Progress { get; private set; } = 1f;
-    internal bool IsFinished => Progress >= 1f;
+    public float Progress { get; private set; } = 1f;
+    public bool IsFinished => Progress >= 1f;
 
-    internal void Reset() => Progress = 0f;
+    public void Reset() => Progress = 0f;
 
-    internal void Advance(TimeSpan elapsed)
+    public void Advance(TimeSpan elapsed)
     {
-        float step = (float)(elapsed.TotalMilliseconds / AnimationDuration.TotalMilliseconds);
+        float step = (float)(elapsed.TotalMilliseconds / Math.Max(1.0, AnimationDuration.TotalMilliseconds));
         Progress = MathF.Min(Progress + step, 1f);
     }
 

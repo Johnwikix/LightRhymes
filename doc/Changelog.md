@@ -2,6 +2,13 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-23 修复极光之环曲目动画、进度环竞态与热路径绘制分配
+
+- `Effects/AnimatedTrackText.cs`、`External/AnimatedTextBlock/ITextEffect.cs`、`Effects/TextFadeEffect.cs`、`Effects/TextWipeEffect.cs` 新增 `IWholeLayoutTextEffect` 接口统一驱动 `"fade"` 与 `"wipe"` 整块过渡动画并跳过字素级 diff，修复 `"fade"` 动画失效并持续 1 秒空耗重绘的问题。
+- `Effects/AuroraRingEffect.cs` 移除跨 UI/渲染线程读写的 `Stopwatch` 与 `_timelineBase`，改为直接零分配读取 `MediaInfoService.Clock`（修复暂停倒跳与线程竞态）；将封面裁剪圆固定为 `_albumRadius` 并通过变换矩阵施加脉冲、移除外层冗余 `CreateLayer`；修正进度环末尾漏画 1 段的越界索引。
+- `External/AnimatedTextBlock/Effects/{TextWipeEffect,TextBlurEffect,TextMotionBlurEffect,TextPivotEffect}.cs` 复用渐变遮罩画刷与 D2D 效果实例并在模糊/旋转近似为零时跳过离屏 `CanvasCommandList`，随 `AnimatedTrackText` 切换或设备重建释放。
+- `Canvas/CanvasPanel.xaml.cs` 调试覆盖层改为上报极光之环降帧后的实际 `EffectiveRate`。
+
 ## 2026-12-23 修复辞曲新境核心、字形纠错着色器及多歌词场景缺陷
 
 - `Effects/Folia/Shaders/GlyphCorrection.hlsl` 修复 `DiagonalArtifact` 中 `0 / 0` `NaN` 绕过极值范围检查并误覆写 MSDF 边角的问题。

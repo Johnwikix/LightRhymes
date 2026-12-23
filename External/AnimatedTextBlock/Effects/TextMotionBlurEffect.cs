@@ -12,11 +12,52 @@ using Windows.UI;
 
 namespace AnimatedWin2dControls.Controls.AnimatedTextBlock.Effects;
 
-public partial class TextMotionBlurEffect : ITextEffect
+public partial class TextMotionBlurEffect : ITextEffect, IDisposable
 {
+    private DirectionalBlurEffect _blurEffect;
+
     public TimeSpan AnimationDuration { get; set; } = TimeSpan.FromMilliseconds(800);
 
     public TimeSpan DelayPerCluster { get; set; } = TimeSpan.FromMilliseconds(10);
+
+    public void Dispose()
+    {
+        _blurEffect?.Dispose();
+        _blurEffect = null;
+    }
+
+    private void DrawDirectional(CanvasDrawingSession ds, GraphemeCluster cluster, float offsetY, float blurAmount, float opacity, Color textColor)
+    {
+        if (opacity <= 0f) return;
+        if (blurAmount <= 0.05f)
+        {
+            if (opacity >= 0.999f)
+                ShapedText.Draw(ds, cluster, (float)cluster.DrawBounds.X, (float)cluster.DrawBounds.Y + offsetY, textColor);
+            else
+                using (ds.CreateLayer(opacity))
+                    ShapedText.Draw(ds, cluster, (float)cluster.DrawBounds.X, (float)cluster.DrawBounds.Y + offsetY, textColor);
+            return;
+        }
+        using var cl = new CanvasCommandList(ds);
+        using (var clds = cl.CreateDrawingSession())
+        {
+            if (offsetY != 0f) clds.Transform = Matrix3x2.CreateTranslation(0, offsetY);
+            ShapedText.Draw(clds, cluster, (float)cluster.DrawBounds.X, (float)cluster.DrawBounds.Y, textColor);
+        }
+        var fx = _blurEffect ??= new DirectionalBlurEffect
+        {
+            Angle = DegreesToRadians(90),
+            Optimization = EffectOptimization.Speed
+        };
+        fx.Source = cl;
+        fx.BlurAmount = blurAmount;
+        try
+        {
+            using (ds.CreateLayer(opacity))
+                ds.DrawImage(fx);
+        }
+        finally { fx.Source = null; }
+    }
 
     public void DrawText(string oldText,
         string newText,
@@ -121,27 +162,8 @@ public partial class TextMotionBlurEffect : ITextEffect
         float t = 1.0f - Easing.UpdateProgress(newCluster.Progress, Easing.EasingFunction.CubicOut);
         if (t >= 1f) return;
 
-        using var cl = new CanvasCommandList(ds);
-        using (var clds = cl.CreateDrawingSession())
-        {
-            clds.Transform = Matrix3x2.CreateTranslation(0,
-                (float)(newCluster.LayoutBounds.Height * t));
-            ShapedText.Draw(clds, newCluster,
-                (float)newCluster.DrawBounds.X,
-                (float)newCluster.DrawBounds.Y,
-                textColor);
-        }
-
-        using var fx = new DirectionalBlurEffect
-        {
-            Source = cl,
-            Angle = DegreesToRadians(90),
-            BlurAmount = (float)(t * newCluster.DrawBounds.Height * 0.5f),
-            Optimization = EffectOptimization.Speed
-        };
-
-        using (ds.CreateLayer(1.0f - t))
-            ds.DrawImage(fx);
+        DrawDirectional(ds, newCluster, (float)(newCluster.LayoutBounds.Height * t),
+            (float)(t * newCluster.DrawBounds.Height * 0.5f), 1.0f - t, textColor);
     }
 
     private void DrawRemove(CanvasDrawingSession ds,
@@ -155,27 +177,8 @@ public partial class TextMotionBlurEffect : ITextEffect
         float p = Easing.UpdateProgress(oldCluster.Progress, Easing.EasingFunction.CubicOut);
         if (p >= 1f) return;
 
-        using var cl = new CanvasCommandList(ds);
-        using (var clds = cl.CreateDrawingSession())
-        {
-            clds.Transform = Matrix3x2.CreateTranslation(0,
-                (float)(-oldCluster.LayoutBounds.Height * 0.5 * p));
-            ShapedText.Draw(clds, oldCluster,
-                (float)oldCluster.DrawBounds.X,
-                (float)oldCluster.DrawBounds.Y,
-                textColor);
-        }
-
-        using var fx = new DirectionalBlurEffect
-        {
-            Source = cl,
-            Angle = DegreesToRadians(90),
-            BlurAmount = (float)(p * oldCluster.DrawBounds.Height * 0.5f),
-            Optimization = EffectOptimization.Speed
-        };
-
-        using (ds.CreateLayer(1.0f - p))
-            ds.DrawImage(fx);
+        DrawDirectional(ds, oldCluster, (float)(-oldCluster.LayoutBounds.Height * 0.5 * p),
+            (float)(p * oldCluster.DrawBounds.Height * 0.5f), 1.0f - p, textColor);
     }
 
     private void DrawMove(CanvasDrawingSession ds,
@@ -209,55 +212,13 @@ public partial class TextMotionBlurEffect : ITextEffect
 
         // 旧字符：向上位移 + 运动模糊淡出
         if (oldP < 1f)
-        {
-            using var oCl = new CanvasCommandList(ds);
-            using (var clds = oCl.CreateDrawingSession())
-            {
-                clds.Transform = Matrix3x2.CreateTranslation(0,
-                    (float)(-oldCluster.LayoutBounds.Height * 0.5 * oldP));
-                ShapedText.Draw(clds, oldCluster,
-                    (float)oldCluster.DrawBounds.X,
-                    (float)oldCluster.DrawBounds.Y,
-                    textColor);
-            }
-
-            using var oldFx = new DirectionalBlurEffect
-            {
-                Source = oCl,
-                Angle = DegreesToRadians(90),
-                BlurAmount = (float)(oldP * oldCluster.DrawBounds.Height * 0.5f),
-                Optimization = EffectOptimization.Speed
-            };
-
-            using (ds.CreateLayer(1.0f - oldP))
-                ds.DrawImage(oldFx);
-        }
+            DrawDirectional(ds, oldCluster, (float)(-oldCluster.LayoutBounds.Height * 0.5 * oldP),
+                (float)(oldP * oldCluster.DrawBounds.Height * 0.5f), 1.0f - oldP, textColor);
 
         // 新字符：从下方位移进入 + 运动模糊淡入
         if (newT < 1f)
-        {
-            using var nCl = new CanvasCommandList(ds);
-            using (var clds = nCl.CreateDrawingSession())
-            {
-                clds.Transform = Matrix3x2.CreateTranslation(0,
-                    (float)(newCluster.LayoutBounds.Height * newT));
-                ShapedText.Draw(clds, newCluster,
-                    (float)newCluster.DrawBounds.X,
-                    (float)newCluster.DrawBounds.Y,
-                    textColor);
-            }
-
-            using var newFx = new DirectionalBlurEffect
-            {
-                Source = nCl,
-                Angle = DegreesToRadians(90),
-                BlurAmount = (float)(newT * newCluster.DrawBounds.Height * 0.5f),
-                Optimization = EffectOptimization.Speed
-            };
-
-            using (ds.CreateLayer(1.0f - newT))
-                ds.DrawImage(newFx);
-        }
+            DrawDirectional(ds, newCluster, (float)(newCluster.LayoutBounds.Height * newT),
+                (float)(newT * newCluster.DrawBounds.Height * 0.5f), 1.0f - newT, textColor);
     }
 
     private static float DegreesToRadians(float degrees)

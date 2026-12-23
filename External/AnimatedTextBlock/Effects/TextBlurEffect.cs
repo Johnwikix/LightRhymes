@@ -12,11 +12,48 @@ using Windows.UI;
 
 namespace AnimatedWin2dControls.Controls.AnimatedTextBlock.Effects;
 
-public partial class TextBlurEffect : ITextEffect
+public partial class TextBlurEffect : ITextEffect, IDisposable
 {
+    private GaussianBlurEffect _blurEffect;
+
     public TimeSpan AnimationDuration { get; set; } = TimeSpan.FromMilliseconds(800);
 
     public TimeSpan DelayPerCluster { get; set; } = TimeSpan.FromMilliseconds(20);
+
+    public void Dispose()
+    {
+        _blurEffect?.Dispose();
+        _blurEffect = null;
+    }
+
+    private void DrawBlurred(CanvasDrawingSession ds, GraphemeCluster cluster, float offsetY, float blurAmount, float opacity, Color textColor)
+    {
+        if (opacity <= 0f) return;
+        if (blurAmount <= 0.05f)
+        {
+            if (opacity >= 0.999f)
+                ShapedText.Draw(ds, cluster, (float)cluster.DrawBounds.X, (float)cluster.DrawBounds.Y + offsetY, textColor);
+            else
+                using (ds.CreateLayer(opacity))
+                    ShapedText.Draw(ds, cluster, (float)cluster.DrawBounds.X, (float)cluster.DrawBounds.Y + offsetY, textColor);
+            return;
+        }
+        using var cl = new CanvasCommandList(ds);
+        using (var clds = cl.CreateDrawingSession())
+        {
+            if (offsetY != 0f) clds.Transform = Matrix3x2.CreateTranslation(0, offsetY);
+            ShapedText.Draw(clds, cluster, (float)cluster.DrawBounds.X, (float)cluster.DrawBounds.Y, textColor);
+        }
+        var blur = _blurEffect ??= new GaussianBlurEffect { Optimization = EffectOptimization.Speed };
+        blur.Source = cl;
+        blur.BlurAmount = blurAmount;
+        try
+        {
+            using (ds.CreateLayer(opacity))
+                ds.DrawImage(blur);
+        }
+        finally { blur.Source = null; }
+    }
 
     public void DrawText(string oldText,
         string newText,
@@ -124,25 +161,7 @@ public partial class TextBlurEffect : ITextEffect
         if (blurT >= 1f) return; // 完全透明，跳过
 
         float opacity = 1.0f - blurT;
-
-        using var cl = new CanvasCommandList(ds);
-        using (var clds = cl.CreateDrawingSession())
-        {
-            ShapedText.Draw(clds, newCluster,
-                (float)newCluster.DrawBounds.X,
-                (float)newCluster.DrawBounds.Y,
-                textColor);
-        }
-
-        using var blurEffect = new GaussianBlurEffect
-        {
-            Source = cl,
-            BlurAmount = (float)(blurT * newCluster.DrawBounds.Height * 0.5f),
-            Optimization = EffectOptimization.Speed
-        };
-
-        using (ds.CreateLayer(opacity))
-            ds.DrawImage(blurEffect);
+        DrawBlurred(ds, newCluster, 0f, (float)(blurT * newCluster.DrawBounds.Height * 0.5f), opacity, textColor);
     }
 
     private void DrawRemove(CanvasDrawingSession ds,
@@ -157,25 +176,7 @@ public partial class TextBlurEffect : ITextEffect
         if (p >= 1f) return; // 完全透明，跳过
 
         float opacity = 1.0f - p;
-
-        using var cl = new CanvasCommandList(ds);
-        using (var clds = cl.CreateDrawingSession())
-        {
-            ShapedText.Draw(clds, oldCluster,
-                (float)oldCluster.DrawBounds.X,
-                (float)oldCluster.DrawBounds.Y,
-                textColor);
-        }
-
-        using var blurEffect = new GaussianBlurEffect
-        {
-            Source = cl,
-            BlurAmount = (float)(p * oldCluster.DrawBounds.Height * 0.5f),
-            Optimization = EffectOptimization.Speed
-        };
-
-        using (ds.CreateLayer(opacity))
-            ds.DrawImage(blurEffect);
+        DrawBlurred(ds, oldCluster, 0f, (float)(p * oldCluster.DrawBounds.Height * 0.5f), opacity, textColor);
     }
 
     private void DrawUpdate(CanvasDrawingSession ds,
@@ -192,52 +193,12 @@ public partial class TextBlurEffect : ITextEffect
 
         // 旧字符：模糊淡出
         if (oldP < 1f)
-        {
-            using var oCl = new CanvasCommandList(ds);
-            using (var clds = oCl.CreateDrawingSession())
-            {
-                ShapedText.Draw(clds, oldCluster,
-                    (float)oldCluster.DrawBounds.X,
-                    (float)oldCluster.DrawBounds.Y,
-                    textColor);
-            }
-
-            using var oldBlur = new GaussianBlurEffect
-            {
-                Source = oCl,
-                BlurAmount = (float)(oldP * oldCluster.DrawBounds.Height * 0.5f),
-                Optimization = EffectOptimization.Speed
-            };
-
-            using (ds.CreateLayer(1.0f - oldP))
-                ds.DrawImage(oldBlur);
-        }
+            DrawBlurred(ds, oldCluster, 0f, (float)(oldP * oldCluster.DrawBounds.Height * 0.5f), 1.0f - oldP, textColor);
 
         // 新字符：模糊淡入
         if (blurT < 1f)
-        {
-            using var nCl = new CanvasCommandList(ds);
-            using (var clds = nCl.CreateDrawingSession())
-            {
-                clds.Transform = Matrix3x2.CreateTranslation(0,
-                    (float)(newCluster.LayoutBounds.Height * blurT));
-
-                ShapedText.Draw(clds, newCluster,
-                    (float)newCluster.DrawBounds.X,
-                    (float)newCluster.DrawBounds.Y,
-                    textColor);
-            }
-
-            using var newBlur = new GaussianBlurEffect
-            {
-                Source = nCl,
-                BlurAmount = (float)(blurT * newCluster.DrawBounds.Height * 0.5f),
-                Optimization = EffectOptimization.Speed
-            };
-
-            using (ds.CreateLayer(1.0f - blurT))
-                ds.DrawImage(newBlur);
-        }
+            DrawBlurred(ds, newCluster, (float)(newCluster.LayoutBounds.Height * blurT),
+                (float)(blurT * newCluster.DrawBounds.Height * 0.5f), 1.0f - blurT, textColor);
     }
 
     private void DrawMove(CanvasDrawingSession ds,

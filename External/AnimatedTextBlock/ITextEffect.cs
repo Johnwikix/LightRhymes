@@ -47,3 +47,10 @@ public interface ITextEffect
         AnimatedTextBlockRedrawState state,
         CanvasDrawingSession drawingSession);
 }
+
+internal interface IWholeLayoutTextEffect : ITextEffect
+{
+    bool IsFinished { get; }
+    void Reset();
+    void Advance(TimeSpan elapsed);
+}

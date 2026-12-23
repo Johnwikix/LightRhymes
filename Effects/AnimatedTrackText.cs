@@ -52,6 +52,7 @@ internal sealed class AnimatedTrackText : IDisposable
         FinishAnimation();
         if (effectName != _effectName)
         {
+            (_effect as IDisposable)?.Dispose();
             _effectName = effectName;
             _effect = effectName switch
             {
@@ -80,26 +81,33 @@ internal sealed class AnimatedTrackText : IDisposable
         if (animating)
         {
             _oldLayout ??= new CanvasTextLayout(device, "", format, width, height);
-            _diffs = GraphemeClusterDiff.Diff(
-                TextRenderingHelper.GenerateGraphemeClusters(_oldText, _oldLayout),
-                TextRenderingHelper.GenerateGraphemeClusters(_text, Layout!));
             _elapsed = 0;
-            if (_effect is TextWipeEffect wipe) wipe.Reset();
+            if (_effect is IWholeLayoutTextEffect whole)
+            {
+                _diffs = null;
+                whole.Reset();
+            }
+            else
+            {
+                _diffs = GraphemeClusterDiff.Diff(
+                    TextRenderingHelper.GenerateGraphemeClusters(_oldText, _oldLayout),
+                    TextRenderingHelper.GenerateGraphemeClusters(_text, Layout!));
+            }
         }
         else FinishAnimation();
     }
 
     public bool Update(double seconds)
     {
-        if (!IsAnimating || _effect == null || _diffs == null) return false;
+        if (!IsAnimating || _effect == null) return false;
         _elapsed += seconds;
         bool finished = true;
-        if (_effect is TextWipeEffect wipe)
+        if (_effect is IWholeLayoutTextEffect whole)
         {
-            wipe.Advance(TimeSpan.FromSeconds(seconds));
-            finished = wipe.IsFinished;
+            whole.Advance(TimeSpan.FromSeconds(seconds));
+            finished = whole.IsFinished;
         }
-        else
+        else if (_diffs != null)
         {
             Span<int> offsets = stackalloc int[5];
             offsets.Clear();
@@ -115,6 +123,7 @@ internal sealed class AnimatedTrackText : IDisposable
                 finished &= progress >= 1;
             }
         }
+        else return false;
         if (finished)
         {
             FinishAnimation();
@@ -130,7 +139,7 @@ internal sealed class AnimatedTrackText : IDisposable
     public void Draw(CanvasDrawingSession session, Vector2 position, Color color)
     {
         if (Layout == null) return;
-        if (!IsAnimating || _effect == null || _diffs == null)
+        if (!IsAnimating || _effect == null || (_diffs == null && _effect is not IWholeLayoutTextEffect))
         {
             session.DrawTextLayout(Layout, position, color);
             return;
@@ -156,6 +165,7 @@ internal sealed class AnimatedTrackText : IDisposable
     internal void ResetLayout()
     {
         FinishAnimation();
+        (_effect as IDisposable)?.Dispose();
         Layout?.Dispose();
         Layout = null;
         _format = null;

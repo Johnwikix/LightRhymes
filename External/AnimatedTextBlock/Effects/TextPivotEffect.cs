@@ -12,11 +12,55 @@ using Windows.UI;
 
 namespace AnimatedWin2dControls.Controls.AnimatedTextBlock.Effects;
 
-public partial class TextPivotEffect : ITextEffect
+public partial class TextPivotEffect : ITextEffect, IDisposable
 {
+    private Transform3DEffect _transformEffect;
+
     public TimeSpan AnimationDuration { get; set; } = TimeSpan.FromMilliseconds(800);
 
     public TimeSpan DelayPerCluster { get; set; } = TimeSpan.FromMilliseconds(30);
+
+    public void Dispose()
+    {
+        _transformEffect?.Dispose();
+        _transformEffect = null;
+    }
+
+    private void DrawPivoted(CanvasDrawingSession ds, GraphemeCluster cluster, float x, float y, float offsetY, float angle, float opacity, Color textColor)
+    {
+        if (opacity <= 0f) return;
+        if (MathF.Abs(angle) <= 0.0005f)
+        {
+            if (opacity >= 0.999f)
+                ShapedText.Draw(ds, cluster, x, y + offsetY, textColor);
+            else
+                using (ds.CreateLayer(opacity))
+                    ShapedText.Draw(ds, cluster, x, y + offsetY, textColor);
+            return;
+        }
+        using var cl = new CanvasCommandList(ds);
+        using (var clds = cl.CreateDrawingSession())
+        {
+            if (offsetY != 0f) clds.Transform = Matrix3x2.CreateTranslation(0, offsetY);
+            ShapedText.Draw(clds, cluster, x, y, textColor);
+        }
+        var fx = _transformEffect ??= new Transform3DEffect();
+        fx.Source = cl;
+        fx.TransformMatrix = Matrix4x4.CreateRotationY(angle,
+            new Vector3(
+                (float)(cluster.LayoutBounds.X + cluster.LayoutBounds.Width * 0.5),
+                (float)(cluster.LayoutBounds.Y + cluster.LayoutBounds.Height * 0.5),
+                0));
+        try
+        {
+            if (opacity >= 0.999f)
+                ds.DrawImage(fx);
+            else
+                using (ds.CreateLayer(opacity))
+                    ds.DrawImage(fx);
+        }
+        finally { fx.Source = null; }
+    }
 
     public void DrawText(string oldText,
         string newText,
@@ -121,26 +165,7 @@ public partial class TextPivotEffect : ITextEffect
         float t = 1.0f - Easing.UpdateProgress(newCluster.Progress, Easing.EasingFunction.CubicOut);
         if (t >= 1f) return;
 
-        using var cl = new CanvasCommandList(ds);
-        using (var clds = cl.CreateDrawingSession())
-        {
-            ShapedText.Draw(clds, newCluster,
-                (float)newCluster.DrawBounds.X,
-                (float)newCluster.DrawBounds.Y,
-                textColor);
-        }
-
-        using var fx = new Transform3DEffect
-        {
-            Source = cl,
-            TransformMatrix = Matrix4x4.CreateRotationY(t,
-                new Vector3(
-                    (float)(newCluster.LayoutBounds.X + newCluster.LayoutBounds.Width * 0.5),
-                    (float)(newCluster.LayoutBounds.Y + newCluster.LayoutBounds.Height * 0.5),
-                    0))
-        };
-        using (ds.CreateLayer(1.0f - t))
-            ds.DrawImage(fx);
+        DrawPivoted(ds, newCluster, (float)newCluster.DrawBounds.X, (float)newCluster.DrawBounds.Y, 0f, t, 1.0f - t, textColor);
     }
 
     private void DrawRemove(CanvasDrawingSession ds,
@@ -154,26 +179,7 @@ public partial class TextPivotEffect : ITextEffect
         float p = Easing.UpdateProgress(oldCluster.Progress, Easing.EasingFunction.CubicOut);
         if (p >= 1f) return;
 
-        using var cl = new CanvasCommandList(ds);
-        using (var clds = cl.CreateDrawingSession())
-        {
-            ShapedText.Draw(clds, oldCluster,
-                (float)oldCluster.DrawBounds.X,
-                (float)oldCluster.DrawBounds.Y,
-                textColor);
-        }
-
-        using var fx = new Transform3DEffect
-        {
-            Source = cl,
-            TransformMatrix = Matrix4x4.CreateRotationY(p,
-                new Vector3(
-                    (float)(oldCluster.LayoutBounds.X + oldCluster.LayoutBounds.Width * 0.5),
-                    (float)(oldCluster.LayoutBounds.Y + oldCluster.LayoutBounds.Height * 0.5),
-                    0))
-        };
-        using (ds.CreateLayer(1.0f - p))
-            ds.DrawImage(fx);
+        DrawPivoted(ds, oldCluster, (float)oldCluster.DrawBounds.X, (float)oldCluster.DrawBounds.Y, 0f, p, 1.0f - p, textColor);
     }
 
     private void DrawMove(CanvasDrawingSession ds,
@@ -209,26 +215,7 @@ public partial class TextPivotEffect : ITextEffect
             return;
         }
 
-        using var cl = new CanvasCommandList(ds);
-        using (var clds = cl.CreateDrawingSession())
-        {
-            ShapedText.Draw(clds, newCluster,
-                (float)(oX + dX * p),
-                (float)(oY + dY * p),
-                textColor);
-        }
-
-        // 原来 CreateLayer(1.0f) 是空操作，直接 DrawImage 即可
-        using var fx = new Transform3DEffect
-        {
-            Source = cl,
-            TransformMatrix = Matrix4x4.CreateRotationY(pivotProgress,
-                new Vector3(
-                    (float)(newCluster.LayoutBounds.X + newCluster.LayoutBounds.Width * 0.5),
-                    (float)(newCluster.LayoutBounds.Y + newCluster.LayoutBounds.Height * 0.5),
-                    0))
-        };
-        ds.DrawImage(fx);
+        DrawPivoted(ds, newCluster, (float)(oX + dX * p), (float)(oY + dY * p), 0f, pivotProgress, 1.0f, textColor);
     }
 
     private void DrawUpdate(CanvasDrawingSession ds,
@@ -245,55 +232,11 @@ public partial class TextPivotEffect : ITextEffect
 
         // 旧字符：旋转淡出
         if (oldP < 1f)
-        {
-            using var oCl = new CanvasCommandList(ds);
-            using (var clds = oCl.CreateDrawingSession())
-            {
-                ShapedText.Draw(clds, oldCluster,
-                    (float)oldCluster.DrawBounds.X,
-                    (float)oldCluster.DrawBounds.Y,
-                    textColor);
-            }
-
-            using var oldFx = new Transform3DEffect
-            {
-                Source = oCl,
-                TransformMatrix = Matrix4x4.CreateRotationY(oldP,
-                    new Vector3(
-                        (float)(oldCluster.LayoutBounds.X + oldCluster.LayoutBounds.Width * 0.5),
-                        (float)(oldCluster.LayoutBounds.Y + oldCluster.LayoutBounds.Height * 0.5),
-                        0))
-            };
-            using (ds.CreateLayer(1.0f - oldP))
-                ds.DrawImage(oldFx);
-        }
+            DrawPivoted(ds, oldCluster, (float)oldCluster.DrawBounds.X, (float)oldCluster.DrawBounds.Y, 0f, oldP, 1.0f - oldP, textColor);
 
         // 新字符：旋转淡入（从下方滑入）
         if (newT < 1f)
-        {
-            using var nCl = new CanvasCommandList(ds);
-            using (var clds = nCl.CreateDrawingSession())
-            {
-                clds.Transform = Matrix3x2.CreateTranslation(0,
-                    (float)(newCluster.LayoutBounds.Height * newT));
-
-                ShapedText.Draw(clds, newCluster,
-                    (float)newCluster.DrawBounds.X,
-                    (float)newCluster.DrawBounds.Y,
-                    textColor);
-            }
-
-            using var newFx = new Transform3DEffect
-            {
-                Source = nCl,
-                TransformMatrix = Matrix4x4.CreateRotationY(newT,
-                    new Vector3(
-                        (float)(newCluster.LayoutBounds.X + newCluster.LayoutBounds.Width * 0.5),
-                        (float)(newCluster.LayoutBounds.Y + newCluster.LayoutBounds.Height * 0.5),
-                        0))
-            };
-            using (ds.CreateLayer(1.0f - newT))
-                ds.DrawImage(newFx);
-        }
+            DrawPivoted(ds, newCluster, (float)newCluster.DrawBounds.X, (float)newCluster.DrawBounds.Y,
+                (float)(newCluster.LayoutBounds.Height * newT), newT, 1.0f - newT, textColor);
     }
 }

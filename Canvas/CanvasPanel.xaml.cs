@@ -51,6 +51,7 @@ public sealed partial class CanvasPanel : UserControl
     private volatile bool _suspended;
     private bool _hostSuspended, _policySuspended, _reduceRate;
     internal bool IsSuspended => _suspended;
+    private float _auroraEffectiveRate = 60;
     private float EffectiveRate => _reduceRate && (_settings.RefreshRate == 0 || _settings.RefreshRate > 30)
         ? 30 : _settings.RefreshRate;
     private volatile bool _drawAurora;
@@ -546,6 +547,7 @@ public sealed partial class CanvasPanel : UserControl
     private void ApplyAuroraRefreshRate(CanvasAnimatedControl canvas)
     {
         float rate = EffectiveRate;
+        System.Threading.Volatile.Write(ref _auroraEffectiveRate, rate);
         canvas.IsFixedTimeStep = rate != 0;
         if (rate != 0) canvas.TargetElapsedTime = TimeSpan.FromSeconds(1d / rate);
     }
@@ -629,7 +631,7 @@ public sealed partial class CanvasPanel : UserControl
             if (debugEnabled)
                 DebugOverlay.Statistics.Record(new RenderDebugFrame(false, false,
                     Stopwatch.GetElapsedTime(started).TotalMilliseconds, 0, 0, default,
-                    ReconstructionMode.Off, null, false, false, _settings.RefreshRate, VerticalSync: true));
+                    ReconstructionMode.Off, null, false, false, System.Threading.Volatile.Read(ref _auroraEffectiveRate), VerticalSync: true));
             _diagnostics.RecordFrame(AuroraRingEffect.EffectId, _analyzer.PublicationCount);
         }
         catch (Exception ex) { App.WriteCrashLog("Aurora draw", ex.Message, ex); }

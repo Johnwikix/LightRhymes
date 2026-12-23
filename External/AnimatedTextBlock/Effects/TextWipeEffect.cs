@@ -21,8 +21,12 @@ public enum EasingMode
     BackOut // 带有一点回弹效果
 }
 
-public sealed class TextWipeEffect : ITextEffect
+public sealed class TextWipeEffect : IWholeLayoutTextEffect, IDisposable
 {
+    private CanvasDevice _brushDevice;
+    private CanvasLinearGradientBrush _oldMask;
+    private CanvasLinearGradientBrush _newMask;
+
     public TimeSpan AnimationDuration { get; set; } = TimeSpan.FromMilliseconds(1000);
     public TimeSpan DelayPerCluster { get; set; } = TimeSpan.Zero;
 
@@ -32,14 +36,14 @@ public sealed class TextWipeEffect : ITextEffect
     /// <summary>当前选用的缓动函数</summary>
     public EasingMode Easing { get; set; } = EasingMode.SineInOut;
 
-    internal float Progress { get; private set; } = 1f;
-    internal bool IsFinished => Progress >= 1f;
+    public float Progress { get; private set; } = 1f;
+    public bool IsFinished => Progress >= 1f;
 
-    internal void Reset() => Progress = 0f;
+    public void Reset() => Progress = 0f;
 
-    internal void Advance(TimeSpan elapsed)
+    public void Advance(TimeSpan elapsed)
     {
-        float step = (float)(elapsed.TotalMilliseconds / AnimationDuration.TotalMilliseconds);
+        float step = (float)(elapsed.TotalMilliseconds / Math.Max(1.0, AnimationDuration.TotalMilliseconds));
         Progress = MathF.Min(Progress + step, 1f);
     }
 
@@ -82,20 +86,53 @@ public sealed class TextWipeEffect : ITextEffect
         float featherR = MathF.Min(scanX + half, W);
 
         var device = ds.Device;
+        EnsureMasks(device);
+        var start = new Vector2(featherL, H * 0.5f);
+        var end = new Vector2(MathF.Max(featherL + 0.001f, featherR), H * 0.5f);
 
         if (oldTextLayout != null)
         {
-            using var oldMask = MakeMask(device, H, featherL, 0f, featherR, 1f, W);
-            using (ds.CreateLayer(oldMask))
+            _oldMask.StartPoint = start;
+            _oldMask.EndPoint = end;
+            using (ds.CreateLayer(_oldMask))
                 DrawLayout(ds, oldTextLayout, textColor, gradientBrush);
         }
 
         if (newTextLayout != null)
         {
-            using var newMask = MakeMask(device, H, featherL, 1f, featherR, 0f, W);
-            using (ds.CreateLayer(newMask))
+            _newMask.StartPoint = start;
+            _newMask.EndPoint = end;
+            using (ds.CreateLayer(_newMask))
                 DrawLayout(ds, newTextLayout, textColor, gradientBrush);
         }
+    }
+
+    private void EnsureMasks(CanvasDevice device)
+    {
+        if (ReferenceEquals(_brushDevice, device) && _oldMask != null && _newMask != null)
+            return;
+        Dispose();
+        _brushDevice = device;
+        _oldMask = CreateMask(device, 0f, 1f);
+        _newMask = CreateMask(device, 1f, 0f);
+    }
+
+    private static CanvasLinearGradientBrush CreateMask(CanvasDevice device, float alphaL, float alphaR)
+        => new(device,
+            [
+                new CanvasGradientStop { Position = 0f, Color = ToMaskColor(alphaL) },
+                new CanvasGradientStop { Position = 1f, Color = ToMaskColor(alphaR) }
+            ],
+            CanvasEdgeBehavior.Clamp,
+            CanvasAlphaMode.Premultiplied);
+
+    public void Dispose()
+    {
+        _oldMask?.Dispose();
+        _newMask?.Dispose();
+        _oldMask = null;
+        _newMask = null;
+        _brushDevice = null;
     }
 
     private static float ApplyEasing(float t, EasingMode mode)
@@ -110,31 +147,6 @@ public sealed class TextWipeEffect : ITextEffect
             EasingMode.SineInOut => -(MathF.Cos(MathF.PI * t) - 1f) / 2f,
             EasingMode.BackOut => 1f + 2.70158f * MathF.Pow(t - 1f, 3) + 1.70158f * MathF.Pow(t - 1f, 2),
             _ => t
-        };
-    }
-
-    private static CanvasLinearGradientBrush MakeMask(
-        ICanvasResourceCreator device,
-        float h,
-        float featherL, float alphaL,
-        float featherR, float alphaR,
-        float W)
-    {
-        float pL = featherL / W;
-        float pR = featherR / W;
-
-        var stops = new CanvasGradientStop[]
-        {
-            new() { Position = 0f,  Color = ToMaskColor(alphaL) },
-            new() { Position = MathF.Max(0, pL),  Color = ToMaskColor(alphaL) },
-            new() { Position = MathF.Min(1, pR),  Color = ToMaskColor(alphaR) },
-            new() { Position = 1f,  Color = ToMaskColor(alphaR) },
-        };
-
-        return new CanvasLinearGradientBrush(device, stops)
-        {
-            StartPoint = new Vector2(0f, h * 0.5f),
-            EndPoint = new Vector2(W, h * 0.5f),
         };
     }
 
