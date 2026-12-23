@@ -10,7 +10,7 @@ internal enum MachiDxrSignal
     Diffuse, DiffuseSh, Specular, SpecularSh, Normal, ViewZ, Motion, DiffuseFactor, SpecularFactor, Deterministic,
     Reflection, ReflectionNormal, ReflectionZ, ReflectionMotion, Transmission, TransmissionNormal, TransmissionZ,
     TransmissionMotion, Noisy, Albedo, SpecularAlbedo, LinearNormal, Depth, SpecularDistance,
-    ReconstructionDepth, ReconstructionMotion, NeonPeak, Unshadowed, Penumbra, ShadowTranslucency, FogLight, Count
+    ReconstructionDepth, ReconstructionMotion, NeonPeak, Unshadowed, Penumbra, ShadowTranslucency, FogLight, BeamFogLight, Count
 }
 
 internal static class MachiDxrShaders
@@ -67,9 +67,14 @@ internal static class MachiDxrShaders
         new("ShadeSolid", RawSr + NoDisks, SolidRawSrPass),
         new("ShadeSolid", RawSr + Land + NoDisks, LandRawSrPass),
         new("ShadeOptical", RawSr + NoDisks, OpticalRawSrPass),
-        new("ShadeOcean", RawSr + NoDisks, OceanRawSrPass)
+        new("ShadeOcean", RawSr + NoDisks, OceanRawSrPass),
+        new("TraceBeamFog"),
+        new("TraceBeamFog", "#define MACHI_FOG_PANES 1\n", BeamFogPass),
+        new("TraceBeamFog", "#define MACHI_FOG_PANES 1\n#define MACHI_FOG_CACHE " +
+            FogCacheSlots.ToString(CultureInfo.InvariantCulture) + "u\n", PaneBeamFogPass)
     ];
     internal const int FogPass = 5, PaneFogPass = 14, CachedFogPass = 18;
+    internal const int BeamFogPass = 41, PaneBeamFogPass = 42, CachedBeamFogPass = 43;
     internal const int SolidPass = 1, ResampledPass = 4;
     internal const int OpticalPass = 2;
     internal const int OceanPass = 3;

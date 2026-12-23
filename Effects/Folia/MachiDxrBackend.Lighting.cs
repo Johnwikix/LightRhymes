@@ -28,6 +28,7 @@ internal sealed unsafe partial class MachiDxrBackend
     private readonly record struct FogFixture(int Instance, Vector3 Center, Aperture Aperture, bool Steady);
     private FogFixture[] _fogFixtures = [];
     private uint _fogEmitterCount;
+    private bool _hasActiveHeadlights;
 
     private FoliaMachi.Light[] _staticLights = [];
     private FoliaMachi.DynamicLight[] _dynamicLights = [];
@@ -58,6 +59,7 @@ internal sealed unsafe partial class MachiDxrBackend
         bool fog = false, bool collectGuards = false)
     {
         bool headlightsOn = headlightIntensity > 1e-4f;
+        _hasActiveHeadlights = false;
         Vector3 luma = new(.2126f, .7152f, .0722f);
         int count = 0;
         float total = 0f;
@@ -81,6 +83,7 @@ internal sealed unsafe partial class MachiDxrBackend
                 Flags = light.Profile | (collectGuards ? FogGuardMask(light.Position, light.Range + _staticApertures[i].Radius + .01f) : 0)
             };
             _activeWeightsScratch[count] = weight;
+            if (light.Profile != 0) _hasActiveHeadlights = true;
             total += weight;
             count++;
         }
@@ -114,6 +117,7 @@ internal sealed unsafe partial class MachiDxrBackend
                     Flags = dyn.Profile | LiveFixture
                 };
                 _activeWeightsScratch[count] = weight;
+                if (dyn.Profile != 0) _hasActiveHeadlights = true;
                 total += weight;
                 count++;
             }

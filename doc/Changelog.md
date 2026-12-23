@@ -2,6 +2,16 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-23 光迹万象改善车灯体积雾与夜间远景亮度
+
+- `Effects/Folia/MachiDxrShaders.cs`、`Effects/Folia/Shaders/MachiTrace.hlsl`、`Effects/Folia/Shaders/MachiRestir.hlsl`、`Effects/Folia/Shaders/MachiFog.hlsl`、`Effects/Folia/MachiDxrBackend.cs`、`Effects/Folia/MachiDxrBackend.Lighting.cs`、`Effects/Folia/MachiDxrBackend.Geometry.cs`、`Effects/Folia/MachiDxrBackend.RayReconstruction.cs`、`Effects/Folia/MachiDxrBackend.Pipelines.cs`、`Effects/Rayscape/RayscapeGpuEffect.cs`、`Effects/Folia/Shaders/Machi.hlsl` 将定向车头灯（`profile != 0`）从 1/4 分辨率 `4×2` 交错采样的 `FogLight` 拆分至独立 1/2 追踪分辨率 `BeamFogLight`（含保守 5 平面视锥裁剪、完整 24 层角积分、近灯奇点钳位与静态 16 字节/格缓存），同步补齐 DXR 1.0 `BeamFogRayGen`、后处理 `2×2` 深度双边上采样及管线缓存版本键，消除雨雾天车头灯丁达尔光束的方块网格伪影；无活动车灯或晴天跳过该通道。
+- `Effects/Folia/Shaders/MachiSky.hlsl`、`Effects/Folia/FoliaMachi.Environment.cs`、`Effects/Folia/MachiDxrBackend.cs` 移除 `MachiMist` 夜间固定偏亮底色与 `1.32×` 倍增并改按地平线色随雾度缩放（`0.48–0.68`），下调夜间 `urbanHaze`（`0.0115 → 0.0052`），并将霓虹潮闸 `CityGlow` 倍率由 `MathF.PI` 回调至 `0.28f`，改善陆地场景夜间远景建筑发灰偏亮的问题（保持白天与邮轮大气参数不变）。
+
+## 2026-12-23 修复从壁纸模式切回小组件窗口时标题栏按钮空白
+
+- `MainWindow.xaml.cs` 在 `InitializeWindow` 末尾显式调用 `Bindings?.Initialize()`，避免以壁纸模式、锁定态或副窗口无激活启动后（以及 `SWP_NOACTIVATE` 恢复时）在首次 `Window.Activated` 之前悬停标题栏导致 `{x:Bind}` 图标、场景名与命令未初始化。
+- `MainWindow.xaml.cs`、`MainWindow.Wallpaper.cs` 新增 `StopRevealTimer()` 并在进出壁纸模式时停止启动显示定时器、重置标题栏悬停与焦点标记（`_pointerInTitle` / `_titleFocused`）。
+
 ## 2026-12-22 光迹万象提升各场景车灯投影强度
 
 - `Effects/Folia/FoliaMachi.Headlights.cs` 提高按真实灯面面积缩放的 `projectorGain`（保留灯罩发光亮度 `lensEmission` 与面积比例关系不变）：动态过路车 `44 → 480`（`konbini`、`station`，单灯强度 `8.06 → 88.0`）、广告卡车 `26 → 260`（`station`，`8.63 → 86.3`）、停靠轿车/出租车 `17.5 → 360`（`station`，`1.79–1.82 → 36.9–37.5`）、踏板车 `32 → 760`（`kowloon`，`1.68 → 39.9`）；`cruise` 无车辆，`cyberpunk` 现有车辆无发光车头灯。

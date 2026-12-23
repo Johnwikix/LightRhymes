@@ -30,6 +30,11 @@ internal sealed unsafe partial class MachiDxrBackend
         bool hasAlpha = sceneId is "kowloon" or FoliaMachi.CyberpunkSceneId;
         Add(land ? MachiDxrShaders.PaneFogPass : MachiDxrShaders.FogPass);
         if (land && !hasAlpha) Add(MachiDxrShaders.CachedFogPass);
+        if (land && sceneId != FoliaMachi.CyberpunkSceneId)
+        {
+            Add(MachiDxrShaders.PaneBeamFogPass);
+            if (!hasAlpha) Add(MachiDxrShaders.CachedBeamFogPass);
+        }
 
         bool useRr = denoising == MachiDenoisingMode.RayReconstruction && nvidiaAdapter;
         if (samplesPerPixel == 1)
@@ -99,7 +104,7 @@ internal sealed unsafe partial class MachiDxrBackend
     }
 
     private static string TracePipelineKey(string pass, int index) =>
-        $"Machi/Trace/root-v26/materials-v4/area-lights-v3/optical-queue-v2/triangle-info-v4/{pass}/{index}";
+        $"Machi/Trace/root-v27/materials-v4/area-lights-v3/optical-queue-v2/triangle-info-v4/beam-fog-v1/{pass}/{index}";
 
     private static bool IsUnsupportedDriverError(SharpGenException error) =>
         error.HResult is unchecked((int)0x80070057) or unchecked((int)0x80004001) or unchecked((int)0x887A0004);
@@ -280,6 +285,7 @@ internal sealed unsafe partial class MachiDxrBackend
         private bool _disposed;
         internal readonly DispatchRaysDescription Dispatch;
         internal readonly DispatchRaysDescription FogDispatch;
+        internal readonly DispatchRaysDescription BeamFogDispatch;
         internal bool UsesInlineTraversal => _inlinePasses != null;
 
         internal TracePipeline(ID3D12Device5 device, long? cacheGeneration = null, int[]? priorityPasses = null)
@@ -302,17 +308,18 @@ internal sealed unsafe partial class MachiDxrBackend
                 }
                 Trace = Keep(CreateStateObject(device, ShaderCompiler.Compile(MachiDxrShaders.Trace, "", "lib_6_3")));
                 var shaderTable = Keep(device.CreateCommittedResource(new HeapProperties(HeapType.Upload), HeapFlags.None,
-                        ResourceDescription.Buffer(256), ResourceStates.GenericRead));
+                        ResourceDescription.Buffer(320), ResourceStates.GenericRead));
                 using (var properties = Trace.QueryInterface<ID3D12StateObjectProperties>())
                 {
                     byte* table = shaderTable.Map<byte>(0);
                     try
                     {
-                        new Span<byte>(table, 256).Clear();
+                        new Span<byte>(table, 320).Clear();
                         CopyIdentifier(properties, "RayGen", table);
                         CopyIdentifier(properties, "Miss", table + 64);
                         CopyIdentifier(properties, "MachiTriangles", table + 128);
                         CopyIdentifier(properties, "FogRayGen", table + 192);
+                        CopyIdentifier(properties, "BeamFogRayGen", table + 256);
                     }
                     finally { shaderTable.Unmap(0); }
                 }
@@ -327,6 +334,9 @@ internal sealed unsafe partial class MachiDxrBackend
                 var fog = Dispatch;
                 fog.RayGenerationShaderRecord = new(address + 192, 32);
                 FogDispatch = fog;
+                var beamFog = Dispatch;
+                beamFog.RayGenerationShaderRecord = new(address + 256, 32);
+                BeamFogDispatch = beamFog;
             }
             catch
             {
@@ -589,7 +599,7 @@ internal sealed unsafe partial class MachiDxrBackend
         private ID3D12StateObject CreateStateObject(ID3D12Device5 device, byte[] library) =>
             device.CreateStateObject<ID3D12StateObject>(new StateObjectDescription(StateObjectType.RaytracingPipeline,
             [
-                new(new DxilLibraryDescription(library, [new("RayGen"), new("FogRayGen"), new("Miss"), new("ClosestHit"), new("AnyHit")])),
+                new(new DxilLibraryDescription(library, [new("RayGen"), new("FogRayGen"), new("BeamFogRayGen"), new("Miss"), new("ClosestHit"), new("AnyHit")])),
                 new(new HitGroupDescription("MachiTriangles", HitGroupType.Triangles,
                     anyHitShaderImport: "AnyHit", closestHitShaderImport: "ClosestHit")),
                 new(new GlobalRootSignature(TraceRoot)),

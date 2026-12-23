@@ -128,6 +128,10 @@ namespace WinExSpectrumTest
             // 首次激活时 AppWindow.TitleBar 才保证就绪（SizeChanged 可能早于它），补注册一次
             Activated += MainWindow_Activated;
             SetAppTheme();
+            // Window-level {x:Bind} only auto-initializes on Window.Activated; windows shown
+            // without activation (wallpaper/locked/secondary startup or SWP_NOACTIVATE restore)
+            // need bindings ready before the first hover.
+            Bindings?.Initialize();
         }
 
         internal void UpdateWindowTitle() => Title = WinExSpectrumTest.ViewModel.SettingViewModel.GetWindowLabel(Settings, _windows);
@@ -334,6 +338,14 @@ namespace WinExSpectrumTest
             sender.Tick -= EndReveal;
             _revealTimer = null;
             if (!_closing && !_titleFocused && !_pointerInTitle && !Settings.IsLocked) AppTitleBar.Opacity = 0;
+        }
+
+        private void StopRevealTimer()
+        {
+            if (_revealTimer is null) return;
+            _revealTimer.Stop();
+            _revealTimer.Tick -= EndReveal;
+            _revealTimer = null;
         }
 
         private void AppTitleBar_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -755,8 +767,7 @@ namespace WinExSpectrumTest
         internal void PrepareToClose()
         {
             _closing = true;
-            _revealTimer?.Stop();
-            if (_revealTimer is not null) _revealTimer.Tick -= EndReveal;
+            StopRevealTimer();
             try { _welcome?.Hide(); }
             catch (Exception error) { AppLog.Caught(error); }
             StopIdleTimer();

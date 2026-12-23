@@ -1161,14 +1161,16 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         var depth = _machiBackend.SurfaceDepth;
         var neonPeak = _machiBackend.NeonPeak;
         var fogLight = _machiBackend.FogLight;
-        _lightData[MachiSteamLighting + 8].W = _machiBackend.AtmospherePrepared ? 1 : 0;
+        var beamFogLight = _machiBackend.BeamFogLight;
+        _lightData[MachiSteamLighting + 8].W = (_machiBackend.AtmospherePrepared ? 1 : 0) | (_machiBackend.HasBeamFog ? 2 : 0);
         _lightData[MachiDepthPostIndex] = new(_machiBackend.LightingUvOffset,
             _settings.FoliaMachiChromaticAberration ? 1 : 0, _machiFrame.DepthOfFieldStrength);
         SetStageState(commands);
         commands.ResourceBarrierTransition(depth, ResourceStates.NonPixelShaderResource, ResourceStates.PixelShaderResource);
         commands.ResourceBarrierTransition(neonPeak, ResourceStates.NonPixelShaderResource, ResourceStates.PixelShaderResource);
-        // t2 stays bound even when FogScatter is skipped on a clear frame.
+        // t1/t2 stay bound even when BeamFogScatter/FogScatter are skipped on a clear frame.
         commands.ResourceBarrierTransition(fogLight, ResourceStates.NonPixelShaderResource, ResourceStates.PixelShaderResource);
+        commands.ResourceBarrierTransition(beamFogLight, ResourceStates.NonPixelShaderResource, ResourceStates.PixelShaderResource);
         var atmosphere = Rtv(1);
         var bloom = _bloom;
         if (bloom != null)
@@ -1183,6 +1185,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             commands.DrawInstanced(32 * 6, 2, 0, 0);
         }
         commands.ResourceBarrierTransition(fogLight, ResourceStates.PixelShaderResource, ResourceStates.NonPixelShaderResource);
+        commands.ResourceBarrierTransition(beamFogLight, ResourceStates.PixelShaderResource, ResourceStates.NonPixelShaderResource);
         commands.SetPipelineState(_machiSteam!);
         commands.DrawInstanced(6, (uint)_machiSteamCount, 0, 0);
         if (bloom != null)
@@ -1443,7 +1446,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         string shader = FoliaShaderLibrary.Background(file);
         int pipelineVersion = ps switch
         {
-            "AtmospherePS" => 31,
+            "AtmospherePS" => 32,
             "LensPS" => 27,
             "MachiPanelPS" => 15,
             "CopyPS" or "SpritePS" => 12,
@@ -1507,9 +1510,9 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         bool mesh = multipleTargets && depth;
         int pipelineVersion = (file, vs) switch
         {
-            ("Machi", "WeatherVS") => inlineWeather ? 27 : 28,
+            ("Machi", "WeatherVS") => inlineWeather ? 29 : 30,
             ("Machi", "BowSprayVS") => 1,
-            ("Machi", "TidegateLyricsVS") => 4,
+            ("Machi", "TidegateLyricsVS") => 5,
             ("Machi", _) => 18,
             _ => 10
         };
@@ -1620,6 +1623,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
                 var texture = slot switch
                 {
                     0 when _atlas!.IsShared => _glyphAtlas.Distance,
+                    1 when _machiActive && table == 2 => _machiBackend?.BeamFogLight ?? _textures[1],
                     2 when _machiActive && table == 2 => _machiBackend?.FogLight ?? _textures[2],
                     3 when table is not (2 or 3) => _textures[1],
                     4 => (table is 1 or 3 ? _textures[4] : null) ?? _textures[1],

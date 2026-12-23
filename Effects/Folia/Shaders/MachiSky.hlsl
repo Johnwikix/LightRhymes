@@ -59,9 +59,9 @@ float MachiStarHash(float2 p) {
 
 float3 MachiMist(float3 horizon, float daylight, float fog, bool cruise) {
     if (cruise) return horizon * lerp(1.78, .84, daylight);
-    // Use the same overcast exposure as the skyline. A fixed blue floor
-    // used to light a distant unlit facade more brightly than open sky.
-    float3 night = horizon * 1.32 + float3(.0042, .0077, .0128);
+    // Keep night aerial inscattering below the skyline horizon so distant
+    // unlit facades stay darker than the open sky behind them.
+    float3 night = horizon * lerp(.48, .68, fog);
     return lerp(night, horizon * (.61 * (1 - .20 * fog)), daylight);
 }
 
@@ -327,7 +327,7 @@ float MachiTransmission(float3 eye,float3 direction,float reach,float focus,bool
     // The layer close to the road is denser than the air over the roofs.
     // Additional range haze starts behind the subject. Rain and ground
     // mist still integrate along the real ray below, including the foreground.
-    float urbanHaze = lerp(.0115, .0065, daylight) * lerp(1, .71, smoothstep(3, 32, h1));
+    float urbanHaze = lerp(.0052, .0065, daylight) * lerp(1, .71, smoothstep(3, 32, h1));
     float opticalDepth = cruise ? 0 : urbanHaze * background;
     // Clear air uses only the weak background aerosol term. At sea
     // long-range atmospheric extinction is integrated by the horizon pass.

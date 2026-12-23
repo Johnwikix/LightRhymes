@@ -694,6 +694,7 @@ internal sealed unsafe partial class MachiDxrBackend
         _frameIndex = 0;
         _analyticCount = 0;
         _analyticFraction = 0;
+        _hasActiveHeadlights = false;
     }
 
     private static void WriteInstance(Span<byte> destination, int index, Matrix4x4 transform, ulong acceleration, uint mask)

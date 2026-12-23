@@ -137,6 +137,9 @@ public sealed partial class MainWindow
             MyCanvas.SetRenderingSuspended(false);
             StopIdleTimer();
             StopHoverTimer();
+            StopRevealTimer();
+            _pointerInTitle = false;
+            _titleFocused = false;
             AppTitleBar.Visibility = Visibility.Collapsed;
             AppTitleBar.IsHitTestVisible = false;
             _appWindow.TitleBar.SetDragRectangles([]);
@@ -221,6 +224,8 @@ public sealed partial class MainWindow
         AppTitleBar.Visibility = Visibility.Visible;
         AppTitleBar.IsHitTestVisible = true;
         AppTitleBar.Opacity = 0;
+        _pointerInTitle = false;
+        _titleFocused = false;
         if (_restoreLocked) ApplyLock();
         else SetAppStyle();
         UpdateSurfaceBackdrop(immediate: true);

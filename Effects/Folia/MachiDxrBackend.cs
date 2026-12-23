@@ -173,17 +173,21 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     internal bool RayReconstructionAvailable { get; private set; }
     internal bool RayReconstructionActive { get; private set; }
     internal bool AtmospherePrepared { get; private set; }
+    internal bool HasBeamFog { get; private set; }
     internal DlssGenerationFrame GenerationFrame { get; private set; }
     internal ID3D12Resource SurfaceDepth => Signal(MachiDxrSignal.Depth);
     internal ID3D12Resource NeonPeak => Signal(MachiDxrSignal.NeonPeak);
     internal ID3D12Resource FogLight => Signal(MachiDxrSignal.FogLight);
+    internal ID3D12Resource BeamFogLight => Signal(MachiDxrSignal.BeamFogLight);
     private uint FogWidth => (uint)(_width + 3) / 4;
     private uint FogHeight => (uint)(_height + 3) / 4;
+    private uint BeamFogWidth => (uint)(_width + 1) / 2;
+    private uint BeamFogHeight => (uint)(_height + 1) / 2;
     // Match the ray grid even when ResolveScale replaces a failed SDK dispatch.
     internal Vector2 LightingUvOffset => new(-_previousJitter.X / _width, -_previousJitter.Y / _height);
     private ID3D12Resource Signal(MachiDxrSignal slot) => _signals[(int)slot];
 
-    internal const string ResolvePipelineKeyPrefix = "Machi/Resolve/root-v14/celestial-v4/scale-v2/snow-shelters-v1/";
+    internal const string ResolvePipelineKeyPrefix = "Machi/Resolve/root-v14/celestial-v4/scale-v2/snow-shelters-v1/mist-v2/";
 
     internal static ID3D12RootSignature CreateResolveRootSignature(ID3D12Device device) =>
         device.CreateRootSignature(new RootSignatureDescription1(RootSignatureFlags.None,
@@ -263,7 +267,8 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         ulong samples = 2 * _lightSampleCount + FogTableCapacity * FogSamplesPerLight;
         uint fogOffset = checked((uint)(pixels + samples * 3));
         ulong cacheBytes = _canCacheFog ? FogWidth * (ulong)FogHeight * FogCellBytes : 0;
-        ulong queueOffset = checked(fogOffset * 16UL + cacheBytes);
+        ulong beamCacheBytes = _canCacheFog ? BeamFogWidth * (ulong)BeamFogHeight * 16UL : 0;
+        ulong queueOffset = checked(fogOffset * 16UL + cacheBytes + beamCacheBytes);
         ulong bytes = checked(queueOffset + (pixels + 1) * sizeof(uint));
         var buffer = CreateBuffer(bytes, HeapType.Default, Write, ResourceFlags.AllowUnorderedAccess);
         _fogCellOffset = fogOffset;
@@ -347,7 +352,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
                 var signal = (MachiDxrSignal)i;
                 if (AllocateTraceSignal(signal, guides))
                 {
-                    _signals[i] ??= Texture(SignalFormat(i), signal == MachiDxrSignal.FogLight);
+                    _signals[i] ??= Texture(SignalFormat(i), signal);
                 }
                 else
                 {
@@ -598,10 +603,14 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     private ID3D12Resource CreateBuffer(ulong size, HeapType heap, ResourceStates state, ResourceFlags flags) =>
         _device.CreateCommittedResource(new HeapProperties(heap), HeapFlags.None, ResourceDescription.Buffer(size, flags), state);
 
-    private ID3D12Resource Texture(Format format, bool fog = false) =>
-        _device.CreateCommittedResource(new HeapProperties(HeapType.Default), HeapFlags.None,
-            ResourceDescription.Texture2D(format, fog ? FogWidth : (uint)_width, fog ? FogHeight : (uint)_height,
+    private ID3D12Resource Texture(Format format, MachiDxrSignal signal = MachiDxrSignal.Noisy)
+    {
+        uint width = signal == MachiDxrSignal.FogLight ? FogWidth : signal == MachiDxrSignal.BeamFogLight ? BeamFogWidth : (uint)_width;
+        uint height = signal == MachiDxrSignal.FogLight ? FogHeight : signal == MachiDxrSignal.BeamFogLight ? BeamFogHeight : (uint)_height;
+        return _device.CreateCommittedResource(new HeapProperties(HeapType.Default), HeapFlags.None,
+            ResourceDescription.Texture2D(format, width, height,
                 1, 1, 1, 0, ResourceFlags.AllowUnorderedAccess), Read);
+    }
 
     private CpuDescriptorHandle Cpu(int slot, int descriptor) =>
         _descriptors.GetCPUDescriptorHandleForHeapStart() + (slot * DescriptorsPerFrame + descriptor) * _stride;
@@ -640,6 +649,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         float headlights = frame.Artificial <= 0 ? 0f : Math.Max(0f, frame.Headlights ?? frame.Artificial);
         bool collectGuards = _canCacheFog && !_fogStored && frame.Fog > 0 && frame.Camera.RayBasis == _fogInputs.Rays;
         UpdateAnalyticLights(frameSlot, actorTransforms, headlights, frame.Fog > 0, collectGuards);
+        HasBeamFog = frame.Fog > 0 && _hasActiveHeadlights;
         GenerationFrame = default;
         bool wasRayReconstruction = RayReconstructionActive;
         bool requestRayReconstruction = !DenoisingDisabled && PrepareRayReconstruction(list, frame.RequestRayReconstruction);
@@ -956,13 +966,32 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
                 list.DispatchRays(dispatch);
             }
             list.ResourceBarrierTransition(FogLight, Write, Read);
+            if (_hasActiveHeadlights)
+            {
+                list.ResourceBarrierTransition(BeamFogLight, Read, Write);
+                if (tracePipeline.UsesInlineTraversal)
+                {
+                    int beamPass = fogMode != FogMode.Full ? MachiDxrShaders.CachedBeamFogPass
+                        : _hasPaneRange ? MachiDxrShaders.PaneBeamFogPass : MachiDxrShaders.BeamFogPass;
+                    list.SetPipelineState(tracePipeline.GetInlinePass(beamPass));
+                    list.Dispatch((BeamFogWidth + 7) / 8, (BeamFogHeight + 7) / 8, 1);
+                }
+                else
+                {
+                    var beam = tracePipeline.BeamFogDispatch;
+                    beam.Width = BeamFogWidth;
+                    beam.Height = BeamFogHeight;
+                    list.DispatchRays(beam);
+                }
+                list.ResourceBarrierTransition(BeamFogLight, Write, Read);
+            }
         }
         TransitionTraceSignals(list, Write, Read, guides, shadow);
     }
 
     private static bool WritesTraceSignal(TraceGuides guides, MachiDxrSignal signal) => signal switch
     {
-        MachiDxrSignal.Noisy or MachiDxrSignal.Depth or MachiDxrSignal.NeonPeak or MachiDxrSignal.FogLight => true,
+        MachiDxrSignal.Noisy or MachiDxrSignal.Depth or MachiDxrSignal.NeonPeak or MachiDxrSignal.FogLight or MachiDxrSignal.BeamFogLight => true,
         MachiDxrSignal.ReconstructionDepth when guides == TraceGuides.RawWithMotion => true,
         MachiDxrSignal.ReconstructionDepth or MachiDxrSignal.ReconstructionMotion =>
             guides is TraceGuides.RayReconstruction or TraceGuides.NrdWithSuperResolution,

@@ -66,6 +66,9 @@ bool TidegateInFocus(float2 uv) {
     return abs(ViewDistance(depth)-FocusDistance)<3.4;
 }
 
+bool SceneReconstructed() { return ((uint)(SteamMoonRadiance.w + .5) & 1u) != 0; }
+bool HasBeamFog() { return ((uint)(SteamMoonRadiance.w + .5) & 2u) != 0; }
+
 // Table 2 binds the current trace's quarter-size FogLight at t2.
 float3 FogScatter(float2 uv,float distance) {
     uint w,h;
@@ -82,7 +85,7 @@ float3 FogScatter(float2 uv,float distance) {
     float wy[3]={.25-.5*f.y,.5,.25+.5*f.y};
     // Reconstructed edges can alternate between two input depths while
     // the fog grid stays fixed. Soften the depth gate at those resolutions.
-    float tolerance=SteamMoonRadiance.w>.5 ? .18 : .045;
+    float tolerance=SceneReconstructed() ? .18 : .045;
     float4 sum=0;
     [unroll] for (int i=0;i<15;i++) {
         int2 delta=int2(i%5,i/5);
@@ -99,10 +102,35 @@ float3 FogScatter(float2 uv,float distance) {
     return sum.rgb/sum.a;
 }
 
+// Table 2 binds the current trace's half-size BeamFogLight at t1.
+float3 BeamFogScatter(float2 uv,float distance) {
+    uint w,h;
+    BackgroundHistoryTexture.GetDimensions(w,h);
+    int2 beamMax=(int2(w,h)-1)/2;
+    float2 cellPos=(uv*float2(w,h)-.5)*.5;
+    int2 p0=(int2)floor(cellPos);
+    float2 f=saturate(cellPos-p0);
+    float wx[2]={1-f.x,f.x};
+    float wy[2]={1-f.y,f.y};
+    float tolerance=SceneReconstructed() ? .10 : .04;
+    float4 sum=0;
+    [unroll] for (int dy=0;dy<2;dy++) {
+        [unroll] for (int dx=0;dx<2;dx++) {
+            int2 index=clamp(p0+int2(dx,dy),0,beamMax);
+            float4 tap=CoverTexture.Load(int3(index,0));
+            float separation=(tap.a-distance)/max(.25,tolerance*max(tap.a,distance));
+            float weight=wx[dx]*wy[dy]/(1+4*separation*separation);
+            float overlap=saturate(distance/max(.001,tap.a));
+            sum+=weight*float4(tap.rgb*overlap,1);
+        }
+    }
+    return sum.rgb/max(sum.a,1e-6);
+}
+
 float4 AtmospherePS(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
     float sampledDepth=SampleDeviceDepth(uv);
     float depth=sampledDepth;
-    bool reconstructed=SteamMoonRadiance.w>.5;
+    bool reconstructed=SceneReconstructed();
     bool isCruise=SteamSunRadiance.w>.5;
     float skyCoverage=0;
     [branch] if (reconstructed && (isCruise || Scene.z>0) && depth<1) {
@@ -135,7 +163,11 @@ float4 AtmospherePS(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
     float3 lampLight=0;
     // This grid contains the integrated rays through the true apertures.
     // A second spherical halo would illuminate the back of every lamp.
-    [branch] if (SteamSunDirection.w>0) lampLight=FogScatter(uv,ViewDistance(sampledDepth));
+    [branch] if (SteamSunDirection.w>0) {
+        float surfaceDistance=ViewDistance(sampledDepth);
+        lampLight=FogScatter(uv,surfaceDistance);
+        [branch] if (HasBeamFog()) lampLight+=BeamFogScatter(uv,surfaceDistance);
+    }
     bool sky=depth>=1;
     if (isCruise) {
         float margin=OceanHorizonMargin(eye,direction);
@@ -238,7 +270,10 @@ float4 TidegateLyricsPS(TidegateVertex input):SV_Target {
         max(0,eye.y-Precipitation.x),max(0,eye.y+ray.y*distance-Precipitation.x),
         -1.8*Precipitation.yz*Scene.y,float4(Weather.xy,fog,Weather.w));
     float3 air=MachiMist(HorizonMist.rgb,Weather.w,fog,false)*(1-transmittance);
-    if (SteamSunDirection.w>0) air+=FogScatter(uv,distance);
+    if (SteamSunDirection.w>0) {
+        air+=FogScatter(uv,distance);
+        [branch] if (HasBeamFog()) air+=BeamFogScatter(uv,distance);
+    }
     // MachiPanelPS has already multiplied the ink by glyph coverage.
     float daylight=1-smoothstep(.55,1.45,BoardFaces[0].Plane.w);
     float gain=input.uv.y<320.0/560 ? lerp(1.55,2.05,daylight) : 1.15;
@@ -734,7 +769,7 @@ float4 WeatherPS(Particle p):SV_Target {
     a*=p.strength*smoothstep(0,.054,gap);
     // The SR depth texture excludes the strips. Only attenuate flakes and
     // drops behind the actual ink, leaving the holes between strokes open.
-    [branch] if (BoardLighting.w>0 && SteamMoonRadiance.w>.5) {
+    [branch] if (BoardLighting.w>0 && SceneReconstructed()) {
         float coverage=saturate(LayerTexture.Load(int3(int2(p.pos.xy),0)).a-1);
         [branch] if (coverage>0) {
             float3 eye=RayBasis[3].xyz-BoardFaces[0].Plane.xyz;

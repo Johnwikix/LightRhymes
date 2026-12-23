@@ -196,7 +196,7 @@ internal sealed partial class FoliaMachi
             "station" => (StationNightSky, StationNightHorizon, StationGlow * .13f),
             "kowloon" => (KowloonNightSky, KowloonNightHorizon, KowloonGlow * .22f),
             "cruise" => (CruiseNightSky, CruiseNightHorizon, Vector3.Zero),
-            CyberpunkSceneId => (TidegateNightSky, TidegateNightHorizon, TidegateGlow * MathF.PI),
+            CyberpunkSceneId => (TidegateNightSky, TidegateNightHorizon, TidegateGlow * .28f),
             _ => (NightSky, NightHorizon, Vector3.Zero)
         };
         Vector3 cityGlow = glow * ((1 - .75f * d) * (1 - .85f * d) / MathF.PI);

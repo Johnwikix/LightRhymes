@@ -139,6 +139,7 @@ RWTexture2D<float4> Unshadowed : register(u27);
 RWTexture2D<float> Penumbra : register(u28);
 RWTexture2D<float4> ShadowTranslucency : register(u29);
 RWTexture2D<float4> FogLight : register(u30);
+RWTexture2D<float4> BeamFogLight : register(u31);
 
 static const float WaterEta = 1.0 / 1.333;
 static const float WaterF0 = ((1.333 - 1.0) / (1.333 + 1.0)) * ((1.333 - 1.0) / (1.333 + 1.0));
@@ -1827,10 +1828,10 @@ void DirectCelestialLighting(Surface s, float3 view, float2 sample, bool accumul
 }
 
 #if MACHI_INLINE_TRACE
-RWStructuredBuffer<uint4> PrimaryHits : register(u31);
+RWStructuredBuffer<uint4> PrimaryHits : register(u32);
 // A separate view of the tail of PrimaryHits. Index zero counts queued
 // pixels. The original pixel coordinates also select the sample sequence.
-RWStructuredBuffer<uint> OpticalPixels : register(u33);
+RWStructuredBuffer<uint> OpticalPixels : register(u34);
 
 [numthreads(1, 1, 1)]
 void ResetOpticalQueue()
@@ -3078,9 +3079,20 @@ void TraceFog(uint2 tile : SV_GroupID, uint lane : SV_GroupIndex)
     uint2 local = uint2(2 * u + ((v ^ phase) & 1), v);
     IntegrateFog(tile * 8 + local);
 }
+[numthreads(8, 8, 1)]
+void TraceBeamFog(uint2 tile : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    uint u = lane & 3;
+    uint v = (lane >> 2) & 7;
+    uint phase = lane >> 5;
+    uint2 local = uint2(2 * u + ((v ^ phase) & 1), v);
+    IntegrateBeamFog(tile * 8 + local);
+}
 #else
 [shader("raygeneration")]
 void FogRayGen() { IntegrateFog(DispatchRaysIndex().xy); }
+[shader("raygeneration")]
+void BeamFogRayGen() { IntegrateBeamFog(DispatchRaysIndex().xy); }
 [shader("raygeneration")]
 void RayGen() { ShadeScene(DispatchRaysIndex().xy, AllGroups, 0, 1, RestirMode != 0); }
 #endif

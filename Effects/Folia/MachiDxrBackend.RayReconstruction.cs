@@ -51,7 +51,7 @@ internal sealed unsafe partial class MachiDxrBackend
     {
         int i = (int)signal;
         if (_signals[i] != null) return;
-        _signals[i] = Texture(SignalFormat(i), signal == MachiDxrSignal.FogLight);
+        _signals[i] = Texture(SignalFormat(i), signal);
         for (int slot = 0; slot < FrameSlots; slot++) BindTraceOutput(slot, i);
     }
 
