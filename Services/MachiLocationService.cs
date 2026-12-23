@@ -105,9 +105,11 @@ internal sealed class MachiLocationService
         catch (Exception error)
         {
             if (token.IsCancellationRequested) return;
-            PublishPosition(null);
             if (error is UnauthorizedAccessException || error.HResult == unchecked((int)0x80070005))
+            {
                 _accessAllowed = false;
+                PublishPosition(null);
+            }
             AppLog.Info($"Rayscape location unavailable (0x{error.HResult:X8}).");
         }
         finally

@@ -15,7 +15,7 @@ namespace Lyricify.Lyrics.Providers.Web.Kugou
         {
             var query = Uri.EscapeDataString(keywords);
             var response = await HttpClient.GetStringAsync(
-                $"http://mobilecdn.kugou.com/api/v3/search/song?format=json&keyword={query}&page=1&pagesize=20&showtype=1",
+                $"https://mobilecdn.kugou.com/api/v3/search/song?format=json&keyword={query}&page=1&pagesize=20&showtype=1",
                 cancellationToken);
             return LyricsJson.Deserialize<SearchSongResponse>(response);
         }

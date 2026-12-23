@@ -107,11 +107,20 @@ internal sealed partial class LyricsOnlineSearch
             if (string.IsNullOrWhiteSpace(lyrics) || lyrics.Length > LyricsTextFile.MaxBytes)
                 continue;
 
-            string? title = item.GetProperty("trackName").GetString();
-            string[] artists = SplitArtists(item.GetProperty("artistName").GetString());
-            string? album = item.GetProperty("albumName").GetString();
-            double milliseconds = item.GetProperty("duration").GetDouble() * 1000;
-            int? duration = milliseconds is > 0 and <= int.MaxValue ? (int)milliseconds : null;
+            string? title = item.TryGetProperty("trackName", out var titleProp) && titleProp.ValueKind == JsonValueKind.String
+                ? titleProp.GetString() : null;
+            string? artistRaw = item.TryGetProperty("artistName", out var artistProp) && artistProp.ValueKind == JsonValueKind.String
+                ? artistProp.GetString() : null;
+            string[] artists = SplitArtists(artistRaw);
+            string? album = item.TryGetProperty("albumName", out var albumProp) && albumProp.ValueKind == JsonValueKind.String
+                ? albumProp.GetString() : null;
+            int? duration = null;
+            if (item.TryGetProperty("duration", out var durationProp) && durationProp.ValueKind == JsonValueKind.Number
+                && durationProp.TryGetDouble(out double durationSeconds))
+            {
+                double milliseconds = durationSeconds * 1000;
+                if (milliseconds is > 0 and <= int.MaxValue) duration = (int)milliseconds;
+            }
             if (!MatchesLyricsTrack(query, title, artists, duration, null))
                 continue;
 

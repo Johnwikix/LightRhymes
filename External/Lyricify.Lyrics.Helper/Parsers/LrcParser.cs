@@ -21,6 +21,8 @@ namespace Lyricify.Lyrics.Parsers
             var lastCharacterIsLineBreak = false;
             var state = CurrentState.None;
             var timeStampType = TimeStampType.None;
+            try
+            {
             for (var i = 0; i < input.Length; i++)
             {
                 ref readonly var curChar = ref input[i];
@@ -173,17 +175,37 @@ namespace Lyricify.Lyrics.Parsers
                         }
                         break;
                     case CurrentState.Timestamp:
+                        if (curChar == '\r' || curChar == '\n')
+                        {
+                            timeStampType = TimeStampType.None;
+                            timeCalculationCache = 0;
+                            curTimestamp = 0;
+                            currentTimestampPosition = 0;
+                            state = CurrentState.None;
+                            continue;
+                        }
                         if (timeStampType == TimeStampType.Milliseconds)
                         {
                             if (curChar != ']')
                             {
-                                timeCalculationCache = timeCalculationCache * 10 + curChar - '0';
+                                if (curChar < '0' || curChar > '9')
+                                {
+                                    timeStampType = TimeStampType.None;
+                                    timeCalculationCache = 0;
+                                    curTimestamp = 0;
+                                    state = CurrentState.AttributeContent;
+                                    continue;
+                                }
+                                if (i - curStateStartPosition - 1 < 3)
+                                    timeCalculationCache = timeCalculationCache * 10 + (curChar - '0');
                                 continue;
                             }
                             else
                             {
                                 var pow = i - curStateStartPosition - 1; // 几位小数
-                                curTimestamp += timeCalculationCache * (int)Math.Pow(10, 3 - pow);
+                                int scale = pow switch { 1 => 100, 2 => 10, _ => 1 };
+                                if (pow == 0) scale = 0;
+                                curTimestamp += timeCalculationCache * scale;
                                 if (currentTimestampPosition + 1 >= curTimestamps.Length)
                                     curTimestamps = ExtendIntArrayPool(curTimestamps);
                                 curTimestamps[currentTimestampPosition++] = curTimestamp;
@@ -214,7 +236,11 @@ namespace Lyricify.Lyrics.Parsers
                                     timeStampType = TimeStampType.Milliseconds;
                                     continue;
                                 }
-                                throw new ArgumentOutOfRangeException();
+                                timeStampType = TimeStampType.None;
+                                timeCalculationCache = 0;
+                                curTimestamp = 0;
+                                state = CurrentState.AttributeContent;
+                                continue;
                             case ']':
                                 // 无毫秒数需要从此跳出
                                 if (currentTimestampPosition + 1 >= curTimestamps.Length)
@@ -227,7 +253,15 @@ namespace Lyricify.Lyrics.Parsers
                                 timeStampType = TimeStampType.None;
                                 continue;
                             default:
-                                timeCalculationCache = timeCalculationCache * 10 + curChar - '0';
+                                if (curChar < '0' || curChar > '9')
+                                {
+                                    timeStampType = TimeStampType.None;
+                                    timeCalculationCache = 0;
+                                    curTimestamp = 0;
+                                    state = CurrentState.AttributeContent;
+                                    continue;
+                                }
+                                timeCalculationCache = timeCalculationCache * 10 + (curChar - '0');
                                 break;
                         }
 
@@ -236,8 +270,11 @@ namespace Lyricify.Lyrics.Parsers
                         throw new ArgumentOutOfRangeException();
                 }
             }
-
-            ArrayPool<int>.Shared.Return(curTimestamps);
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(curTimestamps);
+            }
             lines.Sort();
 
             var lyricsData = new LyricsData
@@ -265,6 +302,8 @@ namespace Lyricify.Lyrics.Parsers
             var lastCharacterIsLineBreak = false;
             var state = CurrentState.None;
             var timeSpanType = TimeStampType.None;
+            try
+            {
             for (var i = 0; i < input.Length; i++)
             {
                 ref readonly var curChar = ref input[i];
@@ -381,17 +420,37 @@ namespace Lyricify.Lyrics.Parsers
                         if (curChar == ']') state = CurrentState.None;
                         break;
                     case CurrentState.Timestamp:
+                        if (curChar == '\r' || curChar == '\n')
+                        {
+                            timeSpanType = TimeStampType.None;
+                            timeCalculationCache = 0;
+                            curTimestamp = 0;
+                            currentTimestampPosition = 0;
+                            state = CurrentState.None;
+                            continue;
+                        }
                         if (timeSpanType == TimeStampType.Milliseconds)
                         {
                             if (curChar != ']')
                             {
-                                timeCalculationCache = timeCalculationCache * 10 + curChar - '0';
+                                if (curChar < '0' || curChar > '9')
+                                {
+                                    timeSpanType = TimeStampType.None;
+                                    timeCalculationCache = 0;
+                                    curTimestamp = 0;
+                                    state = CurrentState.AttributeContent;
+                                    continue;
+                                }
+                                if (i - curStateStartPosition - 1 < 3)
+                                    timeCalculationCache = timeCalculationCache * 10 + (curChar - '0');
                                 continue;
                             }
                             else
                             {
                                 var pow = i - curStateStartPosition - 1; // 几位小数
-                                curTimestamp += timeCalculationCache * (int)Math.Pow(10, 3 - pow);
+                                int scale = pow switch { 1 => 100, 2 => 10, _ => 1 };
+                                if (pow == 0) scale = 0;
+                                curTimestamp += timeCalculationCache * scale;
                                 if (currentTimestampPosition + 1 >= curTimestamps.Length)
                                     curTimestamps = ExtendIntArrayPool(curTimestamps);
                                 curTimestamps[currentTimestampPosition++] = curTimestamp;
@@ -422,7 +481,11 @@ namespace Lyricify.Lyrics.Parsers
                                     timeSpanType = TimeStampType.Milliseconds;
                                     continue;
                                 }
-                                throw new ArgumentOutOfRangeException();
+                                timeSpanType = TimeStampType.None;
+                                timeCalculationCache = 0;
+                                curTimestamp = 0;
+                                state = CurrentState.AttributeContent;
+                                continue;
                             case ']':
                                 // 无毫秒数需要从此跳出
                                 if (currentTimestampPosition + 1 >= curTimestamps.Length)
@@ -432,9 +495,18 @@ namespace Lyricify.Lyrics.Parsers
                                 curStateStartPosition = i;
                                 curTimestamp = 0;
                                 state = CurrentState.PossiblyLyric;
+                                timeSpanType = TimeStampType.None;
                                 continue;
                             default:
-                                timeCalculationCache = timeCalculationCache * 10 + curChar - '0';
+                                if (curChar < '0' || curChar > '9')
+                                {
+                                    timeSpanType = TimeStampType.None;
+                                    timeCalculationCache = 0;
+                                    curTimestamp = 0;
+                                    state = CurrentState.AttributeContent;
+                                    continue;
+                                }
+                                timeCalculationCache = timeCalculationCache * 10 + (curChar - '0');
                                 break;
                         }
 
@@ -443,8 +515,11 @@ namespace Lyricify.Lyrics.Parsers
                         throw new ArgumentOutOfRangeException();
                 }
             }
-
-            ArrayPool<int>.Shared.Return(curTimestamps);
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(curTimestamps);
+            }
             lines.Sort();
             return lines.Cast<ILineInfo>().ToList();
         }

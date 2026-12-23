@@ -97,57 +97,57 @@ namespace Lyricify.Lyrics.Providers.Web.QQMusic
 
         public async Task<AlbumSongListResult?> GetAlbumSongList(string mid, int page = 1, int pageSize = 1000)
         {
-            var data = new
+            var data = new System.Text.Json.Nodes.JsonObject
             {
-                comm = new
+                ["comm"] = new System.Text.Json.Nodes.JsonObject
                 {
-                    ct = 24,
-                    cv = 10000
+                    ["ct"] = 24,
+                    ["cv"] = 10000
                 },
-                albumSonglist = new
+                ["albumSonglist"] = new System.Text.Json.Nodes.JsonObject
                 {
-                    method = "GetAlbumSongList",
-                    param = new
+                    ["method"] = "GetAlbumSongList",
+                    ["param"] = new System.Text.Json.Nodes.JsonObject
                     {
-                        albumMid = mid,
-                        albumID = 0,
-                        begin = (page - 1) * pageSize,
-                        num = pageSize,
-                        order = 2
+                        ["albumMid"] = mid,
+                        ["albumID"] = 0,
+                        ["begin"] = (page - 1) * pageSize,
+                        ["num"] = pageSize,
+                        ["order"] = 2
                     },
-                    module = "music.musichallAlbum.AlbumSongList"
+                    ["module"] = "music.musichallAlbum.AlbumSongList"
                 }
             };
 
-            var resp = await PostJsonAsync("https://u.y.qq.com/cgi-bin/musicu.fcg?g_tk=5381&format=json&inCharset=utf8&outCharset=utf-8", data);
+            var resp = await PostAsync("https://u.y.qq.com/cgi-bin/musicu.fcg?g_tk=5381&format=json&inCharset=utf8&outCharset=utf-8", data.ToJsonString());
 
             return resp.ToEntity<AlbumSongListResult>();
         }
 
         public async Task<SingerSongResult?> GetSingerSongs(string singerMid, int page = 1, int pageSize = 20)
         {
-            var data = new
+            var data = new System.Text.Json.Nodes.JsonObject
             {
-                comm = new
+                ["comm"] = new System.Text.Json.Nodes.JsonObject
                 {
-                    ct = 24,
-                    cv = 0
+                    ["ct"] = 24,
+                    ["cv"] = 0
                 },
-                singer = new
+                ["singer"] = new System.Text.Json.Nodes.JsonObject
                 {
-                    method = "get_singer_detail_info",
-                    param = new
+                    ["method"] = "get_singer_detail_info",
+                    ["param"] = new System.Text.Json.Nodes.JsonObject
                     {
-                        sort = 5,
-                        singermid = singerMid,
-                        sin = (page - 1) * pageSize,
-                        num = pageSize
+                        ["sort"] = 5,
+                        ["singermid"] = singerMid,
+                        ["sin"] = (page - 1) * pageSize,
+                        ["num"] = pageSize
                     },
-                    module = "music.web_singer_info_svr"
+                    ["module"] = "music.web_singer_info_svr"
                 }
             };
 
-            var resp = await PostJsonAsync("http://u.y.qq.com/cgi-bin/musicu.fcg", data);
+            var resp = await PostAsync("https://u.y.qq.com/cgi-bin/musicu.fcg", data.ToJsonString());
 
             return resp.ToEntity<SingerSongResult>();
         }
@@ -161,28 +161,28 @@ namespace Lyricify.Lyrics.Providers.Web.QQMusic
             };
             string postPeriod = period ?? DateTime.Now.ToString(timeType);
 
-            var data = new
+            var data = new System.Text.Json.Nodes.JsonObject
             {
-                detail = new
+                ["detail"] = new System.Text.Json.Nodes.JsonObject
                 {
-                    module = "musicToplist.ToplistInfoServer",
-                    method = "GetDetail",
-                    param = new
+                    ["module"] = "musicToplist.ToplistInfoServer",
+                    ["method"] = "GetDetail",
+                    ["param"] = new System.Text.Json.Nodes.JsonObject
                     {
-                        topId = id,
-                        offset = (page - 1) * pageSize,
-                        num = pageSize,
-                        period = postPeriod,
+                        ["topId"] = id,
+                        ["offset"] = (page - 1) * pageSize,
+                        ["num"] = pageSize,
+                        ["period"] = postPeriod,
                     },
                 },
-                comm = new
+                ["comm"] = new System.Text.Json.Nodes.JsonObject
                 {
-                    ct = 24,
-                    cv = 0
+                    ["ct"] = 24,
+                    ["cv"] = 0
                 }
             };
 
-            var resp = await PostJsonAsync("https://u.y.qq.com/cgi-bin/musicu.fcg", data);
+            var resp = await PostAsync("https://u.y.qq.com/cgi-bin/musicu.fcg", data.ToJsonString());
 
             return resp.ToEntity<ToplistResult>();
         }
@@ -315,7 +315,7 @@ namespace Lyricify.Lyrics.Providers.Web.QQMusic
                 string decompressText;
                 try
                 {
-                    decompressText = Decrypter.Qrc.Decrypter.DecryptLyrics(text) ?? "";
+                    decompressText = Decrypter.Qrc.Decrypter.DecryptLyrics(text, 16 * 1024 * 1024) ?? "";
                 }
                 catch (FormatException)
                 {

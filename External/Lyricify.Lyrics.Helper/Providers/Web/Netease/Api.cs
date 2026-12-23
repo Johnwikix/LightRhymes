@@ -51,7 +51,7 @@ namespace Lyricify.Lyrics.Providers.Web.Netease
                 _ => "1",
             };
 
-            string url = $"http://music.163.com/api/search/get/web?csrf_token=hlpretag=&hlposttag=&s={Uri.EscapeDataString(keyword)}&type={type}&offset=0&total=true&limit=20";
+            string url = $"https://music.163.com/api/search/get/web?csrf_token=hlpretag=&hlposttag=&s={Uri.EscapeDataString(keyword)}&type={type}&offset=0&total=true&limit=20";
 
             var res = await GetAsync(url, cancellationToken);
 

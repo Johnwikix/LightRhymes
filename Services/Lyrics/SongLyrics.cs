@@ -27,7 +27,9 @@ internal static class SongLyrics
         {
             string file = FileFor(id, key);
             if (!File.Exists(file)) return null;
-            await using var stream = File.OpenRead(file);
+            await using var stream = new FileStream(file, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete, 4096, useAsync: true);
+            if (stream.Length > LyricsTextFile.MaxBytes * 2L) return null;
             return await JsonSerializer.DeserializeAsync(stream, SettingsJsonContext.Default.LyricsContent, token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -42,17 +44,25 @@ internal static class SongLyrics
         string file = FileFor(id, key);
         if (content is null)
         {
-            File.Delete(file);
+            if (File.Exists(file)) File.Delete(file);
             return;
         }
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        string temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        string? temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             await using (var stream = File.Create(temp))
                 await JsonSerializer.SerializeAsync(stream, content, SettingsJsonContext.Default.LyricsContent).ConfigureAwait(false);
             File.Move(temp, file, true);
+            temp = null;
         }
-        finally { File.Delete(temp); }
+        finally
+        {
+            if (temp is not null)
+            {
+                try { File.Delete(temp); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { AppLog.Caught(ex); }
+            }
+        }
     }
 }

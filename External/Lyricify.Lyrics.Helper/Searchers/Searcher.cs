@@ -48,12 +48,23 @@ namespace Lyricify.Lyrics.Searchers
         public async Task<ISearchResult?> SearchForResult(ITrackMetadata track, CompareHelper.MatchType minimumMatch,
             Predicate<ISearchResult>? isCompatible, CancellationToken cancellationToken)
         {
-            var results = await SearchForResults(track, false, cancellationToken);
-            var match = FindMatch(results);
-            if (match is not null)
-                return match;
-
-            return FindMatch(await SearchForResults(track, true, cancellationToken));
+            var queries = BuildSearchQueries(track);
+            for (int i = 0; i < queries.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var results = await SearchForResults(queries[i], cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (results is not { Count: > 0 })
+                    continue;
+                foreach (var result in results)
+                    result.SetMatchType(CompareHelper.CompareTrack(track, result));
+                var ordered = new List<ISearchResult>(results);
+                ordered.Sort((x, y) => -((int)x.MatchType!).CompareTo((int)y.MatchType!));
+                var match = FindMatch(ordered);
+                if (match is not null)
+                    return match;
+            }
+            return null;
 
             ISearchResult? FindMatch(List<ISearchResult> candidates)
             {
@@ -68,6 +79,29 @@ namespace Lyricify.Lyrics.Searchers
             }
         }
 
+        private static List<string> BuildSearchQueries(ITrackMetadata track)
+        {
+            var artist = track.Artist?.Replace(", ", " ");
+            var newTitle = track.Title;
+            if (newTitle?.Contains("(feat.") == true)
+                newTitle = newTitle[..newTitle.IndexOf("(feat.")].Trim();
+            if (newTitle?.Contains(" - feat.") == true)
+                newTitle = newTitle[..newTitle.IndexOf(" - feat.")].Trim();
+            var candidates = new[]
+            {
+                $"{track.Title} {artist} {track.Album}".Replace(" - ", " ").Trim(),
+                $"{newTitle} {artist}".Replace(" - ", " ").Trim(),
+                $"{newTitle}".Replace(" - ", " ").Trim(),
+            };
+            var queries = new List<string>(3);
+            foreach (var query in candidates)
+            {
+                if (!string.IsNullOrEmpty(query) && !queries.Contains(query, StringComparer.Ordinal))
+                    queries.Add(query);
+            }
+            return queries;
+        }
+
         public async Task<List<ISearchResult>> SearchForResults(ITrackMetadata track)
         {
             return await SearchForResults(track, false);
@@ -77,43 +111,20 @@ namespace Lyricify.Lyrics.Searchers
 
         public async Task<List<ISearchResult>> SearchForResults(ITrackMetadata track, bool fullSearch, CancellationToken cancellationToken)
         {
-            string searchString = $"{track.Title} {track.Artist?.Replace(", ", " ")} {track.Album}".Replace(" - ", " ").Trim();
+            var queries = BuildSearchQueries(track);
             var searchResults = new List<ISearchResult>();
-
-            var level = 1;
-            do
+            foreach (var query in queries)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var results = await SearchForResults(searchString, cancellationToken);
+                var results = await SearchForResults(query, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (results is { Count: > 0 })
-                    searchResults.AddRange(results);
-
-                var newTitle = track.Title;
-                if (newTitle?.Contains("(feat.") == true)
-                    newTitle = newTitle[..newTitle.IndexOf("(feat.")].Trim();
-                if (newTitle?.Contains(" - feat.") == true)
-                    newTitle = newTitle[..newTitle.IndexOf(" - feat.")].Trim();
-
-                if (fullSearch || results is not { Count: > 0 })
                 {
-                    var newSearchString = level switch
-                    {
-                        1 => $"{newTitle} {track.Artist?.Replace(", ", " ")}".Replace(" - ", " ").Trim(),
-                        2 => $"{newTitle}".Replace(" - ", " ").Trim(),
-                        _ => string.Empty,
-                    };
-                    if (newSearchString != searchString)
-                        searchString = newSearchString;
-                    else
+                    searchResults.AddRange(results);
+                    if (!fullSearch)
                         break;
                 }
-                else
-                {
-                    break;
-                }
-
-            } while (++level < 3);
+            }
 
             foreach (var result in searchResults)
                 result.SetMatchType(CompareHelper.CompareTrack(track, result));

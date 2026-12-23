@@ -13,14 +13,15 @@ namespace Lyricify.Lyrics.Providers.Web
         /// <param name="password"></param>
         public static void SetProxy(string host, int port, string? username, string? password)
         {
-            var handler = new HttpClientHandler
+            var handler = new SocketsHttpHandler
             {
+                PooledConnectionLifetime = TimeSpan.FromMinutes(15),
                 Proxy = new WebProxy(host, port)
             };
             if (!string.IsNullOrEmpty(username))
                 handler.Proxy.Credentials = new NetworkCredential(username, password);
 
-            BaseApi.HttpClient = new(handler);
+            Interlocked.Exchange(ref BaseApi.HttpClient, BaseApi.CreateClient(handler));
         }
 
         /// <summary>
@@ -28,12 +29,13 @@ namespace Lyricify.Lyrics.Providers.Web
         /// </summary>
         public static void DisableProxy()
         {
-            var handler = new HttpClientHandler
+            var handler = new SocketsHttpHandler
             {
+                PooledConnectionLifetime = TimeSpan.FromMinutes(15),
                 Proxy = null,
                 UseProxy = false
             };
-            BaseApi.HttpClient = new(handler);
+            Interlocked.Exchange(ref BaseApi.HttpClient, BaseApi.CreateClient(handler));
         }
 
         /// <summary>
@@ -41,7 +43,7 @@ namespace Lyricify.Lyrics.Providers.Web
         /// </summary>
         public static void ClearProxy()
         {
-            BaseApi.HttpClient = new();
+            Interlocked.Exchange(ref BaseApi.HttpClient, BaseApi.CreateClient());
         }
     }
 }

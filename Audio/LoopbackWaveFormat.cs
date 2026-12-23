@@ -10,7 +10,9 @@ namespace WinExSpectrumTest.Audio;
 // directly and request a non-inherited IEEE-float format for our float decoder.
 internal static partial class LoopbackWaveFormat
 {
-    internal static WaveFormat Read(string deviceId)
+    internal static WaveFormat Read(string deviceId) => Read(deviceId, out _);
+
+    internal static WaveFormat Read(string deviceId, out bool needsChannelConversion)
     {
         Guid clsid = new("BCDE0395-E52F-467C-8E3D-C4579291692E");
         Guid iid = typeof(IDeviceEnumerator).GUID;
@@ -27,6 +29,7 @@ internal static partial class LoopbackWaveFormat
             Marshal.ThrowExceptionForHR(device.Activate(in iid, 23, 0, out pointer));
             client = Wrap<IClient>(pointer);
             Marshal.ThrowExceptionForHR(client.GetMixFormat(out format));
+            needsChannelConversion = (ushort)Marshal.ReadInt16(format, 2) > 2;
             return FromNativeHeader(format);
         }
         finally
@@ -45,7 +48,9 @@ internal static partial class LoopbackWaveFormat
         int sampleRate = Marshal.ReadInt32(format, 4);
         if (channels == 0 || sampleRate <= 0)
             throw new InvalidOperationException("The audio endpoint returned an invalid mix format.");
-        return WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels);
+        // Shared-mode WASAPI rejects plain WAVE_FORMAT_IEEE_FLOAT with >2 channels; cap to stereo
+        // (matching AppendStereo's ch0/ch1 input) and enable AutoConvertPcm in RealtimeLoopbackCapture.
+        return WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, Math.Min(channels, 2));
     }
 
     private static T Wrap<T>(nint pointer)

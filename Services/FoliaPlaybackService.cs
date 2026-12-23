@@ -598,6 +598,8 @@ internal sealed class FoliaPlaybackService
             var pixels = await decoder.GetPixelDataAsync(BitmapPixelFormat.Rgba8, BitmapAlphaMode.Straight,
                 new BitmapTransform { ScaledWidth = width, ScaledHeight = height }, ExifOrientationMode.RespectExifOrientation,
                 ColorManagementMode.ColorManageToSRgb).AsTask(token).ConfigureAwait(false);
+            if (decoder.PixelWidth != decoder.PixelHeight && decoder.OrientedPixelWidth != decoder.PixelWidth)
+                (width, height) = (height, width);
             return (pixels.DetachPixelData(), (int)width, (int)height);
         }
         catch (Exception caughtException3) when (!token.IsCancellationRequested) { AppLog.Caught(caughtException3); return ([], 0, 0); }

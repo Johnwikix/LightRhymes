@@ -80,11 +80,14 @@ namespace WinExSpectrumTest.Audio
         // renderer holding the same features for 50-60 ms. Wake on device events.
         private sealed class RealtimeLoopbackCapture : WasapiCapture
         {
-            private RealtimeLoopbackCapture(MMDevice device, WaveFormat format)
+            private readonly bool _autoConvert;
+
+            private RealtimeLoopbackCapture(MMDevice device, WaveFormat format, bool autoConvert)
                 : base(device,
                     useEventSync: true, audioBufferMillisecondsLength: 20)
             {
                 WaveFormat = format;
+                _autoConvert = autoConvert;
             }
 
             public static RealtimeLoopbackCapture Create(string? id, out string name)
@@ -92,11 +95,17 @@ namespace WinExSpectrumTest.Audio
                 using var devices = id == null ? null : new MMDeviceEnumerator();
                 using MMDevice device = devices == null ? WasapiLoopbackCapture.GetDefaultLoopbackCaptureDevice() : devices.GetDevice(id!);
                 name = device.FriendlyName;
-                return new RealtimeLoopbackCapture(device, LoopbackWaveFormat.Read(device.ID));
+                var format = LoopbackWaveFormat.Read(device.ID, out bool autoConvert);
+                return new RealtimeLoopbackCapture(device, format, autoConvert);
             }
 
             protected override AudioClientStreamFlags GetAudioClientStreamFlags()
-                => base.GetAudioClientStreamFlags() | AudioClientStreamFlags.Loopback;
+            {
+                var flags = base.GetAudioClientStreamFlags() | AudioClientStreamFlags.Loopback;
+                if (_autoConvert)
+                    flags |= AudioClientStreamFlags.AutoConvertPcm | AudioClientStreamFlags.SrcDefaultQuality;
+                return flags;
+            }
         }
 
         private readonly object _captureGate = new();
@@ -237,7 +246,7 @@ namespace WinExSpectrumTest.Audio
 
         private void OnDefaultChanged(object sender, Windows.Media.Devices.DefaultAudioRenderDeviceChangedEventArgs args)
         {
-            if (_deviceId is null) Reconnect();
+            if (_deviceId is null && args.Role == Windows.Media.Devices.AudioDeviceRole.Default) Reconnect();
         }
 
         // The settings meter uses stereo RMS before FFT gain. Rise immediately, then
@@ -343,11 +352,13 @@ namespace WinExSpectrumTest.Audio
                 while (!run.Stop.Task.IsCompleted)
                 {
                     RealtimeLoopbackCapture? capture = null;
+                    var attemptStop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     var ended = new TaskCompletionSource<StoppedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
                     void OnEnded(object? sender, StoppedEventArgs args) => ended.TrySetResult(args);
-                    void OnData(object? sender, WaveInEventArgs args) => OnDataAvailable(sender, args, run.Stop.Task);
+                    void OnData(object? sender, WaveInEventArgs args) => OnDataAvailable(sender, args, attemptStop.Task);
                     try
                     {
+                        lock (_pcmGate) ResetCaptureAnalysis();
                         capture = RealtimeLoopbackCapture.Create(_deviceId, out var deviceName);
                         if (run.Stop.Task.IsCompleted) return;
                         capture.DataAvailable += OnData;
@@ -370,6 +381,7 @@ namespace WinExSpectrumTest.Audio
                     }
                     finally
                     {
+                        attemptStop.TrySetResult();
                         if (capture != null)
                         {
                             // Disarm callbacks before waiting for the prior capture to stop.
@@ -634,6 +646,8 @@ namespace WinExSpectrumTest.Audio
                 int o = f * channels;
                 float l = samples[o];
                 float r = channels > 1 ? samples[o + 1] : l;
+                if (!float.IsFinite(l)) l = 0f;
+                if (!float.IsFinite(r)) r = 0f;
                 int idx = ringOffset + f; // The caller splits writes at the ring boundary.
                 _ringL[idx] = l;
                 _ringR[idx] = r;

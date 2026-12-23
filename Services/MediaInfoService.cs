@@ -78,11 +78,16 @@ namespace WinExSpectrumTest.Services
         public event Action<TimeSpan, TimeSpan>? TimelineChanged;
         internal event Action? PlaybackClockChanged;
 
-        private bool _playing;
-        private TimeSpan _position, _duration;
-        public bool IsPlaying => _playing;
-        public TimeSpan Position => _position;
-        public TimeSpan Duration => _duration;
+        private sealed record PlaybackState(bool Playing, TimeSpan Position, TimeSpan Duration);
+        private readonly record struct PendingNotifications(
+            bool TrackChanged, TrackSnapshot? Track,
+            bool ClockChanged,
+            bool PlayingChanged, bool Playing,
+            bool TimelineChanged, TimeSpan Position, TimeSpan Duration);
+        private PlaybackState _state = new(false, TimeSpan.Zero, TimeSpan.Zero);
+        public bool IsPlaying => Volatile.Read(ref _state).Playing;
+        public TimeSpan Position => Volatile.Read(ref _state).Position;
+        public TimeSpan Duration => Volatile.Read(ref _state).Duration;
 
         public Task InitializeAsync()
         {
@@ -140,11 +145,14 @@ namespace WinExSpectrumTest.Services
 
         private async void OnSessionsChanged(GlobalSystemMediaTransportControlsSessionManager sender, SessionsChangedEventArgs args)
         {
-            await UpdateSessionAsync();
+            try { await UpdateSessionAsync().ConfigureAwait(false); }
+            catch (Exception ex) { AppLog.Caught(ex); }
         }
 
         private async Task UpdateSessionAsync()
         {
+            PendingNotifications pending = default;
+            Task? refreshTask = null;
             // 串行化：SessionsChanged / PlaybackInfoChanged / 健康检查会并发进入
             await _gate.WaitAsync().ConfigureAwait(false);
             try
@@ -175,120 +183,133 @@ namespace WinExSpectrumTest.Services
                     // 瞬态空枚举不清空（WinRT 在会话增删瞬间可能短暂返回空列表）：
                     // 连续两次空读才认定真的没有会话；健康检查 2s 后会给第二次确认，
                     // 之后一旦会话回来也能重绑自愈。
-                    if (Interlocked.Increment(ref _emptyEnumerations) < 2)
+                    if (Interlocked.Increment(ref _emptyEnumerations) >= 2)
                     {
-                        return;
+                        var previous = _session;
+                        if (previous != null)
+                        {
+                            App.WriteCrashLog("SMTC", $"session list empty, unbinding (was {previous.SourceAppUserModelId})", null);
+                            previous.MediaPropertiesChanged -= OnMediaPropertiesChanged;
+                            previous.PlaybackInfoChanged -= OnPlaybackInfoChanged;
+                            previous.TimelinePropertiesChanged -= OnTimelinePropertiesChanged;
+                        }
+                        lock (_snapshotGate)
+                        {
+                            if (!_stopping)
+                            {
+                                _session = null;
+                                _mediaRequestVersion++;
+                                _mediaPropertiesPendingSince = 0;
+                                pending = PublishSnapshotLocked(EmptyTrack, default(PlaybackTimeline));
+                            }
+                        }
                     }
-                    var previous = _session;
-                    if (previous != null)
-                    {
-                        App.WriteCrashLog("SMTC", $"session list empty, unbinding (was {previous.SourceAppUserModelId})", null);
-                        previous.MediaPropertiesChanged -= OnMediaPropertiesChanged;
-                        previous.PlaybackInfoChanged -= OnPlaybackInfoChanged;
-                        previous.TimelinePropertiesChanged -= OnTimelinePropertiesChanged;
-                    }
-                    lock (_snapshotGate)
-                    {
-                        if (_stopping) return;
-                        _session = null;
-                        _mediaRequestVersion++;
-                        _mediaPropertiesPendingSince = 0;
-                        PublishSnapshot(EmptyTrack, default(PlaybackTimeline));
-                    }
-                    return;
                 }
-                Interlocked.Exchange(ref _emptyEnumerations, 0);
+                else
+                {
+                    Interlocked.Exchange(ref _emptyEnumerations, 0);
 
-                // 会话选择策略（GetSessions 的顺序不代表活跃度，任何应用注册/注销
-                // 会话都会触发重选——固定取 sessions[0] 会被无媒体的会话顶掉）：
-                // 1) 首选 HQPlayer 包——但仅在其正在播放时（空闲空标题的会话不抢占，
-                //    否则别的应用播放时文字恒为空）；2) 正在播放的会话；3) 维持当前
-                // 已选会话；4) 兜底第一个。
-                GlobalSystemMediaTransportControlsSession? selected = null;
-                for (int i = 0; i < sessions.Count; i++)
-                {
-                    if (MediaSourceIdentity.IsOriginalSound(sessions[i].SourceAppUserModelId))
-                    {
-                        try
-                        {
-                            var info = sessions[i].GetPlaybackInfo();
-                            if (info?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
-                            {
-                                selected = sessions[i];
-                            }
-                        }
-                        catch (Exception caughtException3)
-                        {
-                            AppLog.Caught(caughtException3);
-                        }
-                        break;
-                    }
-                }
-                if (selected == null)
-                {
+                    // 会话选择策略（GetSessions 的顺序不代表活跃度，任何应用注册/注销
+                    // 会话都会触发重选——固定取 sessions[0] 会被无媒体的会话顶掉）：
+                    // 1) 首选 HQPlayer 包——但仅在其正在播放时（空闲空标题的会话不抢占，
+                    //    否则别的应用播放时文字恒为空）；2) 正在播放的会话；3) 维持当前
+                    // 已选会话；4) 兜底第一个。
+                    GlobalSystemMediaTransportControlsSession? selected = null;
                     for (int i = 0; i < sessions.Count; i++)
                     {
-                        try
+                        if (MediaSourceIdentity.IsOriginalSound(sessions[i].SourceAppUserModelId))
                         {
-                            var info = sessions[i].GetPlaybackInfo();
-                            if (info?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
+                            try
                             {
-                                selected = sessions[i];
-                                break;
+                                var info = sessions[i].GetPlaybackInfo();
+                                if (info?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
+                                {
+                                    selected = sessions[i];
+                                }
                             }
-                        }
-                        catch (Exception caughtException4)
-                        {
-                            AppLog.Caught(caughtException4);
-                        }
-                    }
-                }
-                if (selected == null && _session != null)
-                {
-                    for (int i = 0; i < sessions.Count; i++)
-                    {
-                        if (sessions[i].SourceAppUserModelId == _session.SourceAppUserModelId)
-                        {
-                            selected = _session;
+                            catch (Exception caughtException3)
+                            {
+                                AppLog.Caught(caughtException3);
+                            }
                             break;
                         }
                     }
-                }
-                selected ??= sessions[0];
+                    if (selected == null)
+                    {
+                        for (int i = 0; i < sessions.Count; i++)
+                        {
+                            try
+                            {
+                                var info = sessions[i].GetPlaybackInfo();
+                                if (info?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
+                                {
+                                    selected = sessions[i];
+                                    break;
+                                }
+                            }
+                            catch (Exception caughtException4)
+                            {
+                                AppLog.Caught(caughtException4);
+                            }
+                        }
+                    }
+                    if (selected == null && _session != null)
+                    {
+                        for (int i = 0; i < sessions.Count; i++)
+                        {
+                            if (sessions[i].SourceAppUserModelId == _session.SourceAppUserModelId)
+                            {
+                                selected = _session;
+                                break;
+                            }
+                        }
+                    }
+                    selected ??= sessions[0];
 
-                // 会话没变（同一来源应用的包装对象在枚举间可能不同，按 AUMID 判同）——
-                // 跳过重绑与重推，避免把正在显示的信息清掉重闪。
-                if (_session != null && selected.SourceAppUserModelId == _session.SourceAppUserModelId)
-                {
-                    // A player can publish the artist or a provisional timeline before its title/duration.
-                    if (string.IsNullOrWhiteSpace(Volatile.Read(ref _currentTrack).Title))
-                        await RequestMediaRefresh().ConfigureAwait(false);
-                    else if (Clock.Duration <= 0)
-                        RefreshPlaybackAndTimeline();
-                    return;
+                    // 会话没变（同一来源应用的包装对象在枚举间可能不同，按 AUMID 判同）——
+                    // 跳过重绑与重推，避免把正在显示的信息清掉重闪。
+                    if (_session != null && selected.SourceAppUserModelId == _session.SourceAppUserModelId)
+                    {
+                        // A player can publish the artist or a provisional timeline before its title/duration.
+                        if (string.IsNullOrWhiteSpace(Volatile.Read(ref _currentTrack).Title))
+                            refreshTask = RequestMediaRefresh();
+                        else if (Clock.Duration <= 0)
+                            RefreshPlaybackAndTimeline(out _);
+                    }
+                    else
+                    {
+                        if (_session != null)
+                        {
+                            _session.MediaPropertiesChanged -= OnMediaPropertiesChanged;
+                            _session.PlaybackInfoChanged -= OnPlaybackInfoChanged;
+                            _session.TimelinePropertiesChanged -= OnTimelinePropertiesChanged;
+                        }
+                        bool bound = false;
+                        lock (_snapshotGate)
+                        {
+                            if (!_stopping)
+                            {
+                                _session = selected;
+                                _mediaRequestVersion++;
+                                _mediaPropertiesPendingSince = Stopwatch.GetTimestamp();
+                                _hasTimeline = false;
+                                _timelineUpdated = default;
+                                Volatile.Write(ref _clock, MediaPlaybackClock.Empty);
+                                // Clear previous session's track immediately so an idle/empty new session never keeps old metadata.
+                                pending = PublishSnapshotLocked(EmptyTrack, default(PlaybackTimeline));
+                                bound = true;
+                            }
+                        }
+                        if (bound)
+                        {
+                            selected.MediaPropertiesChanged += OnMediaPropertiesChanged;
+                            selected.PlaybackInfoChanged += OnPlaybackInfoChanged;
+                            selected.TimelinePropertiesChanged += OnTimelinePropertiesChanged;
+                            App.WriteCrashLog("SMTC", $"bound session {selected.SourceAppUserModelId}", null);
+                            refreshTask = RequestMediaRefresh();
+                        }
+                    }
                 }
-
-                if (_session != null)
-                {
-                    _session.MediaPropertiesChanged -= OnMediaPropertiesChanged;
-                    _session.PlaybackInfoChanged -= OnPlaybackInfoChanged;
-                    _session.TimelinePropertiesChanged -= OnTimelinePropertiesChanged;
-                }
-                lock (_snapshotGate)
-                {
-                    if (_stopping) return;
-                    _session = selected;
-                    _mediaRequestVersion++;
-                    _mediaPropertiesPendingSince = Stopwatch.GetTimestamp();
-                    _hasTimeline = false;
-                    _timelineUpdated = default;
-                    Volatile.Write(ref _clock, MediaPlaybackClock.Empty);
-                }
-                selected.MediaPropertiesChanged += OnMediaPropertiesChanged;
-                selected.PlaybackInfoChanged += OnPlaybackInfoChanged;
-                selected.TimelinePropertiesChanged += OnTimelinePropertiesChanged;
-                App.WriteCrashLog("SMTC", $"bound session {selected.SourceAppUserModelId}", null);
-                await RequestMediaRefresh().ConfigureAwait(false);
             }
             catch (Exception caughtException5)
             {
@@ -298,6 +319,8 @@ namespace WinExSpectrumTest.Services
             {
                 _gate.Release();
             }
+            DispatchNotifications(pending);
+            if (refreshTask != null) await refreshTask.ConfigureAwait(false);
         }
 
         private void OnMediaPropertiesChanged(GlobalSystemMediaTransportControlsSession sender, MediaPropertiesChangedEventArgs args)
@@ -307,19 +330,24 @@ namespace WinExSpectrumTest.Services
 
         private async void OnPlaybackInfoChanged(GlobalSystemMediaTransportControlsSession sender, PlaybackInfoChangedEventArgs args)
         {
-            if (!IsCurrentSession(sender)) return;
-            bool playbackChanged = RefreshPlaybackAndTimeline();
-            // Some players report metadata on the first playback state change.
-            if (playbackChanged || string.IsNullOrEmpty(_currentTrack.Title) && string.IsNullOrEmpty(_currentTrack.Artist))
-                _ = RequestMediaRefresh();
-            // 当前会话停止/暂停而别的会话可能开始播放：重跑选择策略
-            if (!_playing && playbackChanged) await UpdateSessionAsync().ConfigureAwait(false);
+            try
+            {
+                if (!IsCurrentSession(sender)) return;
+                bool playbackChanged = RefreshPlaybackAndTimeline(out bool isPlaying);
+                var current = Volatile.Read(ref _currentTrack);
+                // Some players report metadata on the first playback state change.
+                if (playbackChanged || string.IsNullOrEmpty(current.Title) && string.IsNullOrEmpty(current.Artist))
+                    _ = RequestMediaRefresh();
+                // 当前会话停止/暂停而别的会话可能开始播放：重跑选择策略
+                if (!isPlaying && playbackChanged) await UpdateSessionAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex) { AppLog.Caught(ex); }
         }
 
         private void OnTimelinePropertiesChanged(GlobalSystemMediaTransportControlsSession sender, TimelinePropertiesChangedEventArgs args)
         {
             if (!IsCurrentSession(sender)) return;
-            RefreshPlaybackAndTimeline();
+            RefreshPlaybackAndTimeline(out _);
         }
 
         private bool IsCurrentSession(GlobalSystemMediaTransportControlsSession sender)
@@ -361,7 +389,9 @@ namespace WinExSpectrumTest.Services
                 }
                 try
                 {
-                    var props = await session.TryGetMediaPropertiesAsync().AsTask(_lifetime.Token).ConfigureAwait(false);
+                    using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+                    timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+                    var props = await session.TryGetMediaPropertiesAsync().AsTask(timeoutCts.Token).ConfigureAwait(false);
                     bool current;
                     lock (_snapshotGate) current = MatchesMediaRequest(session, version);
                     if (current)
@@ -370,19 +400,21 @@ namespace WinExSpectrumTest.Services
                         TrackSnapshot? track = props == null || string.IsNullOrEmpty(props.Title) && string.IsNullOrEmpty(props.Artist)
                             ? null : new(props.Title, props.Artist, props.AlbumTitle, session.SourceAppUserModelId, props.Thumbnail);
                         var timeline = ReadPlaybackTimeline(session);
+                        PendingNotifications pending = default;
                         lock (_snapshotGate)
                             if (MatchesMediaRequest(session, version))
                             {
                                 if (track != null) _mediaPropertiesPendingSince = 0;
-                                PublishSnapshot(track, timeline);
+                                pending = PublishSnapshotLocked(track, timeline);
                             }
+                        DispatchNotifications(pending);
                     }
                 }
                 catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
                 catch (Exception ex)
                 {
                     AppLog.Caught(ex);
-                    // Resume normal clock updates even if the metadata read failed.
+                    // Resume normal clock updates even if the metadata read failed or timed out.
                     bool resumeClock = false;
                     lock (_snapshotGate)
                         if (_mediaPropertiesPendingSince != 0 && MatchesMediaRequest(session, version))
@@ -390,7 +422,7 @@ namespace WinExSpectrumTest.Services
                             _mediaPropertiesPendingSince = 0;
                             resumeClock = true;
                         }
-                    if (resumeClock) RefreshPlaybackAndTimeline();
+                    if (resumeClock) RefreshPlaybackAndTimeline(out _);
                 }
 
                 lock (_snapshotGate)
@@ -426,34 +458,40 @@ namespace WinExSpectrumTest.Services
             }
         }
 
-        private bool RefreshPlaybackAndTimeline()
+        private bool RefreshPlaybackAndTimeline(out bool isPlaying)
         {
+            isPlaying = IsPlaying;
             if (_stopping || _session is not { } session) return false;
             var timeline = ReadPlaybackTimeline(session);
+            PendingNotifications pending;
             try
             {
                 lock (_snapshotGate)
                 {
                     if (_stopping || !ReferenceEquals(session, _session)) return false;
-                    return PublishSnapshot(null, timeline);
+                    pending = PublishSnapshotLocked(null, timeline);
+                    isPlaying = _state.Playing;
                 }
             }
             catch (Exception ex) { AppLog.Caught(ex); return false; }
+            DispatchNotifications(pending);
+            return pending.PlayingChanged;
         }
 
-        // _snapshotGate orders reads and callbacks. Both sets of properties are visible
-        // before subscribers are notified, so a new duration cannot amend the old track.
-        private bool PublishSnapshot(TrackSnapshot? track, PlaybackTimeline? timeline)
+        // _snapshotGate orders state publication so readers never see a torn snapshot.
+        // Notifications are collected and dispatched outside all locks.
+        private PendingNotifications PublishSnapshotLocked(TrackSnapshot? track, PlaybackTimeline? timeline)
         {
             bool playingChanged = false, timelineChanged = false, clockChanged = false;
+            var currentState = _state;
             if (timeline is { } clock)
             {
-                playingChanged = _playing != clock.Playing;
-                bool newPosition = !_hasTimeline || _position != clock.Position || _timelineUpdated != clock.Updated;
+                playingChanged = currentState.Playing != clock.Playing;
+                bool newPosition = !_hasTimeline || currentState.Position != clock.Position || _timelineUpdated != clock.Updated;
                 double rate = clock.Rate == 0 ? 1 : clock.Rate;
                 // The position is always current. Renderers that need a coherent
                 // track can recognize a jump received while media properties are in flight.
-                timelineChanged = newPosition || _duration != clock.Duration || _clock.Rate != rate
+                timelineChanged = newPosition || currentState.Duration != clock.Duration || _clock.Rate != rate
                     || _clock.MediaPropertiesPendingSince != _mediaPropertiesPendingSince;
                 clockChanged = playingChanged || timelineChanged || _clock.Stopped != clock.Stopped;
                 if (clockChanged)
@@ -467,19 +505,39 @@ namespace WinExSpectrumTest.Services
                     Volatile.Write(ref _clock, new(Math.Max(0, position), Math.Max(0, clock.Duration.TotalSeconds),
                         clock.Playing, timestamp, rate, _mediaPropertiesPendingSince, clock.Stopped));
                 }
-                _playing = clock.Playing;
+                currentState = new(clock.Playing, clock.Position, clock.Duration);
+                Volatile.Write(ref _state, currentState);
                 _hasTimeline = true;
-                _position = clock.Position;
-                _duration = clock.Duration;
                 _timelineUpdated = clock.Updated;
             }
             bool trackChanged = track != null && track != _currentTrack;
             if (trackChanged) Volatile.Write(ref _currentTrack, track!);
-            if (trackChanged && track != null) MediaTextChanged?.Invoke(track.Title, track.Artist, track.Thumbnail);
-            if (clockChanged) PlaybackClockChanged?.Invoke();
-            if (playingChanged) PlaybackChanged?.Invoke(IsPlaying);
-            if (timelineChanged) TimelineChanged?.Invoke(Position, Duration);
-            return playingChanged;
+            return new(trackChanged, track, clockChanged, playingChanged, currentState.Playing,
+                timelineChanged, currentState.Position, currentState.Duration);
+        }
+
+        private void DispatchNotifications(in PendingNotifications pending)
+        {
+            if (pending.TrackChanged && pending.Track is { } track)
+            {
+                try { MediaTextChanged?.Invoke(track.Title, track.Artist, track.Thumbnail); }
+                catch (Exception ex) { AppLog.Caught(ex); }
+            }
+            if (pending.ClockChanged)
+            {
+                try { PlaybackClockChanged?.Invoke(); }
+                catch (Exception ex) { AppLog.Caught(ex); }
+            }
+            if (pending.PlayingChanged)
+            {
+                try { PlaybackChanged?.Invoke(pending.Playing); }
+                catch (Exception ex) { AppLog.Caught(ex); }
+            }
+            if (pending.TimelineChanged)
+            {
+                try { TimelineChanged?.Invoke(pending.Position, pending.Duration); }
+                catch (Exception ex) { AppLog.Caught(ex); }
+            }
         }
 
         public async Task StopAsync()
@@ -494,6 +552,7 @@ namespace WinExSpectrumTest.Services
             if (_initialization != null) await _initialization;
             if (_watchdog != null) await _watchdog;
             if (_selection != null) await _selection;
+            lock (_snapshotGate) mediaRefresh = _mediaRefresh ?? mediaRefresh;
             if (mediaRefresh != null) await mediaRefresh;
             await _gate.WaitAsync();
             try
@@ -508,9 +567,9 @@ namespace WinExSpectrumTest.Services
                 _session = null;
                 _manager = null;
                 Volatile.Write(ref _currentTrack, EmptyTrack);
-                _playing = false;
-                _position = _duration = TimeSpan.Zero;
+                Volatile.Write(ref _state, new(false, TimeSpan.Zero, TimeSpan.Zero));
                 Volatile.Write(ref _clock, MediaPlaybackClock.Empty);
+                _lifetime.Dispose();
             }
             finally { _gate.Release(); }
         }

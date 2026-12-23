@@ -6,11 +6,20 @@ namespace Lyricify.Lyrics.Decrypter.Qrc
 {
     public static class XmlUtils
     {
-        private static readonly Regex AmpRegex = new Regex("&(?![a-zA-Z]{2,6};|#[0-9]{2,4};)");
+        private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
+        private static readonly Regex AmpRegex = new Regex("&(?![a-zA-Z]{2,6};|#[0-9]{2,4};)", RegexOptions.None, RegexTimeout);
 
         private static readonly Regex QuotRegex =
             new Regex(
-                "(\\s+[\\w:.-]+\\s*=\\s*\")(([^\"]*)((\")((?!\\s+[\\w:.-]+\\s*=\\s*\"|\\s*(?:/?|\\?)>))[^\"]*)*)\"");
+                "(\\s+[\\w:.-]+\\s*=\\s*\")(([^\"]*)((\")((?!\\s+[\\w:.-]+\\s*=\\s*\"|\\s*(?:/?|\\?)>))[^\"]*)*)\"",
+                RegexOptions.None, RegexTimeout);
+
+        private static readonly XmlReaderSettings SafeReaderSettings = new()
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+            MaxCharactersInDocument = 16 * 1024 * 1024,
+        };
 
         /// <summary>
         /// 创建 XML DOM
@@ -25,45 +34,58 @@ namespace Lyricify.Lyrics.Decrypter.Qrc
 
             var _content = ReplaceQuot(content);
 
-            var doc = new XmlDocument();
+            var doc = new XmlDocument { XmlResolver = null };
 
             try
             {
-                doc.LoadXml(_content);
+                LoadXmlSafe(doc, _content);
             }
             catch
             {
-                doc.LoadXml(content);
+                LoadXmlSafe(doc, content);
             }
 
             return doc;
         }
 
+        private static void LoadXmlSafe(XmlDocument doc, string xml)
+        {
+            using var reader = XmlReader.Create(new StringReader(xml), SafeReaderSettings);
+            doc.Load(reader);
+        }
+
         private static string ReplaceAmp(string content)
         {
             // replace & symbol
-            return AmpRegex.Replace(content, "&amp;");
+            try { return AmpRegex.Replace(content, "&amp;"); }
+            catch (RegexMatchTimeoutException) { return content; }
         }
 
         private static string ReplaceQuot(string content)
         {
-            var sb = new StringBuilder();
-
-            int currentPos = 0;
-            foreach (Match match in QuotRegex.Matches(content))
+            try
             {
-                sb.Append(content.Substring(currentPos, match.Index - currentPos));
+                var sb = new StringBuilder();
 
-                var f = match.Result(match.Groups[1].Value + match.Groups[2].Value.Replace("\"", "&quot;")) + "\"";
+                int currentPos = 0;
+                foreach (Match match in QuotRegex.Matches(content))
+                {
+                    sb.Append(content.Substring(currentPos, match.Index - currentPos));
 
-                sb.Append(f);
+                    var f = match.Result(match.Groups[1].Value + match.Groups[2].Value.Replace("\"", "&quot;")) + "\"";
 
-                currentPos = match.Index + match.Length;
+                    sb.Append(f);
+
+                    currentPos = match.Index + match.Length;
+                }
+
+                sb.Append(content.Substring(currentPos));
+                return sb.ToString();
             }
-
-            sb.Append(content.Substring(currentPos));
-
-            return sb.ToString();
+            catch (RegexMatchTimeoutException)
+            {
+                return content;
+            }
         }
 
         /// <summary>

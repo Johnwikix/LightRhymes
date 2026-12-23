@@ -2,6 +2,17 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-23 修复音频重连与多声道采集、SMTC 会话状态、歌词解析及定位刷新问题
+
+- `Audio/SpectrumAnalyzer.cs`、`Audio/LoopbackWaveFormat.cs` 为每次采集尝试分配独立的 `captureStop` 并在重启前在 `_pcmGate` 下调用 `ResetCaptureAnalysis()`（避免断连期间特征冻结、重连后混入旧帧）；`AppendStereo` 过滤 `NaN`/`Infinity` 采样；`OnDefaultChanged` 仅响应 `AudioDeviceRole.Default`；超过 2 声道的共享模式输出设备改按双声道 float 配合 `AutoConvertPcm | SrcDefaultQuality` 采集，兼容多声道声卡并保持 NativeAOT 安全。
+- `Services/MediaInfoService.cs` 切换会话时立即清空上一会话曲目快照，在释放 `_gate` 后发起属性读取并给 `TryGetMediaPropertiesAsync()` 增加 5 秒超时，将事件派发移出 `_snapshotGate` 并逐项隔离异常；`IsPlaying`/`Position`/`Duration` 改为不可变原子快照；`async void` WinRT 回调补充顶层异常保护，并在 `StopAsync` 末尾释放 `_lifetime`。
+- `Services/FoliaPlaybackService.cs` 在 `RespectExifOrientation` 后针对 90°/270° 旋转封面交换返回宽高。
+- `Services/Lyrics/SongLyrics.cs` 重置手动歌词时先判 `File.Exists`，`File.Move` 成功后置空临时路径并保护清理，`ReadAsync` 使用共享读写模式并限制文件大小。
+- `Services/Lyrics/LyricsDiskCache.cs` `ClearAsync` 按 `IsCacheFailure` 跳过异常条目并补充写入时的 256 个 / 64 MiB 淘汰上限。
+- `Services/Lyrics/LyricsOnlineSearch.Providers.cs` `LookupLrcLibAsync` 改用 `TryGetProperty` 与类型检查处理 `null`/缺失字段。
+- `Services/MachiLocationService.cs` 定期刷新遇临时超时不再清空已获取的有效坐标，仅在权限被拒或暂停时清空。
+- `External/Lyricify.Lyrics.Helper/` `Searcher` 去重并按序查询且不重复首轮请求；`Qrc/Decrypter` 增加解压上限、十六进制偶长度、8 字节对齐与 BOM 越界校验；`Qrc/XmlUtils` 为正则加超时并使用禁 DTD `XmlReader`；`LrcParser` 在 `finally` 归还 `ArrayPool`、过滤非数字时间戳标签并安全截断 `>3` 位小数；`BaseApi`/`Proxy`/`Kugou`/`Netease`/`QQMusic` 配置 `SocketsHttpHandler` 连接生命周期、升级 HTTPS 并将未使用的匿名对象 JSON 改为 `JsonObject` 以兼容 NativeAOT。
+
 ## 2026-12-23 修复极光之环曲目动画、进度环竞态与热路径绘制分配
 
 - `Effects/AnimatedTrackText.cs`、`External/AnimatedTextBlock/ITextEffect.cs`、`Effects/TextFadeEffect.cs`、`Effects/TextWipeEffect.cs` 新增 `IWholeLayoutTextEffect` 接口统一驱动 `"fade"` 与 `"wipe"` 整块过渡动画并跳过字素级 diff，修复 `"fade"` 动画失效并持续 1 秒空耗重绘的问题。

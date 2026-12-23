@@ -14,6 +14,8 @@ namespace WinExSpectrumTest.Services.Lyrics;
 /// <summary>Only successful online lyrics are cached. Player data is never copied back or modified.</summary>
 internal static class LyricsDiskCache
 {
+    private const int MaxCacheFiles = 256;
+    private const long MaxCacheBytes = 64L * 1024 * 1024;
     private static readonly SemaphoreSlim IoGate = new(1, 1);
     private static readonly Lazy<string> DefaultFolder = new(ResolveDefaultFolder);
     internal static string GetFolder(AppSettings settings)
@@ -83,6 +85,7 @@ internal static class LyricsDiskCache
             if (!settings.LyricsCacheEnabled || !string.Equals(folder, GetFolder(settings), StringComparison.OrdinalIgnoreCase)) return;
             File.Move(temporary, file, true);
             temporary = null;
+            EvictIfNeeded(folder, file);
         }
         catch (Exception ex) when (IsCacheFailure(ex)) { App.WriteCrashLog("Lyrics cache write", ex.Message, ex); }
         finally
@@ -117,11 +120,45 @@ internal static class LyricsDiskCache
                     File.Delete(file);
                     count++;
                 }
-                catch (JsonException error) { AppLog.Caught(error); }
+                catch (Exception error) when (IsCacheFailure(error)) { AppLog.Caught(error); }
             }
             return count;
         }
         finally { IoGate.Release(); }
+    }
+
+    private static void EvictIfNeeded(string folder, string keepFile)
+    {
+        try
+        {
+            var entries = new System.Collections.Generic.List<(string Path, long Size, DateTime LastWriteUtc)>();
+            long totalBytes = 0;
+            foreach (string path in Directory.EnumerateFiles(folder, "*.lyrics.json"))
+            {
+                string name = Path.GetFileName(path);
+                if (name.Length != 76) continue;
+                var info = new FileInfo(path);
+                if ((info.Attributes & System.IO.FileAttributes.ReparsePoint) != 0) continue;
+                entries.Add((path, info.Length, info.LastWriteTimeUtc));
+                totalBytes += info.Length;
+            }
+            if (entries.Count <= MaxCacheFiles && totalBytes <= MaxCacheBytes) return;
+            entries.Sort(static (a, b) => a.LastWriteUtc.CompareTo(b.LastWriteUtc));
+            int remaining = entries.Count;
+            foreach (var entry in entries)
+            {
+                if (remaining <= MaxCacheFiles && totalBytes <= MaxCacheBytes) break;
+                if (string.Equals(entry.Path, keepFile, StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    File.Delete(entry.Path);
+                    remaining--;
+                    totalBytes -= entry.Size;
+                }
+                catch (Exception ex) when (IsCacheFailure(ex)) { AppLog.Caught(ex); }
+            }
+        }
+        catch (Exception ex) when (IsCacheFailure(ex)) { AppLog.Caught(ex); }
     }
 
     private static bool IsCacheFailure(Exception error) => error is IOException or UnauthorizedAccessException

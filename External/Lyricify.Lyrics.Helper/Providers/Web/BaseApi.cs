@@ -6,7 +6,16 @@ namespace Lyricify.Lyrics.Providers.Web
 {
     public abstract class BaseApi
     {
-        public static HttpClient HttpClient = new();
+        public static HttpClient HttpClient = CreateClient();
+
+        internal static HttpClient CreateClient(HttpMessageHandler? innerHandler = null)
+        {
+            var handler = innerHandler ?? new SocketsHttpHandler
+            {
+                PooledConnectionLifetime = TimeSpan.FromMinutes(15)
+            };
+            return new HttpClient(handler);
+        }
 
         public const string UserAgent = "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/63.0.3239.132 Safari/537.36";
 
@@ -57,7 +66,7 @@ namespace Lyricify.Lyrics.Providers.Web
                     request.Headers.TryAddWithoutValidation(pair.Key, pair.Value);
             }
 
-            using var response = await HttpClient.SendAsync(request, cancellationToken);
+            using var response = await Volatile.Read(ref HttpClient).SendAsync(request, cancellationToken);
             response.EnsureSuccessStatusCode();
             return await response.Content.ReadAsStringAsync(cancellationToken);
         }
