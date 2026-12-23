@@ -348,7 +348,7 @@ internal sealed partial class TownPacker(TownScene scene)
 
     private static ushort Unorm(double value) => (ushort)Round(65535 * Clamp(value));
 
-    private static ushort Snorm(double value) => unchecked((ushort)Round(32767 * value));
+    private static ushort Snorm(double value) => unchecked((ushort)Round(32767 * Math.Clamp(value, -1, 1)));
 
     private static uint Pair(ushort low, ushort high) => low | (uint)high << 16;
 

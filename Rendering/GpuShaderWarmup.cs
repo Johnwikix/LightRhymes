@@ -21,6 +21,7 @@ internal sealed class GpuShaderWarmup
     private GpuDeviceLease? _device;
     private bool _sweep;
     private MachiStartupHint? _machiHint;
+    private Action<Vortice.Direct3D12.ID3D12Device, MachiStartupHint>? _machiWarmup;
     internal uint PreparedModes { get; private set; }
     internal uint PreparedDlssPresets { get; private set; }
 
@@ -28,7 +29,8 @@ internal sealed class GpuShaderWarmup
     // NGX initialization/shutdown is device-wide and must not race the warmup contexts.
     internal bool IsReady => Volatile.Read(ref _work)?.IsCompleted ?? true;
 
-    internal Task Start(EffectHost startupHost, MachiStartupHint? machiHint = null)
+    internal Task Start(EffectHost startupHost, MachiStartupHint? machiHint = null,
+        Action<Vortice.Direct3D12.ID3D12Device, MachiStartupHint>? machiWarmup = null)
     {
         lock (_gate)
         {
@@ -36,6 +38,7 @@ internal sealed class GpuShaderWarmup
             if (_work != null) return _work;
             _sweep = startupHost == EffectHost.Win2D;
             _machiHint = _sweep ? null : machiHint;
+            _machiWarmup = _sweep ? null : machiWarmup;
             return _work = Task.Factory.StartNew(Run, CancellationToken.None,
                 TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
@@ -57,8 +60,8 @@ internal sealed class GpuShaderWarmup
             if (!_sweep)
             {
                 using var native = _device.OpenNativeDevice();
-                if (_machiHint is { } hint)
-                    Effects.Folia.MachiDxrBackend.BeginStartupWarmup(native, hint);
+                if (_machiHint is { } hint && _machiWarmup is { } machiWarmup)
+                    machiWarmup(native, hint);
                 _device.GetReconstructionCapabilities(native);
                 return;
             }

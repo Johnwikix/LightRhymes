@@ -1,4 +1,4 @@
-param([long]$WindowHandle = 0)
+param([long]$WindowHandle = 0, [string]$WindowTitle = '')
 $ErrorActionPreference = 'Stop'
 Add-Type @'
 using System;
@@ -72,7 +72,10 @@ if ($WindowHandle) { Read-Window ([IntPtr]$WindowHandle) | ConvertTo-Json; retur
 $windows = [System.Collections.Generic.List[object]]::new()
 $spectrumProcesses = @(Get-Process Spectrum -ErrorAction SilentlyContinue).Id
 $childCallback = [WallpaperProbe+EnumProc]{ param($h, $p)
-    if ([WallpaperProbe]::Title($h) -eq 'WinExSpectrumTest') { $windows.Add((Read-Window $h)) }
+    [uint32]$childPid = 0
+    [WallpaperProbe]::GetWindowThreadProcessId($h, [ref]$childPid) | Out-Null
+    $matchTitle = $WindowTitle -and ([WallpaperProbe]::Title($h) -eq $WindowTitle)
+    if ($matchTitle -or $childPid -in $spectrumProcesses) { $windows.Add((Read-Window $h)) }
     return $true
 }
 [WallpaperProbe]::EnumWindows([WallpaperProbe+EnumProc]{ param($h, $p)

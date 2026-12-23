@@ -1,9 +1,14 @@
-param(
+﻿param(
     [ValidateSet('Menu','Toggle','Settings','Cycle','Unlock','Exit','LeftClick')][string]$Action = 'Menu',
-    [string]$LvtPath = 'G:\Tool\lvt\lvt.exe',
+    [string]$LvtPath = '',
     [int]$MenuAttempt = 0
 )
 $ErrorActionPreference = 'Stop'
+if (-not $LvtPath) {
+    $cmd = Get-Command lvt.exe -ErrorAction SilentlyContinue
+    if (-not $cmd) { throw 'lvt.exe not found in PATH. Pass -LvtPath.' }
+    $LvtPath = $cmd.Source
+}
 function Read-Nodes($Node) {
     $Node
     foreach ($child in $Node.children) { Read-Nodes $child }

@@ -13,17 +13,12 @@
     <EnableMsixTooling>true</EnableMsixTooling>
     <Nullable>enable</Nullable>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
-    <DefaultItemExcludes>$(DefaultItemExcludes);Build\**\*</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Build\**\*;.tools\**\*;doc\verification\**\*</DefaultItemExcludes>
 	<WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Remove=".tools\**\*.cs" />
-    <Compile Remove="doc\verification\**\*.cs" />
     <Compile Remove="External\Lyricify.Lyrics.Helper\**\*.cs" />
-    <Page Remove="doc\verification\**\*.xaml" />
-    <ApplicationDefinition Remove="doc\verification\**\*.xaml" />
     <None Remove="Assets\HQplayer.png" />
-    <Content Remove="doc\verification\**\bin\**;doc\verification\**\obj\**" />
     <None Remove="Canvas\CanvasPanel.xaml" />
     <None Remove="Style\ComboBoxNMenuFlyoutStyle.xaml" />
     <None Remove="View\SettingsWindow.xaml;View\WindowSettingsPage.xaml;View\WindowManagementPage.xaml;View\ShortcutsPage.xaml;View\AboutPage.xaml" />

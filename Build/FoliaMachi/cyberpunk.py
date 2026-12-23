@@ -8,7 +8,7 @@ export, leaving the runtime free to slide it along the inclined track.
 
 from array import array
 from collections import Counter
-from math import atan, cos, pi, sin, tau
+from math import atan, cos, isfinite, pi, sin, tau
 from pathlib import Path
 from random import Random
 from struct import Struct, pack, unpack
@@ -2035,12 +2035,18 @@ def inspection_rig():
 
 def pack_material(mat):
     def srgb(c):
+        c = float(c)
+        if not isfinite(c):
+            c = 0.0
+        c = min(1.0, max(0.0, c))
         return round(255 * (12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055))
 
     kind = mat["MCH4 Material"]
-    gain = round(16 * mat["MCH4 Gain"])
+    gain = max(0, min(255, round(16 * mat["MCH4 Gain"])))
     rgb = [srgb(c) for c in mat.diffuse_color[:3]]
-    surface = (round(mat.roughness * 15) << 4) | round(mat.metallic * 15)
+    rough = max(0, min(15, round(mat.roughness * 15)))
+    metal = max(0, min(15, round(mat.metallic * 15)))
+    surface = (rough << 4) | metal
     band = mat["Spectrum Band"]
     # A type 11 area light uses binary16 radiance in U, V and overlay U.
     if kind == 11:
@@ -2091,7 +2097,11 @@ def export(path):
                     normal = Vector((1.28 * q / strip_width, 0, 1)).normalized()
                 else:
                     normal = machi((normal_matrix @ corners[loop].vector).normalized())
-                nx, ny, nz = (round(c * 32767) for c in normal)
+                if not all(isfinite(c) for c in normal):
+                    raise ValueError(f"Non-finite normal in {obj.name}")
+                nx, ny, nz = (round(min(1.0, max(-1.0, c)) * 32767) for c in normal)
+                u = min(1.0, max(0.0, float(u)))
+                v = min(1.0, max(0.0, float(v)))
                 a, b = radiance or (round(u * 65535), round(v * 65535))
                 key = vi, nx, ny, nz, a, b, tri.material_index
                 index = shared.get(key)

@@ -1,12 +1,24 @@
-param([string]$LvtPath = 'G:\Tool\lvt\lvt.exe')
+param([string]$LvtPath = '', [string]$WindowTitle = '')
 $ErrorActionPreference = 'Stop'
+if (-not $LvtPath) {
+    $cmd = Get-Command lvt.exe -ErrorAction SilentlyContinue
+    if (-not $cmd) { throw 'lvt.exe not found in PATH. Pass -LvtPath.' }
+    $LvtPath = $cmd.Source
+}
 function Assert($Condition, [string]$Message) {
     if (!$Condition) { throw $Message }
     "PASS: $Message"
 }
 function Get-State {
-    $desktop = & "$PSScriptRoot/wallpaper-state.ps1" | ConvertFrom-Json
-    $window = $desktop.Windows | Where-Object Title -eq 'WinExSpectrumTest' | Select-Object -First 1
+    $stateParams = @{}
+    if ($WindowTitle) { $stateParams.WindowTitle = $WindowTitle }
+    $desktop = & "$PSScriptRoot/wallpaper-state.ps1" @stateParams | ConvertFrom-Json
+    $spectrumIds = @(Get-Process Spectrum -ErrorAction SilentlyContinue).Id
+    $window = if ($WindowTitle) {
+        $desktop.Windows | Where-Object Title -eq $WindowTitle | Select-Object -First 1
+    } else {
+        $desktop.Windows | Where-Object { $_.ProcessId -in $spectrumIds -and $_.Visible -and $_.Class -eq 'WinUIDesktopWin32WindowClass' } | Select-Object -First 1
+    }
     if (!$window) { throw 'Start one Spectrum instance before running this test.' }
     $window
 }
@@ -27,8 +39,15 @@ function Tray([string]$Action) {
     Start-Sleep -Milliseconds 300
 }
 function Assert-Wallpaper {
-    $desktop = & "$PSScriptRoot/wallpaper-state.ps1" | ConvertFrom-Json
-    $window = $desktop.Windows | Where-Object Title -eq 'WinExSpectrumTest' | Select-Object -First 1
+    $stateParams = @{}
+    if ($WindowTitle) { $stateParams.WindowTitle = $WindowTitle }
+    $desktop = & "$PSScriptRoot/wallpaper-state.ps1" @stateParams | ConvertFrom-Json
+    $spectrumIds = @(Get-Process Spectrum -ErrorAction SilentlyContinue).Id
+    $window = if ($WindowTitle) {
+        $desktop.Windows | Where-Object Title -eq $WindowTitle | Select-Object -First 1
+    } else {
+        $desktop.Windows | Where-Object { $_.ProcessId -in $spectrumIds -and $_.Child } | Select-Object -First 1
+    }
     $primary = $desktop.PrimaryMonitor
     $expected = @($primary.L, $primary.T, ($primary.R - $primary.L), ($primary.B - $primary.T)) -join ','
     Assert ($window.Child -and $window.ParentClass -in @('Progman','WorkerW')) 'Wallpaper is an Explorer child'

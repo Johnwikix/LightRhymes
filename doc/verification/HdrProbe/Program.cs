@@ -7,6 +7,10 @@ using WinExSpectrumTest.Model;
 using WinExSpectrumTest.Rendering;
 using System.Diagnostics;
 
+int outputDirFlag = Array.IndexOf(args, "--output-dir");
+if (outputDirFlag >= 0 && outputDirFlag + 1 < args.Length)
+    ProbeImages.OutputDirectory = Path.GetFullPath(args[outputDirFlag + 1]);
+
 if (args.Contains("--machi-astronomy")) return MachiAstronomyChecks.Run();
 if (args.Contains("--device-capabilities")) return ReconstructionChecks.DeviceCapabilities();
 if (args.Contains("--dlss-native")) return DlssNativeChecks.Run(args.Contains("--debug"));
@@ -49,8 +53,8 @@ if (args.Contains("--visual"))
     for (int y = 0; y < height; y++)
         for (int x = 0; x < width; x++) flat[y * width + x] = oldPixels[y, x];
     var newPixels = renderer.ReadLinearScene();
-    ProbeImages.Save("HdrProbe/bin/reference.bmp", flat, width, height);
-    ProbeImages.Save("HdrProbe/bin/raster.bmp", newPixels, width, height);
+    ProbeImages.Save(Path.Combine(ProbeImages.OutputDirectory, "reference.bmp"), flat, width, height);
+    ProbeImages.Save(Path.Combine(ProbeImages.OutputDirectory, "raster.bmp"), newPixels, width, height);
     double error = 0;
     int large = 0;
     for (int i = 0; i < flat.Length; i++)

@@ -2,8 +2,12 @@ using ComputeSharp;
 
 internal static class ProbeImages
 {
+    internal static string OutputDirectory { get; set; } = Path.Combine(AppContext.BaseDirectory, "probe-output");
+
     internal static void Save(string path, ReadOnlySpan<float4> pixels, int width, int height)
     {
+        if (Path.GetDirectoryName(path) is { Length: > 0 } directory)
+            Directory.CreateDirectory(directory);
         using var output = new BinaryWriter(File.Create(path));
         int stride = (width * 3 + 3) & ~3;
         output.Write((ushort)0x4D42);

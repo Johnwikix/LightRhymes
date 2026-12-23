@@ -143,7 +143,8 @@ namespace WinExSpectrumTest
                         settings[0].FoliaMachiSamplesPerPixel,
                         settings[0].EffectiveFoliaMachiGpuQuality.IsTemporal,
                         settings[0].FoliaMachiBloom);
-                    _ = ShaderWarmup.Start(descriptor.Host, hint);
+                    _ = ShaderWarmup.Start(descriptor.Host, hint,
+                        static (device, startupHint) => Effects.Folia.MachiDxrBackend.BeginStartupWarmup(device, startupHint));
                 }
                 else
                 {

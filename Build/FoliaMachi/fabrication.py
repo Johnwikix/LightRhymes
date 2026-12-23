@@ -2,6 +2,8 @@
 
 from functools import lru_cache
 from math import cos, sin, tau
+import os
+from pathlib import Path
 
 import bpy
 from mathutils import Matrix, Vector
@@ -215,7 +217,17 @@ def lettering(text, chinese):
     curve.resolution_u = 3
     curve.space_character = 1.08
     if chinese:
-        curve.font = bpy.data.fonts.load("C:/Windows/Fonts/NotoSansSC-VF.ttf", check_existing=True)
+        candidates = [
+            os.environ.get("FOLIA_CJK_FONT"),
+            "C:/Windows/Fonts/NotoSansSC-VF.ttf",
+            "C:/Windows/Fonts/msyh.ttc",
+            "C:/Windows/Fonts/simhei.ttf",
+            "C:/Windows/Fonts/simsun.ttc",
+        ]
+        font_path = next((p for p in candidates if p and Path(p).is_file()), None)
+        if not font_path:
+            raise FileNotFoundError("No CJK font found. Set FOLIA_CJK_FONT or install a Windows CJK font.")
+        curve.font = bpy.data.fonts.load(font_path, check_existing=True)
     obj = bpy.data.objects.new("Typeset", curve)
     bpy.context.scene.collection.objects.link(obj)
     mesh = bpy.data.meshes.new_from_object(obj.evaluated_get(bpy.context.evaluated_depsgraph_get()))

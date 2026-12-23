@@ -366,10 +366,6 @@ MigrationBackup/
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
 
-# Generated native Folia verification frames and planner dumps
-doc/verification/FoliaReference/native/*.bmp
-doc/verification/FoliaReference/plans/
-
 # Agent-generated Folia verification scripts and artifacts (local only)
 doc/verification/FoliaReference/
 doc/verification/FoliaSourceProbe/

@@ -71,7 +71,7 @@ internal static class ReconstructionChecks
                 }
                 if (energy / pixels.Length < .001) throw new InvalidOperationException("Blank reconstructed output");
                 if (status.Active >= ReconstructionMode.XeSS && scale == 67)
-                    ProbeImages.Save($"HdrProbe/bin/{mode}.bmp", pixels, 960, 540);
+                    ProbeImages.Save(Path.Combine(ProbeImages.OutputDirectory, $"{mode}.bmp"), pixels, 960, 540);
                 long allocated = GC.GetAllocatedBytesForCurrentThread();
                 long started = Stopwatch.GetTimestamp();
                 for (int i = 0; i < 32; i++) renderer.Render(1d / 120, 200, 1000);

@@ -233,7 +233,7 @@ internal static class CruisePacker
         }
         if (exponent >= 31)
             return (ushort)(sign | 0x7c00 | (fraction != 0 ? 0x0200u : 0));
-        return (ushort)(sign | (uint)exponent << 10 | (fraction + 0x1000) >> 13);
+        return (ushort)(sign | (((uint)exponent << 10) + ((fraction + 0x1000) >> 13)));
     }
 
     [StructLayout(LayoutKind.Sequential)]

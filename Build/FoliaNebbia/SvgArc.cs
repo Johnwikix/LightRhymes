@@ -39,6 +39,11 @@ internal static class SvgArc
             radiusScale = 1;
         }
 
+        if (!double.IsFinite(radiusScale) || radiusScale == 0)
+        {
+            path.LineTo(to);
+            return;
+        }
         double offset = (large == sweep ? -1 : 1) * Math.Sqrt(Math.Max(0, (1 - radiusScale) / radiusScale));
         double centerX = offset * y;
         double centerY = -offset * x;

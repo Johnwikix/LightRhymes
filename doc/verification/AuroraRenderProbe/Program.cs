@@ -1,7 +1,9 @@
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.UI.Xaml;
 using Microsoft.UI.Xaml;
+using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Windows.Storage.Streams;
 using Windows.UI;
 using WinExSpectrumTest.Audio;
@@ -58,15 +60,35 @@ public sealed partial class ProbeApp : Application
         => typeof(AuroraRingEffect).GetMethod("OnMediaTextChanged", BindingFlags.NonPublic | BindingFlags.Instance)!
             .Invoke(effect, [title, artist, cover]);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Constructor)]
+    [return: UnsafeAccessorType("WinExSpectrumTest.Services.MediaInfoService+PlaybackState, Spectrum")]
+    private static extern object CreatePlaybackState(bool playing, TimeSpan position, TimeSpan duration);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_state")]
+    [return: UnsafeAccessorType("WinExSpectrumTest.Services.MediaInfoService+PlaybackState, Spectrum")]
+    private static extern ref object MediaState(MediaInfoService media);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Constructor)]
+    [return: UnsafeAccessorType("WinExSpectrumTest.Services.MediaPlaybackClock, Spectrum")]
+    private static extern object CreatePlaybackClock(double position, double duration, bool playing, long timestamp,
+        double rate, long mediaPropertiesPendingSince, bool stopped);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_clock")]
+    [return: UnsafeAccessorType("WinExSpectrumTest.Services.MediaPlaybackClock, Spectrum")]
+    private static extern ref object MediaClock(MediaInfoService media);
+
     private async Task RunAsync(CanvasAnimatedControl control)
     {
         int exitCode = 0;
+        var streams = new List<InMemoryRandomAccessStream>();
         try
         {
             using var analyzer = new SpectrumAnalyzer(captureAudio: false);
             var settings = new AppSettings();
             var media = new MediaInfoService();
-            typeof(MediaInfoService).GetProperty(nameof(MediaInfoService.Duration))!.SetValue(media, TimeSpan.FromMinutes(3));
+            var duration = TimeSpan.FromMinutes(3);
+            MediaState(media) = CreatePlaybackState(false, TimeSpan.Zero, duration);
+            MediaClock(media) = CreatePlaybackClock(0, duration.TotalSeconds, false, Stopwatch.GetTimestamp(), 1, 0, false);
             using var effect = new AuroraRingEffect();
             effect.Initialize(new VisualizerServices { Control = control, Analyzer = analyzer, Media = media, Settings = settings });
             effect.OnResize(640, 640);
@@ -87,6 +109,7 @@ public sealed partial class ProbeApp : Application
                 using var bitmap = new CanvasRenderTarget(control.Device, 80, 120, 96);
                 using (var ds = bitmap.CreateDrawingSession()) ds.Clear(color);
                 var stream = new InMemoryRandomAccessStream();
+                streams.Add(stream);
                 await bitmap.SaveAsync(stream, CanvasBitmapFileFormat.Png);
                 stream.Seek(0);
                 return RandomAccessStreamReference.CreateFromStream(stream);
@@ -162,6 +185,10 @@ public sealed partial class ProbeApp : Application
         {
             _results.Add(ex.ToString());
             exitCode = 1;
+        }
+        finally
+        {
+            foreach (var stream in streams) stream.Dispose();
         }
         File.WriteAllLines(Path.Combine(_output, "aurora-render-results.txt"), _results);
         Environment.Exit(exitCode);
