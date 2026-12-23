@@ -255,8 +255,14 @@ void IntegrateFog(uint2 cell)
     if (SkyHalfPixel > 0 && CenterPostDepth == 0)
     {
         float nearZ = RayBasis[2].w;
-        Hit blocker = Trace(eye + nearZ*eyeRay, ray, (SunRadianceFar.w-nearZ)*rayLength, CameraInstanceMask());
-        depth = blocker.primitive == 0xffffffff ? SunRadianceFar.w : nearZ + blocker.t/rayLength;
+        Hit blocker = TracePrimarySurface(eye + nearZ * eyeRay, ray, (SunRadianceFar.w - nearZ) * rayLength);
+        float oceanDistance;
+        if (blocker.primitive != 0xffffffff)
+            depth = nearZ + blocker.t / rayLength;
+        else if (OceanParams.z > 0 && IntersectDistantOcean(eye, ray, oceanDistance))
+            depth = min(oceanDistance / rayLength, SunRadianceFar.w);
+        else
+            depth = SunRadianceFar.w;
     }
     else
         depth = RayBasis[1].w/(Depth[pixel]+RayBasis[0].w);
@@ -418,7 +424,7 @@ void IntegrateBeamFog(uint2 cell)
     uint2 size = (uint2)SizeJitter.xy;
     uint2 beamSize = (size + 1) / 2;
     if (any(cell >= beamSize)) return;
-    uint2 pixel = min(cell * 2, size - 1);
+    uint2 pixel = min(cell * 2 + 1, size - 1);
     float3 eye = RayBasis[3].xyz;
     float3 eyeRay = WorldEyeRay(pixel, 0);
     float rayLength = length(eyeRay);
@@ -427,8 +433,14 @@ void IntegrateBeamFog(uint2 cell)
     if (SkyHalfPixel > 0 && CenterPostDepth == 0)
     {
         float nearZ = RayBasis[2].w;
-        Hit blocker = Trace(eye + nearZ * eyeRay, ray, (SunRadianceFar.w - nearZ) * rayLength, CameraInstanceMask());
-        depth = blocker.primitive == 0xffffffff ? SunRadianceFar.w : nearZ + blocker.t / rayLength;
+        Hit blocker = TracePrimarySurface(eye + nearZ * eyeRay, ray, (SunRadianceFar.w - nearZ) * rayLength);
+        float oceanDistance;
+        if (blocker.primitive != 0xffffffff)
+            depth = nearZ + blocker.t / rayLength;
+        else if (OceanParams.z > 0 && IntersectDistantOcean(eye, ray, oceanDistance))
+            depth = min(oceanDistance / rayLength, SunRadianceFar.w);
+        else
+            depth = SunRadianceFar.w;
     }
     else
         depth = RayBasis[1].w / (Depth[pixel] + RayBasis[0].w);

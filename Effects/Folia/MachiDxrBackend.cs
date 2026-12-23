@@ -790,6 +790,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
                 constants.Lighting.W = 0;
                 constants.LightSampleCount = 0;
                 constants.FogReuse = FogMode.Full;
+                _fogStored = false;
                 // The first dispatch still reads its CBV.
                 offset += ConstantsStride;
                 *(Constants*)(_mapped + offset) = constants;

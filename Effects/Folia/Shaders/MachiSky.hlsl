@@ -138,15 +138,18 @@ float CloudBank(float3 p, float height, float overcast, bool coarse)
     float mass = CloudField(p,63);
     float3 q = p + float3(-.16,.34,.25) * mass;
     float lobes = CloudField(q * 2 + float3(17.2,.71,3.3),127);
+    float top = .56 + .41 * mass;
+    float profile = smoothstep(0, .22, height) * (1 - smoothstep(top - .36, top, height));
+    float threshold = (.538 - .138 * overcast) + .073 * (1 - profile);
+    float baseField = .27 * weather + .27 * mass + .21 * lobes;
+    if (profile <= 0 || baseField + (coarse ? .20 : .25) <= threshold) return 0;
     float rolls = CloudField(q * 4 + float3(2.4,19.4,.8),255);
     float wisps = .5;
     [branch] if (!coarse)
         wisps = .65 * CloudField(q * 8 + .51 * rolls,511)
             + .35 * CloudField(q * 16 + float3(.4,.2,.87),1023);
-    float field = .27 * weather + .27 * mass + .21 * lobes + .15 * rolls + .10 * wisps;
-    float top = .56 + .41 * mass;
-    float profile = smoothstep(0, .22, height) * (1 - smoothstep(top - .36, top, height));
-    float density = saturate((field - (.538 - .138 * overcast) - .073 * (1 - profile)) * 7);
+    float field = baseField + .15 * rolls + .10 * wisps;
+    float density = saturate((field - threshold) * 7);
     return profile * density;
 }
 

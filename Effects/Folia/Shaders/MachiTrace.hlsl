@@ -1211,8 +1211,14 @@ void ContinueOpticalPath(Surface s, inout float3 direction, inout float3 through
         direction = reflect(direction, s.n);
     else
     {
-        direction = refract(direction, s.n, eta);
-        throughput *= (1 - fresnel) * (s.material == 18 ? 1.0 : s.base);
+        float3 refracted = refract(direction, s.n, eta);
+        if (dot(refracted, refracted) == 0)
+            direction = reflect(direction, s.n);
+        else
+        {
+            direction = refracted;
+            throughput *= (1 - fresnel) * (s.material == 18 ? 1.0 : s.base);
+        }
     }
 }
 float GgxAlpha(Surface s) { return max(.0025, s.roughness * s.roughness); }
@@ -1989,8 +1995,14 @@ bool Scatter(Surface s, float3 samples, inout float3 direction, inout float3 thr
             direction = reflect(direction, s.n);
         else
         {
-            direction = refract(direction, s.n, eta);
-            if (s.material == 1) throughput *= s.base;
+            float3 refracted = refract(direction, s.n, eta);
+            if (dot(refracted, refracted) == 0)
+                direction = reflect(direction, s.n);
+            else
+            {
+                direction = refracted;
+                if (s.material == 1) throughput *= s.base;
+            }
         }
         return true;
     }
@@ -2186,6 +2198,7 @@ Plane FollowOptical(float3 origin, float3 direction, float3 throughput, uint3 pa
     result.hitDistance = SunRadianceFar.w;
     result.roughness = 1;
     result.normal = -direction;
+    float traveled = 0;
     [loop]
     for (uint depth = 1; depth <= MaxBounces; depth++)
     {
@@ -2199,6 +2212,7 @@ Plane FollowOptical(float3 origin, float3 direction, float3 throughput, uint3 pa
                 result.deterministic = throughput * (EnvironmentRadiance(direction) + CelestialDisk(direction));
             return result;
         }
+        traveled += hit.t;
         if (inWater)
         {
             throughput *= exp(-hit.t * float3(0.42, 0.075, 0.04));
@@ -2220,13 +2234,15 @@ Plane FollowOptical(float3 origin, float3 direction, float3 throughput, uint3 pa
                     MaxBounces - depth - 1, 1);
                 result.color += side.color;
             }
+            float3 incoming = direction;
             ContinueOpticalPath(s, direction, throughput);
-            inWater = s.material == 18 && s.entering;
+            bool reflected = dot(direction, s.n) * dot(incoming, s.n) < 0;
+            inWater = s.material == 18 && (s.entering ? !reflected : reflected);
             origin = Offset(s, direction);
             continue;
         }
 
-        result.hitDistance = hit.t;
+        result.hitDistance = traveled;
         result.position = s.p;
         result.previousPosition = s.previousP;
         result.normal = s.n;
@@ -2554,6 +2570,8 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
     reflection.hitDistance = transmission.hitDistance = SunRadianceFar.w;
     reflection.normal = transmission.normal = -primary;
     reflection.roughness = transmission.roughness = 1;
+    bool hasGlossyR = false;
+    float3 glossyPos = 0, glossyPrevPos = 0;
 #if !MACHI_INLINE_TRACE
     Hit hit = TracePrimarySurface(origin, primary, limit);
 #endif
@@ -2595,16 +2613,18 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
             float n1n2 = s.material == 18 ? WaterEta : 1.0 / 1.5;
             float eta = s.entering ? n1n2 : 1.0 / n1n2;
             float fresnel = GlassFresnel(saturate(dot(s.n, -primary)), eta);
-            float3 transmissionDirection = fresnel < 1 ? refract(primary, s.n, eta) : primary;
+            float3 refracted = fresnel < 1 ? refract(primary, s.n, eta) : 0;
+            bool tir = fresnel >= 1 || dot(refracted, refracted) == 0;
+            float3 transmissionDirection = tir ? reflected : refracted;
             float3 transmissionOrigin = Offset(s, transmissionDirection);
-            float3 transmissionWeight = (1 - fresnel) * (s.material == 18 ? 1.0 : s.base);
-            float3 reflectionWeight = fresnel;
+            float3 transmissionWeight = tir ? 0 : (1 - fresnel) * (s.material == 18 ? 1.0 : s.base);
+            float3 reflectionWeight = tir ? 1 : fresnel;
             const float3 luma = float3(.2126, .7152, .0722);
             reflectionDominance = dot(reflectionWeight - transmissionWeight, luma);
             OpticalEndpoint selected = (OpticalEndpoint)0;
             float endpointWeight = 0;
             [loop]
-            for (uint optical = 0; optical < (fresnel < 1 ? 2 : 1); optical++)
+            for (uint optical = 0; optical < (tir ? 1 : 2); optical++)
             {
                 float3 direction = optical == 0 ? reflected : transmissionDirection;
                 float3 originOnPane = optical == 0 ? Offset(s, direction) : transmissionOrigin;
@@ -2767,8 +2787,7 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
         {
 #ifdef MACHI_SOLID_RR
             // A solid hit has no virtual optical planes. Retire all primary guides
-            // except specular distance before tracing either indirect path.
-            ReflectionMotion[pixel] = motion;
+            // except specular distance and glossy reflection motion before tracing.
             StoreSurfaceDepth(pixel, depth);
             ReconstructionDepth[pixel] = depth;
             ReconstructionMotion[pixel] = motion;
@@ -2845,6 +2864,13 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
                         sampleS += sample.color;
                         if (writeMoments) momentS += ray.direction * _NRD_Luminance(sample.color / sFactor);
                         AddSpecularHitDistance(sDistance, sample.hitDistance, writeDenoiser);
+                        if (writeRayReconstruction && !hasGlossyR && roughness < .35 &&
+                            sample.hitDistance > 0 && sample.hitDistance < SunRadianceFar.w)
+                        {
+                            hasGlossyR = true;
+                            glossyPos = sample.position;
+                            glossyPrevPos = sample.previousPosition;
+                        }
                         specularRays++;
                     }
                     else
@@ -2860,6 +2886,7 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
             }
 #ifdef MACHI_SOLID_RR
             // The single sampled lobe contributes at most one specular distance.
+            ReflectionMotion[pixel] = hasGlossyR ? Reproject(glossyPos, glossyPrevPos) : motion;
             SpecularDistance[pixel] = sDistance;
             StoreNoisy(pixel, deterministic + d + r, solidTransmission);
             return;
@@ -2942,7 +2969,9 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
         transmittedZ = SignedViewZ(transmission.position);
         validR = reflection.hitDistance < SunRadianceFar.w && reflectedZ < -.1 && reflectedZ > -SunRadianceFar.w;
         validT = transmission.hitDistance < SunRadianceFar.w && transmittedZ < -.1 && transmittedZ > -SunRadianceFar.w;
-        reflectionMotion = validR ? Reproject(reflection.position, reflection.previousPosition) : motion;
+        if (validR) reflectionMotion = Reproject(reflection.position, reflection.previousPosition);
+        else if (writeRayReconstruction && hasGlossyR) reflectionMotion = Reproject(glossyPos, glossyPrevPos);
+        else reflectionMotion = motion;
         transmissionMotion = validT ? Reproject(transmission.position, transmission.previousPosition) : 0;
         ReflectionMotion[pixel] = reflectionMotion;
     }

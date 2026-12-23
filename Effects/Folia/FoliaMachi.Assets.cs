@@ -27,7 +27,10 @@ internal sealed partial class FoliaMachi
         HalfDiagonalMm / (focalLengthMm * MathF.Sqrt(1 + aspect * aspect));
     private const float FullPortraitAspect = .62f;
     private static readonly ConcurrentDictionary<string, WeakReference<FoliaMachi>> DecodedScenes = new();
-    private static readonly ConcurrentDictionary<string, Task<FoliaMachi>> InFlightPreloads = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, Task<FoliaMachi?>> InFlightPreloads = new(StringComparer.Ordinal);
+    private static readonly object PreloadGate = new();
+    private static string? _requestedPreloadId;
+    private static long _preloadGeneration;
     private static FoliaMachi? _preloadedScene;
 
     [StructLayout(LayoutKind.Sequential, Pack = 1)]
@@ -244,18 +247,33 @@ internal sealed partial class FoliaMachi
         sceneId = NormalizeSceneId(sceneId);
         if (DecodedScenes.TryGetValue(sceneId, out var cached) && cached.TryGetTarget(out _))
             return;
-        InFlightPreloads.GetOrAdd(sceneId, static id => Task.Run(() =>
+        long generation;
+        lock (PreloadGate)
+        {
+            if (InFlightPreloads.ContainsKey(sceneId))
+            {
+                _requestedPreloadId = sceneId;
+                return;
+            }
+            _requestedPreloadId = sceneId;
+            generation = ++_preloadGeneration;
+        }
+        InFlightPreloads.GetOrAdd(sceneId, id => Task.Run(() =>
         {
             try
             {
                 var scene = LoadCore(id, CancellationToken.None);
-                Volatile.Write(ref _preloadedScene, scene);
+                lock (PreloadGate)
+                {
+                    if (_preloadGeneration == generation && string.Equals(_requestedPreloadId, id, StringComparison.Ordinal))
+                        _preloadedScene = scene;
+                }
                 return scene;
             }
             catch (Exception error)
             {
                 AppLog.Caught(error);
-                throw;
+                return (FoliaMachi?)null;
             }
             finally
             {
@@ -264,7 +282,26 @@ internal sealed partial class FoliaMachi
         }));
     }
 
-    internal static void ClearPreload() => Volatile.Write(ref _preloadedScene, null);
+    internal static void ClearPreload()
+    {
+        lock (PreloadGate)
+        {
+            _preloadGeneration++;
+            _requestedPreloadId = null;
+            _preloadedScene = null;
+        }
+    }
+
+    private static void ClearPreloadFor(string sceneId, FoliaMachi scene)
+    {
+        lock (PreloadGate)
+        {
+            if (string.Equals(_requestedPreloadId, sceneId, StringComparison.Ordinal))
+                _requestedPreloadId = null;
+            if (ReferenceEquals(_preloadedScene, scene))
+                _preloadedScene = null;
+        }
+    }
 
     internal static FoliaMachi Load(string sceneId, CancellationToken cancellationToken = default)
     {
@@ -272,7 +309,7 @@ internal sealed partial class FoliaMachi
         cancellationToken.ThrowIfCancellationRequested();
         if (DecodedScenes.TryGetValue(sceneId, out var cached) && cached.TryGetTarget(out var decoded))
         {
-            Interlocked.CompareExchange(ref _preloadedScene, null, decoded);
+            ClearPreloadFor(sceneId, decoded);
             return decoded;
         }
         if (InFlightPreloads.TryGetValue(sceneId, out var preloading))
@@ -280,8 +317,11 @@ internal sealed partial class FoliaMachi
             try
             {
                 var loaded = preloading.WaitAsync(cancellationToken).GetAwaiter().GetResult();
-                Interlocked.CompareExchange(ref _preloadedScene, null, loaded);
-                return loaded;
+                if (loaded != null)
+                {
+                    ClearPreloadFor(sceneId, loaded);
+                    return loaded;
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -292,7 +332,9 @@ internal sealed partial class FoliaMachi
                 AppLog.Caught(error);
             }
         }
-        return LoadCore(sceneId, cancellationToken);
+        var fresh = LoadCore(sceneId, cancellationToken);
+        ClearPreloadFor(sceneId, fresh);
+        return fresh;
     }
 
     private static string NormalizeSceneId(string sceneId) =>

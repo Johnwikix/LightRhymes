@@ -107,7 +107,7 @@ float3 BeamFogScatter(float2 uv,float distance) {
     uint w,h;
     BackgroundHistoryTexture.GetDimensions(w,h);
     int2 beamMax=(int2(w,h)-1)/2;
-    float2 cellPos=(uv*float2(w,h)-.5)*.5;
+    float2 cellPos=(uv*float2(w,h)-1.5)*.5;
     int2 p0=(int2)floor(cellPos);
     float2 f=saturate(cellPos-p0);
     float wx[2]={1-f.x,f.x};
@@ -278,7 +278,7 @@ float4 TidegateLyricsPS(TidegateVertex input):SV_Target {
     float daylight=1-smoothstep(.55,1.45,BoardFaces[0].Plane.w);
     float gain=input.uv.y<320.0/560 ? lerp(1.55,2.05,daylight) : 1.15;
     float3 rgb=ink.rgb*(gain*transmittance)+air*ink.a;
-    return float4(rgb*(1+.18*Scene.z),ink.a);
+    return float4(rgb*(1+.18*Scene.z),ink.a>.001 ? 1.0+ink.a : 0.0);
 }
 
 // Radius of the thin-lens circle of confusion on a 35 mm full-frame diagonal (43.27 mm).

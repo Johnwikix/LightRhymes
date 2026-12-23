@@ -232,13 +232,16 @@ void ResampleIndirect(Surface s, float3 view, uint3 path, float probability, flo
         // A reused path has one third of the confidence of a fresh trace.
         if (previousAge > 0 && previousAge < 5)
         {
-            age = previousAge + 1;
             const float confidence = 1.0 / 3;
             IndirectSample candidate;
             if (source.indirect.x == 0 && (source.indirect.y & 65535) == 0)
+            {
                 gi.count += confidence;
+                age = previousAge + 1;
+            }
             else if (Reconnect(s, view, probability, source, candidate))
             {
+                age = previousAge + 1;
                 if (StreamCandidate(gi, _NRD_Luminance(candidate.value), 1, confidence, random.x))
                 {
                     selected = candidate;

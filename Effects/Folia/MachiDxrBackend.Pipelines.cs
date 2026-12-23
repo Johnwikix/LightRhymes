@@ -203,6 +203,7 @@ internal sealed unsafe partial class MachiDxrBackend
                         {
                             try
                             {
+                                if (GpuPipelineCache.Generation != cacheGeneration) return;
                                 string pass = MachiDxrShaders.InlinePasses[passIndex].Entry;
                                 using var pso = GpuPipelineCache.CreateBackgroundCompute(device,
                                     new ComputePipelineStateDescription
@@ -225,6 +226,7 @@ internal sealed unsafe partial class MachiDxrBackend
                     string resolveEntry = entry;
                     work.Add(() =>
                     {
+                        if (GpuPipelineCache.Generation != cacheGeneration) return;
                         using var pso = GpuPipelineCache.CreateBackgroundCompute(device,
                             new ComputePipelineStateDescription
                             {
@@ -238,6 +240,7 @@ internal sealed unsafe partial class MachiDxrBackend
                 {
                     work.Add(() =>
                     {
+                        if (GpuPipelineCache.Generation != cacheGeneration) return;
                         using var pso = GpuPipelineCache.CreateBackgroundCompute(device,
                             new ComputePipelineStateDescription
                             {
@@ -254,12 +257,14 @@ internal sealed unsafe partial class MachiDxrBackend
                 {
                     work.Add(() =>
                     {
+                        if (GpuPipelineCache.Generation != cacheGeneration) return;
                         using var _ = new FoliaBloom.Pipelines(device, cacheGeneration);
                     });
                 }
 
                 Parallel.ForEach(work, new ParallelOptions { MaxDegreeOfParallelism = 4 }, action =>
                 {
+                    if (GpuPipelineCache.Generation != cacheGeneration) return;
                     try { action(); }
                     catch (Exception error) { AppLog.Caught(error, "Machi startup warmup item failed."); }
                 });
@@ -354,14 +359,22 @@ internal sealed unsafe partial class MachiDxrBackend
         private ID3D12PipelineState EnsureInlinePass(int index)
         {
             ID3D12Device5 device;
+            ID3D12RootSignature root;
             lock (_stateGate)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 if (_inlinePasses![index] is { } existing) return existing;
-                device = _inlineDevice!;
+                device = _inlineDevice!.QueryInterface<ID3D12Device5>();
+                root = TraceRoot.QueryInterface<ID3D12RootSignature>();
             }
-            var (pipeline, resolved) = BuildInlinePassWithFallback(device, TraceRoot, index, _cacheGeneration)
-                ?? throw new InvalidOperationException($"Machi inline shader pass {index} could not be created.");
+            ID3D12PipelineState pipeline;
+            int resolved;
+            using (device)
+            using (root)
+            {
+                (pipeline, resolved) = BuildInlinePassWithFallback(device, root, index, _cacheGeneration)
+                    ?? throw new InvalidOperationException($"Machi inline shader pass {index} could not be created.");
+            }
             lock (_stateGate)
             {
                 if (_disposed)
@@ -460,6 +473,7 @@ internal sealed unsafe partial class MachiDxrBackend
                     {
                         if (created[fallback] != null)
                         {
+                            passes[fallback] ??= created[fallback];
                             passes[i] = created[fallback];
                             break;
                         }
@@ -468,6 +482,7 @@ internal sealed unsafe partial class MachiDxrBackend
                         {
                             var built = CreateInlinePass(device, TraceRoot, fallback, cacheGeneration);
                             created[fallback] = built;
+                            passes[fallback] = built;
                             passes[i] = built;
                             break;
                         }

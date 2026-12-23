@@ -2,6 +2,16 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-23 修复光迹万象预加载与预热竞态、雾光海面边界及 DXR 着色器精度问题
+
+- `Effects/Folia/FoliaMachi.Assets.cs` 使用 `PreloadGate` 与代际计数协调 `_preloadedScene` 的写入、消费与清理，避免并发 `Load`/`ClearPreload` 钉住过期场景；`Preload` 异常改为记录并返回 `null`，不再产生未观察的失败 `Task`。
+- `Effects/Folia/MachiDxrBackend.Pipelines.cs`、`Effects/Rayscape/RayscapeGpuEffect.cs` 在 `TryCreateInlinePasses` 回填 `passes[fallback]`；在 `RunStartupWarmup` 与 `WarmupGraphicsPipelines` 中检查 `GpuPipelineCache.Generation`；在 `EnsureInlinePass` 锁内 `QueryInterface` 持有设备与根签名 COM 引用并释放，消除并发 `Dispose` 竞态。
+- `Effects/Rayscape/RayscapeGpuEffect.cs`、`Effects/Folia/Shaders/Machi.hlsl` 为蒸汽绘制增加 `_machiSteamCount > 0` 守卫并将 `fogLight`/`beamFogLight` 状态转换移至绘制之后；`TidegateLyricsPS` 改用 `BlendOperation.Max` 并输出 `ink.a > .001 ? 1.0 + ink.a : 0.0`（同步升级 PSO 版本键 `v5` → `v6`），避免与 `NeonPeak` 小于 1 的目标 alpha 冲突。
+- `Effects/Folia/MachiDxrBackend.cs` 在 RR 失败回退且 `FogReuse = FogMode.Full` 时重置 `_fogStored = false`。
+- `Effects/Folia/Shaders/MachiFog.hlsl`、`Effects/Folia/Shaders/Machi.hlsl` 在 `SkyHalfPixel > 0 && CenterPostDepth == 0` 路径改用 `TracePrimarySurface` + `IntersectDistantOcean` 消除游轮远海雾接缝，并对齐 `IntegrateBeamFog`（`min(cell * 2 + 1, size - 1)`）与 `BeamFogScatter`（`cellPos = (uv * float2(w, h) - 1.5) * .5`）采样中心。
+- `Effects/Folia/Shaders/MachiTrace.hlsl` 在 `FollowOptical` 累加 `traveled += hit.t` 并修正水体全反射 `inWater` 判定；为 `ContinueOpticalPath`、`Scatter` 与主光学分支补齐 `refract` 零向量回退反射；将低粗糙度非玻璃高光命中（`roughness < .35`）接入 `ReflectionMotion`。
+- `Effects/Folia/Shaders/MachiRestir.hlsl` 仅在零辐射累计或 `Reconnect` 成功分支递增 `age`；`Effects/Folia/Shaders/MachiSky.hlsl` 在 `CloudBank` 中依据 `weather`、`mass`、`lobes` 上界提前返回，跳过无效的 `rolls`/`wisps` 噪声采样。
+
 ## 2026-12-23 修复 D3D12 TDR 恢复、MSIX 着色器缓存路径、硬件遥测与原生 C++ 桥接问题
 
 - `Rendering/GpuDeviceLease.cs`、`Rendering/GpuGraphics.cs`、`Rendering/GpuRenderer.cs` 将设备租约改为按实例引用计数（`SharedDevice`），在 `Acquire()` 锁内检查 `Invalidated` 与 `DeviceRemovedReason`；在 `pauseRequest`、非活跃分支与主循环异常中统一失效并释放旧设备，避免 TDR 后工作线程永久退出或已挂起窗口钉住失活设备。

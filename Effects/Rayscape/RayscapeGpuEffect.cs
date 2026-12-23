@@ -874,11 +874,10 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
                 _tidegateLyricActor = Array.FindIndex(asset.Actors, static actor => actor.Kind == 6);
                 if (_tidegateLyricActor < 0)
                     throw new InvalidOperationException("Missing Tidegate lyric strips.");
-                // RGB is premultiplied. Add coverage above the atmosphere's
-                // neutral alpha so lens and weather can still locate the ink.
+                // RGB is premultiplied. Take max alpha above the atmosphere's
+                // neutral 1.0 so lens and weather can locate the ink even over NeonPeak (< 1).
                 _tidegateLyrics ??= StagePipeline("Machi", "TidegateLyricsVS", "TidegateLyricsPS",
-                    new BlendDescription(Blend.One, Blend.InverseSourceAlpha, Blend.One, Blend.One),
-                    Format.R16G16B16A16_Float);
+                    TidegateLyricsBlend(), Format.R16G16B16A16_Float);
             }
             _machiDoor = null;
             _machiSpectrumMotion.Reset(_analyzer.PublicationCount);
@@ -1184,10 +1183,13 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             commands.SetPipelineState(_tidegateLyrics!);
             commands.DrawInstanced(32 * 6, 2, 0, 0);
         }
+        if (_machiSteamCount > 0)
+        {
+            commands.SetPipelineState(_machiSteam!);
+            commands.DrawInstanced(6, (uint)_machiSteamCount, 0, 0);
+        }
         commands.ResourceBarrierTransition(fogLight, ResourceStates.PixelShaderResource, ResourceStates.NonPixelShaderResource);
         commands.ResourceBarrierTransition(beamFogLight, ResourceStates.PixelShaderResource, ResourceStates.NonPixelShaderResource);
-        commands.SetPipelineState(_machiSteam!);
-        commands.DrawInstanced(6, (uint)_machiSteamCount, 0, 0);
         if (bloom != null)
         {
             float night = 1 - _lightData[9].W;
@@ -1388,21 +1390,32 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
              new RootParameter1(RootParameterType.ShaderResourceView, new RootDescriptor1(11, 0), ShaderVisibility.Vertex)],
             [Sampler(0, TextureAddressMode.Clamp), Sampler(1, TextureAddressMode.Wrap)]), out layoutKey);
 
+    private static BlendDescription TidegateLyricsBlend()
+    {
+        var blend = new BlendDescription(Blend.One, Blend.InverseSourceAlpha, Blend.One, Blend.One);
+        blend.RenderTarget[0].BlendOperationAlpha = BlendOperation.Max;
+        return blend;
+    }
+
     internal static void WarmupGraphicsPipelines(ID3D12Device device, ID3D12RootSignature root, string rootLayoutKey,
         in MachiStartupHint hint, bool inlineWeather, long cacheGeneration)
     {
+        if (GpuPipelineCache.Generation != cacheGeneration) return;
         using (CreatePipeline(device, root, rootLayoutKey, "Stage", "Fullscreen", "CopyPS", sprites: false, background: true, cacheGeneration)) { }
         using (CreatePipeline(device, root, rootLayoutKey, "Stage", "SpriteVS", "SpritePS", sprites: true, background: true, cacheGeneration)) { }
         using (CreatePipeline(device, root, rootLayoutKey, "Stage", "MachiPanelVS", "MachiPanelPS", sprites: true, background: true, cacheGeneration)) { }
+        if (GpuPipelineCache.Generation != cacheGeneration) return;
         using (CreatePipeline(device, root, rootLayoutKey, "Machi", "Fullscreen", "AtmospherePS", sprites: false, background: true, cacheGeneration)) { }
         using (CreatePipeline(device, root, rootLayoutKey, "Machi", "Fullscreen", "LensPS", sprites: false, background: true, cacheGeneration)) { }
         using (CreatePipeline(device, root, rootLayoutKey, "Machi", "Fullscreen", "MachiSdrOutputPS", sprites: false, background: true, cacheGeneration)) { }
+        if (GpuPipelineCache.Generation != cacheGeneration) return;
         using (CreateStagePipeline(device, root, rootLayoutKey, "Machi", "SteamVS", "SteamPS",
             new BlendDescription(Blend.One, Blend.InverseSourceAlpha, Blend.One, Blend.InverseSourceAlpha),
             Format.R16G16B16A16_Float, Format.Unknown, depth: true, inlineWeather: false, background: true, cacheGeneration)) { }
         bool warmedWeather = false;
         if (inlineWeather)
         {
+            if (GpuPipelineCache.Generation != cacheGeneration) return;
             try
             {
                 using (CreateStagePipeline(device, root, rootLayoutKey, "Machi", "WeatherVS", "WeatherPS",
@@ -1416,12 +1429,14 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
                 AppLog.Caught(error, "Using roof planes for weather shadows");
             }
         }
+        if (GpuPipelineCache.Generation != cacheGeneration) return;
         if (!warmedWeather)
         {
             using (CreateStagePipeline(device, root, rootLayoutKey, "Machi", "WeatherVS", "WeatherPS",
                 BlendDescription.AlphaBlend, Format.R16G16B16A16_Float, Format.Unknown, depth: true,
                 inlineWeather: false, background: true, cacheGeneration)) { }
         }
+        if (GpuPipelineCache.Generation != cacheGeneration) return;
         if (hint.SceneId == "cruise")
         {
             using (CreateStagePipeline(device, root, rootLayoutKey, "Machi", "BowSprayVS", "WeatherPS",
@@ -1431,8 +1446,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         else if (hint.SceneId == FoliaMachi.CyberpunkSceneId)
         {
             using (CreateStagePipeline(device, root, rootLayoutKey, "Machi", "TidegateLyricsVS", "TidegateLyricsPS",
-                new BlendDescription(Blend.One, Blend.InverseSourceAlpha, Blend.One, Blend.One),
-                Format.R16G16B16A16_Float, Format.Unknown, depth: true,
+                TidegateLyricsBlend(), Format.R16G16B16A16_Float, Format.Unknown, depth: true,
                 inlineWeather: false, background: true, cacheGeneration)) { }
         }
     }
@@ -1512,7 +1526,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         {
             ("Machi", "WeatherVS") => inlineWeather ? 29 : 30,
             ("Machi", "BowSprayVS") => 1,
-            ("Machi", "TidegateLyricsVS") => 5,
+            ("Machi", "TidegateLyricsVS") => 6,
             ("Machi", _) => 18,
             _ => 10
         };
