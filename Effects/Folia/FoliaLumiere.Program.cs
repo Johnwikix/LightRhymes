@@ -38,6 +38,10 @@ internal sealed partial class FoliaLumiere
             sections[i] = new(Single(program.Sections[i].Start), Single(program.Sections[i].End));
 
         token.ThrowIfCancellationRequested();
+        int totalGlyphs = 0;
+        foreach (var line in atlas.Lines)
+            totalGlyphs += line.Glyphs.Length;
+        _windowCache = totalGlyphs > 0 ? new WindowGlyph[totalGlyphs] : [];
         _shots = shots;
         _lead = shots[program.Lead].Profile;
         _window = window;

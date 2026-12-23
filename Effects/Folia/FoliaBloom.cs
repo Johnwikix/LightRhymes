@@ -128,6 +128,7 @@ internal sealed unsafe class FoliaBloom : IDisposable
         for (int i = 0; i < _textures.Length; i++)
         {
             GpuGraphics.DisposeResource(_textures[i]);
+            _textures[i] = null;
             int level = i == 0 ? 0 : i <= 6 ? i : i - 6;
             _widths[i] = Math.Max(1, width >> level);
             _heights[i] = Math.Max(1, height >> level);

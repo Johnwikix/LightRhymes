@@ -6,11 +6,17 @@ namespace WinExSpectrumTest.Effects.Folia;
 
 internal sealed partial class FoliaLumiere
 {
+    private readonly record struct WindowGlyph(FoliaLumiereGeometry.Pose Pose, FoliaGlyph Glyph, Vector3? ActiveColor,
+        Vector3 Color, Vector4 Star, float StarStrength, float Lit, float Flash, float Illumination, float Opacity, float Halo);
+    private WindowGlyph[] _windowCache = [];
+
     private void WriteWindow(AppSettings settings, ref FoliaPainter p, FoliaTextAtlas atlas, double time)
     {
         _window.BeginFrame(time);
         WriteBursts(ref p, atlas, time);
         // Pixi orders complete layers: tracks / spots / halos, then glyphs, then stars.
+        int cacheCount = 0;
+        float introEase = FoliaPainter.Ease((float)time / .6f);
         for (int line = _window.Low; line <= _window.High; line++)
         {
             _window.BeginLine(line);
@@ -21,49 +27,57 @@ internal sealed partial class FoliaLumiere
                 p.FadeFrom(firstTrail, settings.FoliaLumiereDecay);
             }
             _window.WriteSpot(ref p, _lit);
-        }
-        for (int layer = 0; layer < 3; layer++)
-        for (int line = _window.Low; line <= _window.High; line++)
-        {
-            _window.BeginLine(line);
             var glyphs = atlas.Lines[line].Glyphs;
-            for (int i = 0; i < glyphs.Length; i++)
+            int count = Math.Min(glyphs.Length, _window.GlyphCount(line));
+            for (int i = 0; i < count && cacheCount < _windowCache.Length; i++)
             {
                 var pose = _window.Resolve(i);
-                float alpha = pose.Alpha * FoliaPainter.Ease((float)time / .6f);
+                float alpha = pose.Alpha * introEase;
                 if (alpha <= .003f)
                     continue;
-                float x = pose.Position.X, y = pose.Position.Y, font = pose.Font, rotation = pose.Rotation, flying = pose.Flying;
+                float x = pose.Position.X, y = pose.Position.Y;
                 ref readonly var glyph = ref glyphs[i];
                 float lit = FoliaPainter.Ease((float)((time - glyph.Start) / Math.Max(.3, glyph.End - glyph.Start)));
                 float age = (float)(time - glyph.Start);
                 float flash = age <= 0 ? 0 : age < .15f ? FoliaPainter.Ease(age / .15f) : MathF.Exp(-(age - .15f) / .45f);
                 float illumination = Illumination(x / p.Height, y / p.Height);
                 float heat = Math.Clamp(illumination * 1.3f + flash * .2f, 0, 1);
-                float revealed = Math.Min(1, settings.FoliaLumiereUnlitOpacity + illumination * .45f + flying * .4f);
-                float opacity = alpha * (revealed * (1 - lit) + lit * Math.Min(1, .55f + .4f * heat + .3f * flying));
-                Vector3 hot = Vector3.Lerp(_lit, Vector3.One, Math.Clamp(.08f * illumination + .1f * flash + .25f * flying, 0, 1));
+                float revealed = Math.Min(1, settings.FoliaLumiereUnlitOpacity + illumination * .45f + pose.Flying * .4f);
+                float opacity = alpha * (revealed * (1 - lit) + lit * Math.Min(1, .55f + .4f * heat + .3f * pose.Flying));
+                Vector3 hot = Vector3.Lerp(_lit, Vector3.One, Math.Clamp(.08f * illumination + .1f * flash + .25f * pose.Flying, 0, 1));
                 if (glyph.ActiveColor is { } keyword) hot = KeywordLight(hot, keyword, .6f);
                 Vector3 cold = Vector3.Lerp(_unlit, _lit, illumination * .35f);
                 Vector3 color = Vector3.Lerp(cold, hot, lit);
-                if (layer == 1)
-                    p.GlyphCentered(glyph.Glyph, x, y, font, color, opacity, rotation, letterSpacing: .04f, paperWhite: lit);
-                if (layer == 2)
-                {
-                    var star = _window.Star(i);
-                    float starAlpha = _window.StarStrength(pose) * flash * .55f;
-                    float size = font * star.W * (.8f + .5f * flash);
-                    p.Shape(18, x + font * star.X - size * .5f, y + font * star.Y - size * .5f, size, size,
-                        glyph.ActiveColor is { } starKeyword ? Vector3.Lerp(KeywordLight(_lit, starKeyword, .55f), Vector3.One, .35f) : Vector3.Lerp(_lit, Vector3.One, .5f), starAlpha, rotation: star.Z * (1 + (1 - flash) * .6f), lightCore: true);
-                }
                 float halo = alpha * lit * (.03f + .14f * illumination + .08f * flash);
-                if (layer == 0 && halo > .003f)
-                {
-                    float size = font * (2.2f + .8f * illumination);
-                    p.Shape(17, x - size * .5f, y - size * .45f, size, size * .9f,
-                        glyph.ActiveColor is { } haloKeyword ? KeywordLight(_lit, haloKeyword, .75f) : _lit, halo * (glyph.ActiveColor.HasValue ? 1.25f : 1), lightCore: true);
-                }
+                _windowCache[cacheCount++] = new(pose, glyph.Glyph, glyph.ActiveColor, color, _window.Star(i),
+                    _window.StarStrength(pose), lit, flash, illumination, opacity, halo);
             }
+        }
+        var visible = _windowCache.AsSpan(0, cacheCount);
+        for (int i = 0; i < visible.Length; i++)
+        {
+            ref readonly var item = ref visible[i];
+            if (item.Halo <= .003f) continue;
+            float size = item.Pose.Font * (2.2f + .8f * item.Illumination);
+            p.Shape(17, item.Pose.Position.X - size * .5f, item.Pose.Position.Y - size * .45f, size, size * .9f,
+                item.ActiveColor is { } haloKeyword ? KeywordLight(_lit, haloKeyword, .75f) : _lit,
+                item.Halo * (item.ActiveColor.HasValue ? 1.25f : 1), lightCore: true);
+        }
+        for (int i = 0; i < visible.Length; i++)
+        {
+            ref readonly var item = ref visible[i];
+            p.GlyphCentered(item.Glyph, item.Pose.Position.X, item.Pose.Position.Y, item.Pose.Font, item.Color,
+                item.Opacity, item.Pose.Rotation, letterSpacing: .04f, paperWhite: item.Lit);
+        }
+        for (int i = 0; i < visible.Length; i++)
+        {
+            ref readonly var item = ref visible[i];
+            float starAlpha = item.StarStrength * item.Flash * .55f;
+            float size = item.Pose.Font * item.Star.W * (.8f + .5f * item.Flash);
+            p.Shape(18, item.Pose.Position.X + item.Pose.Font * item.Star.X - size * .5f,
+                item.Pose.Position.Y + item.Pose.Font * item.Star.Y - size * .5f, size, size,
+                item.ActiveColor is { } starKeyword ? Vector3.Lerp(KeywordLight(_lit, starKeyword, .55f), Vector3.One, .35f) : Vector3.Lerp(_lit, Vector3.One, .5f),
+                starAlpha, rotation: item.Star.Z * (1 + (1 - item.Flash) * .6f), lightCore: true);
         }
     }
     private static Vector3 KeywordLight(Vector3 light, Vector3 keyword, float amount)

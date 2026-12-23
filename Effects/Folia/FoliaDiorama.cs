@@ -125,7 +125,7 @@ internal sealed partial class FoliaDiorama
         {
             var current = _lines[li];
             var text = atlas.Lines[li];
-            float opacity = li - index switch
+            float opacity = (li - index) switch
             {
                 -2 => .1f,
                 -1 => .3f,

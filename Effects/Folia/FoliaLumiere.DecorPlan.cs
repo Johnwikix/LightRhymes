@@ -113,10 +113,8 @@ internal sealed partial class FoliaLumiere
             {
                 var line = text[li];
                 var eligible = new List<int>(line.Timeline.Length);
-                for (int i = 0; i < line.Timeline.Length; i++)
+                for (int i = 0; i < line.Timeline.Length && i < line.ReferenceTimeline.Length; i++)
                 {
-                    if (i >= line.ReferenceTimeline.Length)
-                        throw new InvalidOperationException("Lumiere burst layout has no reference timing for a glyph.");
                     if (!FoliaLyricLayoutWords.Trim(line.ReferenceTimeline[i].Text).IsEmpty)
                         eligible.Add(i);
                 }

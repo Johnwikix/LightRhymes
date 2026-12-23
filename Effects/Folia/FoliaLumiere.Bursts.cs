@@ -32,6 +32,9 @@ internal sealed partial class FoliaLumiere
                 continue;
             if (++count > 14)
                 break;
+            if (burst.Line < 0 || burst.Line >= atlas.Lines.Length || burst.Glyph < 0
+                || burst.Glyph >= atlas.Lines[burst.Line].Glyphs.Length || burst.Glyph >= _window.GlyphCount(burst.Line))
+                continue;
             _window.BeginLine(burst.Line);
             var anchor = _window.Resolve(burst.Glyph);
             float length = anchor.Font * burst.Size;

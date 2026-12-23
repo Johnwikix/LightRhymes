@@ -175,7 +175,7 @@ internal sealed unsafe class FoliaGpuGlyphAtlas : IDisposable
     {
         [StructLayout(LayoutKind.Sequential)]
         private struct Job { internal uint X, Y, Width, Height, Page, FirstContour, ContourCount, FirstEdge; internal Vector4 Offset; }
-        private readonly record struct CpuCopy(FoliaCachedGlyph Entry, ulong DistanceOffset, ulong ShadowOffset, uint DistancePitch, uint ShadowPitch);
+        private readonly record struct CpuCopy(FoliaCachedGlyph Entry, byte[] Tile, ulong DistanceOffset, ulong ShadowOffset, uint DistancePitch, uint ShadowPitch);
         private readonly FoliaGpuGlyphAtlas _owner;
         private readonly FoliaCachedGlyph[] _entries;
         private readonly CpuCopy[] _copies;
@@ -199,13 +199,13 @@ internal sealed unsafe class FoliaGpuGlyphAtlas : IDisposable
                 foreach (var entry in entries)
                 {
                     var r = entry.Rect;
-                    if (entry.CpuTile != null)
+                    if (entry.CpuTile is { } cpuTile)
                     {
                         size = Align(size, 512); ulong distance = size;
                         uint dp = (uint)Align((ulong)r.Width * 8, 256); size += dp * (ulong)r.Height;
                         size = Align(size, 512); ulong shadow = size;
                         uint sp = (uint)Align((ulong)r.Width, 256); size += sp * (ulong)r.Height;
-                        copies.Add(new(entry, distance, shadow, dp, sp));
+                        copies.Add(new(entry, cpuTile, distance, shadow, dp, sp));
                         continue;
                     }
                     var source = entry.Source;
@@ -225,7 +225,7 @@ internal sealed unsafe class FoliaGpuGlyphAtlas : IDisposable
                     byte* target = _pixels.Map<byte>(0);
                     foreach (var copy in _copies)
                     {
-                        var r = copy.Entry.Rect; byte[] tile = copy.Entry.CpuTile!;
+                        var r = copy.Entry.Rect; byte[] tile = copy.Tile;
                         for (int y = 0; y < r.Height; y++)
                         {
                             tile.AsSpan(y * r.Width * 8, r.Width * 8).CopyTo(new Span<byte>(target + copy.DistanceOffset + y * copy.DistancePitch, r.Width * 8));
@@ -287,9 +287,17 @@ internal sealed unsafe class FoliaGpuGlyphAtlas : IDisposable
         {
             var resource = _owner._device.CreateCommittedResource(new HeapProperties(HeapType.Upload), HeapFlags.None,
                 ResourceDescription.Buffer((ulong)Math.Max(16, values.Length * sizeof(T))), ResourceStates.GenericRead);
-            values.CopyTo(new Span<T>(resource.Map<T>(0), values.Length));
-            resource.Unmap(0);
-            return resource;
+            try
+            {
+                values.CopyTo(new Span<T>(resource.Map<T>(0), values.Length));
+                resource.Unmap(0);
+                return resource;
+            }
+            catch
+            {
+                resource.Dispose();
+                throw;
+            }
         }
         private void Uav(ID3D12Resource resource, CpuDescriptorHandle handle) => _owner._device.CreateUnorderedAccessView(resource, null,
             new UnorderedAccessViewDescription { Format = resource.Description.Format, ViewDimension = UnorderedAccessViewDimension.Texture2DArray,
@@ -357,7 +365,14 @@ internal sealed unsafe class FoliaGpuGlyphAtlas : IDisposable
             _completed = true;
             _owner.Generated += _jobCount;
             _owner.CpuUploaded += _copies.Length;
-            foreach (var glyph in _entries) { glyph.Resident = true; glyph.CpuTile = null; }
+            foreach (var glyph in _entries)
+            {
+                lock (glyph.StateGate)
+                {
+                    glyph.Resident = true;
+                    glyph.CpuTile = null;
+                }
+            }
         }
         public void Dispose()
         {

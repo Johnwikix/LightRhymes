@@ -8,6 +8,7 @@ internal sealed unsafe partial class FoliaGpuEffect
     private void ResizeLatent()
     {
         Rendering.GpuGraphics.DisposeResource(_latentTarget);
+        _latentTarget = null;
         _latentTarget = Texture(Format.R16G16B16A16_Float, ResourceStates.PixelShaderResource, ResourceFlags.AllowRenderTarget);
         _device.CreateRenderTargetView(_latentTarget, null, Rtv(4));
     }

@@ -54,10 +54,19 @@ internal sealed record FoliaSong(string Title, string Artist, FoliaLine[] Lines,
         if (data?.Lines is not { Count: > 0 } source)
             return [];
         var translations = string.IsNullOrWhiteSpace(translation) ? null : ParseRaw(translation)?.Lines;
-        var result = new List<FoliaLine>(source.Count);
+        var ordered = new List<ILineInfo>(source.Count);
         for (int i = 0; i < source.Count; i++)
         {
-            var line = source[i];
+            if (source[i].StartTime is int)
+                ordered.Add(source[i]);
+        }
+        // Stable sort by timestamp before computing end boundaries so multi-timestamp LRC
+        // chorus tags and unsorted entries cannot stretch an earlier line to song end.
+        ordered.Sort(static (a, b) => (a.StartTime ?? 0).CompareTo(b.StartTime ?? 0));
+        var result = new List<FoliaLine>(ordered.Count);
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            var line = ordered[i];
             if (string.IsNullOrWhiteSpace(line.Text) || line.StartTime is not int milliseconds)
                 continue;
             double start = milliseconds / 1000d;
@@ -68,9 +77,9 @@ internal sealed record FoliaSong(string Title, string Artist, FoliaLine[] Lines,
             // Like HighlightEndMs in the reference player, retain completed lyrics until the next entrance.
             double end = sourceEnd;
             bool hasNextEntrance = false;
-            for (int nextIndex = i + 1; nextIndex < source.Count; nextIndex++)
+            for (int nextIndex = i + 1; nextIndex < ordered.Count; nextIndex++)
             {
-                if (source[nextIndex].StartTime is not int next || next <= milliseconds) continue;
+                if (ordered[nextIndex].StartTime is not int next || next <= milliseconds) continue;
                 end = Math.Max(end, next / 1000d);
                 hasNextEntrance = true;
                 break;
@@ -78,7 +87,6 @@ internal sealed record FoliaSong(string Title, string Artist, FoliaLine[] Lines,
             if (!hasNextEntrance)
                 end = Math.Max(end, Math.Max(start + 4, duration));
             var words = new List<FoliaWord>();
-            bool synced = line is SyllableLineInfo { Syllables.Count: > 0 };
             if (line is SyllableLineInfo syllable)
             {
                 foreach (var word in syllable.Syllables)
@@ -92,7 +100,8 @@ internal sealed record FoliaSong(string Title, string Artist, FoliaLine[] Lines,
                         words.Add(new(word.Text, word.StartTime / 1000d, Math.Max(word.StartTime + 1, word.EndTime) / 1000d));
                 }
             }
-            if (words.Count == 0)
+            bool synced = words.Count > 0;
+            if (!synced)
             {
                 // Line-only lyrics have no syllable timing. Build linguistic words for layout and
                 // a bounded display timeline, without promoting them to real word synchronization.
@@ -102,7 +111,6 @@ internal sealed record FoliaSong(string Title, string Artist, FoliaLine[] Lines,
             string sub = NormalizeTranslation((line as IFullLineInfo)?.ChineseTranslation ?? line.SubLine?.Text);
             result.Add(new(line.Text, sub, start, Math.Max(start + .01, end), words.ToArray(), synced));
         }
-        result.Sort(static (a, b) => a.Start.CompareTo(b.Start));
         if (translations is { Count: > 0 } && result.Count > 0)
             MatchTranslations(result, translations);
         // Folia's text fallback marks only the most repeated trimmed lines; no audio model is required.

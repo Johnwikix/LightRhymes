@@ -21,7 +21,8 @@ internal sealed class FoliaCachedGlyph(FoliaGlyphKey key, FoliaGlyphSource sourc
     internal int Owners;
     internal long LastUse;
     internal volatile bool Resident;
-    internal byte[]? CpuTile;
+    internal volatile byte[]? CpuTile;
+    internal readonly object StateGate = new();
 }
 
 internal sealed class FoliaAtlasCapacityException() : Exception("The live glyph scenes exceed the incremental atlas capacity.");
@@ -190,7 +191,12 @@ internal sealed class FoliaGlyphStore : IDisposable
             token.ThrowIfCancellationRequested();
             if (glyph.Resident || useGpu && glyph.Source.Outline.CanGenerateOnGpu || glyph.CpuTile != null) continue;
             var source = glyph.Source;
-            glyph.CpuTile = FoliaGlyphCache.Get(source.Outline, source.Width, source.Height, source.X, source.Y, field, coverage, horizontal, kernel);
+            var tile = FoliaGlyphCache.Get(source.Outline, source.Width, source.Height, source.X, source.Y, field, coverage, horizontal, kernel);
+            lock (glyph.StateGate)
+            {
+                if (!glyph.Resident)
+                    glyph.CpuTile = tile;
+            }
         }
     }
 

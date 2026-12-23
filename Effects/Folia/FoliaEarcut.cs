@@ -396,6 +396,7 @@ internal static class FoliaEarcut
 
             // Search the first visible outer edge to the left of the hole.
             var blocks = _blocks!.AsSpan(0, _blockCount);
+            bool fullRingScanned = false;
             foreach (ref Block block in blocks)
             {
                 CheckCancellation();
@@ -403,6 +404,11 @@ internal static class FoliaEarcut
                     continue;
                 Node stop = block.Stop = LiveNode(block.Stop);
                 Node point = block.Head = LiveNode(block.Head);
+                if (point == stop)
+                {
+                    if (fullRingScanned) continue;
+                    fullRingScanned = true;
+                }
                 do
                 {
                     if (point.Previous.Next == point)
@@ -429,6 +435,7 @@ internal static class FoliaEarcut
             double mx = candidate.X, my = candidate.Y;
             double minY = Math.Min(hy, my), maxY = Math.Max(hy, my);
             double tanMin = double.PositiveInfinity;
+            fullRingScanned = false;
             foreach (ref Block block in blocks)
             {
                 CheckCancellation();
@@ -436,6 +443,11 @@ internal static class FoliaEarcut
                     continue;
                 Node stop = block.Stop = LiveNode(block.Stop);
                 Node point = block.Head = LiveNode(block.Head);
+                if (point == stop)
+                {
+                    if (fullRingScanned) continue;
+                    fullRingScanned = true;
+                }
                 do
                 {
                     if (point.Previous.Next == point && hx >= point.X && point.X >= mx && hx != point.X

@@ -98,13 +98,18 @@ internal sealed partial class FoliaLumiere
             float y = (beamA.Y + beamA.W * distance + beamA.Z * across) * p.Height;
             float alpha = presence * (.05f + .4f * Illumination(x / p.Height, y / p.Height));
             float split = .05f * MathF.Pow(age, 1.3f);
+            if (echo.Line < 0 || echo.Line >= atlas.Lines.Length)
+                continue;
             var line = atlas.Lines[echo.Line];
+            int endIdx = Math.Min(echo.End, line.Glyphs.Length);
+            if (echo.First < 0 || echo.First >= endIdx)
+                continue;
             float left = line.Glyphs[echo.First].Offset;
-            ref readonly var end = ref line.Glyphs[echo.End - 1];
-            float right = end.Offset + end.Glyph.Advance + .04f * (echo.End - echo.First);
+            ref readonly var end = ref line.Glyphs[endIdx - 1];
+            float right = end.Offset + end.Glyph.Advance + .04f * (endIdx - echo.First);
             float middle = (left + right) * .5f;
             int first = p.Count;
-            for (int gi = echo.First; gi < echo.End; gi++)
+            for (int gi = echo.First; gi < endIdx && gi - echo.First < echo.Glyphs.Length; gi++)
             {
                 ref readonly var glyph = ref line.Glyphs[gi];
                 var meta = echo.Glyphs[gi - echo.First];

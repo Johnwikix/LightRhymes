@@ -100,7 +100,7 @@ internal sealed partial class FoliaHanabi
                 token.ThrowIfCancellationRequested();
                 var shot = paragraph.Shots[si];
                 var timing = timeline.Shots[si];
-                _paragraph[index] = pi;
+                _paragraph[index] = paragraphStarts.Count - 1;
                 _profiles[index] = FoliaHanabiProfiles.Index(shot.Kind);
                 FoliaHanabiProfile profile = FoliaHanabiProfiles.All[_profiles[index]];
                 FoliaHanabiRegion region = profile.Region;

@@ -283,7 +283,7 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
             RasterizerState = new() { CullMode = CullMode.None, FillMode = FillMode.Solid },
             DepthStencilState = new() { DepthEnable = temporal, DepthWriteMask = DepthWriteMask.All, DepthFunc = ComparisonFunction.Always, StencilEnable = false }
         };
-        string layout = $"Folia/{_rootLayoutKey}/v{pipelineVersion}/{file}/{vs}/{ps}/{sprites}/{temporal}/{screen}";
+        string layout = $"Folia/{_rootLayoutKey}/v{pipelineVersion}/{file}/{vs}/{ps}/{sprites}/{temporal}/{screen}/{target}";
         preparation?.ThrowIfCancellationRequested();
         return preparation.HasValue
             ? GpuPipelineCache.CreateBackgroundGraphics(_device, description, layout, _pipelineGeneration)
@@ -316,6 +316,7 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
         {
             ReleaseStageTargets();
             GpuGraphics.DisposeResource(_textures[3]);
+            _textures[3] = null;
             const Format stageFormat = Format.R16G16B16A16_Float;
             _textures[3] = Texture(stageFormat, ResourceStates.PixelShaderResource, ResourceFlags.AllowRenderTarget,
                 new ClearValue(stageFormat, WenflashPaper));
@@ -618,6 +619,7 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
                 if (_clockVertices == null || _clockVertices.Description.Width < bytes)
                 {
                     GpuGraphics.DisposeResource(_clockVertices);
+                    _clockVertices = null;
                     _clockVertices = _device.CreateCommittedResource(new HeapProperties(HeapType.Upload), HeapFlags.None,
                         ResourceDescription.Buffer(bytes), ResourceStates.GenericRead);
                 }

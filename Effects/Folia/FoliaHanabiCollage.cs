@@ -17,7 +17,7 @@ internal readonly record struct FoliaHanabiCollage(string Kind, string Style, Ve
         double start = FoliaPlanNumber.ToSingle(item.At), duration = FoliaPlanNumber.ToSingle(item.Duration);
         double end = item.ExitAt is { } exit ? FoliaPlanNumber.ToSingle(exit) : (float)(start + duration * .72);
         double fade = item.ExitDuration is { } exitDuration ? FoliaPlanNumber.ToSingle(exitDuration) : (float)(duration * .28);
-        int rgb = item.Color ?? (item.Bar != 0 ? (int)FoliaPlanNumber.ToSingle(item.Bar) : 0xffbbde);
+        int rgb = item.Color ?? 0xffbbde;
         bool front = item.Front || item.Kind is "label" or "pop" or "whoosh" or "floater" or "tape";
         var glyphs = BuildText(item.Label, atlas, out float advance);
         return new(item.Kind, item.Style, new(FoliaPlanNumber.ToSingle(item.X), FoliaPlanNumber.ToSingle(item.Y)), new(width, height),

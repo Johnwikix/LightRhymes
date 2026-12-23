@@ -235,6 +235,13 @@ internal sealed partial class FoliaNebbia
             }
             if (i == plans.Length - 1)
                 plans[i] = plans[i] with { FogAt = Math.Min(plans[i].FogAt, end + 1.3) };
+            // Ink visibility ends at FogAt + 4, while wet-ink beads fade over [FogAt + 4, FogAt + 16].
+            // Extend Gone after overlap checks so beads finish fading without altering line-yield timing.
+            double beadEnd = plans[i].FogAt + 16;
+            double extendedGone = double.IsFinite(plans[i].YieldAt) && !double.IsFinite(plans[i].BreathAt)
+                ? Math.Max(plans[i].Gone, Math.Min(beadEnd, plans[i].YieldAt + .4))
+                : Math.Max(plans[i].Gone, beadEnd);
+            plans[i] = plans[i] with { Gone = extendedGone };
         }
         return plans;
     }

@@ -28,13 +28,13 @@ internal sealed partial class FoliaLumiereGeometry
         _decayDelay = decay.Y;
         float left = Math.Max(30, width * .065f) / height + .04f;
         float top = Math.Max(30, height * .085f) / height + .035f;
-        _band = new(left, width / height - left, top, Math.Max(top + .2f, .8f));
+        _band = new(left, Math.Max(left + .2f, width / height - left), top, Math.Max(top + .2f, .8f));
         _columnCap = (_band.W - _band.Z) * height;
         _typography = typography;
         _lines = lines;
         _moves = new Move[lyrics.Length + 1];
         int maximumGlyphs = 0;
-        foreach (var line in lyrics)
+        foreach (var line in lines)
             maximumGlyphs = Math.Max(maximumGlyphs, line.Glyphs.Length);
         _trailPoints = new Vector2[maximumGlyphs * 21];
     }
@@ -48,7 +48,7 @@ internal sealed partial class FoliaLumiereGeometry
         double left = Math.Max(30, w * .065) / h + .04;
         double top = Math.Max(30, h * .085) / h + .035;
         double columnCap = (Math.Max(top + .2, .8) - top) * h;
-        double horizontal = (aspect - left - left) * h;
+        double horizontal = Math.Max(.2, aspect - left - left) * h;
         string seed = atlas.Seed + ":" + program.Id;
 
         var source = new LyricInput[atlas.Lines.Length];

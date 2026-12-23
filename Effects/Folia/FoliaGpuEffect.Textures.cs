@@ -32,6 +32,8 @@ internal sealed unsafe partial class FoliaGpuEffect
     {
         _textures[slot]?.Dispose();
         _uploads[slot]?.Dispose();
+        _textures[slot] = null;
+        _uploads[slot] = null;
         int bytesPerPixel = ImagePixelSize(format);
         uint pitch = (uint)((width * bytesPerPixel + 255) & ~255);
         _uploads[slot] = _device.CreateCommittedResource(new HeapProperties(HeapType.Upload), HeapFlags.None, ResourceDescription.Buffer(pitch * (ulong)height), ResourceStates.GenericRead);

@@ -92,10 +92,8 @@ internal static partial class FoliaTiltSentences
                 int open = part.Text.IndexOf(BoundaryPairs[i]);
                 if (open < 0 || open > bestOpen)
                     continue;
-                // Bracket definitions use non-global regexes, whose exec ignores lastIndex.
-                // The quote definitions use indexOf with the explicit starting offset.
-                int close = part.Text.IndexOf(BoundaryPairs[i + 1], i >= BoundaryPairs.Length - 4 ? open + 1 : 0);
-                if (close >= 0 && (open < bestOpen || close + 1 > bestEnd))
+                int close = part.Text.IndexOf(BoundaryPairs[i + 1], open + 1);
+                if (close > open && (open < bestOpen || close + 1 > bestEnd))
                 {
                     bestOpen = open;
                     bestEnd = close + 1;
@@ -258,6 +256,10 @@ internal static partial class FoliaTiltSentences
                 }
         }
         string chosen = sentences[bestIndex];
+        if (bestOffset > 0 && bestOffset < chosen.Length && char.IsLowSurrogate(chosen[bestOffset]))
+            bestOffset--;
+        if (bestOffset <= 0 || bestOffset >= chosen.Length)
+            return false;
         sentences[bestIndex] = chosen[..bestOffset];
         sentences.Insert(bestIndex + 1, chosen[bestOffset..]);
         return true;

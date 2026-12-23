@@ -179,7 +179,7 @@ internal sealed partial class WenflashLyricStage
         var ranked = new List<(int Index, double Roll)>(widths.Length);
         var accents = new List<int>(widths.Length);
         for (int i = 0; i < widths.Length; i++)
-            if (Rune.IsLetterOrDigit(Rune.GetRuneAt(line.Timeline[i].Text, 0)))
+            if (Rune.TryGetRuneAt(line.Timeline[i].Text, 0, out var rune) && Rune.IsLetterOrDigit(rune))
                 accents.Add(i);
         int emphasized = accents.Count >= 2 && Roll(seed, 0, 503) < .6
             ? accents[(int)(Roll(seed, 0, 509) * accents.Count)] : -1;
@@ -285,7 +285,7 @@ internal sealed partial class WenflashLyricStage
             letters.Add(new(glyph, new(x + widths[i] * .5f, y), widths[i], font * scales[i], timing.Start,
                 timing.End, new Vector2(MathF.Cos(angle), MathF.Sin(angle)) * magnitude, rotation,
                 .6f + F(seed, salt, 163) * .3f, (int)(Roll(seed, salt, 193) * 7), keyword[i] ?? _ink,
-                isKeyword[i], glow[i], Rune.IsLetterOrDigit(Rune.GetRuneAt(timing.Text, 0)), glyph.AlphabeticBaseline + referenceInkMidpoint));
+                isKeyword[i], glow[i], Rune.TryGetRuneAt(timing.Text, 0, out var letterRune) && Rune.IsLetterOrDigit(letterRune), glyph.AlphabeticBaseline + referenceInkMidpoint));
             x += widths[i];
         }
         return letters.ToArray();

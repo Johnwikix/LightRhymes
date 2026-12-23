@@ -22,7 +22,7 @@ internal sealed class FoliaThemeResolver
         Vector3[][]? coverThemes = null;
         if (settings.Source != "preset")
         {
-            bool sameCover = _settings?.Source == "cover" && _settings.Seed == settings.Seed
+            bool sameCover = _settings != null && _settings.Source != "preset" && _settings.Seed == settings.Seed
                 && _input!.Title == input.Title && _input.Artist == input.Artist
                 && ReferenceEquals(_input.CoverRgba, input.CoverRgba)
                 && _input.CoverWidth == input.CoverWidth && _input.CoverHeight == input.CoverHeight;
@@ -32,7 +32,7 @@ internal sealed class FoliaThemeResolver
         else
         {
             var colors = Colors(settings);
-            palette = _song != null && _settings?.Source != "cover" && Colors(_settings!) == colors ? _song.Palette
+            palette = _song != null && _settings?.Source == "preset" && Colors(_settings!) == colors ? _song.Palette
                 : [FoliaThemePlanner.Rgb(colors.Background), FoliaThemePlanner.Rgb(colors.Primary),
                     FoliaThemePlanner.Rgb(colors.Secondary), FoliaThemePlanner.Rgb(colors.Accent)];
         }

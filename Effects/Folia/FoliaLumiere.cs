@@ -158,8 +158,10 @@ internal sealed partial class FoliaLumiere
             float progress = (float)(time - begin) / 3.6f;
             foreach (var path in shot.Profile.Paths)
             {
-                if (!settings.FoliaLumiereLineArt || settings.FoliaLumiereTextOnly || painter.Remaining < 2300 || path.Points.Length < 2)
+                if (!settings.FoliaLumiereLineArt || settings.FoliaLumiereTextOnly || painter.Remaining < 2300)
                     break;
+                if (path.Points.Length < 2)
+                    continue;
                 float draw = Math.Clamp((progress - path.Style.Z) / Math.Max(.001f, path.Style.W), 0, 1);
                 float amount = (1 - MathF.Pow(1 - draw, 3)) * path.Lengths[^1];
                 var midpoint = path.Points[path.Points.Length / 2];

@@ -5,6 +5,7 @@ namespace WinExSpectrumTest.Effects.Folia;
 
 internal sealed partial class FoliaLumiereGeometry
 {
+    internal int GlyphCount(int line) => Math.Min(_lines[line].Glyphs.Length, _lyrics[line].Glyphs.Length);
     internal Vector4 Star(int index) => _lines[_activeLine].Glyphs[index].Star;
     internal float StarStrength(in Pose pose) => _transform.Alpha * Shield(_activeLine, pose.Position, pose.Font * .5f, pose.Flying);
 
@@ -19,6 +20,9 @@ internal sealed partial class FoliaLumiereGeometry
             return;
         var flows = _lines[_activeLine].Flows;
         int orient = _transform.Orient >= .5f ? 2 : 0;
+        int spotCount = Math.Min(glyphs.Length, Math.Min(flows[orient].Spots.Length, flows[orient + 1].Spots.Length));
+        if (spotCount == 0)
+            return;
         Vector2 local = default;
         for (int sample = 0; sample < 8; sample++)
         {
@@ -26,8 +30,8 @@ internal sealed partial class FoliaLumiereGeometry
             float position = 0;
             foreach (ref readonly var glyph in glyphs.AsSpan())
                 position += Clamp((float)((time - glyph.Start) / Math.Max(.001, glyph.End - glyph.Start)));
-            position = Math.Clamp(position - .5f, 0, glyphs.Length - 1);
-            int lower = (int)position, upper = Math.Min(glyphs.Length - 1, lower + 1);
+            position = Math.Clamp(position - .5f, 0, spotCount - 1);
+            int lower = (int)position, upper = Math.Min(spotCount - 1, lower + 1);
             var a = Vector2.Lerp(flows[orient].Spots[lower], flows[orient].Spots[upper], position - lower);
             var b = Vector2.Lerp(flows[orient + 1].Spots[lower], flows[orient + 1].Spots[upper], position - lower);
             local += Vector2.Lerp(a, b, _transform.Wrap) / 8;
@@ -49,7 +53,7 @@ internal sealed partial class FoliaLumiereGeometry
         if (time - from < .001)
             return;
         var line = _lines[_activeLine];
-        int count = line.Glyphs.Length;
+        int count = GlyphCount(_activeLine);
         bool flying = false;
         // Most slides do not fly. Inspect the small transform history before resolving every
         // glyph at 21 sample times; those discarded poses were the dominant CPU frame cost.

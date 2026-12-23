@@ -2,6 +2,19 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-23 修复辞曲新境核心、字形纠错着色器及多歌词场景缺陷
+
+- `Effects/Folia/Shaders/GlyphCorrection.hlsl` 修复 `DiagonalArtifact` 中 `0 / 0` `NaN` 绕过极值范围检查并误覆写 MSDF 边角的问题。
+- `Effects/Folia/FoliaGlyphStore.cs`、`Effects/Folia/FoliaGpuGlyphAtlas.cs` 将 `FoliaCachedGlyph.CpuTile` 设为 `volatile` 并经 `StateGate` 与 `Resident` 原子交接，避免渲染线程完成上传后后台回写造成永久滞留；`FoliaGlyphBatch.Buffer<T>` 补充 `Map` 异常资源释放。
+- `Effects/Folia/FoliaSong.cs` 改为先按时间戳稳定排序再计算行尾 `End` 与词级估计结束时间，并在 `FullSyllableInfo` 子项为空回退行级切词时重置 `WordSynced = false`。
+- `Effects/Folia/FoliaGpuEffect*.cs`、`Effects/Folia/FoliaBloom.cs` 释放旧 D3D12 资源后立即置空避免失败保留悬空引用；`FoliaGpuEffect.Pipeline` 缓存键纳入 `target` RTV 格式。
+- `Effects/Folia/FoliaEarcut.cs` 避免已清空分块反复全环扫描；`Effects/Folia/FoliaThemeResolver.cs` 修正 `Source` 缓存判断不对称及空 `_settings` 检查。
+- `Effects/Folia/FoliaDiorama.cs` 补上 `(li - index) switch` 括号，修复第 0 行不可见与整曲景深淡出失效。
+- `Effects/Folia/FoliaLumiere*.cs` 对齐字形与轨迹/爆闪/回声索引边界并修正 `_trailPoints` 容量，预分配 `_windowCache` 消除 3 层绘制的重复姿态与光照计算，钳位极窄竖屏 `MaxWidth`，线条循环空路径改 `continue`。
+- `Effects/Folia/FoliaNebbia.cs` 在重叠让行判定后将 `Gone` 延长至 `FogAt + 16`（无呼吸让行不超过 `YieldAt + 0.4`），让湿墨珠完成 12 秒淡出。
+- `Effects/Folia/FoliaHanabiCollage.cs` 移除将窗口栏像素高度 `item.Bar` 误转为 RGB 颜色的回退，恢复粉色默认标题栏；`Effects/Folia/FoliaHanabi.cs` 修正空段落跳过时的 `_paragraph` 索引。
+- `Effects/Folia/FoliaTiltSentences.cs` 阻止 `SplitByPairs` 匹配左括号前的右括号并保护中点回退不劈开 UTF-16 代理对；`Effects/Folia/WenflashLyricStage.cs` 改用 `Rune.TryGetRuneAt` 防止孤立代理码点抛异常。
+
 ## 2026-12-23 全局快捷键改为切换当前效果子模式
 
 - `ViewModel/SettingViewModel.TrayMenu.cs`、`VisualizerWindowManager.Policies.cs`、`Model/ShortcutSettings.cs` 将原「光迹万象上一个/下一个场景」快捷键命令改为 `PreviousSubMode` / `NextSubMode`，按当前活动效果循环切换其子模式（辞曲新境切换 `FoliaSettings.LyricModes`，光迹万象切换 `FoliaMachiScenes`，极光之环与音域回响无子模式时不操作；保留枚举名 `PreviousRayscapeScene` / `NextRayscapeScene` 以兼容既有 `shortcuts.json`）。
