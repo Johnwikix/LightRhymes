@@ -18,6 +18,7 @@ API int DlssGenerationCreate(ID3D12Device* device, ID3D12GraphicsCommandList* li
     try
     {
         auto context = std::make_unique<Context>();
+        context->mode = 7;
         context->device = device;
         context->outputWidth = width;
         context->outputHeight = height;
@@ -52,7 +53,7 @@ API unsigned int DlssGenerationGetMaxMultiplier(const Context* context) noexcept
 API int DlssGenerationEvaluateMulti(Context* context, ID3D12GraphicsCommandList* list,
     const DlssGenerationFrame* frame, unsigned int count, unsigned int index) noexcept
 {
-    if (!context || !index || index > count || count > context->generationCountMax ||
+    if (!context || context->mode != 7 || !index || index > count || count > context->generationCountMax ||
         !list || !frame || !frame->color || !frame->depth || !frame->motion ||
         !frame->interpolated || !frame->disable) return -1;
     try

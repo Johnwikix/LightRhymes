@@ -105,9 +105,9 @@ internal sealed partial class HardwareTelemetrySampler : IDisposable
         }
         if (token.IsCancellationRequested) return;
 
-        using var session = new SamplerSession();
         try
         {
+            using var session = new SamplerSession();
             // Take baseline sample for delta counters (CPU times, PDH rate counters, EMI energy).
             session.Prime();
             await Task.Delay(250, token).ConfigureAwait(false);
@@ -161,15 +161,25 @@ internal sealed partial class HardwareTelemetrySampler : IDisposable
         private ulong _prevProcKernel, _prevProcUser;
         private bool _hasCpuBaseline;
 
-        private readonly DxgiAdapterProbe _dxgi = new();
+        private readonly DxgiAdapterProbe _dxgi;
         private readonly IGpuTelemetryProbe? _gpuProbe;
         private readonly PdhProbe _pdh;
-        private readonly EmiPowerProbe _emi = new();
+        private readonly EmiPowerProbe _emi;
 
         internal SamplerSession()
         {
-            _gpuProbe = CreateGpuProbe(_dxgi);
-            _pdh = new PdhProbe(_dxgi.AdapterLuidTag, _pidTag, enableEnergyMeterFallback: !_emi.IsAvailable);
+            try
+            {
+                _dxgi = new DxgiAdapterProbe();
+                _emi = new EmiPowerProbe();
+                _gpuProbe = CreateGpuProbe(_dxgi);
+                _pdh = new PdhProbe(_dxgi.AdapterLuidTag, _pidTag, enableEnergyMeterFallback: !_emi.IsAvailable);
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
         }
 
         private static IGpuTelemetryProbe? CreateGpuProbe(DxgiAdapterProbe dxgi)
@@ -279,10 +289,10 @@ internal sealed partial class HardwareTelemetrySampler : IDisposable
 
         public void Dispose()
         {
-            try { _emi.Dispose(); } catch (Exception ex) { AppLog.Caught(ex); }
-            try { _pdh.Dispose(); } catch (Exception ex) { AppLog.Caught(ex); }
+            try { _emi?.Dispose(); } catch (Exception ex) { AppLog.Caught(ex); }
+            try { _pdh?.Dispose(); } catch (Exception ex) { AppLog.Caught(ex); }
             try { _gpuProbe?.Dispose(); } catch (Exception ex) { AppLog.Caught(ex); }
-            try { _dxgi.Dispose(); } catch (Exception ex) { AppLog.Caught(ex); }
+            try { _dxgi?.Dispose(); } catch (Exception ex) { AppLog.Caught(ex); }
         }
     }
 
@@ -353,12 +363,16 @@ internal sealed partial class HardwareTelemetrySampler : IDisposable
             try
             {
                 using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
-                for (uint i = 0; factory.EnumAdapters1(i, out var candidate).Success; i++)
+                using var factory6 = factory.QueryInterfaceOrNull<IDXGIFactory6>();
+                IDXGIAdapter1? selected = factory6 != null
+                    ? SelectAdapter(i => factory6.EnumAdapterByGpuPreference<IDXGIAdapter1>(i, GpuPreference.HighPerformance, out var adapter).Success ? adapter : null)
+                    : null;
+                selected ??= SelectAdapter(i => factory.EnumAdapters1(i, out var adapter).Success ? adapter : null);
+                if (selected != null)
                 {
-                    using (candidate)
+                    using (selected)
                     {
-                        var desc = candidate.Description1;
-                        if ((desc.Flags & AdapterFlags.Software) != 0) continue;
+                        var desc = selected.Description1;
                         AdapterName = desc.Description?.Trim();
                         _dedicatedTotal = desc.DedicatedVideoMemory;
                         long luid = System.Runtime.CompilerServices.Unsafe.BitCast<Vortice.Luid, long>(desc.Luid);
@@ -370,12 +384,22 @@ internal sealed partial class HardwareTelemetrySampler : IDisposable
                         uint low = unchecked((uint)(luid & 0xFFFFFFFF));
                         uint high = unchecked((uint)((luid >> 32) & 0xFFFFFFFF));
                         AdapterLuidTag = $"luid_0x{high:X8}_0x{low:X8}";
-                        _adapter = candidate.QueryInterfaceOrNull<IDXGIAdapter3>();
-                        break;
+                        _adapter = selected.QueryInterfaceOrNull<IDXGIAdapter3>();
                     }
                 }
             }
             catch (Exception ex) { AppLog.Caught(ex); }
+        }
+
+        private static IDXGIAdapter1? SelectAdapter(Func<uint, IDXGIAdapter1?> next)
+        {
+            for (uint i = 0; ; i++)
+            {
+                var candidate = next(i);
+                if (candidate == null) return null;
+                if ((candidate.Description1.Flags & AdapterFlags.Software) == 0) return candidate;
+                candidate.Dispose();
+            }
         }
 
         internal void ReadMemory(out ulong? processUsed, out ulong? totalDedicated)

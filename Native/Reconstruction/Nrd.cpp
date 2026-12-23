@@ -436,6 +436,7 @@ struct NrdContext {
 API int NrdAvailable() noexcept {
     try { NrdApi api; return 1; }
     catch (const std::exception& e) { strncpy_s(diagnostic, e.what(), _TRUNCATE); return 0; }
+    catch (...) { strcpy_s(diagnostic, "Unknown NRD availability error"); return 0; }
 }
 API const char* NrdDiagnostic() noexcept { return diagnostic; }
 static int CreateDenoiser(ID3D12Device* device, uint32_t width, uint32_t height, NrdContext** output,

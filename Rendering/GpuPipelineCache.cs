@@ -17,15 +17,16 @@ namespace WinExSpectrumTest.Rendering;
 internal static class GpuPipelineCache
 {
     private static readonly object Gate = new();
+    private static readonly object DiskGate = new();
     private static long _cacheGeneration;
     internal static long Generation => Interlocked.Read(ref _cacheGeneration);
-    private static readonly string CacheDirectory = GetCacheDirectory();
-    private static string GetCacheDirectory()
+    private static readonly string CacheDirectory = ResolveCacheDirectory("PipelineCache");
+    internal static string ResolveCacheDirectory(string name)
     {
-        try { return Path.Combine(Windows.Storage.ApplicationData.Current.LocalCacheFolder.Path, "PipelineCache"); }
+        try { return Path.Combine(Windows.Storage.ApplicationData.Current.LocalCacheFolder.Path, name); }
         catch (Exception ex) when (ex is InvalidOperationException or COMException)
         {
-            return RenderCacheFile.DirectoryFor("PipelineCache");
+            return RenderCacheFile.DirectoryFor(name);
         }
     }
     private static readonly Dictionary<(nint Device, string Key), ID3D12PipelineState> Pipelines = new();
@@ -165,11 +166,9 @@ internal static class GpuPipelineCache
 
     internal static void ClearForRebuild()
     {
-        lock (Gate)
-        {
-            ReleaseDeviceCache();
+        ReleaseDeviceCache();
+        lock (DiskGate)
             RenderCacheFile.Clear(CacheDirectory);
-        }
     }
 
     // A trace PSO can take seconds to compile. Its worker owns the returned COM reference
@@ -269,8 +268,9 @@ internal static class GpuPipelineCache
             using var blob = pipeline.CachedBlob;
             byte[] bytes = new byte[checked((int)(ulong)blob.BufferSize)];
             Marshal.Copy(blob.BufferPointer, bytes, 0, bytes.Length);
-            lock (Gate)
-                if (_cacheGeneration == generation) RenderCacheFile.Write(CacheDirectory, key, bytes);
+            lock (DiskGate)
+                if (Interlocked.Read(ref _cacheGeneration) == generation)
+                    RenderCacheFile.Write(CacheDirectory, key, bytes);
         }
         catch (SharpGenException error) { AppLog.Caught(error); }
     }
@@ -285,6 +285,23 @@ internal static class GpuPipelineCache
             foreach (var pipeline in Pipelines.Values) pipeline.Dispose();
             Pipelines.Clear();
             Drivers.Clear();
+        }
+    }
+
+    internal static void ReleaseDeviceCache(nint devicePointer)
+    {
+        lock (Gate)
+        {
+            List<(nint Device, string Key)>? remove = null;
+            foreach (var entry in Pipelines)
+            {
+                if (entry.Key.Device != devicePointer) continue;
+                entry.Value.Dispose();
+                (remove ??= []).Add(entry.Key);
+            }
+            if (remove != null)
+                foreach (var key in remove) Pipelines.Remove(key);
+            Drivers.Remove(devicePointer);
         }
     }
 }

@@ -1,6 +1,6 @@
 param([switch]$HeadersOnly, [switch]$VerifyOnly)
 $ErrorActionPreference = 'Stop'
-$hashes = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'checksums.json') -Raw | ConvertFrom-Json -AsHashtable
+$hashes = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'checksums.json') -Raw | ConvertFrom-Json
 function Confirm-Hash([string]$Path, [string]$Expected) {
     if (-not $Expected -or (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ine $Expected) {
         throw "SDK checksum mismatch: $Path. Restore the pinned upstream file before building."
@@ -27,14 +27,22 @@ foreach ($package in $packages) {
     foreach ($file in $package.Files) {
         if ($HeadersOnly -and $file -match '\.(dll|lib)$') { continue }
         $destination = Join-Path $PSScriptRoot "$($package.Name)/$file"
-        $expected = $hashes["$($package.Name)/$file"]
+        $key = "$($package.Name)/$file"
+        $prop = $hashes.PSObject.Properties[$key]
+        $expected = if ($prop) { $prop.Value } else { $null }
         if (Test-Path -LiteralPath $destination) { Confirm-Hash $destination $expected; continue }
         if ($VerifyOnly) { throw "Missing SDK file: $destination. Run External/Upscalers/Restore.ps1." }
         New-Item -ItemType Directory -Force -Path (Split-Path $destination) | Out-Null
         $url = "https://raw.githubusercontent.com/$($package.Repo)/$($package.Commit)/$file"
         Write-Host "Restoring $($package.Name)/$file"
-        Invoke-WebRequest -Uri $url -OutFile "$destination.download"
-        Confirm-Hash "$destination.download" $expected
-        Move-Item -LiteralPath "$destination.download" -Destination $destination
+        $temp = "$destination.download"
+        try {
+            Invoke-WebRequest -Uri $url -OutFile $temp
+            Confirm-Hash $temp $expected
+            Move-Item -LiteralPath $temp -Destination $destination -Force
+        }
+        finally {
+            if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
+        }
     }
 }

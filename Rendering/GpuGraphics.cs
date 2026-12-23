@@ -826,6 +826,8 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
         _gpuDone.Dispose();
     }
 
+    internal void InvalidateDevice() => _deviceLease?.Invalidate();
+
     internal static void DisposeResource(IDisposable? resource)
     {
         try { resource?.Dispose(); }

@@ -14,7 +14,17 @@ $archives = @(
 )
 foreach ($archive in $archives) {
     $zip = Join-Path $cache ($archive.Name + '.zip')
-    if (-not (Test-Path -LiteralPath $zip)) { Invoke-WebRequest -Uri $archive.Url -OutFile $zip }
+    if (-not (Test-Path -LiteralPath $zip)) {
+        $temp = "$zip.download"
+        try {
+            Invoke-WebRequest -Uri $archive.Url -OutFile $temp
+            if ((Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash -ne $archive.Sha) { throw "Source archive checksum mismatch: $($archive.Name)" }
+            Move-Item -LiteralPath $temp -Destination $zip -Force
+        }
+        finally {
+            if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
+        }
+    }
     if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $archive.Sha) { throw "Source archive checksum mismatch: $($archive.Name)" }
     Expand-Archive -LiteralPath $zip -DestinationPath $cache -Force
 }

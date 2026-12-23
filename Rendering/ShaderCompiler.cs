@@ -20,13 +20,30 @@ internal static class ShaderCompiler
     private static readonly ConcurrentDictionary<(string Source, string Entry, string Profile), Lazy<byte[]>> Cache = new();
 
     private static readonly ReaderWriterLockSlim Maintenance = new();
+    private static string _runtimeCacheDirectory = PackagedCacheDirectory;
+    internal static string PackagedCacheDirectory => RenderCacheFile.DirectoryFor("ShaderCache");
+    internal static void ConfigureCacheDirectory(string directory)
+    {
+        if (!string.IsNullOrWhiteSpace(directory)) Volatile.Write(ref _runtimeCacheDirectory, directory);
+    }
+
     internal static byte[] Compile(string sourceText, string entry, string profile)
     {
         Maintenance.EnterReadLock();
         try
         {
-            return Cache.GetOrAdd((sourceText, entry, profile), static key => new Lazy<byte[]>(
-                () => CompileCore(key.Source, key.Entry, key.Profile), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+            var key = (sourceText, entry, profile);
+            var lazy = Cache.GetOrAdd(key, static k => new Lazy<byte[]>(
+                () => CompileCore(k.Source, k.Entry, k.Profile), LazyThreadSafetyMode.ExecutionAndPublication));
+            try
+            {
+                return lazy.Value;
+            }
+            catch
+            {
+                Cache.TryRemove(new System.Collections.Generic.KeyValuePair<(string, string, string), Lazy<byte[]>>(key, lazy));
+                throw;
+            }
         }
         finally { Maintenance.ExitReadLock(); }
     }
@@ -37,15 +54,16 @@ internal static class ShaderCompiler
         try
         {
             Cache.Clear();
-            RenderCacheFile.Clear(CacheDirectory);
+            string directory = CacheDirectory;
+            RenderCacheFile.Clear(directory);
             var completed = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
             catalog((source, entry, profile) =>
             {
                 string key = Key(source, entry, profile);
                 if (!completed.Add(key)) return;
                 byte[] bytes = CompileNative(source, entry, profile);
-                if (!RenderCacheFile.Write(CacheDirectory, key, bytes))
-                    throw new IOException("The application shader cache directory is not writable: " + CacheDirectory);
+                if (!RenderCacheFile.Write(directory, key, bytes))
+                    throw new IOException("The application shader cache directory is not writable: " + directory);
             });
             return completed.Count;
         }
@@ -55,7 +73,7 @@ internal static class ShaderCompiler
     private static int _compiled, _diskHits;
     internal static int CompilationCount => Volatile.Read(ref _compiled);
     internal static int DiskHitCount => Volatile.Read(ref _diskHits);
-    internal static string CacheDirectory => RenderCacheFile.DirectoryFor("ShaderCache");
+    internal static string CacheDirectory => Volatile.Read(ref _runtimeCacheDirectory);
 
     // Complete source, compiler options, entry point and target profile invalidate bytecode together.
     internal static string Key(string source, string entry, string profile)
@@ -65,22 +83,40 @@ internal static class ShaderCompiler
 
     private static bool UsesDxc(string profile) => profile.Contains("_6_", StringComparison.Ordinal);
 
-    internal static byte[] CompileToDirectory(string source, string entry, string profile, string directory)
+    private static byte[]? TryReadValid(string directory, string key)
     {
-        string key = Key(source, entry, profile);
         byte[]? cached = RenderCacheFile.Read(directory, key, 16 * 1024 * 1024);
         if (cached is { Length: >= 32 } && cached.AsSpan(0, 4).SequenceEqual("DXBC"u8))
         {
             Interlocked.Increment(ref _diskHits);
             return cached;
         }
+        return null;
+    }
+
+    internal static byte[] CompileToDirectory(string source, string entry, string profile, string directory)
+    {
+        string key = Key(source, entry, profile);
+        if (TryReadValid(directory, key) is { } cached) return cached;
         byte[] bytes = CompileNative(source, entry, profile);
-        RenderCacheFile.Write(directory, key, bytes);
+        if (!RenderCacheFile.Write(directory, key, bytes))
+            throw new IOException("Unable to write shader cache entry: " + Path.Combine(directory, key + ".bin"));
         return bytes;
     }
 
     private static byte[] CompileCore(string source, string entry, string profile)
-        => CompileToDirectory(source, entry, profile, CacheDirectory);
+    {
+        string key = Key(source, entry, profile);
+        string runtimeDirectory = CacheDirectory;
+        if (TryReadValid(runtimeDirectory, key) is { } runtimeCached) return runtimeCached;
+        string packagedDirectory = PackagedCacheDirectory;
+        if (!string.Equals(runtimeDirectory, packagedDirectory, StringComparison.OrdinalIgnoreCase) &&
+            TryReadValid(packagedDirectory, key) is { } packagedCached)
+            return packagedCached;
+        byte[] bytes = CompileNative(source, entry, profile);
+        RenderCacheFile.Write(runtimeDirectory, key, bytes);
+        return bytes;
+    }
 
     private static unsafe byte[] CompileNative(string sourceText, string entry, string profile)
     {

@@ -5,6 +5,8 @@
 #include <Microsoft.Graphics.Canvas.native.h>
 #include "msdfgen.h"
 #include "core/ShapeDistanceFinder.h"
+#include <algorithm>
+#include <cmath>
 #include <new>
 #include <vector>
 #include <memory>
@@ -65,6 +67,7 @@ extern "C" __declspec(dllexport) HRESULT __cdecl FoliaOutlineSignature(IUnknown*
         hr = wrapper->GetNativeResource(nullptr, 96, IID_PPV_ARGS(&outline));
         if (FAILED(hr)) return hr;
         auto receiver = Microsoft::WRL::Make<OutlineReceiver>();
+        if (!receiver) return E_OUTOFMEMORY;
         hr = outline->Simplify(D2D1_GEOMETRY_SIMPLIFICATION_OPTION_CUBICS_AND_LINES, nullptr, .001f, receiver.Get());
         if (SUCCEEDED(hr)) hr = receiver->Close();
         if (FAILED(hr)) return hr;
@@ -104,6 +107,7 @@ extern "C" __declspec(dllexport) HRESULT __cdecl FoliaGenerateMtsdf(
         hr = wrapper->GetNativeResource(nullptr, 96, IID_PPV_ARGS(&outline));
         if (FAILED(hr)) return hr;
         auto receiver = Microsoft::WRL::Make<OutlineReceiver>();
+        if (!receiver) return E_OUTOFMEMORY;
         hr = outline->Simplify(D2D1_GEOMETRY_SIMPLIFICATION_OPTION_CUBICS_AND_LINES, nullptr, .001f, receiver.Get());
         if (SUCCEEDED(hr)) hr = receiver->Close();
         if (FAILED(hr)) return hr;

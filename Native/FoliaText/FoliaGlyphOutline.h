@@ -25,6 +25,7 @@ extern "C" __declspec(dllexport) HRESULT __cdecl FoliaCreateGlyphOutline(
         hr=wrapper->GetNativeResource(nullptr,96,IID_PPV_ARGS(&outline->geometry));
         if (FAILED(hr)) return hr;
         auto receiver=Microsoft::WRL::Make<OutlineReceiver>();
+        if (!receiver) return E_OUTOFMEMORY;
         hr=outline->geometry->Simplify(D2D1_GEOMETRY_SIMPLIFICATION_OPTION_CUBICS_AND_LINES,nullptr,.001f,receiver.Get());
         if (SUCCEEDED(hr)) hr=receiver->Close();
         if (FAILED(hr)) return hr;
@@ -63,14 +64,22 @@ extern "C" __declspec(dllexport) HRESULT __cdecl FoliaCreateGlyphOutline(
         }
         if (!outline->gpu) { outline->edges.clear(); outline->contours.clear(); }
         *edgeCount=int(outline->edges.size()); *contourCount=int(outline->contours.size());
-        for(const auto& contour:outline->shape.contours) if(!contour.edges.empty()){
-            const auto& edge=contour.edges.front();
-            auto p=edge->point(.5)+edge->direction(.5).normalize().getOrthogonal()*.25;
-            double d=msdfgen::SimpleTrueShapeDistanceFinder::oneShotDistance(outline->shape,p);
-            if(fabs(d)<1e-5)continue;
-            BOOL inside=FALSE;hr=outline->geometry->FillContainsPoint(Point{float(p.x),float(p.y)},nullptr,.001f,&inside);
-            if(FAILED(hr))return hr;
-            outline->flip=(d>0)!=(inside!=FALSE);break;
+        if (!outline->shape.contours.empty()) {
+            // Probe strictly outside the shape bounding box so FillContainsPoint is unambiguously FALSE
+            // even when same-winding contours overlap inside the glyph.
+            const auto bounds = outline->shape.getBounds();
+            if (std::isfinite(bounds.l) && std::isfinite(bounds.b) && std::isfinite(bounds.r) && std::isfinite(bounds.t) &&
+                bounds.l <= bounds.r && bounds.b <= bounds.t) {
+                const double margin = 1.0 + (std::max)(bounds.r - bounds.l, bounds.t - bounds.b) * 0.25;
+                const msdfgen::Point2 p(bounds.l - margin, bounds.b - margin);
+                const double d = msdfgen::ShapeDistanceFinder<msdfgen::OverlappingContourCombiner<msdfgen::TrueDistanceSelector>>::oneShotDistance(outline->shape, p);
+                if (fabs(d) >= 1e-5) {
+                    BOOL inside = FALSE;
+                    hr = outline->geometry->FillContainsPoint(Point{float(p.x), float(p.y)}, nullptr, .001f, &inside);
+                    if (FAILED(hr)) return hr;
+                    outline->flip = (d > 0) != (inside != FALSE);
+                }
+            }
         }
         *fillRule=(outline->evenOdd?1:0)|(outline->gpu?0:2)|(outline->flip?4:0);
         *result=outline.release(); return S_OK;

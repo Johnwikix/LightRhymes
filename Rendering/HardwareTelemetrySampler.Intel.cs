@@ -88,12 +88,14 @@ internal sealed partial class HardwareTelemetrySampler
                     return;
                 }
 
-                nint* handles = stackalloc nint[(int)count];
+                uint capacity = count;
+                nint* handles = stackalloc nint[(int)capacity];
                 if (enumDevices(_apiHandle, &count, handles) != 0)
                 {
                     Dispose();
                     return;
                 }
+                count = Math.Min(count, capacity);
 
                 nint bestDevice = 0;
                 string? bestName = null;
@@ -114,7 +116,9 @@ internal sealed partial class HardwareTelemetrySampler
                     if (getProps(candidate, &props) != 0) continue;
                     if (props.DeviceType != CtlDeviceTypeGraphics) continue;
 
-                    string? name = Marshal.PtrToStringUTF8((nint)props.Name)?.Trim();
+                    var rawName = new ReadOnlySpan<byte>(props.Name, 100);
+                    int nameLength = rawName.IndexOf((byte)0);
+                    string? name = System.Text.Encoding.UTF8.GetString(nameLength < 0 ? rawName : rawName[..nameLength]).Trim();
                     int score = 0;
                     if (preferredLuid != 0 && luid == preferredLuid) score = 4;
                     else if (preferredDeviceId != 0 && props.PciDeviceId == preferredDeviceId) score = 3;

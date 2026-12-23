@@ -1,9 +1,12 @@
 using WinExSpectrumTest.Service;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
+using Windows.Foundation;
 using WinExSpectrumTest.Audio;
 using WinExSpectrumTest.Effects;
 using WinExSpectrumTest.Effects.Rayscape;
@@ -117,29 +120,39 @@ internal sealed partial class GpuPanel : SwapChainPanel
 
     private void BindFromWorker(nint swapChain, int width, int height)
     {
+        if (Volatile.Read(ref _stopping) && swapChain != 0) return;
         var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!DispatcherQueue.TryEnqueue(() =>
+        TypedEventHandler<DispatcherQueue, DispatcherQueueShutdownStartingEventArgs> onShutdown = (_, _) => completed.TrySetCanceled();
+        DispatcherQueue.ShutdownStarting += onShutdown;
+        try
         {
-            try
+            if (!DispatcherQueue.TryEnqueue(() =>
             {
-                if (_stopping && swapChain != 0)
+                try
                 {
-                    completed.SetResult();
-                    return;
+                    if (_stopping && swapChain != 0)
+                    {
+                        completed.TrySetResult();
+                        return;
+                    }
+                    // Commit buffer dimensions and inverse-DPI transform in the same UI callback.
+                    if (swapChain != 0)
+                    {
+                        _bufferWidth = width;
+                        _bufferHeight = height;
+                        ApplySurfaceSize();
+                    }
+                    SetSwapChain(_native, swapChain);
+                    completed.TrySetResult();
                 }
-                // Commit buffer dimensions and inverse-DPI transform in the same UI callback.
-                if (swapChain != 0)
-                {
-                    _bufferWidth = width;
-                    _bufferHeight = height;
-                    ApplySurfaceSize();
-                }
-                SetSwapChain(_native, swapChain);
-                completed.SetResult();
-            }
-            catch (Exception ex) { AppLog.Caught(ex); completed.SetException(ex); }
-        })) throw new InvalidOperationException("The rendering host dispatcher is unavailable.");
-        completed.Task.GetAwaiter().GetResult();
+                catch (Exception ex) { AppLog.Caught(ex); completed.TrySetException(ex); }
+            })) throw new InvalidOperationException("The rendering host dispatcher is unavailable.");
+            completed.Task.GetAwaiter().GetResult();
+        }
+        finally
+        {
+            DispatcherQueue.ShutdownStarting -= onShutdown;
+        }
     }
 
     public Task StopAsync() => _stopTask ??= StopCoreAsync();

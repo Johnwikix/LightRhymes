@@ -36,6 +36,7 @@ namespace WinExSpectrumTest
         {
             UnhandledException += OnXamlUnhandledException;
             GCSettings.LatencyMode = GCLatencyMode.SustainedLowLatency;
+            Rendering.ShaderCompiler.ConfigureCacheDirectory(Rendering.GpuPipelineCache.ResolveCacheDirectory("ShaderCache"));
             try
             {
                 // Replace the persisted en/zh override before XAML resolves any resources.

@@ -95,7 +95,7 @@ struct NgxLock
 struct NgxSession
 {
     unsigned owners = 0;
-    bool retained = false;
+    unsigned retainers = 0;
     bool initialized = false;
     std::wstring directory;
     std::wstring cache;
@@ -112,7 +112,7 @@ API int ReconstructionRetainDevice(ID3D12Device* device) noexcept
     try
     {
         NgxLock lock;
-        ngxSessions.try_emplace(device).first->second.retained = true;
+        ++ngxSessions.try_emplace(device).first->second.retainers;
         return 1;
     }
     catch (...) { return 0; }
@@ -120,7 +120,7 @@ API int ReconstructionRetainDevice(ID3D12Device* device) noexcept
 
 static void ReleaseNgxSessionIfUnused(decltype(ngxSessions)::iterator entry)
 {
-    if (entry->second.owners != 0 || entry->second.retained) return;
+    if (entry->second.owners != 0 || entry->second.retainers != 0) return;
     if (entry->second.initialized) NVSDK_NGX_D3D12_Shutdown1(entry->first);
     ngxSessions.erase(entry);
 }
@@ -130,7 +130,7 @@ API void ReconstructionReleaseDevice(ID3D12Device* device) noexcept
     NgxLock lock;
     auto entry = ngxSessions.find(device);
     if (entry == ngxSessions.end()) return;
-    entry->second.retained = false;
+    if (entry->second.retainers > 0) --entry->second.retainers;
     ReleaseNgxSessionIfUnused(entry);
 }
 
@@ -241,7 +241,7 @@ static bool SupportsNgxFeature(ID3D12Device* device, NVSDK_NGX_Feature feature)
     {
         NgxLock lock;
         auto entry = ngxSessions.find(device);
-        if (entry != ngxSessions.end() && entry->second.retained)
+        if (entry != ngxSessions.end() && entry->second.retainers != 0)
             return InitNgx(context, feature == NVSDK_NGX_Feature_RayReconstruction);
     }
     NgxSession discoveryPaths;
@@ -417,6 +417,7 @@ API int ReconstructionCreateV3(ID3D12Device* device, ID3D12GraphicsCommandList* 
             if (!InitNgx(*ctx)) return -9;
             if (width < 32 || height < 32) return -30;
             if (preset < NVSDK_NGX_DLSS_Hint_Render_Preset_J || preset > NVSDK_NGX_DLSS_Hint_Render_Preset_M) return -1;
+            ctx->parameters->Set(NVSDK_NGX_Parameter_FreeMemOnReleaseFeature, 1u);
             // Set every quality slot: the chosen model remains explicit when the input ratio changes.
             for (auto key : { NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality,
                 NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance,
@@ -493,7 +494,8 @@ API int ReconstructionCreateV2(ID3D12Device* device, ID3D12GraphicsCommandList* 
 
 API int ReconstructionExecute(Context* ctx, ID3D12GraphicsCommandList* commands, const Frame* frame) noexcept
 {
-    if (!ctx || !commands || !frame) return -1;
+    if (!ctx || !commands || !frame || !frame->color || !frame->depth || !frame->motion || !frame->output ||
+        !frame->width || !frame->height) return -1;
     try
     {
         const auto& f = *frame;
@@ -527,6 +529,7 @@ API int ReconstructionExecute(Context* ctx, ID3D12GraphicsCommandList* commands,
             args.viewSpaceToMetersFactor = 1;
             return ctx->ffx.Dispatch(&ctx->fsr, &args.header) == FFX_API_RETURN_OK ? 0 : -21;
         }
+        if (ctx->mode != 5) return -1;
         NVSDK_NGX_D3D12_DLSS_Eval_Params args{};
         args.Feature.pInColor = f.color; args.Feature.pInOutput = f.output;
         args.pInDepth = f.depth; args.pInMotionVectors = f.motion; args.pInBiasCurrentColorMask = f.reactive;
@@ -546,8 +549,9 @@ API void ReconstructionDestroy(Context* context) noexcept { delete context; }
 
 API int ReconstructionExecuteDlssd(Context* ctx, ID3D12GraphicsCommandList* commands, const RayReconstructionFrame* frame) noexcept
 {
-    if (!ctx || ctx->mode != 6 || !commands || !frame || !frame->diffuseAlbedo || !frame->specularAlbedo ||
-        !frame->normalRoughness || !frame->specularHitDistance) return -1;
+    if (!ctx || ctx->mode != 6 || !commands || !frame || !frame->common.color || !frame->common.depth ||
+        !frame->common.motion || !frame->common.output || !frame->common.width || !frame->common.height ||
+        !frame->diffuseAlbedo || !frame->specularAlbedo || !frame->normalRoughness || !frame->specularHitDistance) return -1;
     try
     {
         const auto& f = frame->common;

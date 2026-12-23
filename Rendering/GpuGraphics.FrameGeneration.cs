@@ -51,14 +51,14 @@ internal sealed unsafe partial class GpuGraphics
     private DlssGenerationStatus _generationPolicy;
 
     [LibraryImport("Spectrum.Reconstruction")]
-    private static partial int DlssGenerationCreate(nint device, nint list, int width, int height,
-        int renderWidth, int renderHeight, out nint handle);
+    private static partial int DlssGenerationCreate(nint device, nint list, uint width, uint height,
+        uint renderWidth, uint renderHeight, out nint handle);
     [LibraryImport("Spectrum.Reconstruction")]
-    private static partial int DlssGenerationEvaluateMulti(nint handle, nint list, DlssGenerationFrame* frame, int count, int index);
+    private static partial int DlssGenerationEvaluateMulti(nint handle, nint list, DlssGenerationFrame* frame, uint count, uint index);
     [LibraryImport("Spectrum.Reconstruction", EntryPoint = "ReconstructionDestroy")]
     private static partial void DestroyGeneration(nint handle);
     [LibraryImport("Spectrum.Reconstruction")]
-    private static partial int DlssGenerationGetMaxMultiplier(nint handle);
+    private static partial uint DlssGenerationGetMaxMultiplier(nint handle);
 
     private sealed class GenerationSession : IDisposable
     {
@@ -69,20 +69,29 @@ internal sealed unsafe partial class GpuGraphics
         internal int ConsecutiveSkips, Multiplier, MaxMultiplier;
         internal bool Hdr;
         internal double PreviousGenerationSeconds;
+        private int _disposed;
 
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            nint handle = Interlocked.Exchange(ref Handle, 0);
+            byte* veto = Veto;
+            Veto = null;
+            var readback = Readback; Readback = null!;
+            var disable = Disable; Disable = null!;
+            var generated = Generated; Generated = null!;
+            var real = Real; Real = null!;
             try
             {
-                if (Handle != 0) DestroyGeneration(Handle);
-                if (Veto != null) Readback.Unmap(0);
+                if (handle != 0) DestroyGeneration(handle);
+                if (veto != null && readback != null) readback.Unmap(0);
             }
             finally
             {
-                DisposeResource(Readback);
-                DisposeResource(Disable);
-                DisposeResource(Generated);
-                DisposeResource(Real);
+                DisposeResource(readback);
+                DisposeResource(disable);
+                DisposeResource(generated);
+                DisposeResource(real);
                 Interlocked.Exchange(ref s_generationOwner, 0);
             }
         }
@@ -190,8 +199,8 @@ internal sealed unsafe partial class GpuGraphics
         int result;
         try
         {
-            result = DlssGenerationCreate(_device.NativePointer, _commands.NativePointer, Width, Height,
-                _machiRenderSize.Width, _machiRenderSize.Height, out session.Handle);
+            result = DlssGenerationCreate(_device.NativePointer, _commands.NativePointer, (uint)Width, (uint)Height,
+                (uint)_machiRenderSize.Width, (uint)_machiRenderSize.Height, out session.Handle);
         }
         catch
         {
@@ -206,7 +215,7 @@ internal sealed unsafe partial class GpuGraphics
         }
         Submit();
         WaitForGpu(SignalGpu());
-        session.MaxMultiplier = DlssGenerationGetMaxMultiplier(session.Handle);
+        session.MaxMultiplier = (int)DlssGenerationGetMaxMultiplier(session.Handle);
         AppLog.Info($"DLSS FG initialized max={session.MaxMultiplier}x, {_machiRenderSize.Width}x{_machiRenderSize.Height} -> {Width}x{Height}, HDR={_hdr}");
     }
 
@@ -359,7 +368,7 @@ internal sealed unsafe partial class GpuGraphics
         // Buffers decay to COMMON at the end of each ExecuteCommandLists batch.
         Transition(session.Disable, ResourceStates.Common, ResourceStates.UnorderedAccess);
         int result;
-        try { result = DlssGenerationEvaluateMulti(session.Handle, _commands.NativePointer, &frame, session.Multiplier - 1, index); }
+        try { result = DlssGenerationEvaluateMulti(session.Handle, _commands.NativePointer, &frame, (uint)(session.Multiplier - 1), (uint)index); }
         catch (Exception error)
         {
             AppLog.Caught(error);

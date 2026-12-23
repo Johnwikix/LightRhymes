@@ -6,20 +6,30 @@ using Vortice.Direct3D12;
 
 namespace WinExSpectrumTest.Rendering;
 
-/// <summary>Keeps the shared ComputeSharp device alive while warmup or a renderer owns resources.</summary>
+/// <summary>Keeps each ComputeSharp device instance alive while warmup or a renderer owns resources.</summary>
 internal sealed class GpuDeviceLease : IDisposable
 {
-    private static readonly object Gate = new();
-    private static readonly object CapabilityGate = new();
-    private static GraphicsDevice? _device;
-    private static int _owners;
-    private static nint _reconstructionDevice;
-    private static bool _retentionAttempted;
-    private static int _reconstructionCapabilities = -1;
-    private bool _disposed;
-    internal GraphicsDevice Device { get; }
+    private sealed class SharedDevice
+    {
+        internal readonly object CapabilityGate = new();
+        internal readonly GraphicsDevice Device;
+        internal nint DevicePointer;
+        internal int Owners;
+        internal nint ReconstructionDevice;
+        internal bool RetentionAttempted;
+        internal bool Invalidated;
+        internal int ReconstructionCapabilities = -1;
 
-    private GpuDeviceLease(GraphicsDevice device) => Device = device;
+        internal SharedDevice(GraphicsDevice device) => Device = device;
+    }
+
+    private static readonly object Gate = new();
+    private static SharedDevice? _current;
+    private readonly SharedDevice _shared;
+    private bool _disposed;
+    internal GraphicsDevice Device => _shared.Device;
+
+    private GpuDeviceLease(SharedDevice shared) => _shared = shared;
 
     internal unsafe ID3D12Device OpenNativeDevice()
     {
@@ -28,10 +38,11 @@ internal sealed class GpuDeviceLease : IDisposable
         InteropServices.GetID3D12Device(Device, &deviceId, &native);
         lock (Gate)
         {
-            if (!_retentionAttempted)
+            if (_shared.DevicePointer == 0) _shared.DevicePointer = (nint)native;
+            if (!_shared.RetentionAttempted)
             {
-                _retentionAttempted = true;
-                if (TemporalReconstruction.RetainDevice((nint)native)) _reconstructionDevice = (nint)native;
+                _shared.RetentionAttempted = true;
+                if (TemporalReconstruction.RetainDevice((nint)native)) _shared.ReconstructionDevice = (nint)native;
             }
         }
         return new ID3D12Device((nint)native);
@@ -41,7 +52,7 @@ internal sealed class GpuDeviceLease : IDisposable
     {
         get
         {
-            int capabilities = Volatile.Read(ref _reconstructionCapabilities);
+            int capabilities = Volatile.Read(ref _shared.ReconstructionCapabilities);
             return capabilities < 0 ? null : (uint)capabilities;
         }
     }
@@ -50,12 +61,38 @@ internal sealed class GpuDeviceLease : IDisposable
     {
         // SDK discovery can block for a while. Device acquisition and release of other
         // owners must remain independent so they can start rendering spatially.
-        lock (CapabilityGate)
+        lock (_shared.CapabilityGate)
         {
             if (PreparedReconstructionCapabilities is uint prepared) return prepared;
             uint capabilities = TemporalReconstruction.Capabilities(device);
-            Volatile.Write(ref _reconstructionCapabilities, (int)capabilities);
+            Volatile.Write(ref _shared.ReconstructionCapabilities, (int)capabilities);
             return capabilities;
+        }
+    }
+
+    internal void Invalidate()
+    {
+        lock (Gate)
+        {
+            _shared.Invalidated = true;
+            if (ReferenceEquals(_current, _shared)) _current = null;
+        }
+    }
+
+    private static unsafe bool IsDeviceLost(GraphicsDevice device)
+    {
+        try
+        {
+            Guid deviceId = new("189819F1-1DB6-4B57-BE54-1821339B85F7");
+            void* native = null;
+            InteropServices.GetID3D12Device(device, &deviceId, &native);
+            if (native == null) return true;
+            using var nativeDevice = new ID3D12Device((nint)native);
+            return nativeDevice.DeviceRemovedReason.Failure;
+        }
+        catch (Exception)
+        {
+            return true;
         }
     }
 
@@ -63,9 +100,14 @@ internal sealed class GpuDeviceLease : IDisposable
     {
         lock (Gate)
         {
-            _device ??= GraphicsDevice.GetDefault();
-            _owners++;
-            return new GpuDeviceLease(_device);
+            if (_current != null && (_current.Invalidated || IsDeviceLost(_current.Device)))
+            {
+                _current.Invalidated = true;
+                _current = null;
+            }
+            _current ??= new SharedDevice(GraphicsDevice.GetDefault());
+            _current.Owners++;
+            return new GpuDeviceLease(_current);
         }
     }
 
@@ -75,21 +117,26 @@ internal sealed class GpuDeviceLease : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
-            if (--_owners != 0) return;
-            var device = _device;
-            _device = null;
-            Volatile.Write(ref _reconstructionCapabilities, -1);
-            nint reconstructionDevice = _reconstructionDevice;
-            _reconstructionDevice = 0;
-            _retentionAttempted = false;
+            if (--_shared.Owners != 0) return;
+            if (ReferenceEquals(_current, _shared)) _current = null;
+            Volatile.Write(ref _shared.ReconstructionCapabilities, -1);
+            nint reconstructionDevice = _shared.ReconstructionDevice;
+            _shared.ReconstructionDevice = 0;
+            _shared.RetentionAttempted = false;
             try
             {
                 if (reconstructionDevice != 0) TemporalReconstruction.ReleaseDevice(reconstructionDevice);
             }
             finally
             {
-                try { GpuPipelineCache.ReleaseDeviceCache(); }
-                finally { device?.Dispose(); }
+                try
+                {
+                    if (_shared.Invalidated && _current != null && _shared.DevicePointer != 0)
+                        GpuPipelineCache.ReleaseDeviceCache(_shared.DevicePointer);
+                    else
+                        GpuPipelineCache.ReleaseDeviceCache();
+                }
+                finally { _shared.Device.Dispose(); }
             }
         }
     }

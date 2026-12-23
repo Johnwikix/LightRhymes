@@ -2,6 +2,16 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-23 修复 D3D12 TDR 恢复、MSIX 着色器缓存路径、硬件遥测与原生 C++ 桥接问题
+
+- `Rendering/GpuDeviceLease.cs`、`Rendering/GpuGraphics.cs`、`Rendering/GpuRenderer.cs` 将设备租约改为按实例引用计数（`SharedDevice`），在 `Acquire()` 锁内检查 `Invalidated` 与 `DeviceRemovedReason`；在 `pauseRequest`、非活跃分支与主循环异常中统一失效并释放旧设备，避免 TDR 后工作线程永久退出或已挂起窗口钉住失活设备。
+- `Rendering/ShaderCompiler.cs`、`Rendering/RenderCacheFile.cs`、`Rendering/GpuPipelineCache.cs`、`App.xaml.cs` 在应用启动时将运行时着色器缓存切换至可写 `LocalCacheFolder\ShaderCache` 并保留打包目录作只读回退；编译失败时移除 `Lazy` 缓存项，`CompileToDirectory` 写入失败抛异常；`ClearForRebuild`/`Save` 将磁盘 I/O 移出 `Gate`（改用独立 `DiskGate`），按设备指针释放失效 PSO，`RenderCacheFile.Clear` 改为逐文件容错清理。
+- `Rendering/GpuPanel.cs` 在 `BindFromWorker` 订阅 `DispatcherQueue.ShutdownStarting` 取消等待并先检查 `_stopping`，防止 UI 消息循环关闭时渲染工作线程死锁。
+- `Rendering/HardwareTelemetrySampler.cs`、`Rendering/HardwareTelemetrySampler.Intel.cs` 将 `SamplerSession` 移入 `try` 并在构造函数失败时释放已初始化探针；`DxgiAdapterProbe` 优先经 `IDXGIFactory6.EnumAdapterByGpuPreference(HighPerformance)` 选卡并回退 `EnumAdapters1`；`IgclProbe` 夹紧二次枚举数量并按 100 字节上限解码 UTF-8 设备名。
+- `Native/FoliaText/FoliaText.cpp`、`Native/FoliaText/FoliaGlyphOutline.h` 补齐 `Make<OutlineReceiver>()` 空指针检查与 `<algorithm>`/`<cmath>`；GPU 字形极性探测改在形状包围盒外部配合 `OverlappingContourCombiner<TrueDistanceSelector>` 与 `FillContainsPoint` 校验，避免同向重叠轮廓翻转极性。
+- `Native/Reconstruction/Reconstruction.cpp`、`Native/Reconstruction/DlssFrameGeneration.inl`、`Native/Reconstruction/Nrd.cpp`、`Rendering/GpuGraphics.FrameGeneration.cs` 将 `NgxSession::retained` 改为引用计数 `retainers`；为 DLSS-SR 设置 `FreeMemOnReleaseFeature`，补齐 `mode == 5`/`7` 与必需纹理/尺寸校验；`NrdAvailable` 增加 `catch (...)`；`GenerationSession.Dispose` 幂等并对齐 `uint` P/Invoke 签名。
+- `External/Upscalers/Restore.ps1`、`External/NRD/Rebuild.ps1`、`WinExSpectrumTest.csproj`、`Rendering/FoliaTextAssets.targets` 移除 PS 7 专属 `-AsHashtable` 以兼容 Windows PowerShell 5.1，下载校验改用 `try/finally` 清理 `.download` 临时文件，`FoliaTextAssets.targets` 改用 `$(PkgMicrosoft_Graphics_Win2D)` 定位 Win2D 头文件。
+
 ## 2026-12-23 修复窗口与壁纸生命周期、并发弹窗、无障碍键及多语言本地化缺失
 
 - `MainWindow.xaml.cs`、`MainWindow.Wallpaper.cs` 统一使用 `_appWindow.TitleBar.ExtendsContentIntoTitleBar`，修复退出全屏或壁纸模式后自定义标题栏拖拽区失效；启动恢复壁纸失败且 `IsLocked` 为真时补调 `ApplyLock()` 与全屏恢复，避免“僵尸锁定态”；锁定态跳过全屏遮挡暂停、禁用最小化/最大化命令与全屏无边框样式快照、悬停期间暂停 `_idleTimer`；关闭壁纸宿主时不传入 `SwpShowWindow` 防止闪窗并解绑 `_settingsKey`。

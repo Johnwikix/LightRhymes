@@ -186,21 +186,42 @@ internal sealed class GpuRenderer
                     }
                     catch (Exception ex)
                     {
-                        AppLog.Caught(ex);
-                        pauseRequest.TrySetException(ex);
-                        throw;
+                        App.WriteCrashLog("GPU pause recovery", ex.Message, ex);
+                        graphics?.InvalidateDevice();
+                        try { graphics?.Dispose(); }
+                        catch (Exception cleanup) { App.WriteCrashLog("GPU recovery", cleanup.Message, cleanup); }
+                        graphics = null;
+                        activeEffect = null;
+                        _warmup.ReleaseDeviceCache();
+                        _lastReconstruction = null;
+                        pauseRequest.TrySetResult();
+                        continue;
                     }
                 }
                 if (!settings.Active || settings.Width <= 0 || settings.Height <= 0)
                 {
-                    if (pauseRequest == null) graphics?.Drain();
-                    graphics?.SuspendGeneration();
-                    if (graphics != null && settings.DlssGeneration && _lastReconstruction != graphics.Reconstruction)
+                    try
                     {
-                        _lastReconstruction = graphics.Reconstruction;
-                        _publishReconstruction(graphics.Reconstruction);
+                        if (pauseRequest == null) graphics?.Drain();
+                        graphics?.SuspendGeneration();
+                        if (graphics != null && settings.DlssGeneration && _lastReconstruction != graphics.Reconstruction)
+                        {
+                            _lastReconstruction = graphics.Reconstruction;
+                            _publishReconstruction(graphics.Reconstruction);
+                        }
+                        graphics?.ResetHistory();
                     }
-                    graphics?.ResetHistory();
+                    catch (Exception ex)
+                    {
+                        App.WriteCrashLog("GPU inactive recovery", ex.Message, ex);
+                        graphics?.InvalidateDevice();
+                        try { graphics?.Dispose(); }
+                        catch (Exception cleanup) { App.WriteCrashLog("GPU recovery", cleanup.Message, cleanup); }
+                        graphics = null;
+                        activeEffect = null;
+                        _warmup.ReleaseDeviceCache();
+                        _lastReconstruction = null;
+                    }
                     _wake.WaitOne();
                     previous = Stopwatch.GetTimestamp();
                     pacer.Reset();
@@ -335,9 +356,11 @@ internal sealed class GpuRenderer
                     PublishMachiStatus(MachiFrameStatus.Failed);
                     Publish(HdrOutputMode.Failed);
                     App.WriteCrashLog("GPU renderer", ex.Message, ex);
+                    graphics?.InvalidateDevice();
                     try { graphics?.Dispose(); }
                     catch (Exception cleanup) { App.WriteCrashLog("GPU recovery", cleanup.Message, cleanup); }
                     graphics = null;
+                    activeEffect = null;
                     // A retained warmup lease must not pin a removed device through recovery.
                     _warmup.ReleaseDeviceCache();
                     _lastReconstruction = null;

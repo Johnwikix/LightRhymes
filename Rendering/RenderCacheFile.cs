@@ -42,8 +42,9 @@ internal static class RenderCacheFile
         foreach (string path in Directory.EnumerateFiles(directory, "*.bin"))
         {
             string name = Path.GetFileNameWithoutExtension(path);
-            if (name.Length == 64 && name.AsSpan().IndexOfAnyExcept("0123456789ABCDEF".AsSpan()) < 0)
-                File.Delete(path);
+            if (name.Length != 64 || name.AsSpan().IndexOfAnyExcept("0123456789ABCDEF".AsSpan()) >= 0) continue;
+            try { File.Delete(path); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException) { AppLog.Caught(ex); }
         }
     }
 
