@@ -234,10 +234,12 @@ public sealed partial class SettingsWindow : WindowEx
         editor.CommitPendingInput();
         var target = editor.Target;
         var title = target.Title;
+        var dispatcher = DispatcherQueue;
+        var errorMessage = new ResourceLoader().GetString("WindowSaveError");
         _ = target.ViewModel.PersistSettingsAsync().ContinueWith(task =>
         {
             if (task.IsFaulted || !task.Result)
-                _windows.ShowTrayWarning(title, new ResourceLoader().GetString("WindowSaveError"));
+                dispatcher.TryEnqueue(() => _windows.ShowTrayWarning(title, errorMessage));
         }, System.Threading.Tasks.TaskScheduler.Default);
     }
 

@@ -54,19 +54,23 @@ internal sealed record FoliaSong(string Title, string Artist, FoliaLine[] Lines,
         if (data?.Lines is not { Count: > 0 } source)
             return [];
         var translations = string.IsNullOrWhiteSpace(translation) ? null : ParseRaw(translation)?.Lines;
-        var ordered = new List<ILineInfo>(source.Count);
+        var ordered = new List<(ILineInfo Line, int Index)>(source.Count);
         for (int i = 0; i < source.Count; i++)
         {
             if (source[i].StartTime is int)
-                ordered.Add(source[i]);
+                ordered.Add((source[i], i));
         }
         // Stable sort by timestamp before computing end boundaries so multi-timestamp LRC
         // chorus tags and unsorted entries cannot stretch an earlier line to song end.
-        ordered.Sort(static (a, b) => (a.StartTime ?? 0).CompareTo(b.StartTime ?? 0));
+        ordered.Sort(static (a, b) =>
+        {
+            int byTime = (a.Line.StartTime ?? 0).CompareTo(b.Line.StartTime ?? 0);
+            return byTime != 0 ? byTime : a.Index.CompareTo(b.Index);
+        });
         var result = new List<FoliaLine>(ordered.Count);
         for (int i = 0; i < ordered.Count; i++)
         {
-            var line = ordered[i];
+            var line = ordered[i].Line;
             if (string.IsNullOrWhiteSpace(line.Text) || line.StartTime is not int milliseconds)
                 continue;
             double start = milliseconds / 1000d;
@@ -79,7 +83,7 @@ internal sealed record FoliaSong(string Title, string Artist, FoliaLine[] Lines,
             bool hasNextEntrance = false;
             for (int nextIndex = i + 1; nextIndex < ordered.Count; nextIndex++)
             {
-                if (ordered[nextIndex].StartTime is not int next || next <= milliseconds) continue;
+                if (ordered[nextIndex].Line.StartTime is not int next || next <= milliseconds) continue;
                 end = Math.Max(end, next / 1000d);
                 hasNextEntrance = true;
                 break;

@@ -69,7 +69,7 @@ bool DiagonalArtifact(CorrectionContext ctx,int2 direction,float3 b,float3 c,flo
     float span=1.571348403/DistanceRange;
     [loop]for(int i=0;i<3;i++){
         float3 roots;int count=QuadraticRoots(dd[i]-dbc[i]+da[i],dbc[i]-2*da[i],da[i],roots);
-        [loop]for(int j=0;j<2;j++)if(j<count){float t=roots[j];if(t<=.01||t>=.99)continue;
+        [loop]for(int j=0;j<2;j++)if(j<count){float t=roots[j];if(!(t>.01&&t<.99))continue;
             float v=Median(a+t*(l+t*q));uint flags=RangeFlags(0,1,t,am,dm,v,span,ctx.protect);
             [unroll]for(int k=0;k<2;k++){
                 float ex=extreme[uint(i+k)%3u];if(!(ex>0&&ex<1))continue;

@@ -24,12 +24,13 @@ function Get-SpectrumUI([string]$WindowTitle = '') {
 }
 
 function Get-MainHandle([string]$WindowTitle = '') {
- $p=Get-Process Spectrum | Select-Object -First 1
+ $p=Get-Process Spectrum -ErrorAction SilentlyContinue | Select-Object -First 1
  if($WindowTitle){
   $w=[System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children,(New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty,$WindowTitle)))
   if($w){return [IntPtr]$w.Current.NativeWindowHandle}
  }
- if($p -and $p.MainWindowHandle -ne [IntPtr]::Zero){return $p.MainWindowHandle}
+ if(!$p){throw 'Spectrum process is not running.'}
+ if($p.MainWindowHandle -ne [IntPtr]::Zero){return $p.MainWindowHandle}
  $cond=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty,$p.Id)
  $w=[System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children,$cond)
  if(!$w){throw 'Spectrum main window not found.'}

@@ -60,22 +60,17 @@ public sealed partial class ProbeApp : Application
         => typeof(AuroraRingEffect).GetMethod("OnMediaTextChanged", BindingFlags.NonPublic | BindingFlags.Instance)!
             .Invoke(effect, [title, artist, cover]);
 
+    private static readonly FieldInfo MediaStateField = typeof(MediaInfoService).GetField("_state", BindingFlags.NonPublic | BindingFlags.Instance)!;
+    private static readonly FieldInfo MediaClockField = typeof(MediaInfoService).GetField("_clock", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
     [UnsafeAccessor(UnsafeAccessorKind.Constructor)]
     [return: UnsafeAccessorType("WinExSpectrumTest.Services.MediaInfoService+PlaybackState, Spectrum")]
     private static extern object CreatePlaybackState(bool playing, TimeSpan position, TimeSpan duration);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_state")]
-    [return: UnsafeAccessorType("WinExSpectrumTest.Services.MediaInfoService+PlaybackState, Spectrum")]
-    private static extern ref object MediaState(MediaInfoService media);
 
     [UnsafeAccessor(UnsafeAccessorKind.Constructor)]
     [return: UnsafeAccessorType("WinExSpectrumTest.Services.MediaPlaybackClock, Spectrum")]
     private static extern object CreatePlaybackClock(double position, double duration, bool playing, long timestamp,
         double rate, long mediaPropertiesPendingSince, bool stopped);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_clock")]
-    [return: UnsafeAccessorType("WinExSpectrumTest.Services.MediaPlaybackClock, Spectrum")]
-    private static extern ref object MediaClock(MediaInfoService media);
 
     private async Task RunAsync(CanvasAnimatedControl control)
     {
@@ -87,8 +82,8 @@ public sealed partial class ProbeApp : Application
             var settings = new AppSettings();
             var media = new MediaInfoService();
             var duration = TimeSpan.FromMinutes(3);
-            MediaState(media) = CreatePlaybackState(false, TimeSpan.Zero, duration);
-            MediaClock(media) = CreatePlaybackClock(0, duration.TotalSeconds, false, Stopwatch.GetTimestamp(), 1, 0, false);
+            MediaStateField.SetValue(media, CreatePlaybackState(false, TimeSpan.Zero, duration));
+            MediaClockField.SetValue(media, CreatePlaybackClock(0, duration.TotalSeconds, false, Stopwatch.GetTimestamp(), 1, 0, false));
             using var effect = new AuroraRingEffect();
             effect.Initialize(new VisualizerServices { Control = control, Analyzer = analyzer, Media = media, Settings = settings });
             effect.OnResize(640, 640);

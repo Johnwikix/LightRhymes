@@ -110,9 +110,10 @@ internal static class LyricsDiskCache
             {
                 // The user may select an existing music folder. Only remove our own verified cache entries.
                 string name = Path.GetFileName(file);
-                if (name.Length != 76 || (File.GetAttributes(file) & System.IO.FileAttributes.ReparsePoint) != 0) continue;
+                if (name.Length != 76) continue;
                 try
                 {
+                    if ((File.GetAttributes(file) & System.IO.FileAttributes.ReparsePoint) != 0) continue;
                     var entry = JsonSerializer.Deserialize(await LyricsTextFile.ReadAsync(file, default).ConfigureAwait(false),
                         SettingsJsonContext.Default.LyricsCacheEntry);
                     if (entry is not { Version: 1, Title: not null, Artist: not null, Album: not null, Original: not null }) continue;

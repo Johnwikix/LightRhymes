@@ -1392,7 +1392,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
 
     private static BlendDescription TidegateLyricsBlend()
     {
-        var blend = new BlendDescription(Blend.One, Blend.InverseSourceAlpha, Blend.One, Blend.One);
+        var blend = new BlendDescription(Blend.One, Blend.InverseSource1Alpha, Blend.One, Blend.One);
         blend.RenderTarget[0].BlendOperationAlpha = BlendOperation.Max;
         return blend;
     }
@@ -1526,7 +1526,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         {
             ("Machi", "WeatherVS") => inlineWeather ? 29 : 30,
             ("Machi", "BowSprayVS") => 1,
-            ("Machi", "TidegateLyricsVS") => 6,
+            ("Machi", "TidegateLyricsVS") => 7,
             ("Machi", _) => 18,
             _ => 10
         };

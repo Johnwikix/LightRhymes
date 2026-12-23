@@ -2867,9 +2867,14 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
                         if (writeRayReconstruction && !hasGlossyR && roughness < .35 &&
                             sample.hitDistance > 0 && sample.hitDistance < SunRadianceFar.w)
                         {
-                            hasGlossyR = true;
-                            glossyPos = sample.position;
-                            glossyPrevPos = sample.previousPosition;
+                            float3 reflectedPos = sample.position - 2 * dot(sample.position - s.p, s.n) * s.n;
+                            float reflectedZ = SignedViewZ(reflectedPos);
+                            if (reflectedZ < -.1 && reflectedZ > -SunRadianceFar.w)
+                            {
+                                hasGlossyR = true;
+                                glossyPos = reflectedPos;
+                                glossyPrevPos = sample.previousPosition - 2 * dot(sample.previousPosition - s.previousP, s.previousNormal) * s.previousNormal;
+                            }
                         }
                         specularRays++;
                     }

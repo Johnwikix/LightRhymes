@@ -153,6 +153,8 @@ namespace WinExSpectrumTest.Services
         {
             PendingNotifications pending = default;
             Task? refreshTask = null;
+            bool startRefresh = false;
+            bool refreshTimeline = false;
             // 串行化：SessionsChanged / PlaybackInfoChanged / 健康检查会并发进入
             await _gate.WaitAsync().ConfigureAwait(false);
             try
@@ -272,9 +274,9 @@ namespace WinExSpectrumTest.Services
                     {
                         // A player can publish the artist or a provisional timeline before its title/duration.
                         if (string.IsNullOrWhiteSpace(Volatile.Read(ref _currentTrack).Title))
-                            refreshTask = RequestMediaRefresh();
+                            startRefresh = true;
                         else if (Clock.Duration <= 0)
-                            RefreshPlaybackAndTimeline(out _);
+                            refreshTimeline = true;
                     }
                     else
                     {
@@ -306,7 +308,7 @@ namespace WinExSpectrumTest.Services
                             selected.PlaybackInfoChanged += OnPlaybackInfoChanged;
                             selected.TimelinePropertiesChanged += OnTimelinePropertiesChanged;
                             App.WriteCrashLog("SMTC", $"bound session {selected.SourceAppUserModelId}", null);
-                            refreshTask = RequestMediaRefresh();
+                            startRefresh = true;
                         }
                     }
                 }
@@ -319,7 +321,11 @@ namespace WinExSpectrumTest.Services
             {
                 _gate.Release();
             }
+            // Dispatch clear notifications before kicking off the new session's metadata read
+            // so an EmptyTrack snapshot cannot arrive after the new track's event.
             DispatchNotifications(pending);
+            if (startRefresh) refreshTask = RequestMediaRefresh();
+            else if (refreshTimeline) RefreshPlaybackAndTimeline(out _);
             if (refreshTask != null) await refreshTask.ConfigureAwait(false);
         }
 

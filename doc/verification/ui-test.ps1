@@ -7,7 +7,9 @@ $ErrorActionPreference='Stop'
 function Resolve-SettingsFile {
  if($SettingsPath){return $SettingsPath}
  $candidates=@(
-  Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'Packages') -Filter '*.json' -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'LocalState\\Windows\\' } | Sort-Object LastWriteTime -Descending
+ Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'Packages') -Filter 'SennpaiStudio.548925A91D69A_*' -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+  Get-ChildItem -Path (Join-Path $_.FullName 'LocalState\Windows') -Filter '*.json' -File -ErrorAction SilentlyContinue
+ } | Sort-Object LastWriteTime -Descending
  )
  if($candidates.Count -gt 0){return $candidates[0].FullName}
  throw 'Settings JSON not found. Pass -SettingsPath pointing to the active window profile JSON.'

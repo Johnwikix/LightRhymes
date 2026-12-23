@@ -247,7 +247,6 @@ internal sealed partial class FoliaMachi
         sceneId = NormalizeSceneId(sceneId);
         if (DecodedScenes.TryGetValue(sceneId, out var cached) && cached.TryGetTarget(out _))
             return;
-        long generation;
         lock (PreloadGate)
         {
             if (InFlightPreloads.ContainsKey(sceneId))
@@ -256,30 +255,30 @@ internal sealed partial class FoliaMachi
                 return;
             }
             _requestedPreloadId = sceneId;
-            generation = ++_preloadGeneration;
-        }
-        InFlightPreloads.GetOrAdd(sceneId, id => Task.Run(() =>
-        {
-            try
+            long generation = ++_preloadGeneration;
+            InFlightPreloads.GetOrAdd(sceneId, id => Task.Run(() =>
             {
-                var scene = LoadCore(id, CancellationToken.None);
-                lock (PreloadGate)
+                try
                 {
-                    if (_preloadGeneration == generation && string.Equals(_requestedPreloadId, id, StringComparison.Ordinal))
-                        _preloadedScene = scene;
+                    var scene = LoadCore(id, CancellationToken.None);
+                    lock (PreloadGate)
+                    {
+                        if (_preloadGeneration == generation && string.Equals(_requestedPreloadId, id, StringComparison.Ordinal))
+                            _preloadedScene = scene;
+                    }
+                    return scene;
                 }
-                return scene;
-            }
-            catch (Exception error)
-            {
-                AppLog.Caught(error);
-                return (FoliaMachi?)null;
-            }
-            finally
-            {
-                InFlightPreloads.TryRemove(id, out _);
-            }
-        }));
+                catch (Exception error)
+                {
+                    AppLog.Caught(error);
+                    return (FoliaMachi?)null;
+                }
+                finally
+                {
+                    InFlightPreloads.TryRemove(id, out _);
+                }
+            }));
+        }
     }
 
     internal static void ClearPreload()

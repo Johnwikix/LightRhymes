@@ -2,6 +2,15 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-23 修复第二轮 review 发现的混合模式、LRC 解析、并发竞态与探针问题
+
+- `Effects/Folia/Shaders/Machi.hlsl`、`Effects/Rayscape/RayscapeGpuEffect.cs` 将 `TidegateLyricsPS` 改为双源输出（`SV_Target0` 携带 `1.0 + ink.a` alpha 哨兵，`SV_Target1` 携带覆盖度 `ink.a`），RGB 改用 `Blend.InverseSource1Alpha`（PSO 版本键 `v6` → `v7`），修复 FP16 目标上 `1 - (1 + ink.a) = -ink.a` 负向混合破坏文字背景的问题。
+- `Effects/Folia/Shaders/MachiTrace.hlsl` 对非玻璃高光 `ReflectionMotion` 按 `(s.p, s.n)` / `(s.previousP, s.previousNormal)` 镜像反射点并校验 `SignedViewZ` 范围，越界回退主表面运动矢量。
+- `External/Lyricify.Lyrics.Helper/Parsers/LrcParser.cs` 在全部 6 处 `AttributeContent` 回退分支补齐 `currentTimestampPosition = 0`，修复非法时间戳标签导致后续整首歌词被吞掉的问题。
+- `Services/MediaInfoService.cs` 释放 `_gate` 并先派发 `EmptyTrack` 清空通知，再发起新会话属性读取或时间线刷新，防止清空事件晚于新曲目到达。
+- `Backdrop/WallpaperBackdropSurface.cs`、`View/SettingsWindow.xaml.cs`、`Rendering/GpuPanel.cs`、`Effects/Folia/FoliaMachi.Assets.cs` 在 `StartBake` 替换 `_renderCts` 时同步清空 `_inFlightSpec`；`OnClosing` 失败提示回到 UI 线程调用 `ShowTrayWarning`；`BindFromWorker` 取消时通过 `canceled` 标志拦截迟到回调；`Preload` 将 `InFlightPreloads.GetOrAdd` 移入 `PreloadGate` 锁内。
+- `Effects/Folia/FoliaSong.cs`、`Effects/Folia/FoliaGpuEffect.Textures.cs`、`Effects/Folia/Shaders/GlyphCorrection.hlsl`、`Effects/AnimatedTrackText.cs`、`Services/Lyrics/LyricsDiskCache.cs` 补齐索引并列稳定排序、`SetImage` 同步复位 `_pending[slot] = false`、`DiagonalArtifact` 的 `NaN` 比较、`ResetLayout()` 置空 `_effect` 及 `ClearAsync` 内捕获 `File.GetAttributes` 异常。
+
 ## 2026-12-23 修复光迹万象预加载与预热竞态、雾光海面边界及 DXR 着色器精度问题
 
 - `Effects/Folia/FoliaMachi.Assets.cs` 使用 `PreloadGate` 与代际计数协调 `_preloadedScene` 的写入、消费与清理，避免并发 `Load`/`ClearPreload` 钉住过期场景；`Preload` 异常改为记录并返回 `null`，不再产生未观察的失败 `Task`。
@@ -48,7 +57,7 @@
 
 ## 2026-12-23 修复极光之环曲目动画、进度环竞态与热路径绘制分配
 
-- `Effects/AnimatedTrackText.cs`、`External/AnimatedTextBlock/ITextEffect.cs`、`Effects/TextFadeEffect.cs`、`Effects/TextWipeEffect.cs` 新增 `IWholeLayoutTextEffect` 接口统一驱动 `"fade"` 与 `"wipe"` 整块过渡动画并跳过字素级 diff，修复 `"fade"` 动画失效并持续 1 秒空耗重绘的问题。
+- `Effects/AnimatedTrackText.cs`、`External/AnimatedTextBlock/ITextEffect.cs`、`External/AnimatedTextBlock/Effects/TextFadeEffect.cs`、`External/AnimatedTextBlock/Effects/TextWipeEffect.cs` 新增 `IWholeLayoutTextEffect` 接口统一驱动 `"fade"` 与 `"wipe"` 整块过渡动画并跳过字素级 diff，修复 `"fade"` 动画失效并持续 1 秒空耗重绘的问题。
 - `Effects/AuroraRingEffect.cs` 移除跨 UI/渲染线程读写的 `Stopwatch` 与 `_timelineBase`，改为直接零分配读取 `MediaInfoService.Clock`（修复暂停倒跳与线程竞态）；将封面裁剪圆固定为 `_albumRadius` 并通过变换矩阵施加脉冲、移除外层冗余 `CreateLayer`；修正进度环末尾漏画 1 段的越界索引。
 - `External/AnimatedTextBlock/Effects/{TextWipeEffect,TextBlurEffect,TextMotionBlurEffect,TextPivotEffect}.cs` 复用渐变遮罩画刷与 D2D 效果实例并在模糊/旋转近似为零时跳过离屏 `CanvasCommandList`，随 `AnimatedTrackText` 切换或设备重建释放。
 - `Canvas/CanvasPanel.xaml.cs` 调试覆盖层改为上报极光之环降帧后的实际 `EffectiveRate`。

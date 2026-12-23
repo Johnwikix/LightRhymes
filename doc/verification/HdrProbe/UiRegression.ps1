@@ -76,8 +76,8 @@ finally {
         }
         $curWhite = ById $current 'HdrWhiteNits'
         $curPeak = ById $current 'HdrPeakNits'
-        if ($curPeak -and $initialPeak) { Lvt set-value (Ref $curPeak) $initialPeak --hwnd $settingsHandle | Out-Null }
-        if ($curWhite -and $initialWhite) { Lvt set-value (Ref $curWhite) $initialWhite --hwnd $settingsHandle | Out-Null }
+        if ($curPeak -and $null -ne $initialPeak) { Lvt set-value (Ref $curPeak) $initialPeak --hwnd $settingsHandle | Out-Null }
+        if ($curWhite -and $null -ne $initialWhite) { Lvt set-value (Ref $curWhite) $initialWhite --hwnd $settingsHandle | Out-Null }
     }
     catch { Write-Warning "Failed to restore HDR settings: $_" }
 }

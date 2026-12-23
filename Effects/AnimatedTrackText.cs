@@ -166,6 +166,8 @@ internal sealed class AnimatedTrackText : IDisposable
     {
         FinishAnimation();
         (_effect as IDisposable)?.Dispose();
+        _effect = null;
+        _effectName = "none";
         Layout?.Dispose();
         Layout = null;
         _format = null;

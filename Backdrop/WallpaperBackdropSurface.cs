@@ -233,6 +233,7 @@ internal sealed class WallpaperBackdropSurface : IDisposable
             }
             oldCts = _renderCts;
             _renderCts = cts;
+            _inFlightSpec = null;
         }
         // Never dispose oldCts here; its worker thread disposes it in finally after token use ends.
         oldCts?.Cancel();

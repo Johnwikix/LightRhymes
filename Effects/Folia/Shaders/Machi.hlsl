@@ -252,7 +252,11 @@ TidegateVertex TidegateLyricsVS(uint vertex:SV_VertexID, uint band:SV_InstanceID
     o.uv=float2(.5+1023*u,band==0 ? .5+319*v : 320.5+79*v)/float2(1024,560);
     return o;
 }
-float4 TidegateLyricsPS(TidegateVertex input):SV_Target {
+struct TidegateOutput {
+    float4 color : SV_Target0;
+    float4 coverage : SV_Target1;
+};
+TidegateOutput TidegateLyricsPS(TidegateVertex input) {
     float2 uv=input.position.xy/Screen.xy;
     float2 dx=.25*ddx(input.uv), dy=.25*ddy(input.uv);
     float4 ink=.25*(ModeAtlasTexture.SampleLevel(LinearClamp,input.uv-dx-dy,0)
@@ -278,7 +282,11 @@ float4 TidegateLyricsPS(TidegateVertex input):SV_Target {
     float daylight=1-smoothstep(.55,1.45,BoardFaces[0].Plane.w);
     float gain=input.uv.y<320.0/560 ? lerp(1.55,2.05,daylight) : 1.15;
     float3 rgb=ink.rgb*(gain*transmittance)+air*ink.a;
-    return float4(rgb*(1+.18*Scene.z),ink.a>.001 ? 1.0+ink.a : 0.0);
+    // Dual-source output keeps RGB blend factor (1 - ink.a) uncorrupted by the >1 alpha sentinel on FP16 RTVs.
+    TidegateOutput o;
+    o.color=float4(rgb*(1+.18*Scene.z),ink.a>.001 ? 1.0+ink.a : 0.0);
+    o.coverage=float4(0,0,0,ink.a);
+    return o;
 }
 
 // Radius of the thin-lens circle of confusion on a 35 mm full-frame diagonal (43.27 mm).

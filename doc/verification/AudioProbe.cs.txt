@@ -1,15 +1,13 @@
 using System;
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
+using System.Reflection;
 using System.Threading;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using WinExSpectrumTest.Audio;
 namespace WinExSpectrumTest { public static class App {public static void WriteCrashLog(string s,string m,Exception e) => Console.WriteLine($"{s}: {m}\n{e}");} }
 class Probe {
- [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_capture")]
- [return: UnsafeAccessorType("WinExSpectrumTest.Audio.SpectrumAnalyzer+RealtimeLoopbackCapture")]
- private static extern ref WasapiCapture CaptureField(SpectrumAnalyzer analyzer);
+ static readonly FieldInfo CaptureFieldInfo = typeof(SpectrumAnalyzer).GetField("_capture", BindingFlags.Instance | BindingFlags.NonPublic);
 
  static void Main(string[] args) {
  if (Array.IndexOf(args, "--naudio-format") >= 0) {
@@ -45,12 +43,12 @@ class Probe {
   Console.WriteLine($"PASS: synthetic SpectrumAnalyzer initialized (bands={frame.Bands.Length}). Pass --live-device or --tone to open audio devices.");
   return;
  }
- using WasapiOut? output = useTone ? new WasapiOut() : null;
- if (useTone) { output!.Init(new TestTone()); output.Play(); }
+ using WasapiOut output = useTone ? new WasapiOut() : null;
+ if (useTone) { output.Init(new TestTone()); output.Play(); }
  using var analyzer = new SpectrumAnalyzer();
  if (!SpinWait.SpinUntil(() => analyzer.SampleRate > 0, TimeSpan.FromSeconds(5)))
   throw new Exception("Loopback capture did not start.");
- var capture = CaptureField(analyzer);
+ var capture = (WasapiCapture)CaptureFieldInfo.GetValue(analyzer);
  if (capture == null) throw new Exception("Loopback capture instance unavailable.");
  long last=0; int count=0; double sum=0,max=0; int maxBytes=0; int bursts=0, gaps=0; float peak=0;
  capture.DataAvailable += (_,e)=> {long now=Stopwatch.GetTimestamp(); if(last>0){double ms=Stopwatch.GetElapsedTime(last,now).TotalMilliseconds; sum+=ms; max=Math.Max(max,ms); count++; if(ms<2) bursts++; if(ms>25) gaps++;}last=now; maxBytes=Math.Max(maxBytes,e.BytesRecorded); using var audio = analyzer.ReadFrame(); foreach(float value in audio.Bands) peak=Math.Max(peak,value);};

@@ -8,8 +8,11 @@ using WinExSpectrumTest.Rendering;
 using System.Diagnostics;
 
 int outputDirFlag = Array.IndexOf(args, "--output-dir");
-if (outputDirFlag >= 0 && outputDirFlag + 1 < args.Length)
+if (outputDirFlag >= 0)
+{
+    if (outputDirFlag + 1 >= args.Length) throw new ArgumentException("Missing path after --output-dir.");
     ProbeImages.OutputDirectory = Path.GetFullPath(args[outputDirFlag + 1]);
+}
 
 if (args.Contains("--machi-astronomy")) return MachiAstronomyChecks.Run();
 if (args.Contains("--device-capabilities")) return ReconstructionChecks.DeviceCapabilities();

@@ -122,7 +122,12 @@ internal sealed partial class GpuPanel : SwapChainPanel
     {
         if (Volatile.Read(ref _stopping) && swapChain != 0) return;
         var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        TypedEventHandler<DispatcherQueue, DispatcherQueueShutdownStartingEventArgs> onShutdown = (_, _) => completed.TrySetCanceled();
+        int canceled = 0;
+        TypedEventHandler<DispatcherQueue, DispatcherQueueShutdownStartingEventArgs> onShutdown = (_, _) =>
+        {
+            Volatile.Write(ref canceled, 1);
+            completed.TrySetCanceled();
+        };
         DispatcherQueue.ShutdownStarting += onShutdown;
         try
         {
@@ -130,7 +135,7 @@ internal sealed partial class GpuPanel : SwapChainPanel
             {
                 try
                 {
-                    if (_stopping && swapChain != 0)
+                    if (Volatile.Read(ref canceled) != 0 || (_stopping && swapChain != 0))
                     {
                         completed.TrySetResult();
                         return;

@@ -193,6 +193,7 @@ namespace Lyricify.Lyrics.Parsers
                                     timeStampType = TimeStampType.None;
                                     timeCalculationCache = 0;
                                     curTimestamp = 0;
+                                    currentTimestampPosition = 0;
                                     state = CurrentState.AttributeContent;
                                     continue;
                                 }
@@ -239,6 +240,7 @@ namespace Lyricify.Lyrics.Parsers
                                 timeStampType = TimeStampType.None;
                                 timeCalculationCache = 0;
                                 curTimestamp = 0;
+                                currentTimestampPosition = 0;
                                 state = CurrentState.AttributeContent;
                                 continue;
                             case ']':
@@ -258,6 +260,7 @@ namespace Lyricify.Lyrics.Parsers
                                     timeStampType = TimeStampType.None;
                                     timeCalculationCache = 0;
                                     curTimestamp = 0;
+                                    currentTimestampPosition = 0;
                                     state = CurrentState.AttributeContent;
                                     continue;
                                 }
@@ -438,6 +441,7 @@ namespace Lyricify.Lyrics.Parsers
                                     timeSpanType = TimeStampType.None;
                                     timeCalculationCache = 0;
                                     curTimestamp = 0;
+                                    currentTimestampPosition = 0;
                                     state = CurrentState.AttributeContent;
                                     continue;
                                 }
@@ -484,6 +488,7 @@ namespace Lyricify.Lyrics.Parsers
                                 timeSpanType = TimeStampType.None;
                                 timeCalculationCache = 0;
                                 curTimestamp = 0;
+                                currentTimestampPosition = 0;
                                 state = CurrentState.AttributeContent;
                                 continue;
                             case ']':
@@ -503,6 +508,7 @@ namespace Lyricify.Lyrics.Parsers
                                     timeSpanType = TimeStampType.None;
                                     timeCalculationCache = 0;
                                     curTimestamp = 0;
+                                    currentTimestampPosition = 0;
                                     state = CurrentState.AttributeContent;
                                     continue;
                                 }
