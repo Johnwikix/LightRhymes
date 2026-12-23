@@ -102,18 +102,32 @@ public partial class SettingViewModel
     }
 
     [RelayCommand]
-    private void NextRayscapeScene() => SwitchRayscapeScene(1);
+    private void NextSubMode() => SwitchSubMode(1);
 
     [RelayCommand]
-    private void PreviousRayscapeScene() => SwitchRayscapeScene(-1);
+    private void PreviousSubMode() => SwitchSubMode(-1);
 
-    private void SwitchRayscapeScene(int direction)
+    private void SwitchSubMode(int direction)
     {
-        if (_disposed || !MachiAvailable) return;
-        int index = System.Math.Max(0, System.Array.IndexOf(FoliaMachiScenes, _settings.FoliaMachiScene));
+        if (_disposed) return;
         int step = direction < 0 ? -1 : 1;
-        FoliaMachiScene = FoliaMachiScenes[(index + step + FoliaMachiScenes.Length) % FoliaMachiScenes.Length];
-        VisualEffect = RayscapeGpuEffect.EffectId;
+        switch (EffectRegistry.Resolve(_settings.VisualEffect).Id)
+        {
+            case FoliaGpuEffect.EffectId:
+            {
+                var modes = FoliaSettings.LyricModes;
+                int index = System.Math.Max(0, FoliaSettings.IndexOf(modes, FoliaSettings.NormalizeLyricMode(_settings.FoliaLyricMode)));
+                FoliaLyricMode = modes[(index + step + modes.Length) % modes.Length];
+                break;
+            }
+            case RayscapeGpuEffect.EffectId:
+            {
+                if (!MachiAvailable) return;
+                int index = System.Math.Max(0, System.Array.IndexOf(FoliaMachiScenes, _settings.FoliaMachiScene));
+                FoliaMachiScene = FoliaMachiScenes[(index + step + FoliaMachiScenes.Length) % FoliaMachiScenes.Length];
+                break;
+            }
+        }
     }
 
     private ObservableCollection<MenuModel> CreateSceneMenu()

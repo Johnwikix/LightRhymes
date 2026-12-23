@@ -12,6 +12,7 @@ internal enum ShortcutAction
     Settings,
     PreviousEffect,
     NextEffect,
+    // Persisted names retained for existing shortcuts.json bindings; cycles sub-modes of the active effect.
     PreviousRayscapeScene,
     NextRayscapeScene
 }

@@ -2,6 +2,11 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-23 全局快捷键改为切换当前效果子模式
+
+- `ViewModel/SettingViewModel.TrayMenu.cs`、`VisualizerWindowManager.Policies.cs`、`Model/ShortcutSettings.cs` 将原「光迹万象上一个/下一个场景」快捷键命令改为 `PreviousSubMode` / `NextSubMode`，按当前活动效果循环切换其子模式（辞曲新境切换 `FoliaSettings.LyricModes`，光迹万象切换 `FoliaMachiScenes`，极光之环与音域回响无子模式时不操作；保留枚举名 `PreviousRayscapeScene` / `NextRayscapeScene` 以兼容既有 `shortcuts.json`）。
+- 八种语言 `Resources.resw` 同步更新 `ShortcutPreviousRayscapeScene` / `ShortcutNextRayscapeScene` 为「上一个/下一个子模式」对应文案。
+
 ## 2026-12-23 光迹万象改善车灯体积雾与夜间远景亮度
 
 - `Effects/Folia/MachiDxrShaders.cs`、`Effects/Folia/Shaders/MachiTrace.hlsl`、`Effects/Folia/Shaders/MachiRestir.hlsl`、`Effects/Folia/Shaders/MachiFog.hlsl`、`Effects/Folia/MachiDxrBackend.cs`、`Effects/Folia/MachiDxrBackend.Lighting.cs`、`Effects/Folia/MachiDxrBackend.Geometry.cs`、`Effects/Folia/MachiDxrBackend.RayReconstruction.cs`、`Effects/Folia/MachiDxrBackend.Pipelines.cs`、`Effects/Rayscape/RayscapeGpuEffect.cs`、`Effects/Folia/Shaders/Machi.hlsl` 将定向车头灯（`profile != 0`）从 1/4 分辨率 `4×2` 交错采样的 `FogLight` 拆分至独立 1/2 追踪分辨率 `BeamFogLight`（含保守 5 平面视锥裁剪、完整 24 层角积分、近灯奇点钳位与静态 16 字节/格缓存），同步补齐 DXR 1.0 `BeamFogRayGen`、后处理 `2×2` 深度双边上采样及管线缓存版本键，消除雨雾天车头灯丁达尔光束的方块网格伪影；无活动车灯或晴天跳过该通道。

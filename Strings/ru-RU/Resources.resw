@@ -757,8 +757,8 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="ShortcutSettings" xml:space="preserve"><value>Открыть настройки</value></data>
   <data name="ShortcutPreviousEffect" xml:space="preserve"><value>Предыдущий эффект</value></data>
   <data name="ShortcutNextEffect" xml:space="preserve"><value>Следующий эффект</value></data>
-  <data name="ShortcutPreviousRayscapeScene" xml:space="preserve"><value>Предыдущая сцена Rayscape</value></data>
-  <data name="ShortcutNextRayscapeScene" xml:space="preserve"><value>Следующая сцена Rayscape</value></data>
+  <data name="ShortcutPreviousRayscapeScene" xml:space="preserve"><value>Предыдущий подрежим</value></data>
+  <data name="ShortcutNextRayscapeScene" xml:space="preserve"><value>Следующий подрежим</value></data>
   <data name="ShortcutUnassigned" xml:space="preserve"><value>Не привязан</value></data>
   <data name="ShortcutRecording" xml:space="preserve"><value>Нажмите горячую клавишу…</value></data>
   <data name="ShortcutCancelHint" xml:space="preserve"><value>Нажмите Esc, чтобы отменить, или Delete, чтобы очистить.</value></data>

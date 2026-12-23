@@ -757,8 +757,8 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="ShortcutSettings" xml:space="preserve"><value>Abrir configurações</value></data>
   <data name="ShortcutPreviousEffect" xml:space="preserve"><value>Efeito anterior</value></data>
   <data name="ShortcutNextEffect" xml:space="preserve"><value>Próximo efeito</value></data>
-  <data name="ShortcutPreviousRayscapeScene" xml:space="preserve"><value>Cena anterior do Rayscape</value></data>
-  <data name="ShortcutNextRayscapeScene" xml:space="preserve"><value>Próxima cena do Rayscape</value></data>
+  <data name="ShortcutPreviousRayscapeScene" xml:space="preserve"><value>Submodo anterior</value></data>
+  <data name="ShortcutNextRayscapeScene" xml:space="preserve"><value>Próximo submodo</value></data>
   <data name="ShortcutUnassigned" xml:space="preserve"><value>Não atribuído</value></data>
   <data name="ShortcutRecording" xml:space="preserve"><value>Pressione um atalho…</value></data>
   <data name="ShortcutCancelHint" xml:space="preserve"><value>Pressione Esc para cancelar ou Delete para limpar.</value></data>
