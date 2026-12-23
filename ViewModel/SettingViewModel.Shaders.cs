@@ -22,13 +22,18 @@ public partial class SettingViewModel
         try
         {
             int count = await ShaderCacheMaintenance.RebuildAsync();
+            if (_disposed) return;
             ShaderCacheStatus = string.Format(CultureInfo.CurrentCulture, resources.GetString("ShaderCacheStatusComplete"), count);
         }
         catch (Exception ex)
         {
+            if (_disposed) return;
             ShaderCacheStatus = string.Format(CultureInfo.CurrentCulture, resources.GetString("ShaderCacheStatusFailed"), ex.Message);
             App.WriteCrashLog("Shader cache rebuild", ex.Message, ex);
         }
-        finally { IsRebuildingShaders = false; }
+        finally
+        {
+            if (!_disposed) IsRebuildingShaders = false;
+        }
     }
 }

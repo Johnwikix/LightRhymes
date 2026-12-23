@@ -61,7 +61,27 @@ public sealed partial class MainWindow
     internal void RestoreStartupWallpaper()
     {
         if (App.IsExiting || _closing || !Settings.WallpaperEnabled || _wallpaperHost is not null) return;
-        TryRestoreRequestedWallpaper(notifyOnError: true);
+        if (!TryRestoreRequestedWallpaper(notifyOnError: true) && _wallpaperHost is null)
+        {
+            if (Settings.MainWindowPlacement is { IsFullScreen: true } placement)
+                RestoreWidgetPresenter(placement);
+            if (Settings.IsLocked)
+                ApplyLock();
+        }
+    }
+
+    internal bool RestoreWallpaperOn(VisualizerDisplay display)
+    {
+        if (App.IsExiting || _closing || _changingWallpaper || _wallpaperHost is not null) return false;
+        Settings.WallpaperEnabled = true;
+        if (!TryRestoreRequestedWallpaper(notifyOnError: false, overrideDisplay: display))
+        {
+            Settings.WallpaperEnabled = false;
+            return false;
+        }
+        RememberWindowPlacement();
+        _windows.SaveWindowSettings(this);
+        return true;
     }
 
     internal void ReconcileDisplay(bool detachOnly)
@@ -102,9 +122,9 @@ public sealed partial class MainWindow
         if (Settings.WallpaperEnabled) TryRestoreRequestedWallpaper(notifyOnError: false);
     }
 
-    private bool TryRestoreRequestedWallpaper(bool notifyOnError)
+    private bool TryRestoreRequestedWallpaper(bool notifyOnError, VisualizerDisplay? overrideDisplay = null)
     {
-        if (_changingWallpaper || _wallpaperHost is not null || GetWallpaperTarget() is not { } display ||
+        if (_changingWallpaper || _wallpaperHost is not null || (overrideDisplay ?? GetWallpaperTarget()) is not { } display ||
             !_windows.CanUseWallpaperDisplay(this, display)) return false;
 
         _changingWallpaper = true;
@@ -123,7 +143,7 @@ public sealed partial class MainWindow
             if (_restoreLocked) ExitLock();
             SetFullScreen(false);
             // Save the widget layout after fullscreen has restored its insets.
-            _restoreExtendsContentIntoTitleBar = ExtendsContentIntoTitleBar;
+            _restoreExtendsContentIntoTitleBar = _appWindow.TitleBar.ExtendsContentIntoTitleBar;
             _restoreVisualizerMargin = VisualizerHost.Margin;
             if (_appWindow.Presenter is OverlappedPresenter presenter)
             {
@@ -144,7 +164,7 @@ public sealed partial class MainWindow
             AppTitleBar.IsHitTestVisible = false;
             _appWindow.TitleBar.SetDragRectangles([]);
             _dragRegionRegistered = false;
-            ExtendsContentIntoTitleBar = false;
+            _appWindow.TitleBar.ExtendsContentIntoTitleBar = false;
             if (_appWindow.Presenter is OverlappedPresenter borderPresenter)
                 borderPresenter.SetBorderAndTitleBar(false, false);
             VisualizerHost.Margin = new Thickness(0);
@@ -212,7 +232,7 @@ public sealed partial class MainWindow
         _wallpaperVisibilityTimer?.Stop();
         _wallpaperOcclusion = null;
         MyCanvas.SetRenderingSuspended(_hiddenToTray);
-        ExtendsContentIntoTitleBar = _restoreExtendsContentIntoTitleBar;
+        _appWindow.TitleBar.ExtendsContentIntoTitleBar = _restoreExtendsContentIntoTitleBar;
         VisualizerHost.Margin = _restoreVisualizerMargin;
         if (_appWindow.Presenter is OverlappedPresenter presenter)
         {

@@ -50,10 +50,18 @@ internal sealed class WallpaperBackdropSurface : IDisposable
     private int _cachedSourceWidth;
     private int _cachedSourceHeight;
 
+    private readonly record struct WallpaperBackdropRequest(
+        RectInt32 MonitorBounds,
+        string AppStyle,
+        bool IsDarkTheme,
+        Color CustomColor,
+        float CustomOpacity,
+        float DpiScale);
+
     private CancellationTokenSource? _renderCts;
     private WallpaperBackdropSpec? _appliedSpec;
     private WallpaperBackdropSpec? _inFlightSpec;
-    private WallpaperBackdropSpec? _pendingSpec;
+    private WallpaperBackdropRequest? _pendingRequest;
     private BakedBackdropFrame? _publishedFrame;
     private int _frameVersion;
     private bool _active;
@@ -96,12 +104,11 @@ internal sealed class WallpaperBackdropSurface : IDisposable
             _renderCts = null;
             _appliedSpec = null;
             _inFlightSpec = null;
-            _pendingSpec = null;
+            _pendingRequest = null;
             Volatile.Write(ref _publishedFrame, null);
         }
         _debounceTimer.Stop();
         oldCts?.Cancel();
-        oldCts?.Dispose();
         lock (_sourceCacheGate)
         {
             _cachedSourceKey = null;
@@ -112,7 +119,7 @@ internal sealed class WallpaperBackdropSurface : IDisposable
         if (wasActive) AppLog.Info("Surface backdrop cleared.");
     }
 
-    internal void Update(AppSettings settings, RectInt32 monitorBounds, float dpiScale, bool immediate)
+    internal void Update(AppSettings settings, RectInt32 monitorBounds, float dpiScale, bool immediate, bool? isDarkOverride = null)
     {
         lock (_stateGate)
         {
@@ -125,27 +132,22 @@ internal sealed class WallpaperBackdropSurface : IDisposable
             return;
         }
 
-        var snapshot = DesktopWallpaperReader.ReadForMonitor(monitorBounds);
-        bool isDark = ResolveIsDarkTheme(settings);
+        bool isDark = ResolveIsDarkTheme(settings, isDarkOverride);
         var customColor = Color.FromArgb(settings.CustomColorAlpha, settings.CustomColorRed, settings.CustomColorGreen, settings.CustomColorBlue);
         float safeDpi = float.IsFinite(dpiScale) && dpiScale > 0f ? dpiScale : 1f;
-        var spec = new WallpaperBackdropSpec(snapshot, style, isDark, customColor, Math.Clamp(settings.CustomAcrylicOpacity, 0f, 1f), safeDpi);
+        var request = new WallpaperBackdropRequest(monitorBounds, style, isDark, customColor, Math.Clamp(settings.CustomAcrylicOpacity, 0f, 1f), safeDpi);
 
         lock (_stateGate)
         {
             if (_disposed) return;
             _active = true;
-            if (_appliedSpec is { } applied && applied == spec && Volatile.Read(ref _publishedFrame) is not null)
-                return;
-            if (_inFlightSpec is { } inFlight && inFlight == spec && _renderCts is not null)
-                return;
-            _pendingSpec = spec;
+            _pendingRequest = request;
         }
 
         if (immediate)
         {
             _debounceTimer.Stop();
-            StartBake(spec);
+            StartBake(request);
         }
         else
         {
@@ -209,16 +211,16 @@ internal sealed class WallpaperBackdropSurface : IDisposable
 
     private void OnDebounceTick(DispatcherQueueTimer sender, object args)
     {
-        WallpaperBackdropSpec spec;
+        WallpaperBackdropRequest request;
         lock (_stateGate)
         {
-            if (_disposed || !_active || _pendingSpec is not { } pending) return;
-            spec = pending;
+            if (_disposed || !_active || _pendingRequest is not { } pending) return;
+            request = pending;
         }
-        StartBake(spec);
+        StartBake(request);
     }
 
-    private void StartBake(WallpaperBackdropSpec spec)
+    private void StartBake(WallpaperBackdropRequest request)
     {
         var cts = new CancellationTokenSource();
         CancellationTokenSource? oldCts;
@@ -231,10 +233,9 @@ internal sealed class WallpaperBackdropSurface : IDisposable
             }
             oldCts = _renderCts;
             _renderCts = cts;
-            _inFlightSpec = spec;
         }
+        // Never dispose oldCts here; its worker thread disposes it in finally after token use ends.
         oldCts?.Cancel();
-        oldCts?.Dispose();
 
         var token = cts.Token;
         int version = Interlocked.Increment(ref _frameVersion);
@@ -243,6 +244,22 @@ internal sealed class WallpaperBackdropSurface : IDisposable
         {
             try
             {
+                // Run cross-process IDesktopWallpaper COM RPC and disk stat off the UI thread.
+                var snapshot = DesktopWallpaperReader.ReadForMonitor(request.MonitorBounds);
+                token.ThrowIfCancellationRequested();
+                var spec = new WallpaperBackdropSpec(snapshot, request.AppStyle, request.IsDarkTheme,
+                    request.CustomColor, request.CustomOpacity, request.DpiScale);
+                lock (_stateGate)
+                {
+                    if (_disposed || !_active || token.IsCancellationRequested || !ReferenceEquals(_renderCts, cts))
+                        return;
+                    if (_appliedSpec is { } applied && applied == spec && Volatile.Read(ref _publishedFrame) is not null)
+                        return;
+                    if (_inFlightSpec is { } inFlight && inFlight == spec)
+                        return;
+                    _inFlightSpec = spec;
+                }
+
                 var baked = await BakeWithCacheAsync(spec, token).ConfigureAwait(false);
                 bool published = false;
                 lock (_stateGate)
@@ -268,6 +285,18 @@ internal sealed class WallpaperBackdropSurface : IDisposable
                 }
                 AppLog.Caught(ex, "Wallpaper backdrop material bake failed.");
             }
+            finally
+            {
+                lock (_stateGate)
+                {
+                    if (ReferenceEquals(_renderCts, cts))
+                    {
+                        _renderCts = null;
+                        _inFlightSpec = null;
+                    }
+                }
+                cts.Dispose();
+            }
         });
     }
 
@@ -289,7 +318,9 @@ internal sealed class WallpaperBackdropSurface : IDisposable
             return BakeFromSourceBytes(spec, cachedPixels, cachedW, cachedH, token);
 
         var (sourcePixels, width, height) = await DecodeFittedWallpaperAsync(spec.Wallpaper, token).ConfigureAwait(false);
-        if (!token.IsCancellationRequested)
+        bool keepCache;
+        lock (_stateGate) keepCache = !_disposed && _active && !token.IsCancellationRequested;
+        if (keepCache)
         {
             lock (_sourceCacheGate)
             {
@@ -559,11 +590,11 @@ internal sealed class WallpaperBackdropSurface : IDisposable
 
     private static byte ClampByte(int value) => (byte)(value < 0 ? 0 : value > 255 ? 255 : value);
 
-    private static bool ResolveIsDarkTheme(AppSettings settings) => settings.AppTheme switch
+    private static bool ResolveIsDarkTheme(AppSettings settings, bool? isDarkOverride) => settings.AppTheme switch
     {
         "Dark" => true,
         "Light" => false,
-        _ => Application.Current.RequestedTheme == ApplicationTheme.Dark
+        _ => isDarkOverride ?? (Application.Current.RequestedTheme == ApplicationTheme.Dark)
     };
 
     public void Dispose()

@@ -175,6 +175,7 @@ public sealed partial class WindowSettingsPage : UserControl
 
     private async Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog)
     {
+        if (_dialog is not null || XamlRoot is null) return ContentDialogResult.None;
         _dialog = dialog;
         try { return await dialog.ShowAsync(); }
         finally { _dialog = null; }

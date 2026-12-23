@@ -14,6 +14,7 @@ namespace WinExSpectrumTest.Backdrop
         private SystemBackdropConfiguration? _backdropConfiguration;
         private Microsoft.UI.Dispatching.DispatcherQueue? _dispatcherQueue;
 
+        private Window? _connectedWindow;
         private FrameworkElement? _rootElement;
         private bool _isConnected;
 
@@ -22,34 +23,46 @@ namespace WinExSpectrumTest.Backdrop
         public Color TintColor { get; set; } = Color.FromArgb(255, 32, 32, 32);
         public Color FallbackColor { get; set; } = Color.FromArgb(255, 32, 32, 32);
 
+        public static bool IsSupported() => DesktopAcrylicController.IsSupported();
+
         protected override void OnTargetConnected(ICompositionSupportsSystemBackdrop connectedTarget, XamlRoot xamlRoot)
         {
+            if (!DesktopAcrylicController.IsSupported()) return;
             _isConnected = true;
             _dispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
-            // Keep Acrylic live even while the settings window or another app holds input focus.
-            _backdropConfiguration = new SystemBackdropConfiguration { IsInputActive = true };
-
-            _rootElement = xamlRoot.Content as FrameworkElement;
-            if (_rootElement != null)
+            try
             {
-                SetConfigurationSourceTheme(_rootElement);
-                _rootElement.ActualThemeChanged += RootElement_ActualThemeChanged;
+                // Keep Acrylic live even while the settings window or another app holds input focus.
+                _backdropConfiguration = new SystemBackdropConfiguration { IsInputActive = true };
+
+                _rootElement = xamlRoot.Content as FrameworkElement;
+                if (_rootElement != null)
+                {
+                    SetConfigurationSourceTheme(_rootElement);
+                    _rootElement.ActualThemeChanged += RootElement_ActualThemeChanged;
+                }
+
+                if (connectedTarget is Window window)
+                {
+                    _connectedWindow = window;
+                    window.Closed += Window_Closed;
+                }
+
+                _acrylicController = new DesktopAcrylicController
+                {
+                    TintColor = TintColor,
+                    TintOpacity = (float)TintOpacity,
+                    LuminosityOpacity = (float)LuminosityOpacity,
+                    FallbackColor = FallbackColor
+                };
+                _acrylicController.SetSystemBackdropConfiguration(_backdropConfiguration);
+                _acrylicController.AddSystemBackdropTarget(connectedTarget);
             }
-
-            if (connectedTarget is Window window)
+            catch (Exception ex)
             {
-                window.Closed += Window_Closed;
+                CleanupTarget(connectedTarget);
+                AppLog.Caught(ex, "Acrylic backdrop connection failed.");
             }
-
-            _acrylicController = new DesktopAcrylicController
-            {
-                TintColor = TintColor,
-                TintOpacity = (float)TintOpacity,
-                LuminosityOpacity = (float)LuminosityOpacity,
-                FallbackColor = FallbackColor
-            };
-            _acrylicController.SetSystemBackdropConfiguration(_backdropConfiguration);
-            _acrylicController.AddSystemBackdropTarget(connectedTarget);
         }
 
         private void RootElement_ActualThemeChanged(FrameworkElement sender, object args)
@@ -61,6 +74,12 @@ namespace WinExSpectrumTest.Backdrop
         }
 
         protected override void OnTargetDisconnected(ICompositionSupportsSystemBackdrop disconnectedTarget)
+            => CleanupTarget(disconnectedTarget);
+
+        private void Window_Closed(object sender, WindowEventArgs args)
+            => CleanupTarget(sender as ICompositionSupportsSystemBackdrop);
+
+        private void CleanupTarget(ICompositionSupportsSystemBackdrop? target)
         {
             _isConnected = false;
 
@@ -70,28 +89,27 @@ namespace WinExSpectrumTest.Backdrop
                 _rootElement = null;
             }
 
-            if (disconnectedTarget is Window window)
+            if (_connectedWindow != null)
+            {
+                _connectedWindow.Closed -= Window_Closed;
+                _connectedWindow = null;
+            }
+            else if (target is Window window)
             {
                 window.Closed -= Window_Closed;
             }
 
             if (_acrylicController != null)
             {
-                _acrylicController.RemoveSystemBackdropTarget(disconnectedTarget);
+                if (target != null)
+                {
+                    try { _acrylicController.RemoveSystemBackdropTarget(target); }
+                    catch (Exception ex) { AppLog.Caught(ex); }
+                }
                 _acrylicController.Dispose();
                 _acrylicController = null;
             }
 
-            _backdropConfiguration = null;
-        }
-
-        private void Window_Closed(object sender, WindowEventArgs args)
-        {
-            if (_acrylicController != null)
-            {
-                _acrylicController.Dispose();
-                _acrylicController = null;
-            }
             _backdropConfiguration = null;
         }
 

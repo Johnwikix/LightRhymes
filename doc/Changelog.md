@@ -2,6 +2,19 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-23 修复窗口与壁纸生命周期、并发弹窗、无障碍键及多语言本地化缺失
+
+- `MainWindow.xaml.cs`、`MainWindow.Wallpaper.cs` 统一使用 `_appWindow.TitleBar.ExtendsContentIntoTitleBar`，修复退出全屏或壁纸模式后自定义标题栏拖拽区失效；启动恢复壁纸失败且 `IsLocked` 为真时补调 `ApplyLock()` 与全屏恢复，避免“僵尸锁定态”；锁定态跳过全屏遮挡暂停、禁用最小化/最大化命令与全屏无边框样式快照、悬停期间暂停 `_idleTimer`；关闭壁纸宿主时不传入 `SwpShowWindow` 防止闪窗并解绑 `_settingsKey`。
+- `Backdrop/CustomMicaSystemBackdrop.cs`、`Backdrop/CustomAcrylicSystemBackdrop.cs`、`Backdrop/ThemeStyleHelper.cs` 检查 `IsSupported()` 并回退，连接失败与关闭时完整解绑并释放控制器；浅/深色跟随窗口 `ActualTheme` 而非启动快照，`SetAppTheme` 调整顺序避免重复烘焙。
+- `Backdrop/WallpaperBackdropSurface.cs`、`Helper/DesktopWallpaperReader.cs` 将跨进程 `IDesktopWallpaper` 读取移出 UI 线程至后台防抖任务，在工作线程 `finally` 中释放 `CancellationTokenSource` 并在写缓存前复核有效状态；修复 `bestOverlap = 0` 避免零重叠误选首屏。
+- `Helper/WallpaperOcclusionDetector.cs` 为 `IsForegroundFullscreen()` 补齐可见性、最小化、透明/穿透、Cloaked 与扩展边框过滤。
+- `Helper/ScreenLuminanceSampler.cs`、`Effects/AuroraRingEffect.cs` 采样带全部在虚拟屏外时提前退出不创建 GDI 对象，改用 `[ThreadStatic]` 缓冲并将采样移至后台单飞执行。
+- `App.xaml.cs` 在 `ExitAsync` 开头提前释放单实例互斥量，避免退出窗口期内再次启动被误吞。
+- `VisualizerWindowManager.cs`、`VisualizerWindowManager.Policies.cs`、`View/SettingsWindow.xaml.cs`、`View/WindowSettingsPage.Presets.cs`、`View/WindowSettingsPage.xaml.cs` 为 `ResolveWallpaperConflict` 增加单飞守卫并按原 `target` 回滚，等待 `PageHost.Loaded` 并取消同页旧弹窗；`ShowDialogAsync`/`SaveScene`/`Favorites` 统一守卫 `_dialog` 与 `XamlRoot`；快捷键警告标题改走本地化 `AppMainTitle`；关闭设置页改为异步落盘不再阻塞 UI 线程。
+- `View/WelcomeDialog.xaml.cs` 按 `MachiAvailable` 禁用光迹万象选项；`ViewModel/MainViewModel.cs` 锁定态同步禁用窗口按钮；`ViewModel/SettingViewModel*.cs`、`Service/ScenePresets.cs` 停止重置后的多余防抖落盘、补齐定时器异常捕获与异步后 `_disposed` 保护、安全清理 `.tmp` 文件。
+- 移除未引用的 `Service/DataService.cs`、`Converters/RadioButtonTagToBoolConverter.cs`、`Style/ConverterDictionary.xaml` 及 `App.xaml`/`.csproj` 引用。
+- 八种语言 `Strings/*/Resources.resw` 修复 5 个无障碍键缺失的 `[using:Microsoft.UI.Xaml.Automation]` 前缀，并为 `de-DE`/`es-ES`/`fr-FR`/`ja-JP`/`pt-BR`/`ru-RU` 补齐缺失的 13 个帧生成与调试覆盖层词条（全部 8 份 772 键完全对齐）。
+
 ## 2026-12-23 修复音频重连与多声道采集、SMTC 会话状态、歌词解析及定位刷新问题
 
 - `Audio/SpectrumAnalyzer.cs`、`Audio/LoopbackWaveFormat.cs` 为每次采集尝试分配独立的 `captureStop` 并在重启前在 `_pcmGate` 下调用 `ResetCaptureAnalysis()`（避免断连期间特征冻结、重连后混入旧帧）；`AppendStereo` 过滤 `NaN`/`Infinity` 采样；`OnDefaultChanged` 仅响应 `AudioDeviceRole.Default`；超过 2 声道的共享模式输出设备改按双声道 float 配合 `AutoConvertPcm | SrcDefaultQuality` 采集，兼容多声道声卡并保持 NativeAOT 安全。

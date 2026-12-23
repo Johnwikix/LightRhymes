@@ -2,6 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+using Microsoft.Windows.ApplicationModel.Resources;
 using Windows.System.Power;
 using WinExSpectrumTest.Model;
 using WinExSpectrumTest.Service;
@@ -37,7 +38,7 @@ internal sealed partial class VisualizerWindowManager
         _monitor = new WindowMessageMonitor(host);
         _monitor.WindowMessageReceived += OnHostMessage;
         Shortcuts = new ShortcutsViewModel(shortcuts, RegisterShortcut, UnregisterShortcut, DataJsonService.SaveShortcutsAsync);
-        if (Shortcuts.HasWarning) ShowTrayWarning("LightRhymes", Shortcuts.Warning);
+        if (Shortcuts.HasWarning) ShowTrayWarning(new ResourceLoader().GetString("AppMainTitle"), Shortcuts.Warning);
         if (WTSRegisterSessionNotification(_host, 0) == 0) AppLog.Info("Session notifications unavailable.");
         _policyTimer = _dispatcher.CreateTimer();
         _policyTimer.Interval = TimeSpan.FromSeconds(1);

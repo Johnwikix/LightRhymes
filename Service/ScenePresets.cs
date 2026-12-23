@@ -16,13 +16,22 @@ internal static class ScenePresets
     {
         Directory.CreateDirectory(Folder);
         string path = Path.Combine(Folder, $"{Guid.NewGuid():N}.json");
+        string? temp = path + ".tmp";
         try
         {
-            File.WriteAllBytes(path + ".tmp", JsonSerializer.SerializeToUtf8Bytes(
+            File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(
                 new ScenePreset(1, scene, name), SettingsJsonContext.Default.ScenePreset));
-            File.Move(path + ".tmp", path);
+            File.Move(temp, path);
+            temp = null;
         }
-        finally { File.Delete(path + ".tmp"); }
+        finally
+        {
+            if (temp is not null)
+            {
+                try { File.Delete(temp); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { AppLog.Caught(ex); }
+            }
+        }
     }
 
     internal static (Guid Id, ScenePreset Preset)[] Favorites()

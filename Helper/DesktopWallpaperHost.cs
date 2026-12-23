@@ -70,16 +70,16 @@ internal sealed class DesktopWallpaperHost
         FitMonitor(bounds, force: false);
     }
 
-    public void Restore()
+    public void Restore(bool showWindow = true)
     {
-        AppLog.Info($"Wallpaper restore: HWND=0x{_window:X}, parent=0x{_originalParent:X}.");
+        AppLog.Info($"Wallpaper restore: HWND=0x{_window:X}, parent=0x{_originalParent:X}, show={showWindow}.");
         // Restore parenting before removing WS_CHILD, as required by SetParent.
         ChangeParent(_originalParent);
         SetStyle(GwlStyle, _style);
         SetStyle(GwlExStyle, _exStyle);
+        uint flags = SwpNoActivate | SwpFrameChanged | (showWindow ? SwpShowWindow : 0u);
         Check(SetWindowPos(_window, (_exStyle & WsExTopmost) != 0 ? new IntPtr(-1) : new IntPtr(-2),
-            _bounds.Left, _bounds.Top, _bounds.Right - _bounds.Left, _bounds.Bottom - _bounds.Top,
-            SwpNoActivate | SwpFrameChanged | SwpShowWindow));
+            _bounds.Left, _bounds.Top, _bounds.Right - _bounds.Left, _bounds.Bottom - _bounds.Top, flags));
         _desktop = IntPtr.Zero;
         AppLog.Info("Wallpaper widget restore completed.");
     }

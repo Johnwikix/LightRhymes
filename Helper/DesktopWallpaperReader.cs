@@ -135,7 +135,7 @@ internal static unsafe class DesktopWallpaperReader
             string? matchedPath = null;
             if (getMonitorCount(unk, &count) >= 0 && count > 0)
             {
-                long bestOverlap = -1;
+                long bestOverlap = 0;
                 for (uint i = 0; i < count; i++)
                 {
                     char* monitorId = null;

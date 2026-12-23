@@ -738,10 +738,16 @@ namespace WinExSpectrumTest.ViewModel
 
         private async void OnSaveSettingsTick(DispatcherQueueTimer sender, object args)
         {
-            if (!_disposed && !App.IsExiting)
+            if (_disposed || App.IsExiting) return;
+            try
             {
                 bool saved = await DataJsonService.SaveSettingAsync(_settings);
-                ShowSettingsError(saved ? null : "WindowSaveError");
+                if (!_disposed && !App.IsExiting) ShowSettingsError(saved ? null : "WindowSaveError");
+            }
+            catch (Exception ex)
+            {
+                AppLog.Caught(ex, "Saving visualizer settings");
+                if (!_disposed && !App.IsExiting) ShowSettingsError("WindowSaveError");
             }
         }
 
@@ -1085,6 +1091,26 @@ namespace WinExSpectrumTest.ViewModel
             return saved;
         }
 
+        internal async Task<bool> PersistSettingsAsync()
+        {
+            _settingsSaveTimer.Stop();
+            try
+            {
+                bool saved = await DataJsonService.SaveSettingAsync(_settings);
+                if (!_disposed && !App.IsExiting)
+                {
+                    if (_dispatcher.HasThreadAccess) ShowSettingsError(saved ? null : "WindowSaveError");
+                    else _dispatcher.TryEnqueue(() => { if (!_disposed && !App.IsExiting) ShowSettingsError(saved ? null : "WindowSaveError"); });
+                }
+                return saved;
+            }
+            catch (Exception ex)
+            {
+                AppLog.Caught(ex, "Persisting visualizer settings");
+                return false;
+            }
+        }
+
         [RelayCommand]
         private async Task ResetSettingsAsync()
         {
@@ -1096,6 +1122,7 @@ namespace WinExSpectrumTest.ViewModel
             }
             bool saved = await DataJsonService.ResetSettingAsync(_settings);
             if (_disposed || App.IsExiting) return;
+            _settingsSaveTimer.Stop();
             ReloadSettings();
             ShowSettingsError(saved ? null : "WindowSaveError");
             // Changed 事件只刷新绑定值与渲染参数；效果宿主切换和窗口材质/主题需按默认值补发。

@@ -114,13 +114,13 @@ namespace WinExSpectrumTest
             // 只靠 AppWindow.Changed 被动刷新会在首帧 XamlRoot 未就绪时被跳过，导致拖动区缺失。
             MinWidth = 280;
             // VK_OEM_COMMA has no named member in Windows.System.VirtualKey.
-            var settingsKey = new KeyboardAccelerator
+            _settingsKey = new KeyboardAccelerator
             {
                 Key = (Windows.System.VirtualKey)0xBC,
                 Modifiers = Windows.System.VirtualKeyModifiers.Control
             };
-            settingsKey.Invoked += OpenSettingsShortcut;
-            AppTitleBar.KeyboardAccelerators.Add(settingsKey);
+            _settingsKey.Invoked += OpenSettingsShortcut;
+            AppTitleBar.KeyboardAccelerators.Add(_settingsKey);
             AppTitleBar.Loaded += AppTitleBar_Loaded;
             LeftButtons.SizeChanged += AppTitleBar_SizeChanged;
             RightButtons.SizeChanged += AppTitleBar_SizeChanged;
@@ -290,6 +290,7 @@ namespace WinExSpectrumTest
             AppTitleBar.Loaded -= AppTitleBar_Loaded;
         }
 
+        private KeyboardAccelerator? _settingsKey;
         private View.WelcomeDialog? _welcome;
         private DispatcherQueueTimer? _revealTimer;
 
@@ -299,7 +300,7 @@ namespace WinExSpectrumTest
             try
             {
                 if (MyMainwindow.XamlRoot is not { } root) return;
-                var dialog = _welcome = new View.WelcomeDialog { XamlRoot = root };
+                var dialog = _welcome = new View.WelcomeDialog(ViewModel.MachiAvailable) { XamlRoot = root };
                 var result = await dialog.ShowAsync();
                 if (_closing || App.IsExiting) return;
                 ViewModel.OnlineLyricsEnabled = dialog.UseOnlineLyrics;
@@ -421,6 +422,7 @@ namespace WinExSpectrumTest
 
         public void MinimizeWindow()
         {
+            if (_closing || _changingWallpaper || Settings.IsLocked || IsFullScreen) return;
             if (_appWindow.Presenter is OverlappedPresenter overlapped)
             {
                 overlapped.Minimize();
@@ -429,6 +431,7 @@ namespace WinExSpectrumTest
 
         public void ToggleMaximize()
         {
+            if (_closing || _changingWallpaper || Settings.IsLocked || IsFullScreen) return;
             if (_appWindow.Presenter is OverlappedPresenter overlapped)
             {
                 if (overlapped.State == OverlappedPresenterState.Maximized)
@@ -446,6 +449,7 @@ namespace WinExSpectrumTest
         /// <summary>锁定按钮可切换（DesktopLyrics 同款）：锁定态下悬停放行点击后可直接解锁。</summary>
         public void ToggleLock()
         {
+            if (_closing || _changingWallpaper) return;
             if (Settings.IsLocked)
             {
                 ExitLock();
@@ -499,9 +503,9 @@ namespace WinExSpectrumTest
         /// <summary>进入锁定态：透明效果去边框，其余保留原生边框 + 点击穿透 + 置顶；按钮组靠光标轮询显隐与放行。</summary>
         public void ApplyLock()
         {
-            if (_wallpaperHost != null) return;
+            if (_closing || _wallpaperHost != null) return;
             AppTitleBar.Opacity = 0;
-            bool borderless = ShouldLockBorderless;
+            bool borderless = ShouldLockBorderless && !IsFullScreen;
             if (borderless) themeStyleHelper?.SetTransparent();
             _wallpaperBackdrop?.Clear();
             WindowHelper.Enable(this);
@@ -515,6 +519,7 @@ namespace WinExSpectrumTest
         /// <summary>退出锁定态：还原边框/穿透/置顶。</summary>
         public void ExitLock()
         {
+            if (_closing) return;
             StopIdleTimer();
             StopHoverTimer();
             _cursorOverPanel = false;
@@ -595,6 +600,7 @@ namespace WinExSpectrumTest
                 if (WindowHelper.GetCursorPos(out WindowHelper.POINT cursor) && IsCursorOverWindow(cursor))
                 {
                     AppTitleBar.Opacity = 1;   // 仅显示按钮组，穿透保持
+                    sender.Stop();
                     StartHoverTimer();
                 }
             }
@@ -616,6 +622,7 @@ namespace WinExSpectrumTest
                     _cursorOverPanel = false;
                     AppTitleBar.Opacity = 0;
                     WindowHelper.SetClickThrough(_hwnd, true);
+                    if (Settings.IsLocked && !_hiddenToTray) StartIdleTimer();
                     return;
                 }
                 // 光标移到标题栏按钮区 = 临时取消穿透供点击；离开立即恢复穿透
@@ -691,9 +698,8 @@ namespace WinExSpectrumTest
 
         public void SetAppTheme()
         {
-            SetAppStyle();
             themeStyleHelper.SetAppTheme();
-            UpdateSurfaceBackdrop(immediate: true);
+            SetAppStyle();
         }
 
         private void OnSettingsChanged(string name)
@@ -720,8 +726,13 @@ namespace WinExSpectrumTest
 
         private void OnLocationPresentationChanged(object? sender, EventArgs args) => RefreshMachiLocation();
 
-        private void MyMainwindow_ActualThemeChanged(FrameworkElement sender, object args) =>
-            UpdateSurfaceBackdrop(immediate: true);
+        private void MyMainwindow_ActualThemeChanged(FrameworkElement sender, object args)
+        {
+            if (string.Equals(Settings.AppTheme, "Default", StringComparison.Ordinal))
+                SetAppStyle();
+            else
+                UpdateSurfaceBackdrop(immediate: true);
+        }
 
         internal void UpdateSurfaceBackdrop(bool immediate)
         {
@@ -740,7 +751,10 @@ namespace WinExSpectrumTest
                 return;
             }
             double scale = Content?.XamlRoot?.RasterizationScale ?? 1.0;
-            _wallpaperBackdrop.Update(Settings, display.Bounds, (float)scale, immediate);
+            bool? isDarkOverride = MyMainwindow is not null && MyMainwindow.ActualTheme != ElementTheme.Default
+                ? MyMainwindow.ActualTheme == ElementTheme.Dark
+                : null;
+            _wallpaperBackdrop.Update(Settings, display.Bounds, (float)scale, immediate, isDarkOverride);
         }
 
         /// <summary>Activates a specific effect page by registry id.</summary>
@@ -755,7 +769,7 @@ namespace WinExSpectrumTest
         internal void ApplyPolicy(bool paused, bool reduce, bool checkFullscreen)
         {
             if (_closing) return;
-            if (!paused && checkFullscreen && !_hiddenToTray && _wallpaperHost is null)
+            if (!paused && checkFullscreen && !_hiddenToTray && _wallpaperHost is null && !Settings.IsLocked)
                 paused = (_widgetCoverage ??= new(_hwnd)).IsForegroundFullscreen();
             if (_policyPaused && !paused && _wallpaperHost is not null) UpdateWallpaperRendering();
             _policyPaused = paused;
@@ -799,6 +813,11 @@ namespace WinExSpectrumTest
             _wallpaperBackdrop = null;
             if (AppTitleBar is not null)
             {
+                if (_settingsKey is not null)
+                {
+                    _settingsKey.Invoked -= OpenSettingsShortcut;
+                    _settingsKey = null;
+                }
                 LeftButtons.SizeChanged -= AppTitleBar_SizeChanged;
                 RightButtons.SizeChanged -= AppTitleBar_SizeChanged;
                 AppTitleBar.Loaded -= AppTitleBar_Loaded;
@@ -816,7 +835,7 @@ namespace WinExSpectrumTest
             catch (Exception error) { AppLog.Caught(error, "Folia theme shutdown"); }
             if (_wallpaperHost is not null)
             {
-                try { _wallpaperHost.Restore(); }
+                try { _wallpaperHost.Restore(showWindow: false); }
                 finally { _wallpaperHost = null; }
             }
         }
@@ -833,11 +852,11 @@ namespace WinExSpectrumTest
             if (enabled)
             {
                 _windowedPlacementBeforeFullScreen = CaptureWindowedPlacement();
-                _restoreFullScreenTitleBarExtension = ExtendsContentIntoTitleBar;
+                _restoreFullScreenTitleBarExtension = _appWindow.TitleBar.ExtendsContentIntoTitleBar;
                 _restoreFullScreenVisualizerMargin = VisualizerHost.Margin;
                 // Match wallpaper mode: remove both the XAML island's title-bar
                 // inset and the widget's margin before filling the screen.
-                ExtendsContentIntoTitleBar = false;
+                _appWindow.TitleBar.ExtendsContentIntoTitleBar = false;
                 VisualizerHost.Margin = new Thickness(0);
                 _appWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
             }
@@ -846,7 +865,7 @@ namespace WinExSpectrumTest
                 _appWindow.SetPresenter(AppWindowPresenterKind.Default);
                 if (_appWindow.Presenter is OverlappedPresenter presenter)
                     presenter.SetBorderAndTitleBar(!WindowHelper.IsBorderlessLocked(_hwnd), false);
-                ExtendsContentIntoTitleBar = _restoreFullScreenTitleBarExtension;
+                _appWindow.TitleBar.ExtendsContentIntoTitleBar = _restoreFullScreenTitleBarExtension;
                 VisualizerHost.Margin = _restoreFullScreenVisualizerMargin;
             }
             IsFullScreen = enabled;

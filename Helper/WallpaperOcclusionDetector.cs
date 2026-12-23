@@ -25,11 +25,16 @@ internal sealed unsafe class WallpaperOcclusionDetector
     internal bool IsForegroundFullscreen()
     {
         var foreground = GetForegroundWindow();
-        if (foreground == _wallpaperWindow || foreground == 0 || IsDesktopClass(foreground)) return false;
+        if (foreground == _wallpaperWindow || foreground == 0 || !IsWindowVisible(foreground) || IsIconic(foreground)
+            || IsDesktopClass(foreground)) return false;
+        if ((GetWindowLongPtr(foreground, GwlExStyle).ToInt64() & (WsExLayered | WsExTransparent)) != 0) return false;
+        if (DwmGetWindowAttribute(foreground, 14 /* DWMWA_CLOAKED */, out int cloaked, sizeof(int)) != 0 || cloaked != 0)
+            return false;
+        if (DwmGetWindowAttribute(foreground, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */, out WindowRect bounds,
+                sizeof(WindowRect)) != 0) return false;
         var monitor = MonitorFromWindow(_wallpaperWindow, 0);
         var info = new MonitorInfo { Size = sizeof(MonitorInfo) };
-        return monitor != 0 && GetMonitorInfo(monitor, ref info) &&
-            GetWindowRect(foreground, out var bounds) && Covers(bounds, info.Monitor);
+        return monitor != 0 && GetMonitorInfo(monitor, ref info) && Covers(bounds, info.Monitor);
     }
 
     public bool IsFullyCovered()

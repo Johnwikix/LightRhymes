@@ -99,6 +99,7 @@ namespace WinExSpectrumTest.Effects
         // 阈值 128 + 滞回 16 切换黑/白文字，避免边界处采样抖动来回闪。
         private Microsoft.UI.Dispatching.DispatcherQueueTimer? _adaptiveColorTimer;
         private bool? _adaptiveIsDarkBackground;
+        private int _luminanceInFlight;
         private Color _textColor = Color.FromArgb(255, 255, 255, 255);
         private const double AdaptiveSwitchThreshold = 128;
         private const double AdaptiveHysteresis = 16;
@@ -212,15 +213,31 @@ namespace WinExSpectrumTest.Effects
         /// <summary>采样窗口外围环带亮度（或激活的烘焙材质均值），经滞回判定黑/白文字色（DesktopLyrics 同款）。</summary>
         private void RefreshAdaptiveTextColor()
         {
-            double luminance;
-            if (_services.BackdropSurface is { } backdrop && backdrop.TryGetAverageLuminance(out luminance))
+            if (_services.BackdropSurface is { } backdrop && backdrop.TryGetAverageLuminance(out double luminance))
             {
-            }
-            else if (!Helper.ScreenLuminanceSampler.TrySampleWindowLuminance(_services.WindowHandle, out luminance))
-            {
+                ApplyAdaptiveLuminance(luminance);
                 return;
             }
+            nint hwnd = _services.WindowHandle;
+            if (hwnd == 0 || Interlocked.CompareExchange(ref _luminanceInFlight, 1, 0) != 0) return;
+            var dispatcher = _control.DispatcherQueue;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    if (!Helper.ScreenLuminanceSampler.TrySampleWindowLuminance(hwnd, out double sampled)) return;
+                    dispatcher.TryEnqueue(() =>
+                    {
+                        if (!_disposed) ApplyAdaptiveLuminance(sampled);
+                    });
+                }
+                catch (Exception ex) { AppLog.Caught(ex); }
+                finally { Volatile.Write(ref _luminanceInFlight, 0); }
+            });
+        }
 
+        private void ApplyAdaptiveLuminance(double luminance)
+        {
             bool isDark;
             if (_adaptiveIsDarkBackground is { } previous)
             {

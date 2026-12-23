@@ -179,6 +179,10 @@ namespace WinExSpectrumTest
         private static async Task ExitAsync(int exitCode)
         {
             AppLog.Info($"Application shutdown requested; exitCode={exitCode}.");
+            // Release single-instance ownership on the owning STA thread before async teardown so a
+            // relaunch during shutdown is not swallowed and dropped by the exiting instance.
+            try { Program.Instance?.Dispose(); }
+            catch (Exception error) { AppLog.Caught(error, "Single-instance shutdown"); }
             // Startup may still be restoring settings or windows.
             if (_startupTask != null) await _startupTask;
             Task warmupShutdown = CleanupAsync("Shader warmup shutdown", ShaderWarmup.StopAsync);

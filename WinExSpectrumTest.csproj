@@ -25,7 +25,6 @@
     <None Remove="Assets\HQplayer.png" />
     <Content Remove="doc\verification\**\bin\**;doc\verification\**\obj\**" />
     <None Remove="Canvas\CanvasPanel.xaml" />
-    <None Remove="Style\ConverterDictionary.xaml" />
     <None Remove="Style\ComboBoxNMenuFlyoutStyle.xaml" />
     <None Remove="View\SettingsWindow.xaml;View\WindowSettingsPage.xaml;View\WindowManagementPage.xaml;View\ShortcutsPage.xaml;View\AboutPage.xaml" />
   </ItemGroup>
@@ -95,9 +94,6 @@
     </Page>
   </ItemGroup>
   <ItemGroup>
-    <Page Update="Style\ConverterDictionary.xaml">
-      <Generator>MSBuild:Compile</Generator>
-    </Page>
     <Page Update="Style\ComboBoxNMenuFlyoutStyle.xaml">
       <Generator>MSBuild:Compile</Generator>
     </Page>

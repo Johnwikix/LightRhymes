@@ -77,10 +77,13 @@ namespace WinExSpectrumTest.Backdrop
                     _hadTransparentBackdrop = false;
                 }
 
+                bool acrylicSupported = CustomAcrylicSystemBackdrop.IsSupported();
+                bool micaSupported = CustomMicaSystemBackdrop.IsSupported();
                 var backdrop = _window.SystemBackdrop as CustomAcrylicSystemBackdrop;
                 switch (_settings.AppStyle)
                 {
                     case "Acrylic":
+                        if (!acrylicSupported) { _window.SystemBackdrop = null; break; }
                         if (backdrop != null)
                         {
                             backdrop.UpdateProperties(0.5f, 0.8f, uiColor, fallbackColor);
@@ -98,6 +101,7 @@ namespace WinExSpectrumTest.Backdrop
                         }
                         break;
                     case "TransparentAcrylic":
+                        if (!acrylicSupported) { _window.SystemBackdrop = null; break; }
                         const float transparentAcrylicLuminosity = 0.2f;
                         if (backdrop != null)
                         {
@@ -116,6 +120,11 @@ namespace WinExSpectrumTest.Backdrop
                         }
                         break;
                     case "Mica":
+                        if (!micaSupported)
+                        {
+                            if (!acrylicSupported) { _window.SystemBackdrop = null; break; }
+                            goto case "Acrylic";
+                        }
                         if (_window.SystemBackdrop is CustomMicaSystemBackdrop existingMica)
                         {
                             existingMica.UpdateProperties(MicaKind.Base, 0.8f, uiColor, fallbackColor);
@@ -133,6 +142,7 @@ namespace WinExSpectrumTest.Backdrop
                         }
                         break;
                     case "CustomAcrylicStyle":
+                        if (!acrylicSupported) { _window.SystemBackdrop = null; break; }
                         Color customTint = Color.FromArgb(
                             _settings.CustomColorAlpha,
                             _settings.CustomColorRed,
@@ -156,6 +166,7 @@ namespace WinExSpectrumTest.Backdrop
                         }
                         break;
                     default:
+                        if (!acrylicSupported) { _window.SystemBackdrop = null; break; }
                         _window.SystemBackdrop = null;
                         _window.SystemBackdrop = new CustomAcrylicSystemBackdrop
                         {
@@ -273,9 +284,15 @@ namespace WinExSpectrumTest.Backdrop
 
         private Color ResolveUiColor()
         {
-            bool isLight = _settings.AppTheme == "Light"
-                || (_settings.AppTheme == "Default" && Application.Current.RequestedTheme != ApplicationTheme.Dark);
-            return isLight ? Color.FromArgb(255, 255, 255, 255) : Color.FromArgb(255, 32, 32, 32);
+            bool isDark = _settings.AppTheme switch
+            {
+                "Dark" => true,
+                "Light" => false,
+                _ => _window.Content is FrameworkElement root && root.ActualTheme != ElementTheme.Default
+                    ? root.ActualTheme == ElementTheme.Dark
+                    : Application.Current.RequestedTheme == ApplicationTheme.Dark
+            };
+            return isDark ? Color.FromArgb(255, 32, 32, 32) : Color.FromArgb(255, 255, 255, 255);
         }
 
         private static Color ResolveFallbackColor(Color uiColor) =>

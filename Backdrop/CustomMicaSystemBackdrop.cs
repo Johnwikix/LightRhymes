@@ -14,6 +14,7 @@ namespace WinExSpectrumTest.Backdrop
         private SystemBackdropConfiguration? _backdropConfiguration;
         private Microsoft.UI.Dispatching.DispatcherQueue? _dispatcherQueue;
 
+        private Window? _connectedWindow;
         private FrameworkElement? _rootElement;
         private bool _isConnected;
 
@@ -24,32 +25,42 @@ namespace WinExSpectrumTest.Backdrop
 
         protected override void OnTargetConnected(ICompositionSupportsSystemBackdrop connectedTarget, XamlRoot xamlRoot)
         {
+            if (!MicaController.IsSupported()) return;
             _isConnected = true;
             _dispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
-            // Keep Mica active even while the settings window or another app holds input focus.
-            _backdropConfiguration = new SystemBackdropConfiguration { IsInputActive = true };
-
-            _rootElement = xamlRoot.Content as FrameworkElement;
-            if (_rootElement != null)
+            try
             {
-                SetConfigurationSourceTheme(_rootElement);
-                _rootElement.ActualThemeChanged += RootElement_ActualThemeChanged;
+                // Keep Mica active even while the settings window or another app holds input focus.
+                _backdropConfiguration = new SystemBackdropConfiguration { IsInputActive = true };
+
+                _rootElement = xamlRoot.Content as FrameworkElement;
+                if (_rootElement != null)
+                {
+                    SetConfigurationSourceTheme(_rootElement);
+                    _rootElement.ActualThemeChanged += RootElement_ActualThemeChanged;
+                }
+
+                if (connectedTarget is Window window)
+                {
+                    _connectedWindow = window;
+                    window.Closed += Window_Closed;
+                }
+
+                _micaController = new MicaController
+                {
+                    Kind = MicaKind,
+                    TintColor = TintColor,
+                    TintOpacity = TintOpacity,
+                    FallbackColor = FallbackColor
+                };
+                _micaController.SetSystemBackdropConfiguration(_backdropConfiguration);
+                _micaController.AddSystemBackdropTarget(connectedTarget);
             }
-
-            if (connectedTarget is Window window)
+            catch (Exception ex)
             {
-                window.Closed += Window_Closed;
+                CleanupTarget(connectedTarget);
+                AppLog.Caught(ex, "Mica backdrop connection failed.");
             }
-
-            _micaController = new MicaController
-            {
-                Kind = MicaKind,
-                TintColor = TintColor,
-                TintOpacity = TintOpacity,
-                FallbackColor = FallbackColor
-            };
-            _micaController.SetSystemBackdropConfiguration(_backdropConfiguration);
-            _micaController.AddSystemBackdropTarget(connectedTarget);
         }
 
         private void RootElement_ActualThemeChanged(FrameworkElement sender, object args)
@@ -61,6 +72,12 @@ namespace WinExSpectrumTest.Backdrop
         }
 
         protected override void OnTargetDisconnected(ICompositionSupportsSystemBackdrop disconnectedTarget)
+            => CleanupTarget(disconnectedTarget);
+
+        private void Window_Closed(object sender, WindowEventArgs args)
+            => CleanupTarget(sender as ICompositionSupportsSystemBackdrop);
+
+        private void CleanupTarget(ICompositionSupportsSystemBackdrop? target)
         {
             _isConnected = false;
 
@@ -70,28 +87,27 @@ namespace WinExSpectrumTest.Backdrop
                 _rootElement = null;
             }
 
-            if (disconnectedTarget is Window window)
+            if (_connectedWindow != null)
+            {
+                _connectedWindow.Closed -= Window_Closed;
+                _connectedWindow = null;
+            }
+            else if (target is Window window)
             {
                 window.Closed -= Window_Closed;
             }
 
             if (_micaController != null)
             {
-                _micaController.RemoveSystemBackdropTarget(disconnectedTarget);
+                if (target != null)
+                {
+                    try { _micaController.RemoveSystemBackdropTarget(target); }
+                    catch (Exception ex) { AppLog.Caught(ex); }
+                }
                 _micaController.Dispose();
                 _micaController = null;
             }
 
-            _backdropConfiguration = null;
-        }
-
-        private void Window_Closed(object sender, WindowEventArgs args)
-        {
-            if (_micaController != null)
-            {
-                _micaController.Dispose();
-                _micaController = null;
-            }
             _backdropConfiguration = null;
         }
 

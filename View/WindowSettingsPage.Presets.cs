@@ -29,6 +29,7 @@ public sealed partial class WindowSettingsPage
 
     private async void SaveScene(object sender, RoutedEventArgs args) => await RunActionAsync(sender, async () =>
     {
+        if (_dialog != null || XamlRoot is null) return;
         var scene = ScenePresets.Capture(Target.Settings);
         var name = new TextBox { Text = ViewModel!.ActiveSceneName, MaxLength = 60 };
         var dialog = new ContentDialog
@@ -46,7 +47,7 @@ public sealed partial class WindowSettingsPage
     private async void Favorites(object sender, RoutedEventArgs args) => await RunActionAsync(sender, async () =>
     {
         var entries = await Task.Run(ScenePresets.Favorites);
-        if (ViewModel == null || _dialog != null) return;
+        if (ViewModel == null || _dialog != null || XamlRoot is null) return;
         if (entries.Length == 0)
         {
             await AskAsync("FavoriteTitle", _resources.GetString("NoFavorites"));

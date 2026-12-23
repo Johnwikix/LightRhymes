@@ -72,6 +72,8 @@ public partial class MainViewModel : ObservableObject
         }
         OnPropertyChanged(nameof(IsLocked));
         OnPropertyChanged(nameof(LockGlyph));
+        MinimizeCommand.NotifyCanExecuteChanged();
+        ToggleMaximizeCommand.NotifyCanExecuteChanged();
     }
 
     internal void Dispose()
@@ -81,7 +83,7 @@ public partial class MainViewModel : ObservableObject
         _owner.Settings.Changed -= OnSettingsChanged;
     }
 
-    private bool CanUseWindowControls => !IsFullScreen;
+    private bool CanUseWindowControls => !IsFullScreen && !IsLocked;
 
     [RelayCommand(CanExecute = nameof(CanUseWindowControls))]
     private void Minimize() => _owner.MinimizeWindow();

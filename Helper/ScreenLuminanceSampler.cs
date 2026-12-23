@@ -94,9 +94,9 @@ namespace WinExSpectrumTest.Helper
             return TrySampleRing(rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top, out luminance);
         }
 
-        // 复用缓冲（仅 UI 线程 1Hz 调用）：避免每秒稳定分配拖累 Gen0 GC。
-        private static readonly int[] PixelsBuffer = new int[SampleSize * SampleSize];
-        private static readonly int[] HistogramBuffer = new int[256];
+        // 线程本地复用缓冲：支持后台线程采样，避免每秒分配与跨线程数据竞态。
+        [ThreadStatic] private static int[]? _pixelsBuffer;
+        [ThreadStatic] private static int[]? _histogramBuffer;
 
         /// <summary>采样屏幕矩形外围 36px 环带的 YIQ 亮度中位数。环带裁剪进虚拟屏幕；
         /// 整个环带在屏外时返回 false。</summary>
@@ -109,6 +109,13 @@ namespace WinExSpectrumTest.Helper
             int vsTop = GetSystemMetrics(SmYVirtualScreen);
             int vsRight = vsLeft + GetSystemMetrics(SmCxVirtualScreen);
             int vsBottom = vsTop + GetSystemMetrics(SmCyVirtualScreen);
+
+            // Early-out before creating any GDI DC/bitmap when every band lies outside the virtual screen.
+            if (!IntersectsVirtualScreen(x, y - EdgeThickness, width, EdgeThickness, vsLeft, vsTop, vsRight, vsBottom) &&
+                !IntersectsVirtualScreen(x, y + height, width, EdgeThickness, vsLeft, vsTop, vsRight, vsBottom) &&
+                !IntersectsVirtualScreen(x - EdgeThickness, y, EdgeThickness, height, vsLeft, vsTop, vsRight, vsBottom) &&
+                !IntersectsVirtualScreen(x + width, y, EdgeThickness, height, vsLeft, vsTop, vsRight, vsBottom))
+                return false;
 
             IntPtr hdcScreen = GetDC(IntPtr.Zero);
             if (hdcScreen == IntPtr.Zero) return false;
@@ -123,8 +130,8 @@ namespace WinExSpectrumTest.Helper
                     try
                     {
                         SetStretchBltMode(hdcMem, StretchBltColorOnColor);
-                        int[] pixels = PixelsBuffer;
-                        int[] histogram = HistogramBuffer;
+                        int[] pixels = _pixelsBuffer ??= new int[SampleSize * SampleSize];
+                        int[] histogram = _histogramBuffer ??= new int[256];
                         Array.Clear(histogram);
                         long total = 0;
 
@@ -166,6 +173,9 @@ namespace WinExSpectrumTest.Helper
                 ReleaseDC(IntPtr.Zero, hdcScreen);
             }
         }
+
+        private static bool IntersectsVirtualScreen(int sx, int sy, int sw, int sh, int vsLeft, int vsTop, int vsRight, int vsBottom)
+            => Math.Min(sx + sw, vsRight) > Math.Max(sx, vsLeft) && Math.Min(sy + sh, vsBottom) > Math.Max(sy, vsTop);
 
         private static bool AccumulateBand(
             IntPtr hdcMem, IntPtr hdcScreen, IntPtr bits, int[] pixels, int[] histogram,

@@ -267,7 +267,7 @@
   <data name="GpuDlssPreset.Description" xml:space="preserve"><value>Wähle J, K, L oder M explizit; K ist die Standardwahl. Nur bei der Ausführung von DLSS. Unabhängig von der Rendervorverzerrung; Treiberüberschreitungen können gelten.</value></data>
   <data name="GpuDlssPresetCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>DLSS-Modellvorlage</value></data>
   <data name="GpuReconstructionScaleUnsupported" xml:space="preserve"><value>Der ausgewählte Algorithmus unterstützt diese Eingabegröße nicht. FXAA wird bis zu einer unterstützten Rendervorverzerrung verwendet.</value></data>
-  <data name="RefreshRateCombo.AutomationProperties.Name" xml:space="preserve"><value>Bildfreq-Beschränkung</value></data>
+  <data name="RefreshRateCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Bildfreq-Beschränkung</value></data>
   <data name="RefreshRateUnlimited" xml:space="preserve"><value>Unbegrenzt</value></data>
   <data name="RefreshRate.Description" xml:space="preserve"><value>Unbegrenzt deaktiviert die Anwendungspacing. Die Präsentation hängt immer noch von der GPU und dem Display-System ab.</value></data>
   <data name="VerticalSync.Header" xml:space="preserve"><value>Vertikale Synchronisation</value></data>
@@ -279,12 +279,12 @@
   <data name="GraphicsAttribution.Text" xml:space="preserve"><value>Die Grafikkomponenten umfassen SMAA, Intel XeSS, AMD FidelityFX FSR, NVIDIA DLSS / NGX (NVIDIA RTX™), Folia, Paper Shaders, Earcut und Lyricify. Dritte Parteienlizenzen sind mit der Anwendung verteilt.</value></data>
   <data name="ShowDebugOverlay.Header" xml:space="preserve"><value>Debug-Overlay</value></data>
   <data name="ShowDebugOverlay.Description" xml:space="preserve"><value>Zeige Rendervorgabe- und Submit-Raten, CPU/GPU-Auslastung, Uhren, Strom, Temperatur, VRAM/RAM-Auslastung und Ausgabestatus. FXAA-Zeit umfasst die Ausgabencodierung.</value></data>
-  <data name="ShowDebugOverlaySwitch.AutomationProperties.Name" xml:space="preserve"><value>Debug-Overlay zeigen</value></data>
+  <data name="ShowDebugOverlaySwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Debug-Overlay zeigen</value></data>
   <data name="UsePreciseLocation.Header" xml:space="preserve"><value>Präzise Lage verwenden</value></data>
   <data name="PreciseLocationDescription" xml:space="preserve"><value>Windows-Lage verwenden, um die Position des Sonnen- und Mondmodus in Rayscape während dynamischer Zeitzonen zu bestimmen. Wenn deaktiviert, werden die Positionen aus der Systemzeitzone geschätzt.</value></data>
   <data name="PreciseLocationCurrent" xml:space="preserve"><value>Aktuelle Lage: Breite {0:F4}°, Länge {1:F4}°.</value></data>
   <data name="PreciseLocationPending" xml:space="preserve"><value>Windows-Lage ist bislang nicht verfügbar. Die Systemzeitzone wird verwendet, um die Schätzung zu erstellen.</value></data>
-  <data name="UsePreciseLocationToggle.AutomationProperties.Name" xml:space="preserve"><value>Präzise Lage verwenden</value></data>
+  <data name="UsePreciseLocationToggle.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Präzise Lage verwenden</value></data>
   <data name="RenderDebugWaiting" xml:space="preserve"><value>Warte auf Rendervorlagen…</value></data>
   <data name="RenderDebugGpu" xml:space="preserve"><value>RENDER {0:F1} FPS  SUBMIT {1:F1} FPS  DROPPED {2}
 CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
@@ -613,7 +613,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaKeywordColors.Description" xml:space="preserve"><value>Wähle längere Syllaben nach Dauer und generiere passende Themenfarben. Zeilenzeitliche Lyrics werden nicht abgeleitet.</value></data>
   <data name="RunInBackground.Header" xml:space="preserve"><value>Im Hintergrund laufen</value></data>
   <data name="RunInBackground.Description" xml:space="preserve"><value>Nach dem Schließen bleibt das Fenster über den Infobereich erreichbar. Das Hintergrundbild läuft weiter.</value></data>
-  <data name="RunInBackgroundToggle.AutomationProperties.Name" xml:space="preserve"><value>Im Hintergrund laufen</value></data>
+  <data name="RunInBackgroundToggle.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Im Hintergrund laufen</value></data>
   <data name="DiagnosticLogs.Header" xml:space="preserve"><value>Diagnoselog</value></data>
   <data name="DiagnosticLogs.Description" xml:space="preserve"><value>Protokolliert Start, Einbindung des Hintergrundbilds und Fehler. Geben Sie diese Dateien nach dem Reproduzieren des Problems an den Entwickler weiter.</value></data>
   <data name="OpenLogDirectory.Content" xml:space="preserve"><value>Log-Ordner öffnen</value></data>
@@ -900,4 +900,17 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="SearchDxr" xml:space="preserve"><value>Raytracing · DXR · Rauschfilter · Abtastung · Reflexionen</value></data>
   <data name="SearchRendering" xml:space="preserve"><value>Anti-Aliasing · Renderniveau · DLSS · FSR · XeSS</value></data>
   <data name="SearchFoliaMotion" xml:space="preserve"><value>Folia · Audioreaktion · Kamerabewegung</value></data>
+  <data name="MachiGeneration.Header" xml:space="preserve"><value>DLSS-Frame-Generierung (experimentell)</value></data>
+  <data name="MachiGenerationMultiplier.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Bevorzugter Multiplikator für Frame-Generierung</value></data>
+  <data name="MachiGenerationOff" xml:space="preserve"><value>Erfordert eine GPU der RTX-40-Serie oder neuer. Der Multiplikator ist durch GPU- und Treiberunterstützung begrenzt. Kann die audiovisuelle Latenz erhöhen.</value></data>
+  <data name="MachiGenerationWaiting" xml:space="preserve"><value>Warte auf aufeinanderfolgende Bilder für die Interpolation.</value></data>
+  <data name="MachiGenerationUnsupported" xml:space="preserve"><value>GPU oder Treiber unterstützen keine DLSS-Frame-Generierung.</value></data>
+  <data name="MachiGenerationNoInputs" xml:space="preserve"><value>Für diesen Renderpfad sind keine Bewegungsdaten verfügbar. Es werden nur echte Bilder ausgegeben.</value></data>
+  <data name="MachiGenerationActive" xml:space="preserve"><value>Verwendet {0}×. Gerätemaximum ist {1}×. Die Bildrate unter „Allgemein“ schließt generierte Bilder ein. Die tatsächliche Bildrate hängt von System und Monitor ab.</value></data>
+  <data name="MachiGenerationFailed" xml:space="preserve"><value>Initialisierung oder Auswertung fehlgeschlagen. Echte Bilder werden verwendet. Zum erneuten Versuch aus- und wieder einschalten.</value></data>
+  <data name="MachiGenerationBusy" xml:space="preserve"><value>Ein anderes Fenster verwendet bereits die Frame-Generierung.</value></data>
+  <data name="MachiGenerationSuspended" xml:space="preserve"><value>Frame-Generierung wird im pausierten Zustand, im Hintergrundbildmodus oder beim Ändern der Fenstergröße ausgesetzt.</value></data>
+  <data name="RenderDebugGeneration" xml:space="preserve"><value>DLSS FG SUBMIT | ECHT {0:F1} FPS | GENERIERT {1:F1} FPS</value></data>
+  <data name="RenderDebugGenerationTarget" xml:space="preserve"><value>AUSGABEZIEL {0:0.##} FPS</value></data>
+  <data name="RenderDebugSlotWait" xml:space="preserve"><value>SWAPCHAIN-WARTEZEIT {0:F2} ms</value></data>
 </root>

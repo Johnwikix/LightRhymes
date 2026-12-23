@@ -82,8 +82,25 @@ public sealed partial class SettingsWindow : WindowEx
 
     internal async System.Threading.Tasks.Task<bool> ConfirmWallpaperAsync(string display, string name)
     {
-        if (PageHost.XamlRoot is null) await System.Threading.Tasks.Task.Yield();
+        if (PageHost.XamlRoot is null && !_closed)
+        {
+            var ready = new System.Threading.Tasks.TaskCompletionSource(System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnLoaded(object sender, RoutedEventArgs args) => ready.TrySetResult();
+            void OnClosed(object sender, WindowEventArgs args) => ready.TrySetResult();
+            PageHost.Loaded += OnLoaded;
+            Closed += OnClosed;
+            try
+            {
+                if (PageHost.XamlRoot is null && !_closed) await ready.Task;
+            }
+            finally
+            {
+                PageHost.Loaded -= OnLoaded;
+                Closed -= OnClosed;
+            }
+        }
         if (_closed || PageHost.XamlRoot is null) return false;
+        if (ReferenceEquals(PageHost.Content, _managementPage)) _managementPage?.CancelPendingConfirmation();
         var resources = new ResourceLoader();
         var dialog = new ContentDialog
         {
@@ -215,8 +232,13 @@ public sealed partial class SettingsWindow : WindowEx
     {
         if (_editor is not { } editor || !CanEditWindow(editor.Target)) return;
         editor.CommitPendingInput();
-        if (!editor.Target.ViewModel.PersistSettings())
-            _windows.ShowTrayWarning(editor.Target.Title, new ResourceLoader().GetString("WindowSaveError"));
+        var target = editor.Target;
+        var title = target.Title;
+        _ = target.ViewModel.PersistSettingsAsync().ContinueWith(task =>
+        {
+            if (task.IsFaulted || !task.Result)
+                _windows.ShowTrayWarning(title, new ResourceLoader().GetString("WindowSaveError"));
+        }, System.Threading.Tasks.TaskScheduler.Default);
     }
 
     private void OnActivated(object sender, WindowActivatedEventArgs args)

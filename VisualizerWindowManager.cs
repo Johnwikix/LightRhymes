@@ -381,10 +381,13 @@ internal sealed partial class VisualizerWindowManager
     }
 
     private bool _replacingWallpaper;
+    private bool _resolvingWallpaperConflict;
 
     internal async void ResolveWallpaperConflict(MainWindow window, VisualizerDisplay target,
         bool moving = false, string? targetDisplayId = null)
     {
+        if (_resolvingWallpaperConflict) return;
+        _resolvingWallpaperConflict = true;
         try
         {
             var occupied = _windows.FirstOrDefault(other => other != window && other.WallpaperDisplay is { } display &&
@@ -428,12 +431,13 @@ internal sealed partial class VisualizerWindowManager
             {
                 _replacingWallpaper = false;
                 if (!occupied.Settings.WallpaperEnabled && CanUseWallpaperDisplay(occupied, target))
-                    occupied.SetWallpaperMode(true);
+                    occupied.RestoreWallpaperOn(target);
                 ReconcileDisplays();
                 WindowsChanged?.Invoke(this, EventArgs.Empty);
             }
         }
         catch (Exception error) { AppLog.Caught(error, "Replacing wallpaper"); }
+        finally { _resolvingWallpaperConflict = false; }
     }
 
     private bool _hideHintShown, _wallpaperHintShown;
