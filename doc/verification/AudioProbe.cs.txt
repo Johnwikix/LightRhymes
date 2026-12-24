@@ -24,8 +24,8 @@ class Probe {
     System.Runtime.InteropServices.Marshal.WriteInt16(ptr, 0, unchecked((short)0xfffe));
     System.Runtime.InteropServices.Marshal.WriteInt16(ptr, 2, channels);
     System.Runtime.InteropServices.Marshal.WriteInt32(ptr, 4, rate);
-    var actual = LoopbackWaveFormat.FromNativeHeader(ptr);
-    if(actual.SampleRate != rate || actual.Channels != channels || actual.BitsPerSample != 32 || actual.Encoding != WaveFormatEncoding.IeeeFloat)
+    var actual = LoopbackWaveFormat.FromNativeHeader(ptr, out bool convert);
+    if(actual.SampleRate != rate || actual.Channels != Math.Min((int)channels, 2) || convert != (channels > 2) || actual.BitsPerSample != 32 || actual.Encoding != WaveFormatEncoding.IeeeFloat)
      throw new Exception("Native mix format decoding failed");
     var roundtrip = WaveFormat.MarshalToPtr(actual);
     try { if(System.Runtime.InteropServices.Marshal.ReadInt32(roundtrip,4) != rate || System.Runtime.InteropServices.Marshal.ReadInt16(roundtrip,0) != 3) throw new Exception("Float format encoding failed"); }

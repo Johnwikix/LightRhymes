@@ -9,6 +9,7 @@ internal sealed class SingleInstance : IDisposable
     private const string Name = @"Local\SennpaiStudio.SpectrumVisualization";
     private readonly Mutex _mutex;
     private readonly EventWaitHandle _activation;
+    private readonly EventWaitHandle _stopping;
     private RegisteredWaitHandle? _registration;
     private bool _owned;
     private bool _disposed;
@@ -16,7 +17,16 @@ internal sealed class SingleInstance : IDisposable
     internal SingleInstance(string name = Name)
     {
         _mutex = new(false, name + ".Mutex");
-        try { _activation = new(false, EventResetMode.AutoReset, name + ".Activate"); }
+        try
+        {
+            _activation = new(false, EventResetMode.AutoReset, name + ".Activate");
+            try { _stopping = new(false, EventResetMode.ManualReset, name + ".Stopping"); }
+            catch
+            {
+                _activation.Dispose();
+                throw;
+            }
+        }
         catch (Exception error)
         {
             Service.AppLog.Caught(error, "Single-instance activation event creation failed.");
@@ -29,13 +39,26 @@ internal sealed class SingleInstance : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_owned) return true;
-        try { _owned = _mutex.WaitOne(0); }
+        try
+        {
+            _owned = _mutex.WaitOne(0);
+            // Wait only while the previous instance is handing over its settings.
+            // If another launcher wins, it resets the event and receives activation.
+            while (!_owned && _stopping.WaitOne(0))
+                _owned = _mutex.WaitOne(100);
+        }
         catch (AbandonedMutexException error)
         {
             Service.AppLog.Caught(error, "Previous instance ended without releasing ownership; recovered.");
             _owned = true;
         }
+        if (_owned) _stopping.Reset();
         return _owned;
+    }
+
+    internal void BeginShutdown()
+    {
+        if (_owned && !_disposed) _stopping.Set();
     }
 
     public void RequestActivation() => _activation.Set();
@@ -64,7 +87,11 @@ internal sealed class SingleInstance : IDisposable
                     // Main owns and releases the mutex on the same STA thread.
                     if (_owned) _mutex.ReleaseMutex();
                 }
-                finally { _mutex.Dispose(); }
+                finally
+                {
+                    _stopping.Dispose();
+                    _mutex.Dispose();
+                }
             }
         }
     }

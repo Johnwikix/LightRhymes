@@ -23,6 +23,7 @@ public sealed partial class WindowSettingsPage : UserControl
         Target = target;
         ViewModel = target.ViewModel;
         InitializeComponent();
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(WindowHeading, $"WindowProfile-{target.Settings.WindowId:N}");
         RefreshTitle();
         SelectorBarItem selected = SectionSelector.Items[0];
         foreach (SelectorBarItem item in SectionSelector.Items)

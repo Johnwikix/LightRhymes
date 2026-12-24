@@ -1,6 +1,7 @@
 using WinExSpectrumTest.Service;
 using System;
 using System.Diagnostics;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Windows.Media.Control;
@@ -84,6 +85,8 @@ namespace WinExSpectrumTest.Services
             bool ClockChanged,
             bool PlayingChanged, bool Playing,
             bool TimelineChanged, TimeSpan Position, TimeSpan Duration);
+        private readonly Queue<PendingNotifications> _notifications = new();
+        private bool _dispatching;
         private PlaybackState _state = new(false, TimeSpan.Zero, TimeSpan.Zero);
         public bool IsPlaying => Volatile.Read(ref _state).Playing;
         public TimeSpan Position => Volatile.Read(ref _state).Position;
@@ -151,7 +154,6 @@ namespace WinExSpectrumTest.Services
 
         private async Task UpdateSessionAsync()
         {
-            PendingNotifications pending = default;
             Task? refreshTask = null;
             bool startRefresh = false;
             bool refreshTimeline = false;
@@ -202,7 +204,7 @@ namespace WinExSpectrumTest.Services
                                 _session = null;
                                 _mediaRequestVersion++;
                                 _mediaPropertiesPendingSince = 0;
-                                pending = PublishSnapshotLocked(EmptyTrack, default(PlaybackTimeline));
+                                PublishSnapshotLocked(EmptyTrack, default(PlaybackTimeline));
                             }
                         }
                     }
@@ -298,7 +300,7 @@ namespace WinExSpectrumTest.Services
                                 _timelineUpdated = default;
                                 Volatile.Write(ref _clock, MediaPlaybackClock.Empty);
                                 // Clear previous session's track immediately so an idle/empty new session never keeps old metadata.
-                                pending = PublishSnapshotLocked(EmptyTrack, default(PlaybackTimeline));
+                                PublishSnapshotLocked(EmptyTrack, default(PlaybackTimeline));
                                 bound = true;
                             }
                         }
@@ -321,9 +323,8 @@ namespace WinExSpectrumTest.Services
             {
                 _gate.Release();
             }
-            // Dispatch clear notifications before kicking off the new session's metadata read
-            // so an EmptyTrack snapshot cannot arrive after the new track's event.
-            DispatchNotifications(pending);
+            // The clear was queued before the new session could publish metadata.
+            DrainNotifications();
             if (startRefresh) refreshTask = RequestMediaRefresh();
             else if (refreshTimeline) RefreshPlaybackAndTimeline(out _);
             if (refreshTask != null) await refreshTask.ConfigureAwait(false);
@@ -406,14 +407,13 @@ namespace WinExSpectrumTest.Services
                         TrackSnapshot? track = props == null || string.IsNullOrEmpty(props.Title) && string.IsNullOrEmpty(props.Artist)
                             ? null : new(props.Title, props.Artist, props.AlbumTitle, session.SourceAppUserModelId, props.Thumbnail);
                         var timeline = ReadPlaybackTimeline(session);
-                        PendingNotifications pending = default;
                         lock (_snapshotGate)
                             if (MatchesMediaRequest(session, version))
                             {
                                 if (track != null) _mediaPropertiesPendingSince = 0;
-                                pending = PublishSnapshotLocked(track, timeline);
+                                PublishSnapshotLocked(track, timeline);
                             }
-                        DispatchNotifications(pending);
+                        DrainNotifications();
                     }
                 }
                 catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
@@ -480,7 +480,7 @@ namespace WinExSpectrumTest.Services
                 }
             }
             catch (Exception ex) { AppLog.Caught(ex); return false; }
-            DispatchNotifications(pending);
+            DrainNotifications();
             return pending.PlayingChanged;
         }
 
@@ -518,8 +518,35 @@ namespace WinExSpectrumTest.Services
             }
             bool trackChanged = track != null && track != _currentTrack;
             if (trackChanged) Volatile.Write(ref _currentTrack, track!);
-            return new(trackChanged, track, clockChanged, playingChanged, currentState.Playing,
+            var pending = new PendingNotifications(trackChanged, track, clockChanged, playingChanged, currentState.Playing,
                 timelineChanged, currentState.Position, currentState.Duration);
+            if (trackChanged || clockChanged || playingChanged || timelineChanged)
+                _notifications.Enqueue(pending);
+            return pending;
+        }
+
+        // Exactly one publisher drains the FIFO. Reentrant updates append behind the
+        // current event without running subscribers under the snapshot lock.
+        private void DrainNotifications()
+        {
+            lock (_snapshotGate)
+            {
+                if (_dispatching || _notifications.Count == 0) return;
+                _dispatching = true;
+            }
+            while (true)
+            {
+                PendingNotifications pending;
+                lock (_snapshotGate)
+                {
+                    if (!_notifications.TryDequeue(out pending))
+                    {
+                        _dispatching = false;
+                        return;
+                    }
+                }
+                DispatchNotifications(pending);
+            }
         }
 
         private void DispatchNotifications(in PendingNotifications pending)
@@ -552,6 +579,7 @@ namespace WinExSpectrumTest.Services
             lock (_snapshotGate)
             {
                 _stopping = true;
+                _notifications.Clear();
                 mediaRefresh = _mediaRefresh;
             }
             _lifetime.Cancel();

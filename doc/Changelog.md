@@ -2,6 +2,17 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-24 修复退出等待、共享设备恢复与歌词缓存误删
+
+- `App.xaml.cs`、`Helper/SingleInstance.cs`、`VisualizerWindowManager.cs`、`MainWindow.xaml.cs` 在等待会话操作前记住位置、停渲染并隐藏窗口，重启等待旧实例完成设置保存与窗口交接。
+- `Rendering/GpuPipelineCache.cs` 仅在进程确定退出后将光追管线的缓存引用保留到系统回收，避免驱动在最后一次释放时长时间阻塞。普通关窗、重建与设备恢复保留显式释放。
+- `Rendering/GpuDeviceLease.cs` 区分普通渲染异常与设备失效，防止不同租约组重复管理同一个设备。
+- `Services/Lyrics/LyricsDiskCache.cs` 覆盖、清空和自动淘汰前验证缓存归属，非缓存文件不占配额。`SongLyrics.cs` 统一导入歌词的序列化读写大小限制。
+- `External/Lyricify.Lyrics.Helper/Parsers/LrcParser.cs` 两个入口共用逐行解析，保留时间戳后的方括号歌词，隔离未闭合的坏行。
+- `Services/MediaInfoService.cs` 按快照发布顺序在锁外分发事件，避免旧标题和封面回流。
+- `Backdrop/WallpaperBackdropSurface.cs` 协调取消和后台任务结束后的释放。`VisualizerWindowManager.cs` 排队处理壁纸冲突并重新核对显示器占用。
+- `Audio/LoopbackWaveFormat.cs`、`doc/verification/AudioProbe.cs.txt` 校验多声道转立体声标记。`View/WindowSettingsPage.xaml(.cs)`、`doc/verification/ui-test.ps1` 按窗口和控件标识定位，测试后恢复原效果和封面律动设置。
+
 ## 2026-12-24 退出时立即隐藏可视化窗口并记录 GPU 管线释放与退出分段耗时
 
 - `MainWindow.xaml.cs`、`Helper/DesktopWallpaperHost.cs`、`VisualizerWindowManager.cs` 在保存窗口位置与调用 `PrepareToClose()` 并启动 `StopRenderingAsync()` 后，立即通过 `HideForClose()` 隐藏小组件或壁纸子窗口（壁纸恢复时 `showWindow: false` 清除 `WS_VISIBLE` 避免销毁前闪窗），在 `await Task.Yield()` 退回托盘菜单点击回调后先行释放托盘图标与宿主窗口，同时保持原有异步 GPU 队列排空与在途帧退出屏障。

@@ -29,8 +29,7 @@ internal static partial class LoopbackWaveFormat
             Marshal.ThrowExceptionForHR(device.Activate(in iid, 23, 0, out pointer));
             client = Wrap<IClient>(pointer);
             Marshal.ThrowExceptionForHR(client.GetMixFormat(out format));
-            needsChannelConversion = (ushort)Marshal.ReadInt16(format, 2) > 2;
-            return FromNativeHeader(format);
+            return FromNativeHeader(format, out needsChannelConversion);
         }
         finally
         {
@@ -41,7 +40,9 @@ internal static partial class LoopbackWaveFormat
         }
     }
 
-    internal static WaveFormat FromNativeHeader(nint format)
+    internal static WaveFormat FromNativeHeader(nint format) => FromNativeHeader(format, out _);
+
+    internal static WaveFormat FromNativeHeader(nint format, out bool needsChannelConversion)
     {
         // WAVEFORMATEX is packed at 2 bytes: channels at 2, sample rate at 4.
         int channels = (ushort)Marshal.ReadInt16(format, 2);
@@ -50,6 +51,7 @@ internal static partial class LoopbackWaveFormat
             throw new InvalidOperationException("The audio endpoint returned an invalid mix format.");
         // Shared-mode WASAPI rejects plain WAVE_FORMAT_IEEE_FLOAT with >2 channels; cap to stereo
         // (matching AppendStereo's ch0/ch1 input) and enable AutoConvertPcm in RealtimeLoopbackCapture.
+        needsChannelConversion = channels > 2;
         return WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, Math.Min(channels, 2));
     }
 

@@ -83,9 +83,13 @@ internal static class LyricsDiskCache
             await File.WriteAllTextAsync(temporary, json, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (!settings.LyricsCacheEnabled || !string.Equals(folder, GetFolder(settings), StringComparison.OrdinalIgnoreCase)) return;
-            File.Move(temporary, file, true);
+            // A custom cache directory can also contain user files.
+            bool replace = File.Exists(file);
+            if (replace && !await IsOwnedEntryAsync(file, token).ConfigureAwait(false)) return;
+            token.ThrowIfCancellationRequested();
+            File.Move(temporary, file, replace);
             temporary = null;
-            EvictIfNeeded(folder, file);
+            await EvictIfNeededAsync(folder, file, token).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsCacheFailure(ex)) { App.WriteCrashLog("Lyrics cache write", ex.Message, ex); }
         finally
@@ -99,6 +103,32 @@ internal static class LyricsDiskCache
         }
     }
 
+    private static async Task<bool> IsOwnedEntryAsync(string path, CancellationToken token)
+    {
+        string name = Path.GetFileName(path);
+        if (name.Length != 76 || !name.EndsWith(".lyrics.json", StringComparison.Ordinal)) return false;
+        try
+        {
+            if ((File.GetAttributes(path) & System.IO.FileAttributes.ReparsePoint) != 0) return false;
+            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true);
+            if (stream.Length > LyricsTextFile.MaxBytes) return false;
+            var entry = await JsonSerializer.DeserializeAsync(stream, SettingsJsonContext.Default.LyricsCacheEntry, token)
+                .ConfigureAwait(false);
+            return entry is { Version: 1, Title: not null, Artist: not null, Album: not null, Original: not null }
+                && new LyricsTrack(entry.Title, entry.Artist, entry.Album, 0).CacheKey + ".lyrics.json" == name;
+        }
+        catch (JsonException) { return false; }
+        catch (Exception error) when (IsCacheFailure(error)) { AppLog.Caught(error); return false; }
+    }
+
+    private static async Task<bool> DeleteOwnedEntryAsync(string path, CancellationToken token)
+    {
+        if (!await IsOwnedEntryAsync(path, token).ConfigureAwait(false)) return false;
+        token.ThrowIfCancellationRequested();
+        try { File.Delete(path); return true; }
+        catch (Exception error) when (IsCacheFailure(error)) { AppLog.Caught(error); return false; }
+    }
+
     internal static async Task<int> ClearAsync(string folder)
     {
         await IoGate.WaitAsync().ConfigureAwait(false);
@@ -107,59 +137,47 @@ internal static class LyricsDiskCache
             int count = 0;
             if (!Directory.Exists(folder)) return 0;
             foreach (string file in Directory.EnumerateFiles(folder, "*.lyrics.json"))
-            {
-                // The user may select an existing music folder. Only remove our own verified cache entries.
-                string name = Path.GetFileName(file);
-                if (name.Length != 76) continue;
-                try
-                {
-                    if ((File.GetAttributes(file) & System.IO.FileAttributes.ReparsePoint) != 0) continue;
-                    var entry = JsonSerializer.Deserialize(await LyricsTextFile.ReadAsync(file, default).ConfigureAwait(false),
-                        SettingsJsonContext.Default.LyricsCacheEntry);
-                    if (entry is not { Version: 1, Title: not null, Artist: not null, Album: not null, Original: not null }) continue;
-                    if (new LyricsTrack(entry.Title, entry.Artist, entry.Album, 0).CacheKey + ".lyrics.json" != name) continue;
-                    File.Delete(file);
-                    count++;
-                }
-                catch (Exception error) when (IsCacheFailure(error)) { AppLog.Caught(error); }
-            }
+                if (await DeleteOwnedEntryAsync(file, default).ConfigureAwait(false)) count++;
             return count;
         }
         finally { IoGate.Release(); }
     }
 
-    private static void EvictIfNeeded(string folder, string keepFile)
+    private static async Task EvictIfNeededAsync(string folder, string keepFile, CancellationToken token)
     {
-        try
+        var candidates = new System.Collections.Generic.List<FileInfo>();
+        long totalBytes = 0;
+        foreach (string path in Directory.EnumerateFiles(folder, "*.lyrics.json"))
         {
-            var entries = new System.Collections.Generic.List<(string Path, long Size, DateTime LastWriteUtc)>();
-            long totalBytes = 0;
-            foreach (string path in Directory.EnumerateFiles(folder, "*.lyrics.json"))
+            token.ThrowIfCancellationRequested();
+            var info = new FileInfo(path);
+            if (info.Name.Length != 76 || !info.Exists || info.Length > LyricsTextFile.MaxBytes ||
+                (info.Attributes & System.IO.FileAttributes.ReparsePoint) != 0) continue;
+            candidates.Add(info);
+            totalBytes += info.Length;
+        }
+        if (candidates.Count <= MaxCacheFiles && totalBytes <= MaxCacheBytes) return;
+
+        // Walk newest first. Only verified entries consume the budget. Protect the new write
+        // even if a different file has a future timestamp, and recheck before removal.
+        candidates.Sort(static (a, b) => b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
+        int remaining = MaxCacheFiles - 1;
+        long available = MaxCacheBytes - new FileInfo(keepFile).Length;
+        foreach (var entry in candidates)
+        {
+            if (string.Equals(entry.FullName, keepFile, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!await IsOwnedEntryAsync(entry.FullName, token).ConfigureAwait(false)) continue;
+            if (remaining > 0 && entry.Length <= available)
             {
-                string name = Path.GetFileName(path);
-                if (name.Length != 76) continue;
-                var info = new FileInfo(path);
-                if ((info.Attributes & System.IO.FileAttributes.ReparsePoint) != 0) continue;
-                entries.Add((path, info.Length, info.LastWriteTimeUtc));
-                totalBytes += info.Length;
+                remaining--;
+                available -= entry.Length;
             }
-            if (entries.Count <= MaxCacheFiles && totalBytes <= MaxCacheBytes) return;
-            entries.Sort(static (a, b) => a.LastWriteUtc.CompareTo(b.LastWriteUtc));
-            int remaining = entries.Count;
-            foreach (var entry in entries)
+            else
             {
-                if (remaining <= MaxCacheFiles && totalBytes <= MaxCacheBytes) break;
-                if (string.Equals(entry.Path, keepFile, StringComparison.OrdinalIgnoreCase)) continue;
-                try
-                {
-                    File.Delete(entry.Path);
-                    remaining--;
-                    totalBytes -= entry.Size;
-                }
-                catch (Exception ex) when (IsCacheFailure(ex)) { AppLog.Caught(ex); }
+                remaining = 0;
+                await DeleteOwnedEntryAsync(entry.FullName, token).ConfigureAwait(false);
             }
         }
-        catch (Exception ex) when (IsCacheFailure(ex)) { AppLog.Caught(ex); }
     }
 
     private static bool IsCacheFailure(Exception error) => error is IOException or UnauthorizedAccessException

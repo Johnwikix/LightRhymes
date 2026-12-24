@@ -58,7 +58,28 @@ internal sealed class WallpaperBackdropSurface : IDisposable
         float CustomOpacity,
         float DpiScale);
 
-    private CancellationTokenSource? _renderCts;
+    // The current slot and the worker each own a reference. Detaching the slot
+    // transfers its reference to the caller until cancellation callbacks finish.
+    private sealed class BakeLifetime
+    {
+        private readonly CancellationTokenSource _source = new();
+        private int _owners = 2;
+        internal CancellationToken Token => _source.Token;
+
+        internal void CancelAndRelease()
+        {
+            try { _source.Cancel(); }
+            catch (AggregateException ex) { AppLog.Caught(ex, "Cancelling wallpaper bake"); }
+            finally { Release(); }
+        }
+
+        internal void Release()
+        {
+            if (Interlocked.Decrement(ref _owners) == 0) _source.Dispose();
+        }
+    }
+
+    private BakeLifetime? _currentBake;
     private WallpaperBackdropSpec? _appliedSpec;
     private WallpaperBackdropSpec? _inFlightSpec;
     private WallpaperBackdropRequest? _pendingRequest;
@@ -95,20 +116,20 @@ internal sealed class WallpaperBackdropSurface : IDisposable
     internal void Clear()
     {
         bool wasActive;
-        CancellationTokenSource? oldCts;
+        BakeLifetime? previousBake;
         lock (_stateGate)
         {
             wasActive = _active || Volatile.Read(ref _publishedFrame) is not null;
             _active = false;
-            oldCts = _renderCts;
-            _renderCts = null;
+            previousBake = _currentBake;
+            _currentBake = null;
             _appliedSpec = null;
             _inFlightSpec = null;
             _pendingRequest = null;
             Volatile.Write(ref _publishedFrame, null);
         }
         _debounceTimer.Stop();
-        oldCts?.Cancel();
+        previousBake?.CancelAndRelease();
         lock (_sourceCacheGate)
         {
             _cachedSourceKey = null;
@@ -222,23 +243,19 @@ internal sealed class WallpaperBackdropSurface : IDisposable
 
     private void StartBake(WallpaperBackdropRequest request)
     {
-        var cts = new CancellationTokenSource();
-        CancellationTokenSource? oldCts;
+        BakeLifetime bake;
+        BakeLifetime? previousBake;
         lock (_stateGate)
         {
-            if (_disposed || !_active)
-            {
-                cts.Dispose();
-                return;
-            }
-            oldCts = _renderCts;
-            _renderCts = cts;
+            if (_disposed || !_active) return;
+            bake = new BakeLifetime();
+            previousBake = _currentBake;
+            _currentBake = bake;
             _inFlightSpec = null;
         }
-        // Never dispose oldCts here; its worker thread disposes it in finally after token use ends.
-        oldCts?.Cancel();
+        previousBake?.CancelAndRelease();
 
-        var token = cts.Token;
+        var token = bake.Token;
         int version = Interlocked.Increment(ref _frameVersion);
 
         _ = Task.Run(async () =>
@@ -252,7 +269,7 @@ internal sealed class WallpaperBackdropSurface : IDisposable
                     request.CustomColor, request.CustomOpacity, request.DpiScale);
                 lock (_stateGate)
                 {
-                    if (_disposed || !_active || token.IsCancellationRequested || !ReferenceEquals(_renderCts, cts))
+                    if (_disposed || !_active || token.IsCancellationRequested || !ReferenceEquals(_currentBake, bake))
                         return;
                     if (_appliedSpec is { } applied && applied == spec && Volatile.Read(ref _publishedFrame) is not null)
                         return;
@@ -265,7 +282,7 @@ internal sealed class WallpaperBackdropSurface : IDisposable
                 bool published = false;
                 lock (_stateGate)
                 {
-                    if (!token.IsCancellationRequested && !_disposed && _active && ReferenceEquals(_renderCts, cts))
+                    if (!token.IsCancellationRequested && !_disposed && _active && ReferenceEquals(_currentBake, bake))
                     {
                         var frame = new BakedBackdropFrame(baked.Pixels, baked.Width, baked.Height, version, baked.AverageLuminance);
                         Volatile.Write(ref _publishedFrame, frame);
@@ -282,7 +299,7 @@ internal sealed class WallpaperBackdropSurface : IDisposable
             {
                 lock (_stateGate)
                 {
-                    if (ReferenceEquals(_renderCts, cts)) _inFlightSpec = null;
+                    if (ReferenceEquals(_currentBake, bake)) _inFlightSpec = null;
                 }
                 AppLog.Caught(ex, "Wallpaper backdrop material bake failed.");
             }
@@ -290,13 +307,14 @@ internal sealed class WallpaperBackdropSurface : IDisposable
             {
                 lock (_stateGate)
                 {
-                    if (ReferenceEquals(_renderCts, cts))
+                    if (ReferenceEquals(_currentBake, bake))
                     {
-                        _renderCts = null;
+                        _currentBake = null;
                         _inFlightSpec = null;
+                        bake.Release(); // Current slot.
                     }
                 }
-                cts.Dispose();
+                bake.Release(); // Worker.
             }
         });
     }

@@ -780,6 +780,7 @@ namespace WinExSpectrumTest
 
         internal void PrepareToClose()
         {
+            if (_closing) return;
             _closing = true;
             StopRevealTimer();
             try { _welcome?.Hide(); }

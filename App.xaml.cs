@@ -176,6 +176,7 @@ namespace WinExSpectrumTest
         {
             if (_isExiting) return;
             _isExiting = true;
+            Rendering.GpuPipelineCache.BeginProcessExit();
             _exitTask = ExitAsync(exitCode);
         }
 
@@ -189,12 +190,12 @@ namespace WinExSpectrumTest
             double warmupWaitMs = 0;
             double mediaMs = 0;
             AppLog.Info($"Application shutdown requested; exitCode={exitCode}.");
-            // Release single-instance ownership on the owning STA thread before async teardown so a
-            // relaunch during shutdown is not swallowed and dropped by the exiting instance.
-            try { Program.Instance?.Dispose(); }
-            catch (Exception error) { AppLog.Caught(error, "Single-instance shutdown"); }
+            try { Program.Instance?.BeginShutdown(); }
+            catch (Exception error) { AppLog.Caught(error, "Single-instance handover"); }
+            Task hideTray = _windows?.BeginShutdownAsync() ?? Task.CompletedTask;
             // Startup may still be restoring settings or windows.
             if (_startupTask != null) await _startupTask;
+            await hideTray;
             Task warmupShutdown = CleanupAsync("Shader warmup shutdown", ShaderWarmup.StopAsync);
             Task shaderMaintenance = CleanupAsync("Shader cache shutdown", Rendering.ShaderCacheMaintenance.StopAsync);
             if (_windows is { } windows)
@@ -203,6 +204,10 @@ namespace WinExSpectrumTest
                 await CleanupAsync("Window shutdown", windows.StopAsync);
                 windowsMs = Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
             }
+            // The owning STA has now flushed the window profiles and detached
+            // wallpaper hosts and shortcuts. A waiting launch can safely restore.
+            try { Program.Instance?.Dispose(); }
+            catch (Exception error) { AppLog.Caught(error, "Single-instance shutdown"); }
             if (_analyzer is { } analyzer)
             {
                 long stageStart = Stopwatch.GetTimestamp();

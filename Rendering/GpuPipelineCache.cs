@@ -35,6 +35,14 @@ internal static class GpuPipelineCache
     private static readonly Dictionary<(nint Device, string Key), CachedPipeline> Pipelines = new();
     private static readonly Dictionary<((nint Device, string Key) Identity, long Generation), TaskCompletionSource> InFlight = new();
     private static readonly Dictionary<nint, DriverIdentity> Drivers = new();
+    // Only the application's irreversible exit path opts in. Final Release of
+    // trace PSOs can block inside the driver for tens of seconds after GPU idle.
+    // Root just these cache references until process teardown. Render resources,
+    // SDK contexts and device leases still drain normally.
+    private static readonly List<ID3D12PipelineState> ProcessLifetimePipelines = new();
+    private static volatile bool _processExiting;
+    internal static void BeginProcessExit() => _processExiting = true;
+
     private static long _releaseTicks;
     private static long _releasedCount;
     internal static (long Ticks, long Count) ReleaseStats =>
@@ -369,11 +377,18 @@ internal static class GpuPipelineCache
     {
         if (entries.Count == 0) return;
         long totalStart = Stopwatch.GetTimestamp();
-        double maxMs = -1;
+        int retained = 0;
+        double maxMs = 0;
         string maxLayout = string.Empty;
         List<(double Ms, string Layout)>? slow = null;
         foreach (var entry in entries)
         {
+            if (_processExiting && entry.Layout.StartsWith("Machi/Trace/", StringComparison.Ordinal))
+            {
+                lock (Gate) ProcessLifetimePipelines.Add(entry.Pipeline);
+                retained++;
+                continue;
+            }
             long itemStart = Stopwatch.GetTimestamp();
             try { entry.Pipeline.Dispose(); }
             catch (Exception error) { AppLog.Caught(error, $"GPU pipeline disposal ({entry.Layout})"); }
@@ -389,11 +404,11 @@ internal static class GpuPipelineCache
         long elapsedTicks = Stopwatch.GetTimestamp() - totalStart;
         double totalMs = Stopwatch.GetElapsedTime(0, Math.Max(0, elapsedTicks)).TotalMilliseconds;
         Interlocked.Add(ref _releaseTicks, Math.Max(0, elapsedTicks));
-        Interlocked.Add(ref _releasedCount, entries.Count);
+        Interlocked.Add(ref _releasedCount, entries.Count - retained);
 
         var message = new StringBuilder();
         message.Append(FormattableString.Invariant(
-            $"GPU pipeline cache release: scope={scope}, count={entries.Count}, elapsed={totalMs:F1}ms, max={maxMs:F1}ms ({maxLayout}), driver=[{driverSummary}], stats=(diskHits={diskHits}, created={created}, memoryHits={memoryHits})"));
+            $"GPU pipeline cache release: scope={scope}, count={entries.Count - retained}, processLifetime={retained}, elapsed={totalMs:F1}ms, max={maxMs:F1}ms ({maxLayout}), driver=[{driverSummary}], stats=(diskHits={diskHits}, created={created}, memoryHits={memoryHits})"));
         if (slow != null)
         {
             slow.Sort(static (a, b) => b.Ms.CompareTo(a.Ms));

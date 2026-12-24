@@ -381,15 +381,27 @@ internal sealed partial class VisualizerWindowManager
     }
 
     private bool _replacingWallpaper;
-    private bool _resolvingWallpaperConflict;
+    private readonly SemaphoreSlim _wallpaperConfirmations = new(1, 1);
 
     internal async void ResolveWallpaperConflict(MainWindow window, VisualizerDisplay target,
         bool moving = false, string? targetDisplayId = null)
     {
-        if (_resolvingWallpaperConflict) return;
-        _resolvingWallpaperConflict = true;
+        if (!IsOpen(window)) return;
+        var original = window.Settings.TargetDisplayId;
+        await _wallpaperConfirmations.WaitAsync();
         try
         {
+            // Earlier confirmations may have moved either window or freed the display.
+            if (!IsOpen(window) || window.Settings.WallpaperEnabled != moving ||
+                window.Settings.TargetDisplayId != original || _displays.Find(target.Id) is not { } queuedTarget ||
+                !SameDisplay(queuedTarget, target) ||
+                (!moving && (window.WallpaperTarget is not { } desired || !SameDisplay(desired, target)))) return;
+            if (CanUseWallpaperDisplay(window, queuedTarget))
+            {
+                if (moving) MoveWindowToDisplay(window, targetDisplayId);
+                else window.SetWallpaperMode(true);
+                return;
+            }
             var occupied = _windows.FirstOrDefault(other => other != window && other.WallpaperDisplay is { } display &&
                 SameDisplay(display, target));
             if (!IsOpen(window)) return;
@@ -398,7 +410,6 @@ internal sealed partial class VisualizerWindowManager
                 ShowTrayWarning(window.Title, new ResourceLoader().GetString("WindowMoveError"));
                 return;
             }
-            var original = window.Settings.TargetDisplayId;
             ShowWindowManagement();
             if (_settingsWindow is not { } editor || !await editor.ConfirmWallpaperAsync(target.Name, occupied.Title)) return;
             if (!IsOpen(window) || !IsOpen(occupied) || window.Settings.WallpaperEnabled != moving ||
@@ -437,7 +448,7 @@ internal sealed partial class VisualizerWindowManager
             }
         }
         catch (Exception error) { AppLog.Caught(error, "Replacing wallpaper"); }
-        finally { _resolvingWallpaperConflict = false; }
+        finally { _wallpaperConfirmations.Release(); }
     }
 
     private bool _hideHintShown, _wallpaperHintShown;
@@ -481,17 +492,39 @@ internal sealed partial class VisualizerWindowManager
         catch (Exception error) { AppLog.Caught(error, $"Could not reconcile display for {window.Settings.WindowId}."); }
     }
 
+    internal async Task BeginShutdownAsync()
+    {
+        // Do not wait behind a window already draining under _sessionChanges.
+        foreach (MainWindow window in _windows.ToArray())
+        {
+            RunCleanup(window.RememberWindowPlacement, "Window placement shutdown");
+            RunCleanup(window.PrepareToClose, "Visualizer event shutdown");
+            // StopAsync is single-flight. CloseOwnedWindowAsync observes the same task.
+            RunCleanup(() => _ = window.StopRenderingAsync(), "Visualizer render shutdown");
+            RunCleanup(window.HideForClose, "Visualizer hide shutdown");
+        }
+        if (_settingsWindow is { } editor) RunCleanup(() => editor.Hide(), "Settings hide shutdown");
+
+        RunCleanup(StopPolicies, "Stopping power and shortcut monitoring");
+        // Yield once so a synchronous tray-menu Exit click finishes MenuFlyout dispatch
+        // before tearing down the tray control and host window.
+        await Task.Yield();
+        if (_tray is not null) RunCleanup(_tray.Dispose, "Tray icon shutdown");
+        _tray = null;
+    }
+
     internal async Task StopAsync()
     {
         await _sessionChanges.WaitAsync();
         try
         {
-            RunCleanup(StopPolicies, "Stopping power and shortcut monitoring");
             if (Shortcuts != null)
             {
                 try { await Shortcuts.StopAsync(); }
                 catch (Exception error) { AppLog.Caught(error, "Stopping global shortcuts"); }
             }
+            if (_trayHost is not null) RunCleanup(_trayHost.Close, "Tray host shutdown");
+            _trayHost = null;
             if (_machiLocationTimer is { } timer)
             {
                 timer.Stop();
@@ -510,19 +543,11 @@ internal sealed partial class VisualizerWindowManager
             RunCleanup(_displays.Dispose, "Display watcher shutdown");
             foreach (MainWindow window in _windows)
             {
-                RunCleanup(window.RememberWindowPlacement, "Window placement shutdown");
                 RunCleanup(() => DataJsonService.SaveSettingNow(window.Settings), "Window settings shutdown");
             }
             var closingWindows = _windows.Select(CloseOwnedWindowAsync).ToArray();
             _windows.Clear();
             _activeWindow = null;
-            // Yield once so a synchronous tray-menu Exit click finishes MenuFlyout dispatch
-            // before tearing down the tray control and host window.
-            await Task.Yield();
-            if (_tray is not null) RunCleanup(_tray.Dispose, "Tray icon shutdown");
-            if (_trayHost is not null) RunCleanup(_trayHost.Close, "Tray host shutdown");
-            _tray = null;
-            _trayHost = null;
             await Task.WhenAll(closingWindows);
         }
         finally { _sessionChanges.Release(); }

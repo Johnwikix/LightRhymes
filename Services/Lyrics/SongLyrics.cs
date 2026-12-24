@@ -13,6 +13,10 @@ namespace WinExSpectrumTest.Services.Lyrics;
 // Explicit user choices live outside the disposable provider cache, keyed by window and track.
 internal static class SongLyrics
 {
+    // JSON may escape each UTF-16 code unit as six ASCII bytes. Allow both lyric
+    // fields and a small envelope, then enforce the same bound before replacement.
+    private const long MaxStoredBytes = 12L * LyricsTextFile.MaxBytes + 1024;
+
     private static string FileFor(Guid windowId, string key)
     {
         if (key.Length == 0) throw new ArgumentException(nameof(key));
@@ -29,7 +33,7 @@ internal static class SongLyrics
             if (!File.Exists(file)) return null;
             await using var stream = new FileStream(file, FileMode.Open, FileAccess.Read,
                 FileShare.ReadWrite | FileShare.Delete, 4096, useAsync: true);
-            if (stream.Length > LyricsTextFile.MaxBytes * 2L) return null;
+            if (stream.Length > MaxStoredBytes) return null;
             return await JsonSerializer.DeserializeAsync(stream, SettingsJsonContext.Default.LyricsContent, token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -53,6 +57,8 @@ internal static class SongLyrics
         {
             await using (var stream = File.Create(temp))
                 await JsonSerializer.SerializeAsync(stream, content, SettingsJsonContext.Default.LyricsContent).ConfigureAwait(false);
+            if (new FileInfo(temp).Length > MaxStoredBytes)
+                throw new FormatException("Serialized lyrics exceed the size limit.");
             File.Move(temp, file, true);
             temp = null;
         }

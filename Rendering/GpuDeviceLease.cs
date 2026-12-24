@@ -27,6 +27,8 @@ internal sealed class GpuDeviceLease : IDisposable
 
     private static readonly object Gate = new();
     private static SharedDevice? _current;
+    private static readonly System.Collections.Generic.HashSet<GraphicsDevice> Retired =
+        new(System.Collections.Generic.ReferenceEqualityComparer.Instance);
     private readonly SharedDevice _shared;
     private bool _disposed;
     internal GraphicsDevice Device => _shared.Device;
@@ -76,9 +78,17 @@ internal sealed class GpuDeviceLease : IDisposable
     {
         lock (Gate)
         {
-            _shared.Invalidated = true;
-            if (ReferenceEquals(_current, _shared)) _current = null;
+            if (!_disposed && !_shared.Invalidated && IsDeviceLost(Device)) Retire(_shared);
         }
+    }
+
+    // Called under Gate. ComputeSharp can keep returning the same default object
+    // while another window owns it. Never create a second owner count for it.
+    private static void Retire(SharedDevice shared)
+    {
+        shared.Invalidated = true;
+        Retired.Add(shared.Device);
+        if (ReferenceEquals(_current, shared)) _current = null;
     }
 
     private static unsafe bool IsDeviceLost(GraphicsDevice device)
@@ -102,12 +112,14 @@ internal sealed class GpuDeviceLease : IDisposable
     {
         lock (Gate)
         {
-            if (_current != null && (_current.Invalidated || IsDeviceLost(_current.Device)))
+            if (_current != null && IsDeviceLost(_current.Device)) Retire(_current);
+            if (_current == null)
             {
-                _current.Invalidated = true;
-                _current = null;
+                var device = GraphicsDevice.GetDefault();
+                if (Retired.Contains(device))
+                    throw new InvalidOperationException("The removed graphics device is still draining.");
+                _current = new SharedDevice(device);
             }
-            _current ??= new SharedDevice(GraphicsDevice.GetDefault());
             _current.Owners++;
             return new GpuDeviceLease(_current);
         }
@@ -120,6 +132,7 @@ internal sealed class GpuDeviceLease : IDisposable
             if (_disposed) return;
             _disposed = true;
             if (--_shared.Owners != 0) return;
+            Retired.Remove(Device);
             if (ReferenceEquals(_current, _shared)) _current = null;
             Volatile.Write(ref _shared.ReconstructionCapabilities, -1);
             nint reconstructionDevice = _shared.ReconstructionDevice;
