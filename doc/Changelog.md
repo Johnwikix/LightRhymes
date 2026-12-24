@@ -2,6 +2,14 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-24 持久化用户数据与日志迁移至文档目录
+
+- 新增 `Service/UserDataPaths.cs` 统一管理 `Documents\LightRhymes\` 下的 `Settings\`、`Presets\`、`MyLyrics\`、`Logs\` 路径与一次性幂等迁移；迁移按不覆盖、跳过 `.tmp`、`session.json` 后置提交、保留源副本及 `.storage-migration` 完成标记执行，避免卸载重装后丢失或复活已删除文件。
+- `Service/DataJsonService.cs` 将窗口设置与快捷键存储切换至 `Documents\LightRhymes\Settings\`（预览模式仍隔离在 `AppContext.BaseDirectory`）；迁移失败或目标不可写时回退原包目录，避免丢失存量配置。
+- `Service/ScenePresets.cs`、`Services/Lyrics/SongLyrics.cs` 将收藏场景预设与手动歌词切换至 `Documents\LightRhymes\Presets\` 和 `MyLyrics\`，并避开 MSIX 对 `%LOCALAPPDATA%` 的虚拟化重定向。
+- `Program.cs`、`Service/AppLog.cs` 将日志目录切换至 `Documents\LightRhymes\Logs\`（启动后异步迁移旧日志并保留原修改时间戳），在目标不可写时自动回退至包 `LocalState\Logs` 或 `%LOCALAPPDATA%\SpectrumVisualization\Logs`。
+- 兼容与范围：`PipelineCache`、`ShaderCache`、`GlyphCache` 与默认 `LyricsCache` 保持原位；若 `Documents\LightRhymes\Settings\Windows\session.json` 已存在则优先保留文档目录数据，不与旧包目录混并。
+
 ## 2026-12-24 修复退出等待、共享设备恢复与歌词缓存误删
 
 - `App.xaml.cs`、`Helper/SingleInstance.cs`、`VisualizerWindowManager.cs`、`MainWindow.xaml.cs` 在等待会话操作前记住位置、停渲染并隐藏窗口，重启等待旧实例完成设置保存与窗口交接。

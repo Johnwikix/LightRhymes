@@ -460,16 +460,16 @@ namespace WinExSpectrumTest.Service
 
         private static SettingManager CreateStore()
         {
-            if (Environment.GetEnvironmentVariable("SPECTRUM_FOLIA_PREVIEW") == "1")
+            if (UserDataPaths.IsPreviewMode)
                 return new SettingManager(AppContext.BaseDirectory, "folia-preview-settings.json", "FoliaPreviewWindows");
             try
             {
-                return new SettingManager(ApplicationData.Current.LocalFolder.Path);
+                return new SettingManager(UserDataPaths.ResolveSettingsDirectory());
             }
             catch (Exception ex)
             {
                 AppLog.Caught(ex);
-                return new SettingManager(AppContext.BaseDirectory);
+                return new SettingManager(UserDataPaths.TryGetLocalFolder() ?? AppContext.BaseDirectory);
             }
         }
     }

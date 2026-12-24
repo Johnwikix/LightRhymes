@@ -26,14 +26,16 @@ internal static class AppLog
     private static StreamWriter? _stream;
     private static DateOnly _date;
     private static string? _directory;
+    private static string? _fallbackDirectory;
     private static long _dropped;
     private static int _stopped;
 
-    public static string DirectoryPath => _directory ?? throw new InvalidOperationException("Diagnostics have not been initialized.");
+    public static string DirectoryPath => Volatile.Read(ref _directory) ?? throw new InvalidOperationException("Diagnostics have not been initialized.");
 
-    public static void Initialize(string directory)
+    public static void Initialize(string directory, string? fallbackDirectory = null)
     {
-        _directory = directory;
+        Volatile.Write(ref _directory, directory);
+        Volatile.Write(ref _fallbackDirectory, fallbackDirectory);
         // File/directory creation belongs to the writer. An unwritable log must not prevent startup.
         _writer = Task.Run(WriteLoopAsync);
     }
@@ -44,7 +46,15 @@ internal static class AppLog
         {
             _stream?.Dispose();
             _stream = null;
-            _directory = directory;
+            Volatile.Write(ref _directory, directory);
+        }
+    }
+
+    public static void SetFallbackDirectory(string? directory)
+    {
+        lock (FileGate)
+        {
+            Volatile.Write(ref _fallbackDirectory, directory);
         }
     }
 
@@ -128,36 +138,50 @@ internal static class AppLog
 
     private static void WriteSafely(Entry entry)
     {
-        try
+        for (int attempt = 0; attempt < 2; attempt++)
         {
-            DateOnly date = DateOnly.FromDateTime(entry.Time.LocalDateTime);
-            if (_stream == null || date != _date || _stream.BaseStream.Length >= FileSizeLimit)
+            try
             {
-                _stream?.Dispose();
+                DateOnly date = DateOnly.FromDateTime(entry.Time.LocalDateTime);
+                if (_stream == null || date != _date || _stream.BaseStream.Length >= FileSizeLimit)
+                {
+                    _stream?.Dispose();
+                    _stream = null;
+                    string directory = DirectoryPath;
+                    Directory.CreateDirectory(directory);
+                    // Separate files per process also allow a rejected second instance to leave diagnostics.
+                    string prefix = $"Spectrum-{date:yyyyMMdd}-{Environment.ProcessId}";
+                    int sequence = 0;
+                    string path;
+                    do { path = Path.Combine(directory, $"{prefix}-{sequence++:D3}.log"); }
+                    while (File.Exists(path) && new FileInfo(path).Length >= FileSizeLimit);
+                    _stream = new StreamWriter(new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false)) { AutoFlush = true };
+                    _date = date;
+                    PruneSafely(path);
+                }
+                _stream.WriteLine($"{entry.Time:yyyy-MM-dd HH:mm:ss.fff zzz} [{entry.Level}] [PID {Environment.ProcessId}] {entry.Message}");
+                if (entry.Exception != null)
+                {
+                    _stream.WriteLine($"HRESULT=0x{entry.Exception.HResult:X8}");
+                    _stream.WriteLine(entry.Exception.ToString());
+                }
+                return;
+            }
+            catch (Exception error)
+            {
+                Debug.WriteLine(error); // Disk full/access denied must not replace the original failure.
+                try { _stream?.Dispose(); } catch (Exception disposal) { Debug.WriteLine(disposal); }
                 _stream = null;
-                Directory.CreateDirectory(DirectoryPath);
-                // Separate files per process also allow a rejected second instance to leave diagnostics.
-                string prefix = $"Spectrum-{date:yyyyMMdd}-{Environment.ProcessId}";
-                int sequence = 0;
-                string path;
-                do { path = Path.Combine(DirectoryPath, $"{prefix}-{sequence++:D3}.log"); }
-                while (File.Exists(path) && new FileInfo(path).Length >= FileSizeLimit);
-                _stream = new StreamWriter(new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false)) { AutoFlush = true };
-                _date = date;
-                PruneSafely(path);
+
+                string? fallback = Volatile.Read(ref _fallbackDirectory);
+                if (attempt == 0 && !string.IsNullOrWhiteSpace(fallback) && !string.Equals(fallback, Volatile.Read(ref _directory), StringComparison.OrdinalIgnoreCase))
+                {
+                    Volatile.Write(ref _directory, fallback);
+                    Volatile.Write(ref _fallbackDirectory, null);
+                    continue;
+                }
+                return;
             }
-            _stream.WriteLine($"{entry.Time:yyyy-MM-dd HH:mm:ss.fff zzz} [{entry.Level}] [PID {Environment.ProcessId}] {entry.Message}");
-            if (entry.Exception != null)
-            {
-                _stream.WriteLine($"HRESULT=0x{entry.Exception.HResult:X8}");
-                _stream.WriteLine(entry.Exception.ToString());
-            }
-        }
-        catch (Exception error)
-        {
-            Debug.WriteLine(error); // Disk full/access denied must not replace the original failure.
-            try { _stream?.Dispose(); } catch (Exception disposal) { Debug.WriteLine(disposal); }
-            _stream = null;
         }
     }
 

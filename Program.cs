@@ -17,16 +17,15 @@ internal static class Program
     private static void Main(string[] args)
     {
         // Initialize managed diagnostics before constructing App or loading XAML.
-        string fallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SpectrumVisualization", "Logs");
-        AppLog.Initialize(fallback);
+        AppLog.Initialize(UserDataPaths.LogsDirectory, UserDataPaths.UnpackagedFallbackLogsDirectory);
         AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
         TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
         AppDomain.CurrentDomain.ProcessExit += (_, _) => AppLog.Shutdown();
         try
         {
             WinRT.ComWrappersSupport.InitializeComWrappers();
-            try { AppLog.SetDirectory(Path.Combine(Windows.Storage.ApplicationData.Current.LocalFolder.Path, "Logs")); }
-            catch (Exception error) { AppLog.Caught(error, "Package LocalState unavailable; using per-user fallback logs."); }
+            if (UserDataPaths.TryGetLocalFolder() is { } localFolder)
+                AppLog.SetFallbackDirectory(Path.Combine(localFolder, "Logs"));
             AppLog.Info($"Process starting; OS={Environment.OSVersion}; runtime={Environment.Version}; x64={Environment.Is64BitProcess}.");
             Instance = new SingleInstance();
             if (!Instance.TryAcquire())
@@ -35,6 +34,11 @@ internal static class Program
                 Instance.RequestActivation();
                 return;
             }
+            _ = Task.Run(static () =>
+            {
+                try { UserDataPaths.EnsureLogsMigrated(); }
+                catch (Exception error) { AppLog.Caught(error, "Migrating legacy log files failed."); }
+            });
             Application.Start(_ =>
             {
                 SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));

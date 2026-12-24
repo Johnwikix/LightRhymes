@@ -9,8 +9,14 @@ namespace WinExSpectrumTest.Service;
 
 internal static class ScenePresets
 {
-    private static string Folder => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LightRhymes", "Presets");
+    private static string Folder
+    {
+        get
+        {
+            UserDataPaths.EnsurePresetsMigrated();
+            return UserDataPaths.PresetsDirectory;
+        }
+    }
 
     internal static void SaveFavorite(SaveSetting scene, string name)
     {

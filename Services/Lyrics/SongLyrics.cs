@@ -20,9 +20,9 @@ internal static class SongLyrics
     private static string FileFor(Guid windowId, string key)
     {
         if (key.Length == 0) throw new ArgumentException(nameof(key));
+        UserDataPaths.EnsureMyLyricsMigrated();
         var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "LightRhymes", "MyLyrics", windowId.ToString("N"), id + ".json");
+        return Path.Combine(UserDataPaths.MyLyricsDirectory, windowId.ToString("N"), id + ".json");
     }
 
     internal static async Task<LyricsContent?> ReadAsync(Guid id, string key, CancellationToken token)
