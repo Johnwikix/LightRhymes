@@ -13,6 +13,7 @@ internal sealed class FoliaPluginProbeCoordinator : IDisposable
     internal const int HealthyFrameThreshold = 10;
 
     private readonly FoliaPluginQuarantineStore _store;
+    private readonly Func<CancellationToken, Task>? _ensureBootstrapped;
     private readonly Channel<Action> _ops = Channel.CreateUnbounded<Action>(new UnboundedChannelOptions { SingleReader = true });
     private readonly Task _worker;
     private readonly ConcurrentDictionary<string, ProbeState> _states = new(StringComparer.Ordinal);
@@ -32,9 +33,10 @@ internal sealed class FoliaPluginProbeCoordinator : IDisposable
         internal bool Cleared;
     }
 
-    internal FoliaPluginProbeCoordinator(FoliaPluginQuarantineStore store)
+    internal FoliaPluginProbeCoordinator(FoliaPluginQuarantineStore store, Func<CancellationToken, Task>? ensureBootstrapped = null)
     {
         _store = store;
+        _ensureBootstrapped = ensureBootstrapped;
         _worker = Task.Run(DrainOpsAsync);
     }
 
@@ -56,6 +58,9 @@ internal sealed class FoliaPluginProbeCoordinator : IDisposable
         string driverVersion = "",
         bool hdr = false)
     {
+        if (Volatile.Read(ref _disposed) != 0) return false;
+        if (_ensureBootstrapped is { } bootstrap)
+            await bootstrap(CancellationToken.None).ConfigureAwait(false);
         if (Volatile.Read(ref _disposed) != 0) return false;
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var entry = new FoliaPluginProbeEntry

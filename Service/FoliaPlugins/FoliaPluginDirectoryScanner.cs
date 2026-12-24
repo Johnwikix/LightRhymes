@@ -266,7 +266,7 @@ internal sealed class FoliaPluginDirectoryScanner
         var bgShader = LoadShaderSource(fullRoot, rootPrefix, manifest.BackgroundShader, "background", diagnostics, ref retryableIo);
         var postShader = LoadShaderSource(fullRoot, rootPrefix, manifest.PostShader, "post", diagnostics, ref retryableIo);
 
-        // Load and decode optional static textures off the UI thread.
+        // Validate optional static texture headers off the UI thread; full RGBA8 decode is deferred until scene prep.
         var textures = new List<FoliaPluginTextureBinding>();
         long decodedTotal = 0;
         if (manifest.Textures is { Count: > 0 })
@@ -283,20 +283,15 @@ internal sealed class FoliaPluginDirectoryScanner
                     continue;
                 }
                 string rawHash = Convert.ToHexStringLower(SHA256.HashData(texRaw));
-                FoliaPluginDecodedTexture? decoded = null;
+                int texWidth = 0, texHeight = 0;
                 try
                 {
-                    decoded = await _textureDecoder.DecodeAsync(rawHash, texRaw, token).ConfigureAwait(false);
-                    if (decoded != null)
-                    {
-                        decodedTotal += decoded.ByteSize;
-                        if (decodedTotal > FoliaPluginTextureDecoder.MaxPerPluginDecodedBytes)
-                        {
-                            decoded.Dispose();
-                            decoded = null;
-                            diagnostics.Add(new("TextureMemoryLimit", texRel, 0, 0, "Plugin decoded textures exceed 64 MiB limit."));
-                        }
-                    }
+                    var header = await _textureDecoder.ValidateHeaderAsync(texRaw, token).ConfigureAwait(false);
+                    texWidth = header.Width;
+                    texHeight = header.Height;
+                    decodedTotal += header.DecodedBytes;
+                    if (decodedTotal > FoliaPluginTextureDecoder.MaxPerPluginDecodedBytes)
+                        diagnostics.Add(new("TextureMemoryLimit", texRel, 0, 0, "Plugin decoded textures exceed 64 MiB limit."));
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -311,7 +306,9 @@ internal sealed class FoliaPluginDirectoryScanner
                     tm.Address == "wrap" ? FoliaPluginTextureAddress.Wrap : FoliaPluginTextureAddress.Clamp,
                     texRaw,
                     rawHash,
-                    decoded));
+                    Decoded: null,
+                    Width: texWidth,
+                    Height: texHeight));
             }
         }
 
@@ -607,26 +604,59 @@ internal sealed class FoliaPluginDirectoryScanner
                 }
             }
             using var fs = new FileStream(normalized, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            if (fs.Length > maxBytes)
+            long length = fs.Length;
+            if (length > maxBytes)
             {
                 error = $"File exceeds maximum size ({maxBytes} bytes).";
                 return null;
             }
-            using var ms = new MemoryStream((int)Math.Min(fs.Length, maxBytes));
-            byte[] buf = new byte[16 * 1024];
-            long total = 0;
-            int read;
-            while ((read = fs.Read(buf, 0, buf.Length)) > 0)
+            if (length > 0)
             {
-                total += read;
-                if (total > maxBytes)
+                byte[] direct = new byte[(int)length];
+                int offset = 0;
+                int read;
+                while (offset < direct.Length && (read = fs.Read(direct, offset, direct.Length - offset)) > 0)
+                    offset += read;
+                if (offset < direct.Length)
+                    return direct.AsSpan(0, offset).ToArray();
+                int extra = fs.ReadByte();
+                if (extra < 0)
+                    return direct;
+                using var ms = new MemoryStream(Math.Min(maxBytes, direct.Length + 16 * 1024));
+                ms.Write(direct);
+                ms.WriteByte((byte)extra);
+                byte[] buf = new byte[16 * 1024];
+                long total = ms.Length;
+                while ((read = fs.Read(buf, 0, buf.Length)) > 0)
                 {
-                    error = $"File grew beyond maximum size ({maxBytes} bytes).";
-                    return null;
+                    total += read;
+                    if (total > maxBytes)
+                    {
+                        error = $"File grew beyond maximum size ({maxBytes} bytes).";
+                        return null;
+                    }
+                    ms.Write(buf, 0, read);
                 }
-                ms.Write(buf, 0, read);
+                return ms.ToArray();
             }
-            return ms.ToArray();
+            else
+            {
+                using var ms = new MemoryStream();
+                byte[] buf = new byte[16 * 1024];
+                long total = 0;
+                int read;
+                while ((read = fs.Read(buf, 0, buf.Length)) > 0)
+                {
+                    total += read;
+                    if (total > maxBytes)
+                    {
+                        error = $"File grew beyond maximum size ({maxBytes} bytes).";
+                        return null;
+                    }
+                    ms.Write(buf, 0, read);
+                }
+                return ms.ToArray();
+            }
         }
         catch (IOException ex)
         {

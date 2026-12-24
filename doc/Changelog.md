@@ -2,6 +2,12 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-24 辞曲新境社区插件后台初始化与两阶段纹理懒解码
+
+- `Service/FoliaPlugins/FoliaModePluginService.cs`、`Service/FoliaPlugins/FoliaPluginProbeCoordinator.cs` 将目录创建、上次崩溃恢复（`LoadAndCheckPreviousCrash`）与 `FileSystemWatcher` 启动移至后台线程并增加 `EnsureBootstrappedAsync` 屏障（写入新探针前强制等待恢复完成）；`InitializeAsync` 不再把调用方令牌链接到服务生命周期令牌；`RefreshAsync`/`RetryAsync` 改为通过后台工作队列执行并立即打断防抖等待，避免 UI 线程同步扫描目录或丢弃显式刷新。
+- `Service/FoliaPlugins/FoliaPluginTextureDecoder.cs`、`Service/FoliaPlugins/FoliaPluginCatalog.cs`、`Service/FoliaPlugins/FoliaPluginDirectoryScanner.cs` 拆分两阶段纹理校验：扫描期仅经 `ValidateHeaderAsync` 校验帧数、尺寸与 decoded 总容量而不解码像素，完整 RGBA8 解码改为带单飞去重的 `DecodeAsync`（单窗口取消不中止其他等待方），同时优化 `TryReadFileBounded` 在已知文件长度且未增长时直接读取以消除双倍拷贝。
+- `Effects/Folia/FoliaGpuEffect.cs`、`Effects/Folia/FoliaPluginGpuResources.cs` 在场景准备后台线程按需解码插件纹理并在拷贝至 upload heap 后立即释放 CPU 租约；移除 `tex.Decoded is null` 静默跳过逻辑（改为抛出 `InvalidDataException` 并触发既有运行时故障诊断与回退），修复 `StageTexture` 异常路径未释放 `upload`/`tex` 资源的泄漏。
+
 ## 2026-12-24 新增冷启动阶段耗时遥测并优化首帧关键路径
 
 - `Service/StartupTiming.cs`、`Program.cs`、`App.xaml.cs`、`VisualizerWindowManager.cs`、`Canvas/CanvasPanel.xaml.cs`、`Rendering/GpuPanel.cs`、`Rendering/GpuRenderer.cs`、`Rendering/GpuGraphics.cs` 新增 Release/NativeAOT 可用的单次冷启动里程碑日志（进程入口、设置目录/配置加载、社区插件等待、窗口恢复、首帧提交与交换链绑定），稳态帧零分配。

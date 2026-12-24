@@ -223,7 +223,33 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
         {
             var gpu = EnsurePluginGpuResources();
             if (!string.Equals(gpu.ActiveContentHash, plugin.ContentHash, StringComparison.Ordinal))
-                pluginGpuPackage = gpu.CreatePackage(plugin, token);
+            {
+                Service.FoliaPlugins.FoliaPluginDecodedTexture?[]? decoded = null;
+                if (plugin.Textures.Count > 0)
+                {
+                    decoded = new Service.FoliaPlugins.FoliaPluginDecodedTexture?[plugin.Textures.Count];
+                    try
+                    {
+                        var decoder = Service.FoliaPlugins.FoliaModePluginService.Shared.TextureDecoder;
+                        for (int i = 0; i < plugin.Textures.Count; i++)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            var tex = plugin.Textures[i];
+                            decoded[i] = decoder.DecodeAsync(tex.RawHash, tex.RawBytes, token).GetAwaiter().GetResult();
+                        }
+                        pluginGpuPackage = gpu.CreatePackage(plugin, decoded, token);
+                    }
+                    finally
+                    {
+                        for (int i = 0; i < decoded.Length; i++)
+                            decoded[i]?.Dispose();
+                    }
+                }
+                else
+                {
+                    pluginGpuPackage = gpu.CreatePackage(plugin, null, token);
+                }
+            }
         }
         try
         {

@@ -143,7 +143,10 @@ internal sealed unsafe class FoliaPluginGpuResources : IDisposable
     }
 
     /// <summary>Creates an isolated package of compiled shaders and staged static textures off-thread. Never mutates or disposes the active package.</summary>
-    internal FoliaPluginGpuPackage? CreatePackage(FoliaPluginDefinition plugin, CancellationToken token)
+    internal FoliaPluginGpuPackage? CreatePackage(
+        FoliaPluginDefinition plugin,
+        System.Collections.Generic.IReadOnlyList<FoliaPluginDecodedTexture?>? decodedTextures,
+        CancellationToken token)
     {
         if (plugin.BackgroundShader == null && plugin.PostShader == null && plugin.Textures.Count == 0)
             return null;
@@ -161,11 +164,16 @@ internal sealed unsafe class FoliaPluginGpuResources : IDisposable
                 byte[] ps = ShaderCompiler.CompilePluginPixelShader(post, isPostPass: true, token);
                 package.PostPso = CreatePso(ps, $"{post.SourceCompileHash}/post");
             }
-            foreach (var tex in plugin.Textures)
+            for (int i = 0; i < plugin.Textures.Count; i++)
             {
                 token.ThrowIfCancellationRequested();
-                if ((uint)tex.Slot >= 4u || tex.Decoded is null) continue;
-                StageTexture(package, tex.Slot, tex.Decoded,
+                var tex = plugin.Textures[i];
+                if ((uint)tex.Slot >= 4u)
+                    throw new System.IO.InvalidDataException($"Plugin texture slot {tex.Slot} is out of range (0..3).");
+                var decoded = decodedTextures != null && i < decodedTextures.Count ? decodedTextures[i] : tex.Decoded;
+                if (decoded is null)
+                    throw new System.IO.InvalidDataException($"Plugin texture '{tex.RelativePath}' failed to decode.");
+                StageTexture(package, tex.Slot, decoded,
                     tex.ColorSpace == FoliaPluginTextureColorSpace.Linear ? Format.R8G8B8A8_UNorm : Format.R8G8B8A8_UNorm_SRgb);
             }
             return package;
@@ -209,20 +217,38 @@ internal sealed unsafe class FoliaPluginGpuResources : IDisposable
     {
         int rowBytes = decoded.Width * 4;
         uint pitch = (uint)((rowBytes + 255) & ~255);
-        var upload = _device.CreateCommittedResource(new HeapProperties(HeapType.Upload), HeapFlags.None,
-            ResourceDescription.Buffer(pitch * (ulong)decoded.Height), ResourceStates.GenericRead);
-        byte* mapped = upload.Map<byte>(0);
-        for (int y = 0; y < decoded.Height; y++)
-            decoded.Pixels.AsSpan(y * rowBytes, rowBytes).CopyTo(new Span<byte>(mapped + y * pitch, rowBytes));
-        upload.Unmap(0);
-        var tex = _device.CreateCommittedResource(new HeapProperties(HeapType.Default), HeapFlags.None,
-            ResourceDescription.Texture2D(format, (uint)decoded.Width, (uint)decoded.Height, 1, 1), ResourceStates.CopyDest);
-        package.UserUploads[slot] = upload;
-        package.UserTextures[slot] = tex;
-        package.UserWidths[slot] = decoded.Width;
-        package.UserHeights[slot] = decoded.Height;
-        package.UserFormats[slot] = format;
-        package.UserPending[slot] = true;
+        ID3D12Resource? upload = null;
+        ID3D12Resource? tex = null;
+        try
+        {
+            upload = _device.CreateCommittedResource(new HeapProperties(HeapType.Upload), HeapFlags.None,
+                ResourceDescription.Buffer(pitch * (ulong)decoded.Height), ResourceStates.GenericRead);
+            byte* mapped = upload.Map<byte>(0);
+            try
+            {
+                for (int y = 0; y < decoded.Height; y++)
+                    decoded.Pixels.AsSpan(y * rowBytes, rowBytes).CopyTo(new Span<byte>(mapped + y * pitch, rowBytes));
+            }
+            finally
+            {
+                upload.Unmap(0);
+            }
+            tex = _device.CreateCommittedResource(new HeapProperties(HeapType.Default), HeapFlags.None,
+                ResourceDescription.Texture2D(format, (uint)decoded.Width, (uint)decoded.Height, 1, 1), ResourceStates.CopyDest);
+            package.UserUploads[slot] = upload;
+            package.UserTextures[slot] = tex;
+            package.UserWidths[slot] = decoded.Width;
+            package.UserHeights[slot] = decoded.Height;
+            package.UserFormats[slot] = format;
+            package.UserPending[slot] = true;
+            upload = null;
+            tex = null;
+        }
+        finally
+        {
+            GpuGraphics.DisposeResource(upload);
+            GpuGraphics.DisposeResource(tex);
+        }
     }
 
     internal void Resize(int width, int height)

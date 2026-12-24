@@ -104,7 +104,9 @@ internal sealed record FoliaPluginTextureBinding(
     FoliaPluginTextureAddress Address,
     byte[] RawBytes,
     string RawHash,
-    FoliaPluginDecodedTexture? Decoded);
+    FoliaPluginDecodedTexture? Decoded,
+    int Width = 0,
+    int Height = 0);
 
 internal sealed record FoliaPluginShaderSource(
     string EntryRelativePath,
