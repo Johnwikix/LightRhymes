@@ -20,7 +20,14 @@ internal sealed class ReconstructionAvailability
         Changed?.Invoke();
     }
 
-    internal bool Supports(ReconstructionMode mode) => Known && (Status.Capabilities & (1u << (int)mode)) != 0;
+    internal bool IsKnown(ReconstructionMode mode) =>
+        Known && (mode < ReconstructionMode.XeSS || (Status.KnownCapabilities & (1u << (int)mode)) != 0);
+
+    internal bool AllCapabilitiesKnown =>
+        Known && (Status.KnownCapabilities & TemporalReconstruction.AllCapabilitiesMask) == TemporalReconstruction.AllCapabilitiesMask;
+
+    internal bool Supports(ReconstructionMode mode) =>
+        Known && (Status.Capabilities & (1u << (int)mode)) != 0;
 
     internal void Clear()
     {

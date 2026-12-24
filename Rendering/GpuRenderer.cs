@@ -37,6 +37,7 @@ internal sealed class GpuRenderer
     private long _machiScaleChangedAt;
     private long _sizeChangedAt;
     private bool _stopping;
+    private bool _fullCapabilityProbeRequested;
     private HdrOutputMode? _lastStatus;
     private EffectDescriptor? _statusEffect;
     private MachiFrameStatus _lastMachiStatus;
@@ -122,6 +123,16 @@ internal sealed class GpuRenderer
         }
     }
 
+    internal void RequestFullCapabilityProbe()
+    {
+        lock (_gate)
+        {
+            if (_stopping) return;
+            _fullCapabilityProbeRequested = true;
+            _wake.Set();
+        }
+    }
+
     private void Publish(HdrOutputMode mode)
     {
         if (_lastStatus == mode) return;
@@ -164,6 +175,7 @@ internal sealed class GpuRenderer
                 long machiScaleChangedAt;
                 long sizeChangedAt;
                 TaskCompletionSource? pauseRequest;
+                bool fullProbe;
                 lock (_gate)
                 {
                     if (_stopping) break;
@@ -173,6 +185,7 @@ internal sealed class GpuRenderer
                     sizeChangedAt = _sizeChangedAt;
                     pauseRequest = _paused;
                     _paused = null;
+                    fullProbe = _fullCapabilityProbeRequested;
                 }
                 // A pause is a GPU barrier even if a newer Configure already resumed rendering.
                 // Acknowledge only after both queues release all in-flight frame resources.
@@ -295,6 +308,11 @@ internal sealed class GpuRenderer
                         // A fresh device may need a synchronous probe. Read any changes that
                         // arrived during it before creating the selected reconstruction feature.
                         continue;
+                    }
+                    if (fullProbe && !graphics.ReconstructionDeferred)
+                    {
+                        lock (_gate) _fullCapabilityProbeRequested = false;
+                        graphics.ProbeAllCapabilities();
                     }
                     bool probeDisplay = settings.Hdr && (displayChecked == 0 || Environment.TickCount64 - displayChecked >= 500);
                     if (probeDisplay)

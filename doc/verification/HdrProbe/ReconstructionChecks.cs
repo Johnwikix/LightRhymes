@@ -20,7 +20,37 @@ internal static class ReconstructionChecks
             void* native = null;
             InteropServices.GetID3D12Device(compute, &deviceId, &native);
             using var device = new ID3D12Device((nint)native);
-            Console.WriteLine($"Reconstruction capabilities: 0x{TemporalReconstruction.Capabilities(device):X}");
+            uint full = TemporalReconstruction.Capabilities(device);
+            Console.WriteLine($"Reconstruction capabilities: 0x{full:X}");
+            if (TemporalReconstruction.Capabilities(device, 0) != 0)
+                throw new InvalidOperationException("Masked capability probe with mask 0 returned non-zero.");
+            uint combined = 0;
+            foreach (var mode in new[] { ReconstructionMode.XeSS, ReconstructionMode.Fsr, ReconstructionMode.Dlss })
+            {
+                uint bit = TemporalReconstruction.CapabilityBit(mode);
+                uint single = TemporalReconstruction.Capabilities(device, bit);
+                if (single != (full & bit))
+                    throw new InvalidOperationException($"Masked probe mismatch for {mode}: got 0x{single:X}, expected 0x{full & bit:X}");
+                combined |= single;
+            }
+            if (combined != full)
+                throw new InvalidOperationException($"Combined masked bits 0x{combined:X} != full 0x{full:X}");
+            using (var lease = GpuDeviceLease.Acquire())
+            {
+                using var leasedDevice = lease.OpenNativeDevice();
+                uint xessBit = TemporalReconstruction.CapabilityBit(ReconstructionMode.XeSS);
+                uint dlssBit = TemporalReconstruction.CapabilityBit(ReconstructionMode.Dlss);
+                var first = lease.GetReconstructionCapabilities(leasedDevice, xessBit);
+                if ((first.Known & xessBit) == 0 || (first.Supported & xessBit) != (full & xessBit))
+                    throw new InvalidOperationException("Incremental lease probe failed for XeSS");
+                var second = lease.GetReconstructionCapabilities(leasedDevice, dlssBit);
+                if ((second.Known & (xessBit | dlssBit)) != (xessBit | dlssBit) || (second.Supported & dlssBit) != (full & dlssBit))
+                    throw new InvalidOperationException("Incremental lease probe failed to merge DLSS");
+                var all = lease.GetReconstructionCapabilities(leasedDevice, TemporalReconstruction.AllCapabilitiesMask);
+                if (all.Known != TemporalReconstruction.AllCapabilitiesMask || all.Supported != full)
+                    throw new InvalidOperationException("Incremental lease probe failed to reach full mask");
+            }
+            Console.WriteLine("PASS masked capability probe (0-mask, single-bit parity, incremental lease merge)");
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }

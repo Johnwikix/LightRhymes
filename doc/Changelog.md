@@ -2,6 +2,13 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-24 超分辨率能力按需掩码探测与设置页懒补全
+
+- `Native/Reconstruction/Reconstruction.cpp` 新增 `ReconstructionCapabilitiesMasked(device, probeMask)` 按需加载/探测 XeSS、FSR、DLSS（`probeMask == 0` 立即返回 0 不加载任何厂商 DLL），保留原 `ReconstructionCapabilities(device)` 转发全量掩码以维持兼容，并重编 `Spectrum.Reconstruction.dll`。
+- `Rendering/TemporalReconstruction.cs`、`Rendering/GpuDeviceLease.cs`、`Rendering/ReconstructionAvailability.cs` 将能力缓存拆为原子打包的 `(KnownMask, SupportedMask)`，保持 `HardwareRaytracing` 独立上报，新增 `IsKnown(mode)` / `AllCapabilitiesKnown` 与增量合并 `GetReconstructionCapabilities(device, requiredMask)`。
+- `Rendering/GpuGraphics.cs`、`Rendering/GpuShaderWarmup.cs`、`App.xaml.cs` 启动时仅探测当前配置实际需要的超分后端（辞曲新境与空间抗锯齿路径掩码为 0，光迹万象 `Auto` 按 `DLSS → Intel XeSS → FSR → XeSS` 顺序短路探测）；切换至未探测后端时按需补探测。
+- `Rendering/GpuRenderer.cs`、`Rendering/GpuPanel.cs`、`Canvas/CanvasPanel.xaml.cs`、`MainWindow.xaml.cs`、`View/SettingsWindow.xaml.cs`、`ViewModel/SettingViewModel.cs` 在打开设置窗口且存在未探测后端时后台异步补齐全部能力，未探测项保持可选避免误禁用。
+
 ## 2026-12-24 外置光迹万象 226 MB 场景与材质资源以缩小主程序体积
 
 - `WinExSpectrumTest.csproj` 将 `External/Folia/Machi/*.bc7` 与 `*.machi.br`（共 7 个文件、226.05 MB）由 `<EmbeddedResource>` 迁至 `<Content>` 并映射至 `Assets/Machi/`（`CopyToOutputDirectory`/`CopyToPublishDirectory="PreserveNewest"`、`ExcludeFromSingleFile="true"`）。

@@ -162,6 +162,27 @@ namespace WinExSpectrumTest
                 }
             }
 
+            uint startupCapabilityMask = 0;
+            bool autoMachiSr = false;
+            foreach (var profile in settings)
+            {
+                var descriptor = Effects.EffectRegistry.Resolve(profile.VisualEffect);
+                if (descriptor.Id == Effects.Rayscape.RayscapeGpuEffect.EffectId)
+                {
+                    var machiQuality = profile.EffectiveFoliaMachiGpuQuality;
+                    if (machiQuality.AntiAliasing == Model.GpuQualitySettings.AutoSuperResolution)
+                        autoMachiSr = true;
+                    else if (machiQuality.IsTemporal)
+                        startupCapabilityMask |= Rendering.TemporalReconstruction.CapabilityBit(
+                            Rendering.GpuSceneOptions.FromQuality(machiQuality, 0).Mode);
+                }
+                else if (descriptor.Id == Effects.Sonic.SonicTopographyEffect.EffectId)
+                {
+                    var sonicOptions = Rendering.GpuSceneOptions.FromQuality(profile.GpuQuality, 0);
+                    startupCapabilityMask |= Rendering.TemporalReconstruction.CapabilityBit(sonicOptions.Mode);
+                }
+            }
+
             if (rayscapeProfile is not null)
             {
                 string sceneId = Effects.Folia.FoliaMachi.ResolveSceneId(rayscapeProfile.FoliaMachiScene, Effects.Folia.FoliaSong.Empty);
@@ -173,11 +194,15 @@ namespace WinExSpectrumTest
                     rayscapeProfile.EffectiveFoliaMachiGpuQuality.IsTemporal,
                     rayscapeProfile.FoliaMachiBloom);
                 _ = ShaderWarmup.Start(Effects.EffectHost.Gpu, hint,
-                    static (device, startupHint) => Effects.Folia.MachiDxrBackend.BeginStartupWarmup(device, startupHint));
+                    static (device, startupHint) => Effects.Folia.MachiDxrBackend.BeginStartupWarmup(device, startupHint),
+                    capabilityProbeMask: startupCapabilityMask,
+                    autoMachiSr: autoMachiSr);
             }
             else if (hasGpuProfile)
             {
-                _ = ShaderWarmup.Start(Effects.EffectHost.Gpu);
+                _ = ShaderWarmup.Start(Effects.EffectHost.Gpu,
+                    capabilityProbeMask: startupCapabilityMask,
+                    autoMachiSr: autoMachiSr);
             }
 
             if (needsCommunityPlugin)

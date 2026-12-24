@@ -164,6 +164,7 @@ internal sealed partial class GpuPanel : SwapChainPanel
 
     public Task StopAsync() => _stopTask ??= StopCoreAsync();
     public Task PauseAsync() => _renderer?.PauseAsync() ?? Task.CompletedTask;
+    internal void RequestFullCapabilityProbe() => _renderer?.RequestFullCapabilityProbe();
 
     private async Task StopCoreAsync()
     {

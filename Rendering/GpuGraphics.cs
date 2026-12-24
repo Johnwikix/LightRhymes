@@ -47,6 +47,7 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
     private SmaaPass? _smaa => _activeMode == ReconstructionMode.Smaa ? _smaaPass : null;
     private ReconstructionMode _activeMode;
     private uint _capabilities;
+    private uint _knownCapabilities;
     private bool _unsupportedScale;
     private Func<IGpuVisualizerEffect> _effectFactory;
     private readonly bool _hardwareRaytracing;
@@ -64,11 +65,11 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             var machiStatus = machi?.MachiStatus ?? MachiRenderStatus.Idle;
             if (!_stageOwnsReconstruction || machi == null)
                 return new(_capabilities, _options.Mode, _activeMode, _unsupportedScale, _hardwareRaytracing, machiStatus, _generationStatus,
-                    _generation?.Multiplier ?? 0, _generation?.MaxMultiplier ?? 0);
+                    _generation?.Multiplier ?? 0, _generation?.MaxMultiplier ?? 0, _knownCapabilities);
             var active = machiStatus == MachiRenderStatus.RayReconstruction ? ReconstructionMode.Off
                 : machi.MachiSuperResolution >= ReconstructionMode.XeSS ? machi.MachiSuperResolution : _activeMode;
             return new(_capabilities, _machiRequestedMode, active, machi.MachiUnsupportedScale, _hardwareRaytracing, machiStatus, _generationStatus,
-                    _generation?.Multiplier ?? 0, _generation?.MaxMultiplier ?? 0);
+                    _generation?.Multiplier ?? 0, _generation?.MaxMultiplier ?? 0, _knownCapabilities);
         }
     }
     private ColorOutputPipelines _pipelines = null!;
@@ -86,7 +87,6 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
     private readonly bool _deferReconstructionByEffect;
     private bool _reconstructionDeferred;
     private bool _reconstructionDirty;
-    private bool _capabilitiesKnown;
     public int Width { get; private set; }
     public int Height { get; private set; }
     internal GpuSceneOptions SceneOptions => _options;
@@ -157,7 +157,8 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             _rtvStride = (int)_device.GetDescriptorHandleIncrementSize(DescriptorHeapType.RenderTargetView);
             _srvStride = (int)_device.GetDescriptorHandleIncrementSize(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView);
             _pipelines = new ColorOutputPipelines(_device);
-            if (!_reconstructionDeferred) _capabilities = _deviceLease.GetReconstructionCapabilities(_device);
+            if (!_reconstructionDeferred)
+                (_knownCapabilities, _capabilities) = _deviceLease.GetReconstructionCapabilities(_device, TemporalReconstruction.AllCapabilitiesMask);
             CreatePresentationSwapChain(width, height, requestTearing);
             CreateBackBufferViews(width, height);
             CreateSceneResources(_options);
@@ -230,6 +231,7 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
 
     public void Configure(GpuSceneOptions options)
     {
+        if (!_reconstructionDeferred) ProbeRequiredCapabilities(options);
         if (_options == options && !_reconstructionDirty) return;
         if (_reconstructionDirty || _options.RenderScalePercent != options.RenderScalePercent || _options.Mode != options.Mode ||
             _options.PixelsPerDip != options.PixelsPerDip || (options.Mode == ReconstructionMode.Dlss && _options.DlssPreset != options.DlssPreset) ||
@@ -262,16 +264,52 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
     {
         // A DXR scene can start with its selected reconstruction. Keep spatial-first startup for the other effects.
         if (!_reconstructionDeferred || !warmup.IsReady || (!_hasPresentedEffectFrame && !StageOwnsReconstruction)) return false;
-        if (!_capabilitiesKnown)
-        {
-            _capabilities = _deviceLease!.GetReconstructionCapabilities(_device);
-            _capabilitiesKnown = true;
-        }
+        ProbeRequiredCapabilities(_options);
         _reconstructionDeferred = false;
         _reconstructionDirty = _effect is IMachiRenderEffect { WaitingForMachiVendorInitialization: true } ||
             !_stageOwnsReconstruction && _options.Mode >= ReconstructionMode.XeSS &&
             (_capabilities & (1u << (int)_options.Mode)) != 0;
         return true;
+    }
+
+    internal void ProbeAllCapabilities()
+    {
+        if (_deviceLease is null) return;
+        (_knownCapabilities, _capabilities) = _deviceLease.GetReconstructionCapabilities(_device, TemporalReconstruction.AllCapabilitiesMask);
+    }
+
+    private void ProbeRequiredCapabilities(GpuSceneOptions options)
+    {
+        if (_deviceLease is null) return;
+        (_knownCapabilities, _capabilities) = _deviceLease.GetKnownReconstructionCapabilities();
+        if (_stageOwnsReconstruction)
+        {
+            if (options.MachiQuality.RenderScalePercent > 0 && options.MachiQuality.AntiAliasing == GpuQualitySettings.AutoSuperResolution)
+            {
+                const uint intelVendorId = 0x8086;
+                ReconstructionMode second = _adapterVendorId == intelVendorId ? ReconstructionMode.XeSS : ReconstructionMode.Fsr;
+                ReconstructionMode third = _adapterVendorId == intelVendorId ? ReconstructionMode.Fsr : ReconstructionMode.XeSS;
+                (_knownCapabilities, _capabilities) = _deviceLease.GetReconstructionCapabilities(_device, TemporalReconstruction.CapabilityBit(ReconstructionMode.Dlss));
+                if ((_capabilities & TemporalReconstruction.CapabilityBit(ReconstructionMode.Dlss)) != 0) return;
+                (_knownCapabilities, _capabilities) = _deviceLease.GetReconstructionCapabilities(_device, TemporalReconstruction.CapabilityBit(second));
+                if ((_capabilities & TemporalReconstruction.CapabilityBit(second)) != 0) return;
+                (_knownCapabilities, _capabilities) = _deviceLease.GetReconstructionCapabilities(_device, TemporalReconstruction.CapabilityBit(third));
+                return;
+            }
+            var machiMode = options.MachiQuality.RenderScalePercent > 0
+                ? GpuSceneOptions.FromQuality(options.MachiQuality, options.Detail).Mode
+                : options.Mode;
+            uint machiBit = TemporalReconstruction.CapabilityBit(machiMode);
+            if (machiBit != 0)
+                (_knownCapabilities, _capabilities) = _deviceLease.GetReconstructionCapabilities(_device, machiBit);
+            return;
+        }
+        if (_effect is ITemporalGpuEffect)
+        {
+            uint bit = TemporalReconstruction.CapabilityBit(options.Mode);
+            if (bit != 0)
+                (_knownCapabilities, _capabilities) = _deviceLease.GetReconstructionCapabilities(_device, bit);
+        }
     }
 
     public void ChangeEffect(Func<IGpuVisualizerEffect> factory)
@@ -948,4 +986,4 @@ internal readonly record struct GpuSceneOptions(int RenderScalePercent, Reconstr
 /// <summary>Immutable render-thread status, marshalled to the UI only when it changes.</summary>
 internal readonly record struct ReconstructionStatus(uint Capabilities, ReconstructionMode Requested, ReconstructionMode Active, bool UnsupportedScale = false,
     bool HardwareRaytracing = false, MachiRenderStatus Machi = MachiRenderStatus.Idle, DlssGenerationStatus Generation = DlssGenerationStatus.Off,
-    int GenerationMultiplier = 0, int GenerationMaxMultiplier = 0);
+    int GenerationMultiplier = 0, int GenerationMaxMultiplier = 0, uint KnownCapabilities = 0);

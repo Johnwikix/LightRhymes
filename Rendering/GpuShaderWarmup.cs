@@ -27,6 +27,8 @@ internal sealed class GpuShaderWarmup
     private bool _sweep;
     private MachiStartupHint? _machiHint;
     private Action<Vortice.Direct3D12.ID3D12Device, MachiStartupHint>? _machiWarmup;
+    private bool _autoMachiSr;
+    private uint _capabilityProbeMask = TemporalReconstruction.AllCapabilitiesMask;
     internal uint PreparedModes { get; private set; }
     internal uint PreparedDlssPresets { get; private set; }
 
@@ -35,7 +37,9 @@ internal sealed class GpuShaderWarmup
     internal bool IsReady => Volatile.Read(ref _work)?.IsCompleted ?? true;
 
     internal Task Start(EffectHost startupHost, MachiStartupHint? machiHint = null,
-        Action<Vortice.Direct3D12.ID3D12Device, MachiStartupHint>? machiWarmup = null)
+        Action<Vortice.Direct3D12.ID3D12Device, MachiStartupHint>? machiWarmup = null,
+        uint capabilityProbeMask = TemporalReconstruction.AllCapabilitiesMask,
+        bool autoMachiSr = false)
     {
         lock (_gate)
         {
@@ -49,6 +53,8 @@ internal sealed class GpuShaderWarmup
             _sweep = startupHost == EffectHost.Win2D;
             _machiHint = _sweep ? null : machiHint;
             _machiWarmup = _sweep ? null : machiWarmup;
+            _capabilityProbeMask = _sweep ? TemporalReconstruction.AllCapabilitiesMask : capabilityProbeMask;
+            _autoMachiSr = !_sweep && autoMachiSr;
             _state = WarmupState.Running;
             return _work = Task.Factory.StartNew(Run, CancellationToken.None,
                 TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -134,7 +140,10 @@ internal sealed class GpuShaderWarmup
                 using var native = _device.OpenNativeDevice();
                 if (_machiHint is { } hint && _machiWarmup is { } machiWarmup)
                     machiWarmup(native, hint);
-                _device.GetReconstructionCapabilities(native);
+                if (_autoMachiSr)
+                    ProbeMachiAutoCapabilities(native);
+                else if (_capabilityProbeMask != 0)
+                    _device.GetReconstructionCapabilities(native, _capabilityProbeMask);
                 return;
             }
             // 仅用静默合成输入预热；禁止为了预热启动 WASAPI 环回采集。
@@ -181,6 +190,29 @@ internal sealed class GpuShaderWarmup
                 if (_state is WarmupState.HandingOff) _state = WarmupState.HandedOff;
             }
         }
+    }
+
+    private void ProbeMachiAutoCapabilities(Vortice.Direct3D12.ID3D12Device native)
+    {
+        if (_device is null) return;
+        uint vendorId = 0;
+        try
+        {
+            using var factory = Vortice.DXGI.DXGI.CreateDXGIFactory2<Vortice.DXGI.IDXGIFactory4>(false);
+            using var adapter = factory.EnumAdapterByLuid<Vortice.DXGI.IDXGIAdapter1>(
+                System.Runtime.CompilerServices.Unsafe.BitCast<long, Vortice.Luid>(native.AdapterLuid));
+            vendorId = adapter.Description1.VendorId;
+        }
+        catch (Exception ex) { App.WriteCrashLog("GPU adapter probe", ex.Message, ex); }
+
+        const uint intelVendorId = 0x8086;
+        var second = vendorId == intelVendorId ? ReconstructionMode.XeSS : ReconstructionMode.Fsr;
+        var third = vendorId == intelVendorId ? ReconstructionMode.Fsr : ReconstructionMode.XeSS;
+        if ((_device.GetReconstructionCapabilities(native, TemporalReconstruction.CapabilityBit(ReconstructionMode.Dlss)).Supported
+            & TemporalReconstruction.CapabilityBit(ReconstructionMode.Dlss)) != 0) return;
+        if ((_device.GetReconstructionCapabilities(native, TemporalReconstruction.CapabilityBit(second)).Supported
+            & TemporalReconstruction.CapabilityBit(second)) != 0) return;
+        _ = _device.GetReconstructionCapabilities(native, TemporalReconstruction.CapabilityBit(third));
     }
 
     internal Task StopAsync()

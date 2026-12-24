@@ -294,24 +294,38 @@ static bool InitFsr(Context& context)
     return false;
 }
 
+API uint32_t ReconstructionCapabilitiesMasked(ID3D12Device* device, uint32_t probeMask) noexcept
+{
+    if (!device || probeMask == 0) return 0;
+    uint32_t bits = 0;
+    if ((probeMask & (1u << 3)) != 0)
+    {
+        try
+        {
+            Context x; x.device = device;
+            x.library = Load(L"libxess.dll");
+            if (x.library)
+            {
+                x.xessDestroy = Symbol<decltype(x.xessDestroy)>(x.library, "xessDestroyContext");
+                auto create = Symbol<decltype(&xessD3D12CreateContext)>(x.library, "xessD3D12CreateContext");
+                if (create(device, &x.xess) >= 0) bits |= 1u << 3;
+            }
+        } catch (...) {}
+    }
+    if ((probeMask & (1u << 4)) != 0)
+    {
+        try { Context f; f.device = device; if (InitFsr(f)) bits |= 1u << 4; } catch (...) {}
+    }
+    if ((probeMask & (1u << 5)) != 0)
+    {
+        try { if (SupportsNgxFeature(device, NVSDK_NGX_Feature_SuperSampling)) bits |= 1u << 5; } catch (...) {}
+    }
+    return bits;
+}
+
 API uint32_t ReconstructionCapabilities(ID3D12Device* device) noexcept
 {
-    if (!device) return 0;
-    uint32_t bits = 0;
-    try
-    {
-        Context x; x.device = device;
-        x.library = Load(L"libxess.dll");
-        if (x.library)
-        {
-            x.xessDestroy = Symbol<decltype(x.xessDestroy)>(x.library, "xessDestroyContext");
-            auto create = Symbol<decltype(&xessD3D12CreateContext)>(x.library, "xessD3D12CreateContext");
-            if (create(device, &x.xess) >= 0) bits |= 1u << 3;
-        }
-    } catch (...) {}
-    try { Context f; f.device = device; if (InitFsr(f)) bits |= 1u << 4; } catch (...) {}
-    try { if (SupportsNgxFeature(device, NVSDK_NGX_Feature_SuperSampling)) bits |= 1u << 5; } catch (...) {}
-    return bits;
+    return ReconstructionCapabilitiesMasked(device, (1u << 3) | (1u << 4) | (1u << 5));
 }
 
 static bool SelectXessQuality(const Context& ctx, uint32_t inputWidth, uint32_t inputHeight,

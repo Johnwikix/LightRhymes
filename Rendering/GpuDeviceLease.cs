@@ -20,7 +20,7 @@ internal sealed class GpuDeviceLease : IDisposable
         internal nint ReconstructionDevice;
         internal bool RetentionAttempted;
         internal bool Invalidated;
-        internal int ReconstructionCapabilities = -1;
+        internal long ReconstructionCapabilityState;
 
         internal SharedDevice(GraphicsDevice device) => Device = device;
     }
@@ -52,27 +52,38 @@ internal sealed class GpuDeviceLease : IDisposable
         return new ID3D12Device((nint)native);
     }
 
-    internal uint? PreparedReconstructionCapabilities
+    internal (uint Known, uint Supported) GetKnownReconstructionCapabilities()
     {
-        get
-        {
-            int capabilities = Volatile.Read(ref _shared.ReconstructionCapabilities);
-            return capabilities < 0 ? null : (uint)capabilities;
-        }
+        ulong packed = (ulong)Volatile.Read(ref _shared.ReconstructionCapabilityState);
+        return ((uint)(packed >> 32), (uint)packed);
     }
 
-    internal uint GetReconstructionCapabilities(ID3D12Device device)
+    internal (uint Known, uint Supported) GetReconstructionCapabilities(ID3D12Device device, uint requiredMask)
     {
+        requiredMask &= TemporalReconstruction.AllCapabilitiesMask;
+        var (known, supported) = GetKnownReconstructionCapabilities();
+        if ((known & requiredMask) == requiredMask) return (known, supported);
+
         // SDK discovery can block for a while. Device acquisition and release of other
         // owners must remain independent so they can start rendering spatially.
         lock (_shared.CapabilityGate)
         {
-            if (PreparedReconstructionCapabilities is uint prepared) return prepared;
-            uint capabilities = TemporalReconstruction.Capabilities(device);
-            Volatile.Write(ref _shared.ReconstructionCapabilities, (int)capabilities);
-            return capabilities;
+            (known, supported) = GetKnownReconstructionCapabilities();
+            uint missing = requiredMask & ~known;
+            if (missing != 0)
+            {
+                uint found = TemporalReconstruction.Capabilities(device, missing);
+                known |= missing;
+                supported |= found & missing;
+                ulong packed = ((ulong)known << 32) | supported;
+                Volatile.Write(ref _shared.ReconstructionCapabilityState, (long)packed);
+            }
+            return (known, supported);
         }
     }
+
+    internal uint GetReconstructionCapabilities(ID3D12Device device) =>
+        GetReconstructionCapabilities(device, TemporalReconstruction.AllCapabilitiesMask).Supported;
 
     internal void Invalidate()
     {
@@ -134,7 +145,7 @@ internal sealed class GpuDeviceLease : IDisposable
             if (--_shared.Owners != 0) return;
             Retired.Remove(Device);
             if (ReferenceEquals(_current, _shared)) _current = null;
-            Volatile.Write(ref _shared.ReconstructionCapabilities, -1);
+            Volatile.Write(ref _shared.ReconstructionCapabilityState, 0);
             nint reconstructionDevice = _shared.ReconstructionDevice;
             _shared.ReconstructionDevice = 0;
             _shared.RetentionAttempted = false;

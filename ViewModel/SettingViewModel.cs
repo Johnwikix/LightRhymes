@@ -526,9 +526,9 @@ namespace WinExSpectrumTest.ViewModel
 
         public bool GpuDlssSelected => _settings.GpuAntiAliasing == "dlss" ||
             (_settings.FoliaMachiDlssPreset is null && IsMachiDlssSelected);
-        public bool GpuXeSSAvailable => _owner.Reconstruction.Supports(Rendering.ReconstructionMode.XeSS);
-        public bool GpuFsrAvailable => _owner.Reconstruction.Supports(Rendering.ReconstructionMode.Fsr);
-        public bool GpuDlssAvailable => _owner.Reconstruction.Supports(Rendering.ReconstructionMode.Dlss);
+        public bool GpuXeSSAvailable => _owner.Reconstruction.Known && (!_owner.Reconstruction.IsKnown(Rendering.ReconstructionMode.XeSS) || _owner.Reconstruction.Supports(Rendering.ReconstructionMode.XeSS));
+        public bool GpuFsrAvailable => _owner.Reconstruction.Known && (!_owner.Reconstruction.IsKnown(Rendering.ReconstructionMode.Fsr) || _owner.Reconstruction.Supports(Rendering.ReconstructionMode.Fsr));
+        public bool GpuDlssAvailable => _owner.Reconstruction.Known && (!_owner.Reconstruction.IsKnown(Rendering.ReconstructionMode.Dlss) || _owner.Reconstruction.Supports(Rendering.ReconstructionMode.Dlss));
         public string GpuReconstructionStatus
         {
             get

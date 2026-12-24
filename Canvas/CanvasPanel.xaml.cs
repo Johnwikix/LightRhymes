@@ -640,6 +640,7 @@ public sealed partial class CanvasPanel : UserControl
     }
 
     public Task StopAsync() => _stopTask ??= StopCoreAsync();
+    internal void RequestFullCapabilityProbe() => _gpu?.RequestFullCapabilityProbe();
     private async Task StopCoreAsync()
     {
         _disposed = true;

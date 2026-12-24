@@ -188,6 +188,7 @@ namespace WinExSpectrumTest
         internal void RequestClose() => _windows.RequestClose(this);
 
         internal void ShowSettings() => _windows.ShowSettings(this);
+        internal void RequestFullCapabilityProbe() => MyCanvas.RequestFullCapabilityProbe();
 
         internal void HideWidget()
         {

@@ -63,11 +63,29 @@ internal sealed unsafe partial class TemporalReconstruction : IDisposable
 
     internal static void ReleaseDevice(nint device) => ReconstructionReleaseDevice(device);
 
-    internal static uint Capabilities(ID3D12Device device)
+    internal const uint AllCapabilitiesMask = (1u << (int)ReconstructionMode.XeSS)
+        | (1u << (int)ReconstructionMode.Fsr)
+        | (1u << (int)ReconstructionMode.Dlss);
+
+    internal static uint CapabilityBit(ReconstructionMode mode) =>
+        mode >= ReconstructionMode.XeSS ? 1u << (int)mode : 0u;
+
+    internal static uint Capabilities(ID3D12Device device) => Capabilities(device, AllCapabilitiesMask);
+
+    internal static uint Capabilities(ID3D12Device device, uint probeMask)
     {
-        try { return ReconstructionCapabilities(device.NativePointer); }
+        probeMask &= AllCapabilitiesMask;
+        if (probeMask == 0) return 0;
+        try { return ReconstructionCapabilitiesMasked(device.NativePointer, probeMask); }
+        catch (EntryPointNotFoundException ex)
+        {
+            AppLog.Caught(ex);
+            try { return ReconstructionCapabilities(device.NativePointer) & probeMask; }
+            catch (DllNotFoundException caughtException) { AppLog.Caught(caughtException); return 0; }
+            catch (EntryPointNotFoundException caughtException2) { AppLog.Caught(caughtException2); return 0; }
+            catch (BadImageFormatException caughtException3) { AppLog.Caught(caughtException3); return 0; }
+        }
         catch (DllNotFoundException caughtException) { AppLog.Caught(caughtException); return 0; }
-        catch (EntryPointNotFoundException caughtException2) { AppLog.Caught(caughtException2); return 0; }
         catch (BadImageFormatException caughtException3) { AppLog.Caught(caughtException3); return 0; }
     }
 
@@ -174,6 +192,8 @@ internal sealed unsafe partial class TemporalReconstruction : IDisposable
 
     [LibraryImport("Spectrum.Reconstruction", EntryPoint = "ReconstructionCapabilities")]
     private static partial uint ReconstructionCapabilities(nint device);
+    [LibraryImport("Spectrum.Reconstruction", EntryPoint = "ReconstructionCapabilitiesMasked")]
+    private static partial uint ReconstructionCapabilitiesMasked(nint device, uint probeMask);
     [LibraryImport("Spectrum.Reconstruction", EntryPoint = "ReconstructionRetainDevice")]
     private static partial int ReconstructionRetainDevice(nint device);
     [LibraryImport("Spectrum.Reconstruction", EntryPoint = "ReconstructionReleaseDevice")]

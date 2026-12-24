@@ -71,7 +71,12 @@ public sealed partial class SettingsWindow : WindowEx
 
     internal void SelectWindow(MainWindow window)
     {
-        if (CanEditWindow(window) && _windowItems.TryGetValue(window, out var item)) Navigate(item, window);
+        if (CanEditWindow(window) && _windowItems.TryGetValue(window, out var item))
+        {
+            if (!window.Reconstruction.AllCapabilitiesKnown)
+                window.RequestFullCapabilityProbe();
+            Navigate(item, window);
+        }
     }
 
     internal void ConfirmRemoval(MainWindow window)
