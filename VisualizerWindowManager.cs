@@ -49,12 +49,14 @@ internal sealed partial class VisualizerWindowManager
     internal event EventHandler? DisplaysChanged;
     internal bool IsOpen(MainWindow window) => !App.IsExiting && _windows.Contains(window);
 
-    internal async Task RestoreAsync(IReadOnlyList<AppSettings> settings)
+    internal async Task RestoreAsync(IReadOnlyList<AppSettings> settings, ShortcutSettings? preloadedShortcuts = null)
     {
-        var shortcuts = await DataJsonService.LoadShortcutsAsync();
+        StartupTiming.MarkRestoreBegin();
+        var shortcuts = preloadedShortcuts ?? await DataJsonService.LoadShortcutsAsync();
         if (App.IsExiting) return;
         _displays.Changed += OnDisplaysChanged;
         _displays.Start();
+        StartupTiming.MarkDisplaysStarted();
         Service.FoliaPlugins.FoliaModePluginService.Shared.CatalogChanged += OnFoliaPluginCatalogChanged;
         var pluginCatalog = Service.FoliaPlugins.FoliaModePluginService.Shared.Current;
         foreach (AppSettings profile in settings)
@@ -63,7 +65,9 @@ internal sealed partial class VisualizerWindowManager
         // The tray menu has its own XAML root even when all visualizers are hidden.
         _trayHost = new Window { Content = _tray };
         _tray.InitializeTray(_trayHost);
+        StartupTiming.MarkTrayReady();
         StartPolicies(_trayHost, shortcuts);
+        StartupTiming.MarkPoliciesStarted();
 
         foreach (AppSettings profile in settings)
         {
@@ -80,6 +84,7 @@ internal sealed partial class VisualizerWindowManager
         MarkActive(active);
         if (!active.Settings.WallpaperEnabled && !active.Settings.IsLocked)
             active.Activate();
+        StartupTiming.MarkRestoreEnd();
     }
 
     internal async Task<MainWindow?> CreateWindowAsync(string? targetDisplayId = null, bool activate = true,
@@ -142,6 +147,7 @@ internal sealed partial class VisualizerWindowManager
             UpdateWindowTitles();
             window.ApplyPolicy(Paused || _locked, EcoMode, false);
             window.ShowInitial(activate);
+            StartupTiming.MarkFirstWindowShown();
             if (activate) MarkActive(window);
             WindowsChanged?.Invoke(this, EventArgs.Empty);
             return window;

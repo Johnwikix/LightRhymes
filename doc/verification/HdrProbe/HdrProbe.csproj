@@ -14,11 +14,11 @@
     <UseAppHost>true</UseAppHost>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../../Service/AppLog.cs" Link="Diagnostics/AppLog.cs" />
+    <Compile Include="../../../Service/AppLog.cs;../../../Service/StartupTiming.cs" LinkBase="Diagnostics" />
     <!-- Keep ignored, locally generated Folia tests out of this versioned probe. -->
     <Compile Remove="FoliaChecks.cs" />
     <Compile Include="../../../Rendering/RenderCacheFile.cs;../../../Rendering/GpuPipelineCache.cs;../../../Rendering/ColorOutputShaderSource.cs;../../../Rendering/SmaaShaderSource.cs;../../../Rendering/ShaderCatalog.cs;../../../Rendering/ShaderCacheMaintenance.cs" LinkBase="Rendering" />
-    <Compile Include="../../../Effects/Folia/FoliaShaderLibrary.cs;../../../Model/FoliaSettings.cs" LinkBase="Folia" />
+    <Compile Include="../../../Effects/Folia/FoliaShaderLibrary.cs;../../../Effects/Folia/FoliaInstance.cs;../../../Effects/Folia/Scripting/FoliaScriptAbi.cs;../../../Model/FoliaSettings.cs;../../../Model/FoliaModeId.cs;../../../Model/FoliaModeDefinition.cs;../../../Model/FoliaPluginManifest.cs;../../../Model/FoliaPluginParameters.cs;../../../Model/SaveSetting.FoliaPlugins.cs;../../../Model/AppSettings.FoliaPlugins.cs;../../../Service/UserDataPaths.cs;../../../Service/FoliaPlugins/*.cs" LinkBase="Folia" />
     <EmbeddedResource Include="../../../Effects/Folia/Shaders/*.hlsl" LogicalName="Spectrum.Folia.%(Filename).hlsl" />
     <Compile Include="../../../Audio/SpectrumAnalyzer.cs;../../../Audio/LoopbackWaveFormat.cs" LinkBase="Audio" />
     <Compile Include="../../../Effects/Sonic/**/*.cs" LinkBase="Sonic" />

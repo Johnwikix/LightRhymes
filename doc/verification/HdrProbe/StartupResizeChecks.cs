@@ -78,6 +78,7 @@ internal static class StartupResizeChecks
             Require(ReferenceEquals(stop, warmup.StopAsync()), "Warmup stop is not idempotent");
             Require(stop.Wait(TimeSpan.FromSeconds(30)), "Warmup shutdown did not drain");
             VerifyCancelledStartup();
+            VerifyDelayedSweepHandoffAndCancel();
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
@@ -139,6 +140,26 @@ internal static class StartupResizeChecks
         Require(stop.Wait(TimeSpan.FromSeconds(30)) && work.IsCompleted, "Startup cancellation released before work finished");
         Require(ReferenceEquals(stop, cancelled.Start(EffectHost.Win2D)), "Stopped warmup restarted");
         Console.WriteLine("PASS startup cancellation, repeated stop and no restart after shutdown");
+    }
+
+    private static void VerifyDelayedSweepHandoffAndCancel()
+    {
+        var handedOff = new GpuShaderWarmup();
+        handedOff.ScheduleDelayedSweep(TimeSpan.FromSeconds(10));
+        handedOff.RequestRendererHandoff();
+        Require(handedOff.IsReady, "Handed-off delayed sweep blocked readiness");
+        Require(handedOff.PreparedModes == 0, "Handed-off delayed sweep ran prematurely");
+        long handoffStop = Stopwatch.GetTimestamp();
+        Require(handedOff.StopAsync().Wait(TimeSpan.FromSeconds(2)), "Handed-off delayed sweep stop timed out");
+        Require(Stopwatch.GetElapsedTime(handoffStop).TotalSeconds < 1, "Handed-off delayed sweep waited for timer");
+
+        var canceled = new GpuShaderWarmup();
+        canceled.ScheduleDelayedSweep(TimeSpan.FromSeconds(10));
+        long cancelStop = Stopwatch.GetTimestamp();
+        Require(canceled.StopAsync().Wait(TimeSpan.FromSeconds(2)), "Canceled delayed sweep stop timed out");
+        Require(Stopwatch.GetElapsedTime(cancelStop).TotalSeconds < 1, "Canceled delayed sweep waited for timer");
+        Require(canceled.PreparedModes == 0, "Canceled delayed sweep ran prematurely");
+        Console.WriteLine("PASS delayed sweep handoff and cancellation");
     }
 
     private static void CheckPixels(float4[] pixels)

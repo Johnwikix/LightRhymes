@@ -14,8 +14,13 @@ internal readonly record struct MachiStartupHint(string SceneId, string Denoiser
 /// <summary>One startup warmup, with no window, audio capture, or UI-thread GPU work.</summary>
 internal sealed class GpuShaderWarmup
 {
+    private enum WarmupState { Idle, Scheduled, Running, HandingOff, HandedOff, Stopped }
+
     private readonly object _gate = new();
+    private WarmupState _state = WarmupState.Idle;
     private int _stopRequested;
+    private CancellationTokenSource? _delayCts;
+    private Task? _delayTask;
     private Task? _work;
     private Task? _shutdown;
     private GpuDeviceLease? _device;
@@ -34,20 +39,86 @@ internal sealed class GpuShaderWarmup
     {
         lock (_gate)
         {
-            if (_shutdown != null) return _shutdown;
+            if (_shutdown != null || _state == WarmupState.Stopped) return _shutdown ?? Task.CompletedTask;
             if (_work != null) return _work;
+            if (_state == WarmupState.Scheduled)
+            {
+                _delayCts?.Cancel();
+                _delayCts = null;
+            }
             _sweep = startupHost == EffectHost.Win2D;
             _machiHint = _sweep ? null : machiHint;
             _machiWarmup = _sweep ? null : machiWarmup;
+            _state = WarmupState.Running;
             return _work = Task.Factory.StartNew(Run, CancellationToken.None,
                 TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }
+    }
+
+    /// <summary>Schedules the background Win2D->GPU sweep after initial startup settles.</summary>
+    internal void ScheduleDelayedSweep(TimeSpan delay)
+    {
+        if (delay <= TimeSpan.Zero)
+        {
+            _ = Start(EffectHost.Win2D);
+            return;
+        }
+        lock (_gate)
+        {
+            if (_shutdown != null || _state != WarmupState.Idle) return;
+            _state = WarmupState.Scheduled;
+            _sweep = true;
+            _machiHint = null;
+            _machiWarmup = null;
+            var delayCts = new CancellationTokenSource();
+            _delayCts = delayCts;
+            _delayTask = Task.Run(() => RunDelayedSweepAsync(delay, delayCts), CancellationToken.None);
+        }
+    }
+
+    private async Task RunDelayedSweepAsync(TimeSpan delay, CancellationTokenSource delayCts)
+    {
+        try
+        {
+            try { await Task.Delay(delay, delayCts.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; }
+
+            lock (_gate)
+            {
+                if (_shutdown != null || _state != WarmupState.Scheduled || Volatile.Read(ref _stopRequested) != 0)
+                    return;
+                _state = WarmupState.Running;
+                _work = Task.Factory.StartNew(Run, CancellationToken.None,
+                    TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            }
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_delayCts, delayCts)) _delayCts = null;
+            }
+            delayCts.Dispose();
         }
     }
 
     // Entering GPU rendering from Win2D only needs to wait for current work and SDK cleanup.
     internal void RequestRendererHandoff()
     {
-        if (_sweep) Volatile.Write(ref _stopRequested, 1);
+        lock (_gate)
+        {
+            if (_state == WarmupState.Scheduled)
+            {
+                _state = WarmupState.HandedOff;
+                _delayCts?.Cancel();
+                _delayCts = null;
+            }
+            else if (_state == WarmupState.Running && _sweep)
+            {
+                _state = WarmupState.HandingOff;
+                Volatile.Write(ref _stopRequested, 1);
+            }
+        }
     }
 
     private void Run()
@@ -55,6 +126,7 @@ internal sealed class GpuShaderWarmup
         try
         {
             if (Volatile.Read(ref _stopRequested) != 0) return;
+            if (_sweep) Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
             // Keep pipeline caches until a live renderer takes ownership, or application shutdown.
             _device = GpuDeviceLease.Acquire();
             if (!_sweep)
@@ -65,7 +137,6 @@ internal sealed class GpuShaderWarmup
                 _device.GetReconstructionCapabilities(native);
                 return;
             }
-            Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
             // 仅用静默合成输入预热；禁止为了预热启动 WASAPI 环回采集。
             using var analyzer = new SpectrumAnalyzer(captureAudio: false);
             using var graphics = new GpuGraphics(analyzer, static (_, _, _) => { }, 256, 144,
@@ -103,6 +174,13 @@ internal sealed class GpuShaderWarmup
             }
         }
         catch (Exception ex) { App.WriteCrashLog("GPU shader warmup", ex.Message, ex); }
+        finally
+        {
+            lock (_gate)
+            {
+                if (_state is WarmupState.HandingOff) _state = WarmupState.HandedOff;
+            }
+        }
     }
 
     internal Task StopAsync()
@@ -110,12 +188,19 @@ internal sealed class GpuShaderWarmup
         lock (_gate)
         {
             if (_shutdown != null) return _shutdown;
+            _state = WarmupState.Stopped;
             Volatile.Write(ref _stopRequested, 1);
-            Task work = _work ?? Task.CompletedTask;
+            _delayCts?.Cancel();
+            _delayCts = null;
+            Task? delayTask = _delayTask;
+            Task? work = _work;
             // Even an already completed warmup must release the device off the UI thread.
             return _shutdown = Task.Run(async () =>
             {
-                await work.ConfigureAwait(false);
+                if (delayTask != null) await delayTask.ConfigureAwait(false);
+                Task? liveWork;
+                lock (_gate) liveWork = _work ?? work;
+                if (liveWork != null) await liveWork.ConfigureAwait(false);
                 ReleaseDeviceCache();
             });
         }

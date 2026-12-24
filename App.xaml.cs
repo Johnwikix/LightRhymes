@@ -35,6 +35,7 @@ namespace WinExSpectrumTest
         /// </summary>
         public App()
         {
+            StartupTiming.MarkAppCtorStart();
             UnhandledException += OnXamlUnhandledException;
             GCSettings.LatencyMode = GCLatencyMode.SustainedLowLatency;
             Rendering.ShaderCompiler.ConfigureCacheDirectory(Rendering.GpuPipelineCache.ResolveCacheDirectory("ShaderCache"));
@@ -56,6 +57,7 @@ namespace WinExSpectrumTest
             InitializeComponent();
             // Keep the UI dispatcher alive through asynchronous shutdown after the last HWND closes.
             DispatcherShutdownMode = Microsoft.UI.Xaml.DispatcherShutdownMode.OnExplicitShutdown;
+            StartupTiming.MarkAppCtorEnd();
         }
 
         private static string SelectLanguage(System.Collections.Generic.IReadOnlyList<string> preferences)
@@ -114,20 +116,24 @@ namespace WinExSpectrumTest
         private static Task? _startupTask;
         private static async Task StartAsync()
         {
+            StartupTiming.MarkStartAsyncBegin();
             AppLog.Info("Loading visualizer window settings.");
-            var loadingSettings = DataJsonService.LoadWindowSettingsAsync();
+            var loadingStartup = DataJsonService.LoadStartupSnapshotAsync();
             var initializingPlugins = Service.FoliaPlugins.FoliaModePluginService.Shared.InitializeAsync();
+            _ = initializingPlugins.ContinueWith(
+                static t => AppLog.Caught(t.Exception!, "Folia plugin initial scan failed."),
+                System.Threading.CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted,
+                TaskScheduler.Default);
             bool preview = FoliaPlaybackService.PreviewEnabled;
             // Media initialization runs on the worker pool. Starting it alongside
             // settings I/O lets the first effect replay the snapshot on activation.
             if (!preview) _ = MediaInfoService.InitializeAsync();
             _analyzer = new SpectrumAnalyzer(captureAudio: false);
-            var settings = await loadingSettings;
-            await Task.WhenAny(initializingPlugins, Task.Delay(2000));
+            var snapshot = await loadingStartup;
+            StartupTiming.MarkSettingsLoaded();
             if (IsExiting) return;
-            var pluginCatalog = Service.FoliaPlugins.FoliaModePluginService.Shared.Current;
-            foreach (var profile in settings)
-                profile.ResolveFoliaSelection(pluginCatalog);
+            var settings = snapshot.Windows;
             if (preview)
             {
                 foreach (var profile in settings)
@@ -136,33 +142,71 @@ namespace WinExSpectrumTest
                     profile.WallpaperEnabled = false;
                 }
             }
-            if (settings.Count > 0)
+
+            bool needsCommunityPlugin = false;
+            bool hasGpuProfile = false;
+            Model.AppSettings? rayscapeProfile = null;
+            foreach (var profile in settings)
             {
-                var descriptor = Effects.EffectRegistry.Resolve(settings[0].VisualEffect);
-                if (descriptor.Id == Effects.Rayscape.RayscapeGpuEffect.EffectId)
+                var descriptor = Effects.EffectRegistry.Resolve(profile.VisualEffect);
+                if (descriptor.Host == Effects.EffectHost.Gpu)
                 {
-                    string sceneId = Effects.Folia.FoliaMachi.ResolveSceneId(settings[0].FoliaMachiScene, Effects.Folia.FoliaSong.Empty);
-                    Effects.Folia.FoliaMachi.Preload(sceneId);
-                    var hint = new Rendering.MachiStartupHint(
-                        sceneId,
-                        settings[0].FoliaMachiDenoiser,
-                        settings[0].FoliaMachiSamplesPerPixel,
-                        settings[0].EffectiveFoliaMachiGpuQuality.IsTemporal,
-                        settings[0].FoliaMachiBloom);
-                    _ = ShaderWarmup.Start(descriptor.Host, hint,
-                        static (device, startupHint) => Effects.Folia.MachiDxrBackend.BeginStartupWarmup(device, startupHint));
+                    hasGpuProfile = true;
+                    if (rayscapeProfile is null && descriptor.Id == Effects.Rayscape.RayscapeGpuEffect.EffectId)
+                        rayscapeProfile = profile;
                 }
-                else
+                if (descriptor.Id == Effects.Folia.FoliaGpuEffect.EffectId
+                    && Model.FoliaSettings.IsValidCommunityId(profile.RequestedFoliaLyricMode))
                 {
-                    _ = ShaderWarmup.Start(descriptor.Host);
+                    needsCommunityPlugin = true;
                 }
             }
+
+            if (rayscapeProfile is not null)
+            {
+                string sceneId = Effects.Folia.FoliaMachi.ResolveSceneId(rayscapeProfile.FoliaMachiScene, Effects.Folia.FoliaSong.Empty);
+                Effects.Folia.FoliaMachi.Preload(sceneId);
+                var hint = new Rendering.MachiStartupHint(
+                    sceneId,
+                    rayscapeProfile.FoliaMachiDenoiser,
+                    rayscapeProfile.FoliaMachiSamplesPerPixel,
+                    rayscapeProfile.EffectiveFoliaMachiGpuQuality.IsTemporal,
+                    rayscapeProfile.FoliaMachiBloom);
+                _ = ShaderWarmup.Start(Effects.EffectHost.Gpu, hint,
+                    static (device, startupHint) => Effects.Folia.MachiDxrBackend.BeginStartupWarmup(device, startupHint));
+            }
+            else if (hasGpuProfile)
+            {
+                _ = ShaderWarmup.Start(Effects.EffectHost.Gpu);
+            }
+
+            if (needsCommunityPlugin)
+            {
+                StartupTiming.MarkPluginWaitStart();
+                using var delayCts = new System.Threading.CancellationTokenSource();
+                Task delay = Task.Delay(2000, delayCts.Token);
+                Task winner = await Task.WhenAny(initializingPlugins, delay);
+                bool timedOut = ReferenceEquals(winner, delay);
+                if (!timedOut) delayCts.Cancel();
+                StartupTiming.MarkPluginWaitEnd(waited: true, timedOut: timedOut);
+            }
+            else
+            {
+                StartupTiming.MarkPluginWaitEnd(waited: false, timedOut: false);
+            }
+            if (IsExiting) return;
+
+            var pluginCatalog = Service.FoliaPlugins.FoliaModePluginService.Shared.Current;
+            foreach (var profile in settings)
+                profile.ResolveFoliaSelection(pluginCatalog);
 
             var dispatcher = DispatcherQueue.GetForCurrentThread();
             var windows = new VisualizerWindowManager(dispatcher, _analyzer);
             _windows = windows;
-            await windows.RestoreAsync(settings);
+            await windows.RestoreAsync(settings, snapshot.Shortcuts);
             if (IsExiting) return;
+            if (!hasGpuProfile)
+                ShaderWarmup.ScheduleDelayedSweep(TimeSpan.FromSeconds(4));
 
             DispatcherQueueHandler showExisting = windows.ShowFromActivation;
             Program.Instance?.Listen(() =>
@@ -253,6 +297,7 @@ namespace WinExSpectrumTest
             double totalMs = Stopwatch.GetElapsedTime(exitStarted).TotalMilliseconds;
             AppLog.Info(FormattableString.Invariant(
                 $"Application shutdown completed: total={totalMs:F1}ms, windows={windowsMs:F1}ms, pipelineRelease={pipelineReleaseMs:F1}ms ({pipelineReleaseCount} PSOs), audio={audioMs:F1}ms, shaderCacheWait={shaderCacheWaitMs:F1}ms, warmupWait={warmupWaitMs:F1}ms, media={mediaMs:F1}ms."));
+            StartupTiming.FlushIfPending();
             await Task.Run(AppLog.Shutdown);
             Environment.Exit(exitCode);
         }

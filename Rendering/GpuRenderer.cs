@@ -249,7 +249,10 @@ internal sealed class GpuRenderer
                         Publish(HdrOutputMode.Starting);
                         _warmup.RequestRendererHandoff();
                         graphics = new GpuGraphics(_analyzer, _bind, settings.Width, settings.Height,
-                            settings.Effect.CreateGpu!, settings.Scene, deferReconstruction: true, publishMachiFrameStatus: PublishMachiStatus);
+                            settings.Effect.CreateGpu!, settings.Scene, deferReconstruction: true,
+                            publishMachiFrameStatus: PublishMachiStatus,
+                            recordStartupTiming: StartupTiming.TryClaimFirstLiveGpuGraphics(),
+                            startupEffectId: settings.Effect.Id);
                         activeEffect = settings.Effect;
                         pacer.Reset();
                         previous = Stopwatch.GetTimestamp();

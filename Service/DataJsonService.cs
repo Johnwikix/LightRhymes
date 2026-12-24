@@ -11,22 +11,53 @@ namespace WinExSpectrumTest.Service
     public static class DataJsonService
     {
         private const int LegacyFoliaDefaultFontWeight = 300;
-        private static readonly Lazy<SettingManager> Store = new(CreateStore);
+        private static readonly Lazy<Task<SettingManager>> StoreTask = new(static () => Task.Run(CreateStore));
 
-        public static async Task<IReadOnlyList<AppSettings>> LoadWindowSettingsAsync()
+        internal readonly record struct StartupSettingsSnapshot(IReadOnlyList<AppSettings> Windows, ShortcutSettings Shortcuts);
+
+        private static Task<T> WithStoreAsync<T>(Func<SettingManager, Task<T>> action)
         {
-            var stored = await Store.Value.LoadWindowsAsync().ConfigureAwait(false);
+            var task = StoreTask.Value;
+            return task.IsCompletedSuccessfully ? action(task.Result) : ContinueWithStoreAsync(task, action);
+        }
+
+        private static async Task<T> ContinueWithStoreAsync<T>(Task<SettingManager> storeTask, Func<SettingManager, Task<T>> action)
+        {
+            var store = await storeTask.ConfigureAwait(false);
+            return await action(store).ConfigureAwait(false);
+        }
+
+        private static AppSettings[] MapStoredWindows(IReadOnlyList<StoredWindowSettings> stored)
+        {
+            bool preview = Environment.GetEnvironmentVariable("SPECTRUM_FOLIA_PREVIEW") == "1";
             var windows = new AppSettings[stored.Count];
             for (int i = 0; i < stored.Count; i++)
             {
                 var runtime = new AppSettings(stored[i].WindowId)
                 {
-                    ShowWelcome = stored[i].IsFirstLaunch && Environment.GetEnvironmentVariable("SPECTRUM_FOLIA_PREVIEW") != "1"
+                    ShowWelcome = stored[i].IsFirstLaunch && !preview
                 };
                 ApplySettings(runtime, stored[i].Settings);
                 windows[i] = runtime;
             }
             return windows;
+        }
+
+        internal static async Task<StartupSettingsSnapshot> LoadStartupSnapshotAsync()
+        {
+            var store = await StoreTask.Value.ConfigureAwait(false);
+            var windowsTask = store.LoadWindowsAsync();
+            var shortcutsTask = store.LoadShortcutsAsync();
+            var stored = await windowsTask.ConfigureAwait(false);
+            var windows = MapStoredWindows(stored);
+            var shortcuts = await shortcutsTask.ConfigureAwait(false);
+            return new StartupSettingsSnapshot(windows, shortcuts);
+        }
+
+        public static async Task<IReadOnlyList<AppSettings>> LoadWindowSettingsAsync()
+        {
+            var stored = await WithStoreAsync(static store => store.LoadWindowsAsync()).ConfigureAwait(false);
+            return MapStoredWindows(stored);
         }
 
         public static Task<bool> ResetSettingAsync(AppSettings runtime)
@@ -442,38 +473,55 @@ namespace WinExSpectrumTest.Service
             };
         }
 
-        internal static Task<StoredWindowSettings?> LastRemovedAsync() => Store.Value.LastRemovedAsync();
+        internal static Task<StoredWindowSettings?> LastRemovedAsync() => WithStoreAsync(static store => store.LastRemovedAsync());
 
         public static Task<bool> AddWindowAsync(AppSettings runtime) =>
-            Store.Value.AddWindowAsync(runtime.WindowId, CreateSaveSetting(runtime));
+            WithStoreAsync(store => store.AddWindowAsync(runtime.WindowId, CreateSaveSetting(runtime)));
 
         public static Task<bool> RemoveWindowAsync(AppSettings runtime) =>
-            Store.Value.RemoveWindowAsync(runtime.WindowId);
+            WithStoreAsync(store => store.RemoveWindowAsync(runtime.WindowId));
 
         public static Task<bool> SaveSettingAsync(AppSettings runtime) =>
-            Store.Value.SaveSettingsAsync(runtime.WindowId, CreateSaveSetting(runtime));
+            WithStoreAsync(store => store.SaveSettingsAsync(runtime.WindowId, CreateSaveSetting(runtime)));
 
         /// <summary>Flushes the window snapshot and any earlier writes before process exit.</summary>
         public static bool SaveSettingNow(AppSettings runtime) =>
-            Store.Value.SaveSettingsNow(runtime.WindowId, CreateSaveSetting(runtime));
+            StoreTask.Value.GetAwaiter().GetResult().SaveSettingsNow(runtime.WindowId, CreateSaveSetting(runtime));
 
-        internal static Task<ShortcutSettings> LoadShortcutsAsync() => Store.Value.LoadShortcutsAsync();
+        internal static Task<ShortcutSettings> LoadShortcutsAsync() => WithStoreAsync(static store => store.LoadShortcutsAsync());
 
-        internal static Task<bool> SaveShortcutsAsync(ShortcutSettings settings) => Store.Value.SaveShortcutsAsync(settings);
+        internal static Task<bool> SaveShortcutsAsync(ShortcutSettings settings) =>
+            WithStoreAsync(store => store.SaveShortcutsAsync(settings));
 
         private static SettingManager CreateStore()
         {
+            SettingManager manager;
             if (UserDataPaths.IsPreviewMode)
-                return new SettingManager(AppContext.BaseDirectory, "folia-preview-settings.json", "FoliaPreviewWindows");
-            try
             {
-                return new SettingManager(UserDataPaths.ResolveSettingsDirectory());
+                StartupTiming.MarkSettingsDirResolved();
+                manager = new SettingManager(AppContext.BaseDirectory, "folia-preview-settings.json", "FoliaPreviewWindows");
             }
-            catch (Exception ex)
+            else
             {
-                AppLog.Caught(ex);
-                return new SettingManager(UserDataPaths.TryGetLocalFolder() ?? AppContext.BaseDirectory);
+                try
+                {
+                    string directory = UserDataPaths.ResolveSettingsDirectory();
+                    StartupTiming.MarkSettingsDirResolved();
+                    manager = new SettingManager(directory);
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Caught(ex);
+                    StartupTiming.MarkSettingsDirResolved();
+                    manager = new SettingManager(UserDataPaths.TryGetLocalFolder() ?? AppContext.BaseDirectory);
+                }
             }
+            _ = Task.Run(static () =>
+            {
+                try { UserDataPaths.EnsureLogsMigrated(); }
+                catch (Exception error) { AppLog.Caught(error, "Migrating legacy log files failed."); }
+            });
+            return manager;
         }
     }
 }

@@ -2,6 +2,15 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-24 新增冷启动阶段耗时遥测并优化首帧关键路径
+
+- `Service/StartupTiming.cs`、`Program.cs`、`App.xaml.cs`、`VisualizerWindowManager.cs`、`Canvas/CanvasPanel.xaml.cs`、`Rendering/GpuPanel.cs`、`Rendering/GpuRenderer.cs`、`Rendering/GpuGraphics.cs` 新增 Release/NativeAOT 可用的单次冷启动里程碑日志（进程入口、设置目录/配置加载、社区插件等待、窗口恢复、首帧提交与交换链绑定），稳态帧零分配。
+- `Program.cs`、`Service/DataJsonService.cs` 将 `SettingManager` 与目录迁移初始化移至后台单飞任务并在设置目录解析完成后再异步迁移旧日志，消除启动时与 `MigrationGate` 的锁竞争，并合并启动期窗口配置与快捷键预加载。
+- `App.xaml.cs` 在应用 `Preview` 覆盖后扫描全部窗口配置以尽早启动所需的 GPU/Machi 预热，仅在存在社区歌词模式窗口时以外部 2 秒超时等待插件首轮扫描（不再把超时令牌传入插件生命周期），极光之环启动改为延迟 4 秒执行后台 GPU 扫描。
+- `Rendering/GpuShaderWarmup.cs` 引入显式状态机（`Idle`/`Scheduled`/`Running`/`HandingOff`/`HandedOff`/`Stopped`）与 `ScheduleDelayedSweep`，在 `GpuDeviceLease.Acquire()` 前将扫描线程设为 `BelowNormal`，确保切入 GPU 渲染或退出时延迟扫描立即取消且不阻塞。
+- `Effects/Folia/FoliaAssets.cs` 为 `Noise()` 增加纯托管 8 位 PNG 解码与只读缓存，消除辞曲新境与光迹万象初始化时创建的临时 Win2D `CanvasDevice`。
+- `Effects/Folia/FoliaShaderLibrary.cs` 为内置 HLSL 读取与拼接结果增加线程安全惰性缓存，减少启动建管线时的重复流读取与字符串拼接。
+
 ## 2026-12-24 提升辞曲新境社区插件着色器与频谱丝带音频动效平滑度
 
 - `Effects/Folia/FoliaGpuEffect.Plugins.cs`、`Effects/Folia/FoliaGpuEffect.cs` 为社区插件着色器常量缓冲（`energy`、`bass`、`bands[512]`、`features[18]`）新增零分配渲染帧率两级指数平滑（攻击 35 ms / 释放 200 ms / 跟随 45 ms，同插件热重载或缩放不复位），并保留 JS `onFrame` 原始频谱输入不变。

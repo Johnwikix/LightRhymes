@@ -78,6 +78,8 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
     private GpuRenderSize _size;
     private bool _attached;
     private bool _hasPresentedEffectFrame;
+    private readonly bool _recordStartupTiming;
+    private string? _startupEffectId;
     private bool _hdr;
     private bool _disposed;
     private bool _resized;
@@ -121,7 +123,8 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
 
     public GpuGraphics(SpectrumAnalyzer analyzer, Action<nint, int, int> bind, int width, int height,
         Func<IGpuVisualizerEffect> factory, GpuSceneOptions options, bool requestTearing = true,
-        bool deferReconstruction = false, Action<MachiFrameStatus>? publishMachiFrameStatus = null)
+        bool deferReconstruction = false, Action<MachiFrameStatus>? publishMachiFrameStatus = null,
+        bool recordStartupTiming = false, string? startupEffectId = null)
     {
         _bind = bind;
         _publishMachiFrameStatus = publishMachiFrameStatus;
@@ -129,6 +132,9 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
         _options = options;
         _effectFactory = factory;
         _deferReconstructionByEffect = _reconstructionDeferred = deferReconstruction;
+        _recordStartupTiming = recordStartupTiming;
+        _startupEffectId = startupEffectId;
+        if (recordStartupTiming) StartupTiming.MarkFirstGpuGraphicsBegin();
         try
         {
             _deviceLease = GpuDeviceLease.Acquire();
@@ -155,6 +161,7 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             CreatePresentationSwapChain(width, height, requestTearing);
             CreateBackBufferViews(width, height);
             CreateSceneResources(_options);
+            if (recordStartupTiming) StartupTiming.MarkFirstGpuGraphicsEnd();
         }
         catch (global::System.Exception caughtException)
         {
@@ -709,7 +716,17 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             _attached = true;
             _resized = false;
         }
-        if (submitted) _hasPresentedEffectFrame = true;
+        if (submitted)
+        {
+            _hasPresentedEffectFrame = true;
+            if (_recordStartupTiming && !generated)
+            {
+                bool ready = !_reconstructionDeferred && _activeMode == _options.Mode;
+                if (_stageOwnsReconstruction && _effect is IMachiRenderEffect machi)
+                    ready = !_reconstructionDeferred && machi.MachiStatus != MachiRenderStatus.Idle;
+                StartupTiming.MarkFirstValidFrame("Gpu", _startupEffectId, ready);
+            }
+        }
         return submitted;
     }
 

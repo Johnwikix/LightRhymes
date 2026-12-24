@@ -87,6 +87,7 @@ public sealed partial class CanvasPanel : UserControl
     {
         if (_disposed || _loaded) return;
         _loaded = true;
+        StartupTiming.MarkFirstCanvasLoaded();
         _root = XamlRoot;
         if (_root != null)
         {
@@ -628,6 +629,7 @@ public sealed partial class CanvasPanel : UserControl
             float height = (float)sender.Size.Height;
             _backdropSurface?.Draw(args.DrawingSession, width, height);
             _aurora?.Draw(args.DrawingSession, width, height);
+            StartupTiming.MarkFirstValidFrame("Win2D", AuroraRingEffect.EffectId, requestedModeReady: true);
             if (debugEnabled)
                 DebugOverlay.Statistics.Record(new RenderDebugFrame(false, false,
                     Stopwatch.GetElapsedTime(started).TotalMilliseconds, 0, 0, default,

@@ -16,6 +16,7 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        StartupTiming.MarkProcessStart();
         // Initialize managed diagnostics before constructing App or loading XAML.
         AppLog.Initialize(UserDataPaths.LogsDirectory, UserDataPaths.UnpackagedFallbackLogsDirectory);
         AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
@@ -34,11 +35,6 @@ internal static class Program
                 Instance.RequestActivation();
                 return;
             }
-            _ = Task.Run(static () =>
-            {
-                try { UserDataPaths.EnsureLogsMigrated(); }
-                catch (Exception error) { AppLog.Caught(error, "Migrating legacy log files failed."); }
-            });
             Application.Start(_ =>
             {
                 SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));

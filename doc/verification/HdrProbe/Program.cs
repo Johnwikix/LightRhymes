@@ -216,6 +216,7 @@ namespace WinExSpectrumTest
 {
     internal static class App
     {
+        internal static string? PreferredLanguage { get; } = null;
         public static void WriteCrashLog(string source, string message, Exception? exception)
             => Console.Error.WriteLine($"{source}: {message}\n{exception}");
     }

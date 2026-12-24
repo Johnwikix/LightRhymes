@@ -131,6 +131,7 @@ internal sealed partial class GpuPanel : SwapChainPanel
         DispatcherQueue.ShutdownStarting += onShutdown;
         try
         {
+            if (swapChain != 0) StartupTiming.MarkFirstSwapChainBindQueued();
             if (!DispatcherQueue.TryEnqueue(() =>
             {
                 try
@@ -148,6 +149,7 @@ internal sealed partial class GpuPanel : SwapChainPanel
                         ApplySurfaceSize();
                     }
                     SetSwapChain(_native, swapChain);
+                    if (swapChain != 0) StartupTiming.MarkFirstSwapChainBound();
                     completed.TrySetResult();
                 }
                 catch (Exception ex) { AppLog.Caught(ex); completed.TrySetException(ex); }
