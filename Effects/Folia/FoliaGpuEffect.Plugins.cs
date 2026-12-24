@@ -34,6 +34,12 @@ internal sealed unsafe partial class FoliaGpuEffect
     private float _pluginBloomStrength = 0.8f;
     private readonly float[] _pluginBandsBuffer = new float[512];
     private readonly float[] _pluginFeaturesBuffer = new float[18];
+    private readonly float[] _pluginShaderBandsEnv = new float[512];
+    private readonly float[] _pluginShaderBands = new float[512];
+    private readonly float[] _pluginShaderFeaturesEnv = new float[18];
+    private readonly float[] _pluginShaderFeatures = new float[18];
+    private float _pluginShaderEnergyEnv, _pluginShaderEnergy;
+    private float _pluginShaderBassEnv, _pluginShaderBass;
     private readonly FoliaFloat4[] _pluginParamBuffer = new FoliaFloat4[FoliaScriptConstants.MaxParameters];
     private FoliaScriptFrameInput _pluginFrameInput;
     private FoliaScriptFrameBuffers _pluginFrameBuffers;
@@ -45,6 +51,8 @@ internal sealed unsafe partial class FoliaGpuEffect
     {
         var previous = _activePluginScene;
         if (ReferenceEquals(previous, next)) return;
+        if (previous?.Plugin.Id != next?.Plugin.Id)
+            ResetPluginShaderAudio();
         _activePluginScene = next;
         if (previous is not null)
         {
@@ -63,7 +71,45 @@ internal sealed unsafe partial class FoliaGpuEffect
             previous.TryEndProbeCleanly();
             previous.Dispose();
         }
+        ResetPluginShaderAudio();
         _pluginRanges = default;
+    }
+
+    private void ResetPluginShaderAudio()
+    {
+        Array.Clear(_pluginShaderBandsEnv);
+        Array.Clear(_pluginShaderBands);
+        Array.Clear(_pluginShaderFeaturesEnv);
+        Array.Clear(_pluginShaderFeatures);
+        _pluginShaderEnergyEnv = 0f;
+        _pluginShaderEnergy = 0f;
+        _pluginShaderBassEnv = 0f;
+        _pluginShaderBass = 0f;
+    }
+
+    // Smooth shader audio uniforms at render cadence because HLSL pixel shaders are stateless.
+    private void UpdatePluginShaderAudio(double delta, float energy, float bass)
+    {
+        float dt = Math.Clamp((float)delta, 0.001f, 0.05f);
+        float envAttack = 1f - MathF.Exp(-dt / 0.035f);
+        float envRelease = 1f - MathF.Exp(-dt / 0.20f);
+        float visFollow = 1f - MathF.Exp(-dt / 0.045f);
+
+        SmoothAudioSample(energy, ref _pluginShaderEnergyEnv, ref _pluginShaderEnergy, envAttack, envRelease, visFollow);
+        SmoothAudioSample(bass, ref _pluginShaderBassEnv, ref _pluginShaderBass, envAttack, envRelease, visFollow);
+        for (int i = 0; i < _pluginShaderFeatures.Length; i++)
+            SmoothAudioSample(_pluginFeaturesBuffer[i], ref _pluginShaderFeaturesEnv[i], ref _pluginShaderFeatures[i], envAttack, envRelease, visFollow);
+        for (int i = 0; i < _pluginShaderBands.Length; i++)
+            SmoothAudioSample(_pluginBandsBuffer[i], ref _pluginShaderBandsEnv[i], ref _pluginShaderBands[i], envAttack, envRelease, visFollow);
+    }
+
+    private static void SmoothAudioSample(float target, ref float env, ref float disp, float attack, float release, float follow)
+    {
+        float diff = target - env;
+        env += diff * (diff > 0f ? attack : release);
+        if (env < 1e-4f) env = 0f;
+        disp += (env - disp) * follow;
+        if (disp < 1e-4f) disp = 0f;
     }
 
     private void ExecuteCommunityPluginFrame(
@@ -314,15 +360,15 @@ internal sealed unsafe partial class FoliaGpuEffect
 
         if (caps.UsesBloom && _bloom is not null && r.PluginBloomCount > 0 && _pluginBloomStrength > 0f)
         {
+            CopyScratch(commands, 3, 4, ResourceStates.PixelShaderResource);
             var bloomTarget = _bloom.Begin(commands);
+            SetFoliaState(commands);
             commands.OMSetRenderTargets(bloomTarget);
-            commands.RSSetViewport(0, 0, _size.Width, _size.Height, 0, 1);
-            commands.RSSetScissorRect(_size.Width, _size.Height);
             Bind(commands, 0);
             DrawSprites(commands, r.PluginBloomStart, r.PluginBloomCount);
             // Pass backgroundWeight = 1f so FoliaBloom preserves the plugin backdrop instead of dimming it to 0.25x.
             _bloom.Apply(commands, _textures[3]!, Rtv(0), text: false, _pluginBloomStrength,
-                linearHdr: _hdrOutput, backgroundWeight: 1f);
+                preserveHighlights: _hdrOutput, backgroundWeight: 1f);
             SetFoliaState(commands);
             Bind(commands, 0);
         }

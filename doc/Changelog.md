@@ -2,6 +2,17 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-24 提升辞曲新境社区插件着色器与频谱丝带音频动效平滑度
+
+- `Effects/Folia/FoliaGpuEffect.Plugins.cs`、`Effects/Folia/FoliaGpuEffect.cs` 为社区插件着色器常量缓冲（`energy`、`bass`、`bands[512]`、`features[18]`）新增零分配渲染帧率两级指数平滑（攻击 35 ms / 释放 200 ms / 跟随 45 ms，同插件热重载或缩放不复位），并保留 JS `onFrame` 原始频谱输入不变。
+- `doc/FoliaModeSamples/spectral-ribbons/mode.js` 将 24 根单箱采样频谱柱升级为 32 根对数分带池化（`0..240`、`avg * 0.65 + peak * 0.35` + 高频倾角 + `pow(0.78)`）、三点空间平滑与帧率无关两级包络平滑（攻击 32 ms / 释放 200 ms / 跟随 42 ms），光环与 Bloom 强度同步使用两级平滑能量（攻击 40 ms / 释放 240 ms / 跟随 50 ms），零每帧分配。
+- `doc/FoliaModeSamples/spectral-ribbons/bg.hlsl` 将丝带波幅调制从单箱 `FoliaBand(12/64/180)` 改为宽带特征 `FoliaFeature(0/1, 2/3, 5/6)` 均值。
+
+## 2026-12-24 修复辞曲新境社区插件 Bloom 背景清空与频谱丝带歌词换行
+
+- `Effects/Folia/FoliaGpuEffect.Plugins.cs` 在 `RecordCommunityPluginStage` 的 Bloom 分支补齐 `CopyScratch(commands, 3, 4, ResourceStates.PixelShaderResource)` 与 `SetFoliaState(commands)`，并将 `FoliaBloom.Apply` 参数由 `linearHdr: _hdrOutput` 改为 `preserveHighlights: _hdrOutput`（与内置 `RenderLumiere`/`Hanabi` 一致），修复开启 Bloom 且处于 SDR/HDR 时背景着色器与频谱柱被清空为纯黑的问题。
+- `doc/FoliaModeSamples/spectral-ribbons/mode.js` 新增带缓存的英文按词 / CJK 按字换行与行尾标点避头排版（按 `0.86` 宽、`0.56` 可用高自适应换行并在必要时缩字，垂直居中于 `usableHeight * 0.46`），解决长歌词横向溢出窗口的问题。
+
 ## 2026-12-24 修复辞曲新境社区插件共享背景、着色器隔离与线性色域
 
 - `Effects/Folia/FoliaPluginGpuResources.cs`、`Effects/Folia/FoliaScenePreparation.cs`、`Effects/Folia/FoliaGpuEffect.Preparation.cs`、`Effects/Folia/FoliaGpuEffect.Plugins.cs` 将插件编译着色器与静态纹理拆为不可变 `FoliaPluginGpuPackage`（后台线程创建、渲染线程在帧屏障后原子切换并释放旧包），修复切回无着色器插件（如 `tilt`）时残留旧插件 `bg.hlsl`/`post.hlsl` 覆盖共享背景的问题及跨线程提前 `Dispose` 隐患；`RecordCommunityPluginStage` 校对 `ActiveContentHash` 并为纯后处理插件补齐 `_scratch` 的 `Resize`。

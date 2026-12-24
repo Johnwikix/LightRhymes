@@ -630,17 +630,18 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
             _pluginGpu?.ReleaseCompletedUploads();
             if (_activePluginScene is { IsDisposed: false } activePlugin)
             {
+                UpdatePluginShaderAudio(delta, energy, bass);
                 _pluginGpu?.UpdateConstants(
                     _data[0],
-                    _data[1],
+                    new(_data[1].X, _data[1].Y, _pluginShaderEnergy, _data[1].W),
                     new(song.CoverWidth > 0 && song.CoverHeight > 0 ? 1 : 0, _hdrOutput ? 1 : 0, _hdrPeakToWhite, song.IsLightTheme ? 1 : 0),
-                    new(song.CoverWidth, song.CoverHeight, bass, dpi),
+                    new(song.CoverWidth, song.CoverHeight, _pluginShaderBass, dpi),
                     _data.AsSpan(4, 10),
                     _settings.ActiveFoliaPluginParameters.PluginId == activePlugin.Plugin.Id
                         ? _settings.ActiveFoliaPluginParameters.Slots
                         : activePlugin.PrepareParameters.Slots,
-                    _pluginBandsBuffer,
-                    _pluginFeaturesBuffer);
+                    _pluginShaderBands,
+                    _pluginShaderFeatures);
             }
             _data.AsSpan().CopyTo(new Span<Vector4>(_mappedFrame, _data.Length));
             return;
