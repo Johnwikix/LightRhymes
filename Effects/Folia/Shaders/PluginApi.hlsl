@@ -60,7 +60,7 @@ float4 FoliaSource(float2 uv)
 float4 FoliaCover(float2 uv)
 {
     float4 c = _fpCover.Sample(_fpLinearClamp, uv);
-    return float4(c.rgb, saturate(c.a));
+    return float4(FoliaToLinear(c.rgb), saturate(c.a));
 }
 
 float4 FoliaTexture(int slot, float2 uv, bool wrap = false, bool pointFilter = false)

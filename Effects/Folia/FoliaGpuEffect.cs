@@ -203,23 +203,42 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
 
     // The preparation worker publishes the ready scene only after these immutable
     // PSOs are available. The render worker retains the previous scene while it waits.
-    private void PrepareScenePipelines(FoliaSceneRequest request, CancellationToken token)
+    private readonly object _pluginGpuInitGate = new();
+
+    private FoliaPluginGpuResources EnsurePluginGpuResources()
+    {
+        lock (_pluginGpuInitGate)
+            return _pluginGpu ??= new(_device, _pipelineGeneration);
+    }
+
+    private FoliaPluginGpuPackage? PrepareScenePipelines(FoliaSceneRequest request, CancellationToken token)
     {
         var stage = NativeStage(request.Mode);
         PrepareModePipelines(request.Mode, token);
         PrepareNativePipelines(stage, token);
         if (request.Mode is "lumiere" or "hanabi" || request.Plugin?.Capabilities.UsesBloom == true)
             _bloomPipelines ??= new(_device, _pipelineGeneration, token);
+        FoliaPluginGpuPackage? pluginGpuPackage = null;
         if (request.Plugin is { } plugin && (plugin.BackgroundShader != null || plugin.PostShader != null || plugin.Textures.Count > 0))
         {
-            _pluginGpu ??= new(_device, _pipelineGeneration);
-            _pluginGpu.PreparePlugin(plugin, token);
+            var gpu = EnsurePluginGpuResources();
+            if (!string.Equals(gpu.ActiveContentHash, plugin.ContentHash, StringComparison.Ordinal))
+                pluginGpuPackage = gpu.CreatePackage(plugin, token);
         }
-        // Nebbia can switch to the configured shared backdrop without preparing a new lyric plan.
-        if (UsesSharedBackground(stage) || stage == FoliaNativeStage.Nebbia)
-            PrepareBackgroundPipelines(request.Background, request.ImageEffectIndex, token);
-        if (request.PrepareBackgroundTransition)
-            PrepareBackgroundTransitionPipelines(token);
+        try
+        {
+            // Nebbia can switch to the configured shared backdrop without preparing a new lyric plan.
+            if (UsesSharedBackground(request) || stage == FoliaNativeStage.Nebbia)
+                PrepareBackgroundPipelines(request.Background, request.ImageEffectIndex, token);
+            if (request.PrepareBackgroundTransition)
+                PrepareBackgroundTransitionPipelines(token);
+        }
+        catch
+        {
+            pluginGpuPackage?.Dispose();
+            throw;
+        }
+        return pluginGpuPackage;
     }
 
     private void PrepareModePipelines(string mode, CancellationToken token)
@@ -423,7 +442,7 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
         if (nebbia)
             _nebbiaWindowSetting = NebbiaWindowSetting();
         bool windowBackdrop = nebbia && _nebbiaWindowSetting % 3 == 2;
-        bool sharedBackground = UsesSharedBackground(_nativeStage);
+        bool sharedBackground = _hasScene ? UsesSharedBackground(_activeRequest) : UsesSharedBackground(_nativeStage);
         string mode = _hasScene ? _activeRequest.Mode : "classic";
         string backgroundMode = _hasScene && (sharedBackground || windowBackdrop) ? _activeRequest.Background : "common";
         float fontScale = _hasScene ? _activeRequest.Scale : 1;
@@ -545,54 +564,9 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
             _clockVertices = null;
             _clockMesh = null;
         }
-        if (IsActiveCommunityPlugin)
-        {
-            _data[0] = new(_size.Width, _size.Height, _size.OutputWidth, _size.OutputHeight);
-            _data[1] = new(backgroundMode is "monet" or "nomand" ? (float)_backgroundTime : (float)_animation, (float)position, energy, (float)elapsedSeconds);
-            _data[2] = new(FoliaSettings.IndexOf(FoliaSettings.BackgroundModes, backgroundMode), (float)FoliaModeId.Community, imageEffectIndex, 1);
-            _data[27] = _data[3];
-            _data[3] = new(_temporal ? _frame.JitterX : 0, _temporal ? _frame.JitterY : 0,
-                _frame.Reset || audioStopped || hdrOutputChanged ? 1 : 0, localHistoryCut ? 1 : 0);
-            _data[40] = new(_hdrOutput ? 1 : 0, _hdrPeakToWhite, 0, 0);
-            for (int i = 0; i < 10; i++)
-                _data[4 + i] = new(song.Palette[i % song.Palette.Length], 1);
-            _data[14] = new(_atlas!.Width, _atlas.Height, song.CoverWidth, song.CoverHeight);
-            _data[15] = new(_settings.FoliaCoverBackground ? 1 : 0, FoliaDistanceField.Range, _size.PixelsPerDip, _temporal ? 1 : 0);
-            _data[16] = new(_monetDrift.At(_backgroundTime), 0);
-            float pDpi = float.IsFinite(_size.PixelsPerDip) && _size.PixelsPerDip > 0 ? _size.PixelsPerDip : 1f;
-            float pW = _hasScene ? _activeRequest.Width : _size.OutputWidth / pDpi;
-            float pH = _hasScene ? _activeRequest.Height : _size.OutputHeight / pDpi;
-            float pBottom = _size.BottomInsetPixels / pDpi;
-            var pInstances = _prepared.AsSpan();
-            bool pShared = _activePluginScene!.Plugin.Capabilities.UsesSharedBackground
-                && _activePluginScene.Plugin.BackgroundMode != Service.FoliaPlugins.FoliaPluginBackgroundMode.Replace;
-            _geometry.UpdateRealtimeAudio(audio, (float)delta, pShared && backgroundMode == "common" && realtimeMotion,
-                playing: clock.Playing || clock.Timestamp == 0, reset: motionReset || backgroundChanged);
-            _backgroundCount = pShared && backgroundMode == "common"
-                ? _geometry.Write(pInstances[..HostBgCap], song, realtimeMotion, (float)_animation, pW, pH, response.Gain)
-                : 0;
-            ExecuteCommunityPluginFrame(audio, response.Enabled, delta, position, lineIndex, pW, pH, fontScale, pDpi,
-                pBottom, energy, bass, ambientPlaying, seek, motionReset, subtitleFontSize);
-            if (_hdrOutput && _count > 0 && _lyricPaperMask != null)
-                _data[40].W = 1;
-            _pluginGpu?.ReleaseCompletedUploads();
-            _pluginGpu?.UpdateConstants(
-                _data[0],
-                _data[1],
-                new(song.CoverWidth > 0 && song.CoverHeight > 0 ? 1 : 0, _hdrOutput ? 1 : 0, _hdrPeakToWhite, song.IsLightTheme ? 1 : 0),
-                new(song.CoverWidth, song.CoverHeight, bass, pDpi),
-                _data.AsSpan(4, 10),
-                _settings.ActiveFoliaPluginParameters.PluginId == _activePluginScene.Plugin.Id
-                    ? _settings.ActiveFoliaPluginParameters.Slots
-                    : _activePluginScene.PrepareParameters.Slots,
-                _pluginBandsBuffer,
-                _pluginFeaturesBuffer);
-            _data.AsSpan().CopyTo(new Span<Vector4>(_mappedFrame, _data.Length));
-            return;
-        }
         _data[0] = new(_size.Width, _size.Height, _size.OutputWidth, _size.OutputHeight);
         _data[1] = new(backgroundMode is "monet" or "nomand" ? (float)_backgroundTime : (float)_animation, (float)position, energy, (float)elapsedSeconds);
-        _data[2] = new(FoliaSettings.IndexOf(FoliaSettings.BackgroundModes, backgroundMode), (float)modeId, imageEffectIndex, 1);
+        _data[2] = new(FoliaSettings.IndexOf(FoliaSettings.BackgroundModes, backgroundMode), (float)(IsActiveCommunityPlugin ? FoliaModeId.Community : modeId), imageEffectIndex, 1);
         _data[27] = _data[3];
         _data[3] = new(_temporal ? _frame.JitterX : 0, _temporal ? _frame.JitterY : 0,
             _frame.Reset || wenflashCut || audioStopped || hdrOutputChanged ? 1 : 0, localHistoryCut ? 1 : 0);
@@ -638,8 +612,39 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
         _geometry.UpdateRealtimeAudio(audio, (float)delta, drawCommonGeometry && realtimeMotion,
             playing: clock.Playing || clock.Timestamp == 0, reset: motionReset || backgroundChanged);
         _backgroundCount = drawCommonGeometry
-            ? _geometry.Write(instances, song, realtimeMotion, (float)_animation, layoutWidth, layoutHeight, response.Gain)
+            ? _geometry.Write(IsActiveCommunityPlugin ? instances[..HostBgCap] : instances, song, realtimeMotion, (float)_animation, layoutWidth, layoutHeight, response.Gain)
             : 0;
+        if (IsActiveCommunityPlugin)
+        {
+            _data[26] = Vector4.Zero;
+            _data[28] = Vector4.Zero;
+            _data[29] = Vector4.Zero;
+            _data[38] = _data[39] = default;
+            WriteTuning();
+            _stageGraphicsCount = 0;
+            float bottomInsetDipPlugin = _size.BottomInsetPixels / dpi;
+            ExecuteCommunityPluginFrame(audio, response.Enabled, delta, position, lineIndex, layoutWidth, layoutHeight, fontScale, dpi,
+                bottomInsetDipPlugin, energy, bass, ambientPlaying, seek, motionReset, subtitleFontSize);
+            if (_hdrOutput && _count > 0 && _lyricPaperMask != null)
+                _data[40].W = 1;
+            _pluginGpu?.ReleaseCompletedUploads();
+            if (_activePluginScene is { IsDisposed: false } activePlugin)
+            {
+                _pluginGpu?.UpdateConstants(
+                    _data[0],
+                    _data[1],
+                    new(song.CoverWidth > 0 && song.CoverHeight > 0 ? 1 : 0, _hdrOutput ? 1 : 0, _hdrPeakToWhite, song.IsLightTheme ? 1 : 0),
+                    new(song.CoverWidth, song.CoverHeight, bass, dpi),
+                    _data.AsSpan(4, 10),
+                    _settings.ActiveFoliaPluginParameters.PluginId == activePlugin.Plugin.Id
+                        ? _settings.ActiveFoliaPluginParameters.Slots
+                        : activePlugin.PrepareParameters.Slots,
+                    _pluginBandsBuffer,
+                    _pluginFeaturesBuffer);
+            }
+            _data.AsSpan().CopyTo(new Span<Vector4>(_mappedFrame, _data.Length));
+            return;
+        }
         if (modeId == FoliaModeId.Lumiere)
         {
             _lumiere.Update(_settings, new Span<Vector4>(_lightData, 52), song, _stagePosition, _size.Width, _size.Height, bass, response);
@@ -927,11 +932,11 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
         if (_disposed)
             return;
         _disposed = true;
-        GpuGraphics.DisposeResource(_pluginGpu);
-        _pluginGpu = null;
-        DisposeActivePluginScene();
         try { _preparation.Dispose(); }
         catch (Exception error) { App.WriteCrashLog("Folia preparation shutdown", error.Message, error); }
+        DisposeActivePluginScene();
+        GpuGraphics.DisposeResource(_pluginGpu);
+        _pluginGpu = null;
         _upload?.Dispose();
         _activeScene?.Dispose();
         _upload = _activeScene = null;

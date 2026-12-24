@@ -125,7 +125,7 @@ internal sealed class FoliaModePlan
 
 internal sealed class FoliaPreparedScene(FoliaSceneRequest request, FoliaTextAtlas? atlas,
     FoliaModePlan? plan, Vector3[] colors, Exception? error = null, FoliaSong? renderedSong = null,
-    FoliaPluginScene? pluginScene = null) : IDisposable
+    FoliaPluginScene? pluginScene = null, FoliaPluginGpuPackage? pluginGpuPackage = null) : IDisposable
 {
     internal FoliaSceneRequest Request { get; } = request;
     internal FoliaTextAtlas? Atlas { get; } = atlas;
@@ -134,15 +134,19 @@ internal sealed class FoliaPreparedScene(FoliaSceneRequest request, FoliaTextAtl
     internal Exception? Error { get; } = error;
     internal FoliaSong Song { get; } = renderedSong ?? request.Song;
     private FoliaPluginScene? _pluginScene = pluginScene;
+    private FoliaPluginGpuPackage? _pluginGpuPackage = pluginGpuPackage;
     private FoliaTextAtlas? _owner = atlas?.Retain();
 
     internal FoliaPluginScene? PluginScene => Volatile.Read(ref _pluginScene);
     internal FoliaPluginScene? TakePluginScene() => Interlocked.Exchange(ref _pluginScene, null);
+    internal FoliaPluginGpuPackage? TakePluginGpuPackage() => Interlocked.Exchange(ref _pluginGpuPackage, null);
 
     public void Dispose()
     {
         var pluginScene = Interlocked.Exchange(ref _pluginScene, null);
         pluginScene?.Dispose();
+        var pluginGpuPackage = Interlocked.Exchange(ref _pluginGpuPackage, null);
+        pluginGpuPackage?.Dispose();
         Interlocked.Exchange(ref _owner, null)?.ReleaseLease();
     }
 }
@@ -154,8 +158,8 @@ internal sealed class FoliaScenePreparation : IDisposable
     internal FoliaGlyphStore Store { get; }
     private readonly bool _ownsStore;
     private readonly Guid _probeWindowId;
-    private readonly Action<FoliaSceneRequest, CancellationToken>? _preparePipelines;
-    internal FoliaScenePreparation(FoliaGlyphStore? store = null, Action<FoliaSceneRequest, CancellationToken>? preparePipelines = null, Guid probeWindowId = default)
+    private readonly Func<FoliaSceneRequest, CancellationToken, FoliaPluginGpuPackage?>? _preparePipelines;
+    internal FoliaScenePreparation(FoliaGlyphStore? store = null, Func<FoliaSceneRequest, CancellationToken, FoliaPluginGpuPackage?>? preparePipelines = null, Guid probeWindowId = default)
     {
         Store = store ?? new();
         _ownsStore = store == null;
@@ -270,12 +274,13 @@ internal sealed class FoliaScenePreparation : IDisposable
             }
             var token = cancellation!.Token;
             var requested = request;
+            FoliaPluginGpuPackage? pluginGpuPackage = null;
             try
             {
                 // Requests already coalesce into _pending, and obsolete work is cancellable.
                 // An isolated mode/background change must not pay a debounce interval.
                 token.ThrowIfCancellationRequested();
-                _preparePipelines?.Invoke(request, token);
+                pluginGpuPackage = _preparePipelines?.Invoke(request, token);
                 string? sceneId = request.Mode == "machi" ? request.ResolveMachiScene() : null;
                 // Drop a superseded worker preview before decoding a third mesh.
                 // The render worker owns an independent reference to its active plan.
@@ -354,15 +359,21 @@ internal sealed class FoliaScenePreparation : IDisposable
                     _cover = default;
                     _colors = [];
                 }
-                var result = new FoliaPreparedScene(requested, _atlas, _plan, _colors, renderedSong: request.Song, pluginScene: pluginScene);
+                var result = new FoliaPreparedScene(requested, _atlas, _plan, _colors, renderedSong: request.Song, pluginScene: pluginScene, pluginGpuPackage: pluginGpuPackage);
+                pluginGpuPackage = null;
                 lock (_gate)
                     if (!_stopped && !token.IsCancellationRequested)
                         Interlocked.Exchange(ref _ready, result)?.Dispose();
                     else result.Dispose();
             }
-            catch (Exception caughtException) when (token.IsCancellationRequested) { AppLog.Caught(caughtException); }
+            catch (Exception caughtException) when (token.IsCancellationRequested)
+            {
+                pluginGpuPackage?.Dispose();
+                AppLog.Caught(caughtException);
+            }
             catch (Exception error)
             {
+                pluginGpuPackage?.Dispose();
                 AppLog.Caught(error);
                 lock (_gate)
                     if (!_stopped && !token.IsCancellationRequested)

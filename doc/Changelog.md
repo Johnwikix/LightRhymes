@@ -2,6 +2,14 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-24 修复辞曲新境社区插件共享背景、着色器隔离与线性色域
+
+- `Effects/Folia/FoliaPluginGpuResources.cs`、`Effects/Folia/FoliaScenePreparation.cs`、`Effects/Folia/FoliaGpuEffect.Preparation.cs`、`Effects/Folia/FoliaGpuEffect.Plugins.cs` 将插件编译着色器与静态纹理拆为不可变 `FoliaPluginGpuPackage`（后台线程创建、渲染线程在帧屏障后原子切换并释放旧包），修复切回无着色器插件（如 `tilt`）时残留旧插件 `bg.hlsl`/`post.hlsl` 覆盖共享背景的问题及跨线程提前 `Dispose` 隐患；`RecordCommunityPluginStage` 校对 `ActiveContentHash` 并为纯后处理插件补齐 `_scratch` 的 `Resize`。
+- `Effects/Folia/FoliaGpuEffect.cs` 移除社区插件 `PrepareFrame` 早返回分支，使其与内置模式共用 `_data[0..25]`、`ResizeLatent()`、`_latent.Update()`、`_geometry.ClearLegacyAudio()/SampleLegacyAudio()`、`WriteTuning()`（`_data[30..37]`）以及 `_data[26,28,29,38,39]` 清零路径，修复 `latent` 缺参数/空目标、`nomand` 参数全零、`wenflash` `NativeLyric.x == 5` 残留与运行时故障后的空引用风险；`Dispose()` 先停止准备线程再释放 `_pluginGpu`。
+- `Effects/Folia/FoliaGpuEffect.NativeStages.cs`、`Effects/Folia/FoliaGpuEffect.Transition.cs` 新增按 `FoliaSceneRequest` 判断的 `UsesSharedBackground` 重载，避免 `backgroundMode: "replace"` 插件在切换或切歌时误置 `_captureBackground` 导致场景提交死锁。
+- `Effects/Folia/FoliaPluginGpuResources.cs`、`Effects/Folia/Shaders/PluginApi.hlsl`、`Rendering/ShaderCompiler.Plugin.cs` 将传给插件着色器的 `_fpPalette` 与 `FoliaCover(uv)` 统一解码至线性 Rec.709，并在 `ShaderCompiler.Plugin` 缓存键中纳入 `PluginApi.hlsl` 哈希与 `v2` 版本号（PSO 缓存键同步升至 `v2`）。
+- 恢复误删的样例目录 `doc/FoliaModeSamples/`。
+
 ## 2026-12-24 辞曲新境社区歌词模式插件系统与倾斜模式样例化
 
 - 新增基于 **QuickJS-ng v0.19.0**（纯 C 沙箱，无 `eval`/`Function`/WASM/异步/IO）的原生桥接 `Native/FoliaScript/`（`Spectrum.FoliaScript.dll`）与托管封装 `Effects/Folia/Scripting/`，固定依赖与校验锁位于 `External/Folia/quickjs-ng/`；每帧经单次 `FoliaScript_Frame` 调用在 C 侧直接写入 112 字节 `FoliaInstance`，支持软预算（2 ms）/硬超时（8 ms）与取消隔离。

@@ -24,6 +24,13 @@ internal static partial class ShaderCompiler
     private static readonly LinkedList<(string Key, byte[] Bytes)> PluginMemLru = new();
     private static long _pluginMemBytes;
 
+    private static readonly Lazy<(string Source, string Hash)> PluginApiInfo = new(() =>
+    {
+        string source = FoliaShaderLibrary.Load("PluginApi");
+        string hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(source)))[..16];
+        return (source, hash);
+    });
+
     /// <summary>Compiles an untrusted community Folia plugin pixel shader strictly from source with sandboxed includes and reflection validation.</summary>
     internal static byte[] CompilePluginPixelShader(
         FoliaPluginShaderSource shader,
@@ -31,7 +38,8 @@ internal static partial class ShaderCompiler
         CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        string cacheKey = $"{shader.SourceCompileHash}/{(isPostPass ? "post" : "bg")}/v1";
+        var (apiSource, apiHash) = PluginApiInfo.Value;
+        string cacheKey = $"{shader.SourceCompileHash}/{apiHash}/{(isPostPass ? "post" : "bg")}/v2";
 
         lock (PluginCacheGate)
         {
@@ -53,7 +61,6 @@ internal static partial class ShaderCompiler
         }
 
         token.ThrowIfCancellationRequested();
-        string apiSource = FoliaShaderLibrary.Load("PluginApi");
         var wrapped = new StringBuilder(apiSource.Length + shader.EntrySource.Length + 512);
         wrapped.AppendLine(apiSource);
         wrapped.AppendLine("#line 1 \"" + shader.EntryRelativePath.Replace('"', '_') + "\"");

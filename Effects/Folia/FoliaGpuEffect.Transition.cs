@@ -22,7 +22,7 @@ internal sealed unsafe partial class FoliaGpuEffect
         _transitionPending = false;
         _captureBackground = false;
         if (_holdBackground) CommitBackgroundTransition();
-        if (!UsesSharedBackground(NativeStage(request.Mode)) || !UsesSharedBackground(NativeStage(_activeRequest.Mode)))
+        if (!UsesSharedBackground(request) || (_hasScene && !UsesSharedBackground(_activeRequest)))
         {
             _backgroundAlpha = 0;
             return;

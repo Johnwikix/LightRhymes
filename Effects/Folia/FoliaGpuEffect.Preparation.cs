@@ -215,7 +215,23 @@ internal sealed unsafe partial class FoliaGpuEffect
             _metaphor = plan.Metaphor;
             _nebbia = plan.Nebbia;
             _wenflash = plan.Wenflash;
-            ReplaceActivePluginScene(scene.TakePluginScene());
+            var nextPluginScene = scene.TakePluginScene();
+            var nextPluginGpu = scene.TakePluginGpuPackage();
+            ReplaceActivePluginScene(nextPluginScene);
+            if (nextPluginScene is null || (nextPluginScene.Plugin.BackgroundShader == null && nextPluginScene.Plugin.PostShader == null && nextPluginScene.Plugin.Textures.Count == 0))
+            {
+                nextPluginGpu?.Dispose();
+                _pluginGpu?.SetActivePackage(null);
+            }
+            else if (nextPluginGpu is not null)
+            {
+                _pluginGpu?.SetActivePackage(nextPluginGpu);
+            }
+            else if (_pluginGpu is { } gpu && !string.Equals(gpu.ActiveContentHash, nextPluginScene.Plugin.ContentHash, StringComparison.Ordinal))
+            {
+                // Defensive: never retain a mismatched plugin's shaders.
+                gpu.SetActivePackage(null);
+            }
             _latent.SetPalette(request.Song, scene.Colors);
             _activeRequest = request;
             CommitBackgroundTransition();

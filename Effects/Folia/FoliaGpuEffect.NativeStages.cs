@@ -55,6 +55,12 @@ internal sealed unsafe partial class FoliaGpuEffect
     private static bool UsesSharedBackground(FoliaNativeStage stage) =>
         stage is FoliaNativeStage.None or FoliaNativeStage.Wenflash;
 
+    private static bool UsesSharedBackground(in FoliaSceneRequest request) =>
+        request.Plugin is { } plugin
+            ? plugin.Capabilities.UsesSharedBackground
+                && plugin.BackgroundMode != Service.FoliaPlugins.FoliaPluginBackgroundMode.Replace
+            : UsesSharedBackground(NativeStage(request.Mode));
+
     private void PrepareNativePipelines(FoliaNativeStage stage, CancellationToken token)
     {
         switch (stage)

@@ -57,6 +57,7 @@ internal sealed unsafe partial class FoliaGpuEffect
     {
         var previous = _activePluginScene;
         _activePluginScene = null;
+        _pluginGpu?.SetActivePackage(null);
         if (previous is not null)
         {
             previous.TryEndProbeCleanly();
@@ -291,7 +292,9 @@ internal sealed unsafe partial class FoliaGpuEffect
             commands.ResourceBarrierTransition(_textures[3]!, ResourceStates.RenderTarget, ResourceStates.PixelShaderResource);
         }
 
-        if (_pluginGpu is { HasBackgroundShader: true } pgBg)
+        if (pluginScene.Plugin.BackgroundShader != null
+            && _pluginGpu is { HasBackgroundShader: true } pgBg
+            && string.Equals(pgBg.ActiveContentHash, pluginScene.Plugin.ContentHash, StringComparison.Ordinal))
         {
             pgBg.Resize(_size.Width, _size.Height);
             pgBg.RecordBackgroundPass(commands, _textures[3]!, Rtv(0), _textures[1]!, _lyricPaperMask,
@@ -343,8 +346,11 @@ internal sealed unsafe partial class FoliaGpuEffect
             commands.ResourceBarrierTransition(_textures[3]!, ResourceStates.RenderTarget, ResourceStates.PixelShaderResource);
         }
 
-        if (_pluginGpu is { HasPostShader: true } pgPost)
+        if (pluginScene.Plugin.PostShader != null
+            && _pluginGpu is { HasPostShader: true } pgPost
+            && string.Equals(pgPost.ActiveContentHash, pluginScene.Plugin.ContentHash, StringComparison.Ordinal))
         {
+            pgPost.Resize(_size.Width, _size.Height);
             pgPost.RecordPostPass(commands, _textures[3]!, Rtv(0), _textures[1]!, _lyricPaperMask);
             SetFoliaState(commands);
             Bind(commands, 0);

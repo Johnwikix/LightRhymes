@@ -10,6 +10,75 @@ using WinExSpectrumTest.Service.FoliaPlugins;
 
 namespace WinExSpectrumTest.Effects.Folia;
 
+/// <summary>Immutable per-plugin compiled shaders and staged static textures created off-thread and committed on the render thread.</summary>
+internal sealed class FoliaPluginGpuPackage : IDisposable
+{
+    private int _disposed;
+
+    internal string ContentHash { get; }
+    internal ID3D12PipelineState? BgPso { get; set; }
+    internal ID3D12PipelineState? PostPso { get; set; }
+    internal readonly ID3D12Resource?[] UserTextures = new ID3D12Resource?[4];
+    internal readonly ID3D12Resource?[] UserUploads = new ID3D12Resource?[4];
+    internal readonly bool[] UserPending = new bool[4];
+    internal readonly int[] UserWidths = new int[4];
+    internal readonly int[] UserHeights = new int[4];
+    internal readonly Format[] UserFormats = new Format[4];
+
+    internal bool HasBackgroundShader => BgPso is not null;
+    internal bool HasPostShader => PostPso is not null;
+
+    internal FoliaPluginGpuPackage(string contentHash)
+    {
+        ContentHash = contentHash;
+    }
+
+    internal void UploadPendingTextures(ID3D12GraphicsCommandList commands)
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            if (!UserPending[i] || UserTextures[i] is null || UserUploads[i] is null) continue;
+            uint pitch = (uint)((UserWidths[i] * 4 + 255) & ~255);
+            commands.CopyTextureRegion(new TextureCopyLocation(UserTextures[i]!, 0), 0, 0, 0,
+                new TextureCopyLocation(UserUploads[i]!, new PlacedSubresourceFootPrint
+                {
+                    Footprint = new SubresourceFootPrint(UserFormats[i], (uint)UserWidths[i], (uint)UserHeights[i], 1, pitch)
+                }), null);
+            commands.ResourceBarrierTransition(UserTextures[i]!, ResourceStates.CopyDest, ResourceStates.PixelShaderResource);
+            UserPending[i] = false;
+        }
+    }
+
+    internal void ReleaseCompletedUploads()
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            if (!UserPending[i] && UserUploads[i] is not null)
+            {
+                GpuGraphics.DisposeResource(UserUploads[i]);
+                UserUploads[i] = null;
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        GpuGraphics.DisposeResource(BgPso);
+        GpuGraphics.DisposeResource(PostPso);
+        BgPso = null;
+        PostPso = null;
+        for (int i = 0; i < 4; i++)
+        {
+            GpuGraphics.DisposeResource(UserTextures[i]);
+            GpuGraphics.DisposeResource(UserUploads[i]);
+            UserTextures[i] = null;
+            UserUploads[i] = null;
+            UserPending[i] = false;
+        }
+    }
+}
+
 /// <summary>Isolated D3D12 root signature, 16-entry SRV heap, scratch target, and PSO cache for community plugin shaders.
 /// Never modifies FoliaGpuEffect's built-in _root or 36-slot _srv heap.</summary>
 internal sealed unsafe class FoliaPluginGpuResources : IDisposable
@@ -33,19 +102,13 @@ internal sealed unsafe class FoliaPluginGpuResources : IDisposable
 
     private ID3D12Resource? _scratch;
     private int _width, _height;
-    private ID3D12PipelineState? _bgPso;
-    private ID3D12PipelineState? _postPso;
-    private string _boundContentHash = "";
-    private readonly ID3D12Resource?[] _userTextures = new ID3D12Resource?[4];
-    private readonly ID3D12Resource?[] _userUploads = new ID3D12Resource?[4];
-    private readonly bool[] _userPending = new bool[4];
-    private readonly int[] _userWidths = new int[4];
-    private readonly int[] _userHeights = new int[4];
-    private readonly Format[] _userFormats = new Format[4];
+    private FoliaPluginGpuPackage? _activePackage;
+    private volatile string _activeContentHash = "";
     private bool _disposed;
 
-    internal bool HasBackgroundShader => _bgPso is not null;
-    internal bool HasPostShader => _postPso is not null;
+    internal string ActiveContentHash => _activeContentHash;
+    internal bool HasBackgroundShader => _activePackage is { HasBackgroundShader: true };
+    internal bool HasPostShader => _activePackage is { HasPostShader: true };
 
     internal FoliaPluginGpuResources(ID3D12Device device, long pipelineGeneration)
     {
@@ -79,52 +142,49 @@ internal sealed unsafe class FoliaPluginGpuResources : IDisposable
             ]), out _rootLayoutKey);
     }
 
-    internal void PreparePlugin(FoliaPluginDefinition plugin, CancellationToken token)
+    /// <summary>Creates an isolated package of compiled shaders and staged static textures off-thread. Never mutates or disposes the active package.</summary>
+    internal FoliaPluginGpuPackage? CreatePackage(FoliaPluginDefinition plugin, CancellationToken token)
     {
-        if (string.Equals(_boundContentHash, plugin.ContentHash, StringComparison.Ordinal))
-            return;
+        if (plugin.BackgroundShader == null && plugin.PostShader == null && plugin.Textures.Count == 0)
+            return null;
 
-        ID3D12PipelineState? nextBg = null;
-        ID3D12PipelineState? nextPost = null;
+        var package = new FoliaPluginGpuPackage(plugin.ContentHash);
         try
         {
             if (plugin.BackgroundShader is { } bg)
             {
                 byte[] ps = ShaderCompiler.CompilePluginPixelShader(bg, isPostPass: false, token);
-                nextBg = CreatePso(ps, $"{bg.SourceCompileHash}/bg");
+                package.BgPso = CreatePso(ps, $"{bg.SourceCompileHash}/bg");
             }
             if (plugin.PostShader is { } post)
             {
                 byte[] ps = ShaderCompiler.CompilePluginPixelShader(post, isPostPass: true, token);
-                nextPost = CreatePso(ps, $"{post.SourceCompileHash}/post");
+                package.PostPso = CreatePso(ps, $"{post.SourceCompileHash}/post");
             }
+            foreach (var tex in plugin.Textures)
+            {
+                token.ThrowIfCancellationRequested();
+                if ((uint)tex.Slot >= 4u || tex.Decoded is null) continue;
+                StageTexture(package, tex.Slot, tex.Decoded,
+                    tex.ColorSpace == FoliaPluginTextureColorSpace.Linear ? Format.R8G8B8A8_UNorm : Format.R8G8B8A8_UNorm_SRgb);
+            }
+            return package;
         }
         catch
         {
-            GpuGraphics.DisposeResource(nextBg);
-            GpuGraphics.DisposeResource(nextPost);
+            package.Dispose();
             throw;
         }
+    }
 
-        GpuGraphics.DisposeResource(_bgPso);
-        GpuGraphics.DisposeResource(_postPso);
-        _bgPso = nextBg;
-        _postPso = nextPost;
-        _boundContentHash = plugin.ContentHash;
-
-        // Stage static RGBA8/SRGB textures (up to 4 slots).
-        for (int i = 0; i < 4; i++)
-        {
-            GpuGraphics.DisposeResource(_userTextures[i]);
-            GpuGraphics.DisposeResource(_userUploads[i]);
-            _userTextures[i] = _userUploads[i] = null;
-            _userPending[i] = false;
-        }
-        foreach (var tex in plugin.Textures)
-        {
-            if ((uint)tex.Slot >= 4u || tex.Decoded is null) continue;
-            StageTexture(tex.Slot, tex.Decoded, tex.ColorSpace == FoliaPluginTextureColorSpace.Linear ? Format.R8G8B8A8_UNorm : Format.R8G8B8A8_UNorm_SRgb);
-        }
+    /// <summary>Commits a prepared package on the render thread after the preceding-frame GPU fence (or during Dispose).</summary>
+    internal void SetActivePackage(FoliaPluginGpuPackage? next)
+    {
+        var previous = _activePackage;
+        if (ReferenceEquals(previous, next)) return;
+        _activePackage = next;
+        _activeContentHash = next?.ContentHash ?? "";
+        previous?.Dispose();
     }
 
     private ID3D12PipelineState CreatePso(byte[] psBytecode, string key)
@@ -142,10 +202,10 @@ internal sealed unsafe class FoliaPluginGpuResources : IDisposable
             RasterizerState = new() { CullMode = CullMode.None, FillMode = FillMode.Solid },
             DepthStencilState = new() { DepthEnable = false, StencilEnable = false }
         };
-        return GpuPipelineCache.CreateBackgroundGraphics(_device, desc, $"FoliaPlugin/{_rootLayoutKey}/v1/{key}", _pipelineGeneration);
+        return GpuPipelineCache.CreateBackgroundGraphics(_device, desc, $"FoliaPlugin/{_rootLayoutKey}/v2/{key}", _pipelineGeneration);
     }
 
-    private void StageTexture(int slot, FoliaPluginDecodedTexture decoded, Format format)
+    private void StageTexture(FoliaPluginGpuPackage package, int slot, FoliaPluginDecodedTexture decoded, Format format)
     {
         int rowBytes = decoded.Width * 4;
         uint pitch = (uint)((rowBytes + 255) & ~255);
@@ -157,12 +217,12 @@ internal sealed unsafe class FoliaPluginGpuResources : IDisposable
         upload.Unmap(0);
         var tex = _device.CreateCommittedResource(new HeapProperties(HeapType.Default), HeapFlags.None,
             ResourceDescription.Texture2D(format, (uint)decoded.Width, (uint)decoded.Height, 1, 1), ResourceStates.CopyDest);
-        _userUploads[slot] = upload;
-        _userTextures[slot] = tex;
-        _userWidths[slot] = decoded.Width;
-        _userHeights[slot] = decoded.Height;
-        _userFormats[slot] = format;
-        _userPending[slot] = true;
+        package.UserUploads[slot] = upload;
+        package.UserTextures[slot] = tex;
+        package.UserWidths[slot] = decoded.Width;
+        package.UserHeights[slot] = decoded.Height;
+        package.UserFormats[slot] = format;
+        package.UserPending[slot] = true;
     }
 
     internal void Resize(int width, int height)
@@ -177,32 +237,12 @@ internal sealed unsafe class FoliaPluginGpuResources : IDisposable
         _device.CreateRenderTargetView(_scratch, null, _rtvHeap.GetCPUDescriptorHandleForHeapStart());
     }
 
-    internal void UploadPendingTextures(ID3D12GraphicsCommandList commands)
-    {
-        for (int i = 0; i < 4; i++)
-        {
-            if (!_userPending[i] || _userTextures[i] is null || _userUploads[i] is null) continue;
-            uint pitch = (uint)((_userWidths[i] * 4 + 255) & ~255);
-            commands.CopyTextureRegion(new TextureCopyLocation(_userTextures[i]!, 0), 0, 0, 0,
-                new TextureCopyLocation(_userUploads[i]!, new PlacedSubresourceFootPrint
-                {
-                    Footprint = new SubresourceFootPrint(_userFormats[i], (uint)_userWidths[i], (uint)_userHeights[i], 1, pitch)
-                }), null);
-            commands.ResourceBarrierTransition(_userTextures[i]!, ResourceStates.CopyDest, ResourceStates.PixelShaderResource);
-            _userPending[i] = false;
-        }
-    }
+    internal void ReleaseCompletedUploads() => _activePackage?.ReleaseCompletedUploads();
 
-    internal void ReleaseCompletedUploads()
+    private static float SrgbToLinear(float c)
     {
-        for (int i = 0; i < 4; i++)
-        {
-            if (!_userPending[i] && _userUploads[i] is not null)
-            {
-                GpuGraphics.DisposeResource(_userUploads[i]);
-                _userUploads[i] = null;
-            }
-        }
+        float v = MathF.Max(c, 0f);
+        return v <= 0.04045f ? v / 12.92f : MathF.Pow((v + 0.055f) / 1.055f, 2.4f);
     }
 
     internal void UpdateConstants(
@@ -220,7 +260,17 @@ internal sealed unsafe class FoliaPluginGpuResources : IDisposable
         _frameMapped[2] = flags;
         _frameMapped[3] = media;
         for (int i = 0; i < 10; i++)
-            _frameMapped[4 + i] = i < palette.Length ? palette[i] : Vector4.Zero;
+        {
+            if (i < palette.Length)
+            {
+                var p = palette[i];
+                _frameMapped[4 + i] = new Vector4(SrgbToLinear(p.X), SrgbToLinear(p.Y), SrgbToLinear(p.Z), p.W);
+            }
+            else
+            {
+                _frameMapped[4 + i] = Vector4.Zero;
+            }
+        }
         for (int i = 0; i < 32; i++)
             _frameMapped[14 + i] = i < parameters.Length ? parameters[i] : Vector4.Zero;
 
@@ -243,8 +293,8 @@ internal sealed unsafe class FoliaPluginGpuResources : IDisposable
         ID3D12Resource? coverageTex,
         bool overlay)
     {
-        if (_bgPso is null || _scratch is null) return;
-        UploadPendingTextures(commands);
+        if (_activePackage is not { BgPso: { } bgPso } pkg || _scratch is null) return;
+        pkg.UploadPendingTextures(commands);
 
         if (overlay)
         {
@@ -259,8 +309,8 @@ internal sealed unsafe class FoliaPluginGpuResources : IDisposable
             commands.ResourceBarrierTransition(stageTex, ResourceStates.PixelShaderResource, ResourceStates.RenderTarget);
         }
 
-        WriteDescriptors(0, overlay ? _scratch : coverTex, coverTex, coverageTex);
-        ExecutePass(commands, _bgPso, stageRtv, 0);
+        WriteDescriptors(0, pkg, overlay ? _scratch : coverTex, coverTex, coverageTex);
+        ExecutePass(commands, bgPso, stageRtv, 0);
         commands.ResourceBarrierTransition(stageTex, ResourceStates.RenderTarget, ResourceStates.PixelShaderResource);
     }
 
@@ -271,8 +321,8 @@ internal sealed unsafe class FoliaPluginGpuResources : IDisposable
         ID3D12Resource coverTex,
         ID3D12Resource? coverageTex)
     {
-        if (_postPso is null || _scratch is null) return;
-        UploadPendingTextures(commands);
+        if (_activePackage is not { PostPso: { } postPso } pkg || _scratch is null) return;
+        pkg.UploadPendingTextures(commands);
 
         commands.ResourceBarrierTransition(stageTex, ResourceStates.PixelShaderResource, ResourceStates.CopySource);
         commands.ResourceBarrierTransition(_scratch, ResourceStates.PixelShaderResource, ResourceStates.CopyDest);
@@ -280,12 +330,12 @@ internal sealed unsafe class FoliaPluginGpuResources : IDisposable
         commands.ResourceBarrierTransition(stageTex, ResourceStates.CopySource, ResourceStates.RenderTarget);
         commands.ResourceBarrierTransition(_scratch, ResourceStates.CopyDest, ResourceStates.PixelShaderResource);
 
-        WriteDescriptors(1, _scratch, coverTex, coverageTex);
-        ExecutePass(commands, _postPso, stageRtv, 1);
+        WriteDescriptors(1, pkg, _scratch, coverTex, coverageTex);
+        ExecutePass(commands, postPso, stageRtv, 1);
         commands.ResourceBarrierTransition(stageTex, ResourceStates.RenderTarget, ResourceStates.PixelShaderResource);
     }
 
-    private void WriteDescriptors(int tableIndex, ID3D12Resource sourceTex, ID3D12Resource coverTex, ID3D12Resource? coverageTex)
+    private void WriteDescriptors(int tableIndex, FoliaPluginGpuPackage pkg, ID3D12Resource sourceTex, ID3D12Resource coverTex, ID3D12Resource? coverageTex)
     {
         var baseHandle = _srvHeap.GetCPUDescriptorHandleForHeapStart() + tableIndex * 8 * _srvStride;
         _device.CreateShaderResourceView(sourceTex, null, baseHandle + 0 * _srvStride);
@@ -293,7 +343,7 @@ internal sealed unsafe class FoliaPluginGpuResources : IDisposable
         _device.CreateShaderResourceView(coverageTex ?? coverTex, null, baseHandle + 2 * _srvStride);
         _device.CreateShaderResourceView(coverTex, null, baseHandle + 3 * _srvStride);
         for (int i = 0; i < 4; i++)
-            _device.CreateShaderResourceView(_userTextures[i] ?? coverTex, null, baseHandle + (4 + i) * _srvStride);
+            _device.CreateShaderResourceView(pkg.UserTextures[i] ?? coverTex, null, baseHandle + (4 + i) * _srvStride);
     }
 
     private void ExecutePass(ID3D12GraphicsCommandList commands, ID3D12PipelineState pso, CpuDescriptorHandle target, int tableIndex)
@@ -315,14 +365,8 @@ internal sealed unsafe class FoliaPluginGpuResources : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        GpuGraphics.DisposeResource(_bgPso);
-        GpuGraphics.DisposeResource(_postPso);
+        SetActivePackage(null);
         GpuGraphics.DisposeResource(_scratch);
-        for (int i = 0; i < 4; i++)
-        {
-            GpuGraphics.DisposeResource(_userTextures[i]);
-            GpuGraphics.DisposeResource(_userUploads[i]);
-        }
         GpuGraphics.DisposeResource(_frameCb);
         GpuGraphics.DisposeResource(_audioCb);
         GpuGraphics.DisposeResource(_srvHeap);
