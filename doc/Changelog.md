@@ -9,6 +9,8 @@
 - `Effects/Folia/FoliaGpuEffect.NativeStages.cs`、`Effects/Folia/FoliaGpuEffect.Transition.cs` 新增按 `FoliaSceneRequest` 判断的 `UsesSharedBackground` 重载，避免 `backgroundMode: "replace"` 插件在切换或切歌时误置 `_captureBackground` 导致场景提交死锁。
 - `Effects/Folia/FoliaPluginGpuResources.cs`、`Effects/Folia/Shaders/PluginApi.hlsl`、`Rendering/ShaderCompiler.Plugin.cs` 将传给插件着色器的 `_fpPalette` 与 `FoliaCover(uv)` 统一解码至线性 Rec.709，并在 `ShaderCompiler.Plugin` 缓存键中纳入 `PluginApi.hlsl` 哈希与 `v2` 版本号（PSO 缓存键同步升至 `v2`）。
 - 恢复误删的样例目录 `doc/FoliaModeSamples/`。
+- `Service/FoliaPlugins/FoliaModePluginService.cs`、`App.xaml.cs`、`VisualizerWindowManager.cs`、`ViewModel/SettingViewModel.TrayMenu.cs`、`Control/NotifyIconControl.xaml.cs` 修复重启时已选社区模式/着色器回退到文闪的问题：`InitializeAsync()` 等待首轮目录扫描完成（启动侧限 2 秒超时保护），启动恢复、窗口打开及目录变更（热重载）时统一重新解析 `ResolveFoliaSelection`，托盘菜单订阅 `CatalogChanged` 与 `EffectiveFoliaSelection`。
+- `ViewModel/SettingViewModel.TrayMenu.cs`、`Control/NotifyIconControl.xaml.cs` 修复社区模式回退时快捷菜单单选项选中态、子菜单标题及子模式快捷键循环未跟随回退目标（`EffectiveFoliaSelection.EffectiveId`）的问题（设置页选择器仍保留原请求以展示诊断与重试）；托盘展开前统一刷新菜单并在两阶段同步 `RadioMenuFlyoutItem`，避免打开期间目录重建导致错位或互斥冲突。
 
 ## 2026-12-24 辞曲新境社区歌词模式插件系统与倾斜模式样例化
 

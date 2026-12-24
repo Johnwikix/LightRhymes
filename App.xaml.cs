@@ -123,8 +123,11 @@ namespace WinExSpectrumTest
             if (!preview) _ = MediaInfoService.InitializeAsync();
             _analyzer = new SpectrumAnalyzer(captureAudio: false);
             var settings = await loadingSettings;
-            await initializingPlugins;
+            await Task.WhenAny(initializingPlugins, Task.Delay(2000));
             if (IsExiting) return;
+            var pluginCatalog = Service.FoliaPlugins.FoliaModePluginService.Shared.Current;
+            foreach (var profile in settings)
+                profile.ResolveFoliaSelection(pluginCatalog);
             if (preview)
             {
                 foreach (var profile in settings)

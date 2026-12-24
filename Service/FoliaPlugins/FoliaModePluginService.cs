@@ -25,6 +25,7 @@ internal sealed class FoliaModePluginService : IAsyncDisposable
         new BoundedChannelOptions(1) { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite });
     private readonly SemaphoreSlim _scanGate = new(1, 1);
     private readonly object _lifecycleLock = new();
+    private readonly TaskCompletionSource _initialScanCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private CancellationTokenSource? _cts;
     private Task? _worker;
@@ -76,17 +77,21 @@ internal sealed class FoliaModePluginService : IAsyncDisposable
     {
         lock (_lifecycleLock)
         {
-            if (Volatile.Read(ref _disposed) != 0 || _started) return Task.CompletedTask;
-            _started = true;
-            _cts = CancellationTokenSource.CreateLinkedTokenSource(token);
-            EnsureDirectory();
-            StartupQuarantinedEntries = _quarantine.LoadAndCheckPreviousCrash();
-            EnsureWatcher();
-            var lifeToken = _cts.Token;
-            _worker = Task.Run(() => WorkerLoopAsync(lifeToken), CancellationToken.None);
-            _signals.Writer.TryWrite(true);
+            if (Volatile.Read(ref _disposed) != 0)
+                return Task.CompletedTask;
+            if (!_started)
+            {
+                _started = true;
+                _cts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                EnsureDirectory();
+                StartupQuarantinedEntries = _quarantine.LoadAndCheckPreviousCrash();
+                EnsureWatcher();
+                var lifeToken = _cts.Token;
+                _worker = Task.Run(() => WorkerLoopAsync(lifeToken), CancellationToken.None);
+                _signals.Writer.TryWrite(true);
+            }
         }
-        return Task.CompletedTask;
+        return token.CanBeCanceled ? _initialScanCompleted.Task.WaitAsync(token) : _initialScanCompleted.Task;
     }
 
     internal Task RefreshAsync(CancellationToken token = default)
@@ -211,7 +216,11 @@ internal sealed class FoliaModePluginService : IAsyncDisposable
                 while (_signals.Reader.TryRead(out _)) { }
 
                 bool retryNeeded = await RunScanAsync(forcePublish: first, token).ConfigureAwait(false);
-                first = false;
+                if (first)
+                {
+                    first = false;
+                    _initialScanCompleted.TrySetResult();
+                }
                 if (retryNeeded)
                 {
                     int attempt = Interlocked.Increment(ref _retryAttempt) - 1;
@@ -225,6 +234,7 @@ internal sealed class FoliaModePluginService : IAsyncDisposable
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex) { AppLog.Caught(ex, "FoliaModePluginService worker loop"); }
+        finally { _initialScanCompleted.TrySetResult(); }
     }
 
     private async Task<bool> RunScanAsync(bool forcePublish, CancellationToken token)
@@ -320,6 +330,7 @@ internal sealed class FoliaModePluginService : IAsyncDisposable
         }
         _signals.Writer.TryComplete();
         cts?.Cancel();
+        _initialScanCompleted.TrySetResult();
         if (worker != null)
         {
             try { await worker.ConfigureAwait(false); }

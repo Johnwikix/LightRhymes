@@ -55,6 +55,10 @@ internal sealed partial class VisualizerWindowManager
         if (App.IsExiting) return;
         _displays.Changed += OnDisplaysChanged;
         _displays.Start();
+        Service.FoliaPlugins.FoliaModePluginService.Shared.CatalogChanged += OnFoliaPluginCatalogChanged;
+        var pluginCatalog = Service.FoliaPlugins.FoliaModePluginService.Shared.Current;
+        foreach (AppSettings profile in settings)
+            profile.ResolveFoliaSelection(pluginCatalog);
         _tray = new NotifyIconControl(this);
         // The tray menu has its own XAML root even when all visualizers are hidden.
         _trayHost = new Window { Content = _tray };
@@ -128,6 +132,7 @@ internal sealed partial class VisualizerWindowManager
 
     private async Task<MainWindow> OpenAsync(AppSettings settings, bool activate)
     {
+        settings.ResolveFoliaSelection(Service.FoliaPlugins.FoliaModePluginService.Shared.Current);
         var window = new MainWindow(settings, this, _analyzer);
         try
         {
@@ -472,6 +477,19 @@ internal sealed partial class VisualizerWindowManager
         if (!_replacingWallpaper) ReconcileDisplays();
     }
 
+    private void OnFoliaPluginCatalogChanged(Service.FoliaPlugins.FoliaPluginCatalog catalog)
+    {
+        if (App.IsExiting) return;
+        if (!_dispatcher.HasThreadAccess)
+        {
+            _dispatcher.TryEnqueue(() => OnFoliaPluginCatalogChanged(catalog));
+            return;
+        }
+        if (App.IsExiting) return;
+        foreach (MainWindow window in _windows)
+            window.Settings.ResolveFoliaSelection(catalog);
+    }
+
     private void OnDisplaysChanged(object? sender, EventArgs args)
     {
         ReconcileDisplays();
@@ -539,6 +557,7 @@ internal sealed partial class VisualizerWindowManager
                 RunCleanup(editor.Close, "Settings window shutdown");
             }
             _settingsWindow = null;
+            Service.FoliaPlugins.FoliaModePluginService.Shared.CatalogChanged -= OnFoliaPluginCatalogChanged;
             _displays.Changed -= OnDisplaysChanged;
             RunCleanup(_displays.Dispose, "Display watcher shutdown");
             foreach (MainWindow window in _windows)

@@ -75,7 +75,11 @@ public sealed partial class NotifyIconControl : UserControl
     {
         if (_disposed || App.IsExiting) return;
         RefreshPolicies();
-        if (_windowListInitialized) return;
+        if (_windowListInitialized)
+        {
+            foreach (WindowMenu menu in _windowMenus) menu.Refresh();
+            return;
+        }
         UpdateWindowList();
         _windowListInitialized = true;
         _windows.WindowsChanged += OnWindowsChanged;
@@ -299,6 +303,7 @@ public sealed partial class NotifyIconControl : UserControl
         private void OnSettingsChanged(string name)
         {
             if (name is nameof(AppSettings.VisualEffect) or nameof(AppSettings.FoliaLyricMode) or
+                nameof(AppSettings.EffectiveFoliaSelection) or
                 nameof(AppSettings.FoliaMachiScene) or nameof(AppSettings.IsLocked) or nameof(AppSettings.WallpaperEnabled))
                 QueueRefresh();
         }
@@ -335,7 +340,7 @@ public sealed partial class NotifyIconControl : UserControl
             });
         }
 
-        private void Refresh()
+        internal void Refresh()
         {
             if (Target is not { } window) return;
             _showWindow.IsEnabled = window.CanShowFromTray;
@@ -375,12 +380,71 @@ public sealed partial class NotifyIconControl : UserControl
         {
             item.IsEnabled = model.IsEnabled;
             if (item is RadioMenuFlyoutItem radio)
-                radio.IsChecked = model.IsChecked;
+            {
+                if (radio.IsChecked != model.IsChecked)
+                    radio.IsChecked = model.IsChecked;
+            }
             else if (item is MenuFlyoutSubItem submenu && model.Children is { } children)
             {
                 submenu.Text = title ?? model.Title ?? "";
-                int count = Math.Min(submenu.Items.Count, children.Count);
-                for (int i = 0; i < count; i++) RefreshSceneItem(submenu.Items[i], children[i]);
+                bool aligned = submenu.Items.Count == children.Count;
+                if (aligned)
+                {
+                    for (int i = 0; i < children.Count; i++)
+                    {
+                        if (submenu.Items[i] is MenuFlyoutItem leaf && !Equals(leaf.CommandParameter, children[i].Tag))
+                        {
+                            aligned = false;
+                            break;
+                        }
+                    }
+                }
+
+                // Two-pass update prevents radio-group mutual exclusion from clobbering the target selection.
+                RadioMenuFlyoutItem? radioToCheck = null;
+                for (int i = 0; i < submenu.Items.Count; i++)
+                {
+                    MenuFlyoutItemBase childItem = submenu.Items[i];
+                    MenuModel? childModel = null;
+                    if (aligned)
+                    {
+                        childModel = children[i];
+                    }
+                    else if (childItem is MenuFlyoutItem leaf)
+                    {
+                        for (int j = 0; j < children.Count; j++)
+                        {
+                            if (Equals(children[j].Tag, leaf.CommandParameter))
+                            {
+                                childModel = children[j];
+                                break;
+                            }
+                        }
+                    }
+
+                    if (childModel is null)
+                    {
+                        if (childItem is RadioMenuFlyoutItem staleRadio && staleRadio.IsChecked)
+                            staleRadio.IsChecked = false;
+                        continue;
+                    }
+
+                    if (childItem is RadioMenuFlyoutItem childRadio)
+                    {
+                        childRadio.IsEnabled = childModel.IsEnabled;
+                        if (childModel.IsChecked)
+                            radioToCheck = childRadio;
+                        else if (childRadio.IsChecked)
+                            childRadio.IsChecked = false;
+                    }
+                    else
+                    {
+                        RefreshSceneItem(childItem, childModel);
+                    }
+                }
+
+                if (radioToCheck is not null && !radioToCheck.IsChecked)
+                    radioToCheck.IsChecked = true;
             }
         }
 
