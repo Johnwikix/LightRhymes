@@ -795,21 +795,36 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        long totalStart = Stopwatch.GetTimestamp();
+        double detachMs = 0;
+        double drainMs = 0;
+        double effectMs = 0;
+        double leaseMs = 0;
         if (_attached)
         {
+            long stageStart = Stopwatch.GetTimestamp();
             try { _bind(0, Width, Height); } // UI-thread acknowledgement, while the UI remains free to dispatch.
             catch (Exception ex) { App.WriteCrashLog("GPU detach", ex.Message, ex); }
+            finally { detachMs = Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds; }
             _attached = false;
         }
-        try
         {
-            if (_fence != null) WaitForGpu();
+            long stageStart = Stopwatch.GetTimestamp();
+            try
+            {
+                if (_fence != null) WaitForGpu();
+            }
+            catch (Exception ex) { App.WriteCrashLog("GPU drain", ex.Message, ex); }
+            finally { drainMs = Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds; }
         }
-        catch (Exception ex) { App.WriteCrashLog("GPU drain", ex.Message, ex); }
         ReleaseGeneration();
         ReleaseSizeResources();
         DisposeAntialiasTiming();
-        DisposeResource(_effect);
+        {
+            long stageStart = Stopwatch.GetTimestamp();
+            DisposeResource(_effect);
+            effectMs = Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
+        }
         DisposeResource(_pipelines);
         DisposePipeline();
         DisposeResource(_maintenanceCommands);
@@ -822,8 +837,15 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
         DisposeResource(_fence);
         DisposeResource(_queue);
         DisposeResource(_device);
-        DisposeResource(_deviceLease);
+        {
+            long stageStart = Stopwatch.GetTimestamp();
+            DisposeResource(_deviceLease);
+            leaseMs = Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
+        }
         _gpuDone.Dispose();
+        double totalMs = Stopwatch.GetElapsedTime(totalStart).TotalMilliseconds;
+        AppLog.Info(FormattableString.Invariant(
+            $"GPU graphics disposed: total={totalMs:F1}ms, detach={detachMs:F1}ms, drain={drainMs:F1}ms, effect={effectMs:F1}ms, lease={leaseMs:F1}ms."));
     }
 
     internal void InvalidateDevice() => _deviceLease?.Invalidate();

@@ -2,6 +2,11 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-24 退出时立即隐藏可视化窗口并记录 GPU 管线释放与退出分段耗时
+
+- `MainWindow.xaml.cs`、`Helper/DesktopWallpaperHost.cs`、`VisualizerWindowManager.cs` 在保存窗口位置与调用 `PrepareToClose()` 并启动 `StopRenderingAsync()` 后，立即通过 `HideForClose()` 隐藏小组件或壁纸子窗口（壁纸恢复时 `showWindow: false` 清除 `WS_VISIBLE` 避免销毁前闪窗），在 `await Task.Yield()` 退回托盘菜单点击回调后先行释放托盘图标与宿主窗口，同时保持原有异步 GPU 队列排空与在途帧退出屏障。
+- `Rendering/GpuPipelineCache.cs`、`Rendering/GpuDeviceLease.cs`、`Rendering/GpuGraphics.cs`、`App.xaml.cs` 保持既有磁盘缓存键格式与释放顺序不变，将管线对象释放移出 `Gate` 锁并逐项计时（记录可读 GPU/驱动版本、总耗时、最大单项及 ≥100ms 的慢管线），补齐设备租约、`GpuGraphics.Dispose` 及应用退出各阶段耗时日志。
+
 ## 2026-12-23 修复第二轮 review 发现的混合模式、LRC 解析、并发竞态与探针问题
 
 - `Effects/Folia/Shaders/Machi.hlsl`、`Effects/Rayscape/RayscapeGpuEffect.cs` 将 `TidegateLyricsPS` 改为双源输出（`SV_Target0` 携带 `1.0 + ink.a` alpha 哨兵，`SV_Target1` 携带覆盖度 `ink.a`），RGB 改用 `Blend.InverseSource1Alpha`（PSO 版本键 `v6` → `v7`），修复 FP16 目标上 `1 - (1 + ink.a) = -ink.a` 负向混合破坏文字背景的问题。

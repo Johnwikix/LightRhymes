@@ -1,6 +1,7 @@
 using WinExSpectrumTest.Service;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -29,10 +30,17 @@ internal static class GpuPipelineCache
             return RenderCacheFile.DirectoryFor(name);
         }
     }
-    private static readonly Dictionary<(nint Device, string Key), ID3D12PipelineState> Pipelines = new();
+    private readonly record struct CachedPipeline(ID3D12PipelineState Pipeline, string Layout);
+    private readonly record struct DriverIdentity(string Key, string Label, bool Persistent);
+    private static readonly Dictionary<(nint Device, string Key), CachedPipeline> Pipelines = new();
     private static readonly Dictionary<((nint Device, string Key) Identity, long Generation), TaskCompletionSource> InFlight = new();
-    private static readonly Dictionary<nint, (string Key, bool Persistent)> Drivers = new();
-    private static (string Key, bool Persistent) CachedDriverIdentity(ID3D12Device device)
+    private static readonly Dictionary<nint, DriverIdentity> Drivers = new();
+    private static long _releaseTicks;
+    private static long _releasedCount;
+    internal static (long Ticks, long Count) ReleaseStats =>
+        (Interlocked.Read(ref _releaseTicks), Interlocked.Read(ref _releasedCount));
+
+    private static DriverIdentity CachedDriverIdentity(ID3D12Device device)
     {
         nint pointer = device.NativePointer;
         lock (Gate)
@@ -43,19 +51,34 @@ internal static class GpuPipelineCache
         return identity;
     }
 
-    private static (string Key, bool Persistent) ReadDriverIdentity(ID3D12Device device)
+    private static DriverIdentity ReadDriverIdentity(ID3D12Device device)
     {
-        (string, bool) identity;
         try
         {
             using var factory = DXGI.CreateDXGIFactory2<IDXGIFactory4>(false);
             using var adapter = factory.EnumAdapterByLuid<IDXGIAdapter1>(System.Runtime.CompilerServices.Unsafe.BitCast<long, Vortice.Luid>(device.AdapterLuid));
             var info = adapter.Description1;
             bool available = adapter.CheckInterfaceSupport(typeof(IDXGIDevice).GUID, out long driver).Success && driver != 0;
-            identity = (FormattableString.Invariant($"{device.AdapterLuid:X16}/{info.VendorId:X8}/{info.DeviceId:X8}/{info.SubsystemId:X8}/{info.Revision:X8}/{driver:X16}/{Environment.OSVersion.Version}"), available);
+            string key = FormattableString.Invariant($"{device.AdapterLuid:X16}/{info.VendorId:X8}/{info.DeviceId:X8}/{info.SubsystemId:X8}/{info.Revision:X8}/{driver:X16}/{Environment.OSVersion.Version}");
+            string driverVersion;
+            if (available)
+            {
+                ulong raw = unchecked((ulong)driver);
+                driverVersion = FormattableString.Invariant($"{(raw >> 48) & 0xFFFF}.{(raw >> 32) & 0xFFFF}.{(raw >> 16) & 0xFFFF}.{raw & 0xFFFF}");
+            }
+            else
+            {
+                driverVersion = "unknown";
+            }
+            string label = FormattableString.Invariant($"0x{info.VendorId:X4}:0x{info.DeviceId:X4} driver={driverVersion}");
+            return new DriverIdentity(key, label, available);
         }
-        catch (SharpGenException caughtException) { AppLog.Caught(caughtException); identity = (device.AdapterLuid.ToString(), false); }
-        return identity;
+        catch (SharpGenException caughtException)
+        {
+            AppLog.Caught(caughtException);
+            return new DriverIdentity(device.AdapterLuid.ToString(),
+                FormattableString.Invariant($"luid=0x{device.AdapterLuid:X16} driver=unknown"), false);
+        }
     }
     internal static int MemoryHits { get; private set; }
     internal static int DiskHits { get; private set; }
@@ -96,7 +119,7 @@ internal static class GpuPipelineCache
                 if (generation == _cacheGeneration && Pipelines.TryGetValue(identity, out var existing))
                 {
                     MemoryHits++;
-                    return existing.QueryInterface<ID3D12PipelineState>();
+                    return existing.Pipeline.QueryInterface<ID3D12PipelineState>();
                 }
                 if (!InFlight.TryGetValue(flightKey, out waiter))
                 {
@@ -116,7 +139,7 @@ internal static class GpuPipelineCache
                 lock (Gate)
                 {
                     if (generation == _cacheGeneration && !Pipelines.ContainsKey(identity))
-                        Pipelines.Add(identity, pipeline.QueryInterface<ID3D12PipelineState>());
+                        Pipelines.Add(identity, new CachedPipeline(pipeline.QueryInterface<ID3D12PipelineState>(), layout));
                 }
                 return pipeline;
             }
@@ -196,7 +219,7 @@ internal static class GpuPipelineCache
                 if (generation == _cacheGeneration && Pipelines.TryGetValue(identity, out var existing))
                 {
                     MemoryHits++;
-                    return existing.QueryInterface<ID3D12PipelineState>();
+                    return existing.Pipeline.QueryInterface<ID3D12PipelineState>();
                 }
                 if (!InFlight.TryGetValue(flightKey, out waiter))
                 {
@@ -215,7 +238,7 @@ internal static class GpuPipelineCache
                 lock (Gate)
                 {
                     if (generation == _cacheGeneration && !Pipelines.ContainsKey(identity))
-                        Pipelines.Add(identity, pipeline.QueryInterface<ID3D12PipelineState>());
+                        Pipelines.Add(identity, new CachedPipeline(pipeline.QueryInterface<ID3D12PipelineState>(), layout));
                 }
                 return pipeline;
             }
@@ -279,29 +302,113 @@ internal static class GpuPipelineCache
     /// the last device lease also calls this after every owning renderer has drained.</summary>
     internal static void ReleaseDeviceCache()
     {
+        List<CachedPipeline> entries;
+        string driverSummary;
+        int diskHits;
+        int created;
+        int memoryHits;
         lock (Gate)
         {
             Interlocked.Increment(ref _cacheGeneration);
-            foreach (var pipeline in Pipelines.Values) pipeline.Dispose();
+            entries = new List<CachedPipeline>(Pipelines.Count);
+            entries.AddRange(Pipelines.Values);
+            driverSummary = FormatDrivers(Drivers.Values);
+            diskHits = DiskHits;
+            created = Created;
+            memoryHits = MemoryHits;
             Pipelines.Clear();
             Drivers.Clear();
         }
+        DisposePipelines(entries, "all", driverSummary, diskHits, created, memoryHits);
     }
 
     internal static void ReleaseDeviceCache(nint devicePointer)
     {
+        List<CachedPipeline>? entries = null;
+        string driverSummary;
+        int diskHits;
+        int created;
+        int memoryHits;
         lock (Gate)
         {
             List<(nint Device, string Key)>? remove = null;
             foreach (var entry in Pipelines)
             {
                 if (entry.Key.Device != devicePointer) continue;
-                entry.Value.Dispose();
+                (entries ??= []).Add(entry.Value);
                 (remove ??= []).Add(entry.Key);
             }
             if (remove != null)
                 foreach (var key in remove) Pipelines.Remove(key);
-            Drivers.Remove(devicePointer);
+            driverSummary = Drivers.Remove(devicePointer, out var driver)
+                ? driver.Label
+                : FormattableString.Invariant($"device=0x{devicePointer:X}");
+            diskHits = DiskHits;
+            created = Created;
+            memoryHits = MemoryHits;
         }
+        if (entries != null)
+            DisposePipelines(entries, FormattableString.Invariant($"device=0x{devicePointer:X}"),
+                driverSummary, diskHits, created, memoryHits);
+    }
+
+    private static string FormatDrivers(ICollection<DriverIdentity> drivers)
+    {
+        if (drivers.Count == 0) return "none";
+        var sb = new StringBuilder();
+        foreach (var driver in drivers)
+        {
+            if (sb.Length > 0) sb.Append(", ");
+            sb.Append(driver.Label);
+        }
+        return sb.ToString();
+    }
+
+    private static void DisposePipelines(List<CachedPipeline> entries, string scope, string driverSummary,
+        int diskHits, int created, int memoryHits)
+    {
+        if (entries.Count == 0) return;
+        long totalStart = Stopwatch.GetTimestamp();
+        double maxMs = -1;
+        string maxLayout = string.Empty;
+        List<(double Ms, string Layout)>? slow = null;
+        foreach (var entry in entries)
+        {
+            long itemStart = Stopwatch.GetTimestamp();
+            try { entry.Pipeline.Dispose(); }
+            catch (Exception error) { AppLog.Caught(error, $"GPU pipeline disposal ({entry.Layout})"); }
+            double itemMs = Stopwatch.GetElapsedTime(itemStart).TotalMilliseconds;
+            if (itemMs > maxMs)
+            {
+                maxMs = itemMs;
+                maxLayout = entry.Layout;
+            }
+            if (itemMs >= 100.0)
+                (slow ??= []).Add((itemMs, entry.Layout));
+        }
+        long elapsedTicks = Stopwatch.GetTimestamp() - totalStart;
+        double totalMs = Stopwatch.GetElapsedTime(0, Math.Max(0, elapsedTicks)).TotalMilliseconds;
+        Interlocked.Add(ref _releaseTicks, Math.Max(0, elapsedTicks));
+        Interlocked.Add(ref _releasedCount, entries.Count);
+
+        var message = new StringBuilder();
+        message.Append(FormattableString.Invariant(
+            $"GPU pipeline cache release: scope={scope}, count={entries.Count}, elapsed={totalMs:F1}ms, max={maxMs:F1}ms ({maxLayout}), driver=[{driverSummary}], stats=(diskHits={diskHits}, created={created}, memoryHits={memoryHits})"));
+        if (slow != null)
+        {
+            slow.Sort(static (a, b) => b.Ms.CompareTo(a.Ms));
+            message.Append(", slow=[");
+            int limit = Math.Min(slow.Count, 8);
+            for (int i = 0; i < limit; i++)
+            {
+                if (i > 0) message.Append(", ");
+                message.Append(FormattableString.Invariant($"{slow[i].Layout}={slow[i].Ms:F1}ms"));
+            }
+            if (slow.Count > limit)
+                message.Append(FormattableString.Invariant($", ... +{slow.Count - limit} more"));
+            message.Append(']');
+        }
+        message.Append('.');
+        AppLog.Info(message.ToString());
     }
 }

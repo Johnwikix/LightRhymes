@@ -800,6 +800,16 @@ namespace WinExSpectrumTest
             }
         }
 
+        internal void HideForClose()
+        {
+            if (_wallpaperHost is not null)
+            {
+                WindowHelper.ShowWindow(this, Vanara.PInvoke.ShowWindowCommand.SW_HIDE);
+                return;
+            }
+            this.Hide();
+        }
+
         internal void ReleaseWindowResources()
         {
             _appWindow.Closing -= AppWindow_Closing;

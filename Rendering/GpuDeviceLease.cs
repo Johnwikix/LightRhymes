@@ -1,8 +1,10 @@
 using ComputeSharp;
 using ComputeSharp.Interop;
 using System;
+using System.Diagnostics;
 using System.Threading;
 using Vortice.Direct3D12;
+using WinExSpectrumTest.Service;
 
 namespace WinExSpectrumTest.Rendering;
 
@@ -123,20 +125,45 @@ internal sealed class GpuDeviceLease : IDisposable
             nint reconstructionDevice = _shared.ReconstructionDevice;
             _shared.ReconstructionDevice = 0;
             _shared.RetentionAttempted = false;
+            long totalStart = Stopwatch.GetTimestamp();
+            double reconstructionMs = 0;
+            double pipelineCacheMs = 0;
+            double deviceDisposeMs = 0;
             try
             {
-                if (reconstructionDevice != 0) TemporalReconstruction.ReleaseDevice(reconstructionDevice);
+                if (reconstructionDevice != 0)
+                {
+                    long stageStart = Stopwatch.GetTimestamp();
+                    try { TemporalReconstruction.ReleaseDevice(reconstructionDevice); }
+                    finally { reconstructionMs = Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds; }
+                }
             }
             finally
             {
                 try
                 {
-                    if (_shared.Invalidated && _current != null && _shared.DevicePointer != 0)
-                        GpuPipelineCache.ReleaseDeviceCache(_shared.DevicePointer);
-                    else
-                        GpuPipelineCache.ReleaseDeviceCache();
+                    long stageStart = Stopwatch.GetTimestamp();
+                    try
+                    {
+                        if (_shared.Invalidated && _current != null && _shared.DevicePointer != 0)
+                            GpuPipelineCache.ReleaseDeviceCache(_shared.DevicePointer);
+                        else
+                            GpuPipelineCache.ReleaseDeviceCache();
+                    }
+                    finally { pipelineCacheMs = Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds; }
                 }
-                finally { _shared.Device.Dispose(); }
+                finally
+                {
+                    long stageStart = Stopwatch.GetTimestamp();
+                    try { _shared.Device.Dispose(); }
+                    finally
+                    {
+                        deviceDisposeMs = Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
+                        double totalMs = Stopwatch.GetElapsedTime(totalStart).TotalMilliseconds;
+                        AppLog.Info(FormattableString.Invariant(
+                            $"GPU device lease released: total={totalMs:F1}ms, reconstruction={reconstructionMs:F1}ms, pipelineCache={pipelineCacheMs:F1}ms, device={deviceDisposeMs:F1}ms."));
+                    }
+                }
             }
         }
     }

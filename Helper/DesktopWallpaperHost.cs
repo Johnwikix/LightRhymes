@@ -15,7 +15,7 @@ namespace WinExSpectrumTest.Helper;
 internal sealed class DesktopWallpaperHost
 {
     private const int GwlStyle = -16, GwlExStyle = -20;
-    private const long WsChild = 0x40000000, WsPopup = 0x80000000;
+    private const long WsChild = 0x40000000, WsPopup = 0x80000000, WsVisible = 0x10000000;
     private const long WindowChrome = 0x00CF0000; // caption, sizing frame, system menu, min/max boxes
     private const long WsExAppWindow = 0x00040000, WsExToolWindow = 0x80;
     private const long WsExNoActivate = 0x08000000, WsExTransparent = 0x20;
@@ -75,7 +75,7 @@ internal sealed class DesktopWallpaperHost
         AppLog.Info($"Wallpaper restore: HWND=0x{_window:X}, parent=0x{_originalParent:X}, show={showWindow}.");
         // Restore parenting before removing WS_CHILD, as required by SetParent.
         ChangeParent(_originalParent);
-        SetStyle(GwlStyle, _style);
+        SetStyle(GwlStyle, showWindow ? _style : _style & ~WsVisible);
         SetStyle(GwlExStyle, _exStyle);
         uint flags = SwpNoActivate | SwpFrameChanged | (showWindow ? SwpShowWindow : 0u);
         Check(SetWindowPos(_window, (_exStyle & WsExTopmost) != 0 ? new IntPtr(-1) : new IntPtr(-2),

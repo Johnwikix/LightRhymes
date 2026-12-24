@@ -513,13 +513,17 @@ internal sealed partial class VisualizerWindowManager
                 RunCleanup(window.RememberWindowPlacement, "Window placement shutdown");
                 RunCleanup(() => DataJsonService.SaveSettingNow(window.Settings), "Window settings shutdown");
             }
-            await Task.WhenAll(_windows.Select(CloseOwnedWindowAsync));
+            var closingWindows = _windows.Select(CloseOwnedWindowAsync).ToArray();
             _windows.Clear();
             _activeWindow = null;
+            // Yield once so a synchronous tray-menu Exit click finishes MenuFlyout dispatch
+            // before tearing down the tray control and host window.
+            await Task.Yield();
             if (_tray is not null) RunCleanup(_tray.Dispose, "Tray icon shutdown");
             if (_trayHost is not null) RunCleanup(_trayHost.Close, "Tray host shutdown");
             _tray = null;
             _trayHost = null;
+            await Task.WhenAll(closingWindows);
         }
         finally { _sessionChanges.Release(); }
     }
@@ -527,10 +531,22 @@ internal sealed partial class VisualizerWindowManager
     private async Task CloseOwnedWindowAsync(MainWindow window)
     {
         RunCleanup(window.PrepareToClose, "Visualizer event shutdown");
-        try { await window.StopRenderingAsync(); }
+        Task stopRendering = StartRenderStop(window);
+        RunCleanup(window.HideForClose, "Visualizer hide shutdown");
+        try { await stopRendering; }
         catch (Exception error) { AppLog.Caught(error, "Visualizer render shutdown"); }
         RunCleanup(window.ReleaseWindowResources, "Visualizer resource shutdown");
         RunCleanup(window.Close, "Visualizer window shutdown");
+    }
+
+    private static Task StartRenderStop(MainWindow window)
+    {
+        try { return window.StopRenderingAsync(); }
+        catch (Exception error)
+        {
+            AppLog.Caught(error, "Visualizer render shutdown");
+            return Task.CompletedTask;
+        }
     }
 
     private static void RunCleanup(Action cleanup, string operation)

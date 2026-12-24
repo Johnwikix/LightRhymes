@@ -1,6 +1,7 @@
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using System;
+using System.Diagnostics;
 using System.Runtime;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
@@ -180,6 +181,13 @@ namespace WinExSpectrumTest
 
         private static async Task ExitAsync(int exitCode)
         {
+            long exitStarted = Stopwatch.GetTimestamp();
+            var (pipelineTicksBefore, pipelineCountBefore) = Rendering.GpuPipelineCache.ReleaseStats;
+            double windowsMs = 0;
+            double audioMs = 0;
+            double shaderCacheWaitMs = 0;
+            double warmupWaitMs = 0;
+            double mediaMs = 0;
             AppLog.Info($"Application shutdown requested; exitCode={exitCode}.");
             // Release single-instance ownership on the owning STA thread before async teardown so a
             // relaunch during shutdown is not swallowed and dropped by the exiting instance.
@@ -189,17 +197,36 @@ namespace WinExSpectrumTest
             if (_startupTask != null) await _startupTask;
             Task warmupShutdown = CleanupAsync("Shader warmup shutdown", ShaderWarmup.StopAsync);
             Task shaderMaintenance = CleanupAsync("Shader cache shutdown", Rendering.ShaderCacheMaintenance.StopAsync);
-            if (_windows is { } windows) await CleanupAsync("Window shutdown", windows.StopAsync);
+            if (_windows is { } windows)
+            {
+                long stageStart = Stopwatch.GetTimestamp();
+                await CleanupAsync("Window shutdown", windows.StopAsync);
+                windowsMs = Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
+            }
             if (_analyzer is { } analyzer)
             {
+                long stageStart = Stopwatch.GetTimestamp();
                 await CleanupAsync("Audio shutdown", analyzer.StopAsync);
                 try { analyzer.Dispose(); }
                 catch (Exception error) { AppLog.Caught(error, "Audio disposal"); }
+                audioMs = Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
             }
-            await shaderMaintenance;
-            await warmupShutdown;
-            try { await MediaInfoService.StopAsync(); }
-            catch (Exception ex) { WriteCrashLog("Media shutdown", ex.Message, ex); }
+            {
+                long stageStart = Stopwatch.GetTimestamp();
+                await shaderMaintenance;
+                shaderCacheWaitMs = Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
+            }
+            {
+                long stageStart = Stopwatch.GetTimestamp();
+                await warmupShutdown;
+                warmupWaitMs = Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
+            }
+            {
+                long stageStart = Stopwatch.GetTimestamp();
+                try { await MediaInfoService.StopAsync(); }
+                catch (Exception ex) { WriteCrashLog("Media shutdown", ex.Message, ex); }
+                mediaMs = Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
+            }
             try { Effects.Folia.FoliaPlanCache.Clear(); }
             catch (Exception error) { AppLog.Caught(error, "Folia plan cache cleanup failed."); }
             try { Effects.Folia.FoliaPendoloMesh.Clear(); }
@@ -208,7 +235,12 @@ namespace WinExSpectrumTest
             catch (Exception error) { AppLog.Caught(error, "Folia glyph cache cleanup failed."); }
             try { Effects.Folia.FoliaMachi.ClearPreload(); }
             catch (Exception error) { AppLog.Caught(error, "Folia Machi preload cleanup failed."); }
-            AppLog.Info("Application shutdown completed.");
+            var (pipelineTicksAfter, pipelineCountAfter) = Rendering.GpuPipelineCache.ReleaseStats;
+            double pipelineReleaseMs = Stopwatch.GetElapsedTime(0, Math.Max(0, pipelineTicksAfter - pipelineTicksBefore)).TotalMilliseconds;
+            long pipelineReleaseCount = Math.Max(0, pipelineCountAfter - pipelineCountBefore);
+            double totalMs = Stopwatch.GetElapsedTime(exitStarted).TotalMilliseconds;
+            AppLog.Info(FormattableString.Invariant(
+                $"Application shutdown completed: total={totalMs:F1}ms, windows={windowsMs:F1}ms, pipelineRelease={pipelineReleaseMs:F1}ms ({pipelineReleaseCount} PSOs), audio={audioMs:F1}ms, shaderCacheWait={shaderCacheWaitMs:F1}ms, warmupWait={warmupWaitMs:F1}ms, media={mediaMs:F1}ms."));
             await Task.Run(AppLog.Shutdown);
             Environment.Exit(exitCode);
         }
