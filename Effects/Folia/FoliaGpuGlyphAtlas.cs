@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Threading;
 using Vortice.Direct3D12;
 using Vortice.DXGI;
 using Vortice.Mathematics;
@@ -38,25 +39,13 @@ internal sealed unsafe class FoliaGpuGlyphAtlas : IDisposable
         if (forceCpu) return;
         try
         {
-            foreach (var format in new[] { Format.R16G16B16A16_Float, Format.R8_UNorm, Format.R32_Float, Format.R32G32B32A32_Float })
-            {
-                var support = new FeatureDataFormatSupport { Format = format };
-                if (!device.CheckFeatureSupport(Vortice.Direct3D12.Feature.FormatSupport, ref support)) return;
-                if ((support.Support2 & FormatSupport2.UnorderedAccessViewTypedStore) == 0) return;
-            }
-            _root = device.CreateRootSignature(new RootSignatureDescription1(RootSignatureFlags.None,
-                [new RootParameter1(new RootConstants(0, 0, 4), ShaderVisibility.All),
-                 new RootParameter1(RootParameterType.ShaderResourceView, new RootDescriptor1(0, 0), ShaderVisibility.All),
-                 new RootParameter1(RootParameterType.ShaderResourceView, new RootDescriptor1(1, 0), ShaderVisibility.All),
-                 new RootParameter1(RootParameterType.ShaderResourceView, new RootDescriptor1(2, 0), ShaderVisibility.All),
-                 new RootParameter1(new RootDescriptorTable1([
-                     new DescriptorRange1(DescriptorRangeType.ShaderResourceView, 3, 3, 0, 0, DescriptorRangeFlags.DataVolatile),
-                     new DescriptorRange1(DescriptorRangeType.UnorderedAccessView, 4, 0, 0, 3, DescriptorRangeFlags.DataVolatile)]), ShaderVisibility.All)]));
+            if (!SupportsGpuGlyphFormats(device)) return;
+            _root = CreateRootSignature(device);
             string source = FoliaShaderLibrary.Load("GlyphGenerator");
-            _generate = Pipeline(source, "GenerateMtsdf");
-            _correct = Pipeline(source, "CorrectMtsdf");
-            _horizontal = Pipeline(source, "ShadowHorizontal");
-            _vertical = Pipeline(source, "ShadowVertical");
+            _generate = CreatePipeline(device, _root, source, "GenerateMtsdf");
+            _correct = CreatePipeline(device, _root, source, "CorrectMtsdf");
+            _horizontal = CreatePipeline(device, _root, source, "ShadowHorizontal");
+            _vertical = CreatePipeline(device, _root, source, "ShadowVertical");
             store.SetGpuEnabled(true);
         }
         catch (Exception error)
@@ -66,9 +55,48 @@ internal sealed unsafe class FoliaGpuGlyphAtlas : IDisposable
         }
     }
 
-    private ID3D12PipelineState Pipeline(string source, string entry) => GpuPipelineCache.Create(_device,
-        new ComputePipelineStateDescription { RootSignature = _root!, ComputeShader = ShaderCompiler.Compile(source, entry, "cs_5_0") },
-        "Folia/glyph-generator/root-v5-fp32-correction/" + entry);
+    internal static bool SupportsGpuGlyphFormats(ID3D12Device device)
+    {
+        foreach (var format in new[] { Format.R16G16B16A16_Float, Format.R8_UNorm, Format.R32_Float, Format.R32G32B32A32_Float })
+        {
+            var support = new FeatureDataFormatSupport { Format = format };
+            if (!device.CheckFeatureSupport(Vortice.Direct3D12.Feature.FormatSupport, ref support)) return false;
+            if ((support.Support2 & FormatSupport2.UnorderedAccessViewTypedStore) == 0) return false;
+        }
+        return true;
+    }
+
+    internal static ID3D12RootSignature CreateRootSignature(ID3D12Device device) =>
+        device.CreateRootSignature(new RootSignatureDescription1(RootSignatureFlags.None,
+            [new RootParameter1(new RootConstants(0, 0, 4), ShaderVisibility.All),
+             new RootParameter1(RootParameterType.ShaderResourceView, new RootDescriptor1(0, 0), ShaderVisibility.All),
+             new RootParameter1(RootParameterType.ShaderResourceView, new RootDescriptor1(1, 0), ShaderVisibility.All),
+             new RootParameter1(RootParameterType.ShaderResourceView, new RootDescriptor1(2, 0), ShaderVisibility.All),
+             new RootParameter1(new RootDescriptorTable1([
+                 new DescriptorRange1(DescriptorRangeType.ShaderResourceView, 3, 3, 0, 0, DescriptorRangeFlags.DataVolatile),
+                 new DescriptorRange1(DescriptorRangeType.UnorderedAccessView, 4, 0, 0, 3, DescriptorRangeFlags.DataVolatile)]), ShaderVisibility.All)]));
+
+    internal static void WarmupPipelines(ID3D12Device device, long generation, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested || GpuPipelineCache.Generation != generation) return;
+        if (!SupportsGpuGlyphFormats(device)) return;
+        using var root = CreateRootSignature(device);
+        string source = FoliaShaderLibrary.Load("GlyphGenerator");
+        foreach (string entry in new[] { "GenerateMtsdf", "CorrectMtsdf", "ShadowHorizontal", "ShadowVertical" })
+        {
+            if (cancellationToken.IsCancellationRequested || GpuPipelineCache.Generation != generation) return;
+            using var _ = CreatePipeline(device, root, source, entry, generation);
+        }
+    }
+
+    private static ID3D12PipelineState CreatePipeline(ID3D12Device device, ID3D12RootSignature root, string source, string entry, long? backgroundGeneration = null)
+    {
+        var desc = new ComputePipelineStateDescription { RootSignature = root, ComputeShader = ShaderCompiler.Compile(source, entry, "cs_5_0") };
+        string key = "Folia/glyph-generator/root-v5-fp32-correction/" + entry;
+        return backgroundGeneration.HasValue
+            ? GpuPipelineCache.CreateBackgroundCompute(device, desc, key, backgroundGeneration.Value)
+            : GpuPipelineCache.Create(device, desc, key);
+    }
 
     internal void FinishFrame()
     {

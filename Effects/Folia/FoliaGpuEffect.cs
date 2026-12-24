@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Numerics;
 using System.Threading;
+using System.Threading.Tasks;
 using Vortice.Direct3D;
 using Vortice.Direct3D12;
 using Vortice.DXGI;
@@ -9,6 +10,7 @@ using Vortice.Mathematics;
 using WinExSpectrumTest.Audio;
 using WinExSpectrumTest.Model;
 using WinExSpectrumTest.Rendering;
+using WinExSpectrumTest.Service;
 using WinExSpectrumTest.Services;
 
 namespace WinExSpectrumTest.Effects.Folia;
@@ -172,15 +174,7 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
         _instances = _device.CreateCommittedResource(new HeapProperties(HeapType.Upload), HeapFlags.None, ResourceDescription.Buffer((ulong)(Capacity * sizeof(FoliaInstance))), ResourceStates.GenericRead);
         _mapped = _instances.Map<FoliaInstance>(0);
         _prepared = new FoliaInstance[Capacity];
-        _root = GpuPipelineCache.CreateRootSignature(_device, new RootSignatureDescription1(RootSignatureFlags.None,
-            [new RootParameter1(RootParameterType.ConstantBufferView,new RootDescriptor1(0,0),ShaderVisibility.All),
-             new RootParameter1(new RootDescriptorTable1([new DescriptorRange1(DescriptorRangeType.ShaderResourceView,5,0,0,0,DescriptorRangeFlags.None),new DescriptorRange1(DescriptorRangeType.ShaderResourceView,1,6,0,6,DescriptorRangeFlags.None),new DescriptorRange1(DescriptorRangeType.ShaderResourceView,1,8,0,7,DescriptorRangeFlags.None),new DescriptorRange1(DescriptorRangeType.ShaderResourceView,1,9,0,5,DescriptorRangeFlags.None),new DescriptorRange1(DescriptorRangeType.ShaderResourceView,1,10,0,8,DescriptorRangeFlags.None)]),ShaderVisibility.Pixel),
-             new RootParameter1(RootParameterType.ConstantBufferView,new RootDescriptor1(1,0),ShaderVisibility.All),
-             new RootParameter1(new RootConstants(2,0,1),ShaderVisibility.Vertex),
-             new RootParameter1(RootParameterType.ShaderResourceView,new RootDescriptor1(5,0),ShaderVisibility.All),
-             new RootParameter1(RootParameterType.ConstantBufferView,new RootDescriptor1(3,0),ShaderVisibility.Vertex),
-             new RootParameter1(RootParameterType.ShaderResourceView,new RootDescriptor1(7,0),ShaderVisibility.Vertex)],
-            [Sampler(0, TextureAddressMode.Clamp), Sampler(1, TextureAddressMode.Wrap)]), out _rootLayoutKey);
+        _root = CreateStageRootSignature(_device, out _rootLayoutKey);
         var initialSize = services.InitialSize;
         if (initialSize.OutputWidth > 0 && initialSize.OutputHeight > 0)
         {
@@ -306,9 +300,80 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
         }
     }
 
+    internal static ID3D12RootSignature CreateStageRootSignature(ID3D12Device device, out string rootLayoutKey) =>
+        GpuPipelineCache.CreateRootSignature(device, new RootSignatureDescription1(RootSignatureFlags.None,
+            [new RootParameter1(RootParameterType.ConstantBufferView,new RootDescriptor1(0,0),ShaderVisibility.All),
+             new RootParameter1(new RootDescriptorTable1([new DescriptorRange1(DescriptorRangeType.ShaderResourceView,5,0,0,0,DescriptorRangeFlags.None),new DescriptorRange1(DescriptorRangeType.ShaderResourceView,1,6,0,6,DescriptorRangeFlags.None),new DescriptorRange1(DescriptorRangeType.ShaderResourceView,1,8,0,7,DescriptorRangeFlags.None),new DescriptorRange1(DescriptorRangeType.ShaderResourceView,1,9,0,5,DescriptorRangeFlags.None),new DescriptorRange1(DescriptorRangeType.ShaderResourceView,1,10,0,8,DescriptorRangeFlags.None)]),ShaderVisibility.Pixel),
+             new RootParameter1(RootParameterType.ConstantBufferView,new RootDescriptor1(1,0),ShaderVisibility.All),
+             new RootParameter1(new RootConstants(2,0,1),ShaderVisibility.Vertex),
+             new RootParameter1(RootParameterType.ShaderResourceView,new RootDescriptor1(5,0),ShaderVisibility.All),
+             new RootParameter1(RootParameterType.ConstantBufferView,new RootDescriptor1(3,0),ShaderVisibility.Vertex),
+             new RootParameter1(RootParameterType.ShaderResourceView,new RootDescriptor1(7,0),ShaderVisibility.Vertex)],
+            [Sampler(0, TextureAddressMode.Clamp), Sampler(1, TextureAddressMode.Wrap)]), out rootLayoutKey);
+
+    internal static Task BeginStartupWarmup(ID3D12Device device, CancellationToken cancellationToken = default)
+    {
+        if (cancellationToken.IsCancellationRequested) return Task.CompletedTask;
+        ID3D12Device? ownedDevice = null;
+        try
+        {
+            ownedDevice = device.QueryInterface<ID3D12Device>();
+            long cacheGeneration = GpuPipelineCache.Generation;
+            var captured = ownedDevice;
+            ownedDevice = null;
+            return Task.Run(() => RunStartupWarmup(captured, cacheGeneration, cancellationToken), CancellationToken.None);
+        }
+        catch (Exception error)
+        {
+            AppLog.Caught(error, "Folia startup warmup could not start.");
+            return Task.CompletedTask;
+        }
+        finally { ownedDevice?.Dispose(); }
+    }
+
+    private static void RunStartupWarmup(ID3D12Device device, long cacheGeneration, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using (device)
+                WarmupCorePipelines(device, cacheGeneration, cancellationToken);
+        }
+        catch (Exception error)
+        {
+            AppLog.Caught(error, "Folia startup warmup failed.");
+        }
+    }
+
+    internal static void WarmupCorePipelines(ID3D12Device device, long cacheGeneration, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested || GpuPipelineCache.Generation != cacheGeneration) return;
+        using var root = CreateStageRootSignature(device, out string rootLayoutKey);
+        Action[] core =
+        [
+            () => { using var _ = CreatePipeline(device, root, rootLayoutKey, "Stage", "Fullscreen", "PS", preparation: cancellationToken, pipelineGeneration: cacheGeneration); },
+            () => { using var _ = CreatePipeline(device, root, rootLayoutKey, "Stage", "Fullscreen", "CopyPS", preparation: cancellationToken, pipelineGeneration: cacheGeneration); },
+            () => { using var _ = CreatePipeline(device, root, rootLayoutKey, "Stage", "SpriteVS", "SpritePS", sprites: true, preparation: cancellationToken, pipelineGeneration: cacheGeneration); },
+            () => { using var _ = CreatePipeline(device, root, rootLayoutKey, "Stage", "LyricCoverageVS", "LyricCoveragePS", sprites: true, preparation: cancellationToken, pipelineGeneration: cacheGeneration, target: Format.R8_UNorm); },
+            () => { using var _ = CreatePipeline(device, root, rootLayoutKey, "Stage", "Fullscreen", "VignettePS", sprites: true, preparation: cancellationToken, pipelineGeneration: cacheGeneration); },
+            () => FoliaGpuGlyphAtlas.WarmupPipelines(device, cacheGeneration, cancellationToken)
+        ];
+        Parallel.ForEach(core, new ParallelOptions { MaxDegreeOfParallelism = 4 }, action =>
+        {
+            if (cancellationToken.IsCancellationRequested || GpuPipelineCache.Generation != cacheGeneration) return;
+            try { action(); }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+            catch (Exception error) { AppLog.Caught(error, "Folia startup warmup item failed."); }
+        });
+    }
+
     private static StaticSamplerDescription Sampler(uint index, TextureAddressMode address) => new(index, Filter.MinMagMipLinear, address, address, address, 0, 0, ComparisonFunction.Never, StaticBorderColor.TransparentBlack, 0, float.MaxValue, ShaderVisibility.All, 0);
     private ID3D12PipelineState Pipeline(string file, string vs, string ps, bool sprites = false, bool temporal = false,
         bool screen = false, CancellationToken? preparation = null, Format target = Format.R16G16B16A16_Float)
+        => CreatePipeline(_device, _root, _rootLayoutKey, file, vs, ps, sprites, temporal, screen, preparation, _pipelineGeneration, target);
+
+    private static ID3D12PipelineState CreatePipeline(ID3D12Device device, ID3D12RootSignature root, string rootLayoutKey,
+        string file, string vs, string ps, bool sprites = false, bool temporal = false,
+        bool screen = false, CancellationToken? preparation = null, long pipelineGeneration = 0, Format target = Format.R16G16B16A16_Float)
     {
         preparation?.ThrowIfCancellationRequested();
         string shader = FoliaShaderLibrary.Background(file);
@@ -321,7 +386,7 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
         };
         var description = new GraphicsPipelineStateDescription
         {
-            RootSignature = _root,
+            RootSignature = root,
             VertexShader = ShaderCompiler.Compile(shader, vs, "vs_5_0"),
             PixelShader = ShaderCompiler.Compile(shader, ps, "ps_5_0"),
             PrimitiveTopologyType = PrimitiveTopologyType.Triangle,
@@ -333,11 +398,11 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
             RasterizerState = new() { CullMode = CullMode.None, FillMode = FillMode.Solid },
             DepthStencilState = new() { DepthEnable = temporal, DepthWriteMask = DepthWriteMask.All, DepthFunc = ComparisonFunction.Always, StencilEnable = false }
         };
-        string layout = $"Folia/{_rootLayoutKey}/v{pipelineVersion}/{file}/{vs}/{ps}/{sprites}/{temporal}/{screen}/{target}";
+        string layout = $"Folia/{rootLayoutKey}/v{pipelineVersion}/{file}/{vs}/{ps}/{sprites}/{temporal}/{screen}/{target}";
         preparation?.ThrowIfCancellationRequested();
         return preparation.HasValue
-            ? GpuPipelineCache.CreateBackgroundGraphics(_device, description, layout, _pipelineGeneration)
-            : GpuPipelineCache.Create(_device, description, layout);
+            ? GpuPipelineCache.CreateBackgroundGraphics(device, description, layout, pipelineGeneration)
+            : GpuPipelineCache.Create(device, description, layout);
     }
 
     public void ConfigureTemporal(bool enabled)

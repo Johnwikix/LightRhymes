@@ -145,6 +145,7 @@ namespace WinExSpectrumTest
 
             bool needsCommunityPlugin = false;
             bool hasGpuProfile = false;
+            bool hasFoliaProfile = false;
             Model.AppSettings? rayscapeProfile = null;
             foreach (var profile in settings)
             {
@@ -152,6 +153,8 @@ namespace WinExSpectrumTest
                 if (descriptor.Host == Effects.EffectHost.Gpu)
                 {
                     hasGpuProfile = true;
+                    if (descriptor.Id == Effects.Folia.FoliaGpuEffect.EffectId)
+                        hasFoliaProfile = true;
                     if (rayscapeProfile is null && descriptor.Id == Effects.Rayscape.RayscapeGpuEffect.EffectId)
                         rayscapeProfile = profile;
                 }
@@ -183,6 +186,10 @@ namespace WinExSpectrumTest
                 }
             }
 
+            Func<Vortice.Direct3D12.ID3D12Device, System.Threading.CancellationToken, Task>? foliaWarmup = hasFoliaProfile
+                ? static (device, token) => Effects.Folia.FoliaGpuEffect.BeginStartupWarmup(device, token)
+                : null;
+
             if (rayscapeProfile is not null)
             {
                 var track = MediaInfoService.CurrentTrack;
@@ -197,13 +204,15 @@ namespace WinExSpectrumTest
                 _ = ShaderWarmup.Start(Effects.EffectHost.Gpu, hint,
                     static (device, startupHint, token) => Effects.Folia.MachiDxrBackend.BeginStartupWarmup(device, startupHint, token),
                     capabilityProbeMask: startupCapabilityMask,
-                    autoMachiSr: autoMachiSr);
+                    autoMachiSr: autoMachiSr,
+                    foliaWarmup: foliaWarmup);
             }
             else if (hasGpuProfile)
             {
                 _ = ShaderWarmup.Start(Effects.EffectHost.Gpu,
                     capabilityProbeMask: startupCapabilityMask,
-                    autoMachiSr: autoMachiSr);
+                    autoMachiSr: autoMachiSr,
+                    foliaWarmup: foliaWarmup);
             }
 
             if (needsCommunityPlugin)

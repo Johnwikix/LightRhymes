@@ -2,6 +2,12 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-24 新增辞曲新境核心渲染与字形管线后台定向预热
+
+- `Effects/Folia/FoliaGpuEffect.cs` 抽取 `CreateStageRootSignature` 与静态 `CreatePipeline`（与运行期共用完全一致的管线描述与缓存键），新增 `BeginStartupWarmup` / `WarmupCorePipelines` 在后台限并发预热 5 个核心 `Stage` 图形 PSO（不阻塞 `IsReady`）。
+- `Effects/Folia/FoliaGpuGlyphAtlas.cs` 抽取 `SupportsGpuGlyphFormats`、`CreateRootSignature` 与静态 `CreatePipeline`，新增 `WarmupPipelines` 在格式支持时预热 4 个字形计算 PSO。
+- `Rendering/GpuShaderWarmup.cs`、`App.xaml.cs` 当启动窗口包含辞曲新境时将上述后台预热接入统一任务集合与退出排空流程。
+
 ## 2026-12-24 统一启动预热后台任务收尾与光迹万象场景单飞预加载
 
 - `Rendering/GpuShaderWarmup.cs`、`Effects/Folia/MachiDxrBackend.Pipelines.cs` 将光追管线/加速结构预热纳入统一的后台任务集合与取消令牌管理（不阻塞 `IsReady`），在 `StopAsync()` 中等待所有后台预热任务完成后再释放设备租约并销毁取消令牌，同时在 `RunStartupWarmup` 各条目检查取消状态。

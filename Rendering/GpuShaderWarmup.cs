@@ -30,6 +30,7 @@ internal sealed class GpuShaderWarmup
     private bool _sweep;
     private MachiStartupHint? _machiHint;
     private Func<Vortice.Direct3D12.ID3D12Device, MachiStartupHint, CancellationToken, Task>? _machiWarmup;
+    private Func<Vortice.Direct3D12.ID3D12Device, CancellationToken, Task>? _foliaWarmup;
     private bool _autoMachiSr;
     private uint _capabilityProbeMask = TemporalReconstruction.AllCapabilitiesMask;
     internal uint PreparedModes { get; private set; }
@@ -42,7 +43,8 @@ internal sealed class GpuShaderWarmup
     internal Task Start(EffectHost startupHost, MachiStartupHint? machiHint = null,
         Func<Vortice.Direct3D12.ID3D12Device, MachiStartupHint, CancellationToken, Task>? machiWarmup = null,
         uint capabilityProbeMask = TemporalReconstruction.AllCapabilitiesMask,
-        bool autoMachiSr = false)
+        bool autoMachiSr = false,
+        Func<Vortice.Direct3D12.ID3D12Device, CancellationToken, Task>? foliaWarmup = null)
     {
         lock (_gate)
         {
@@ -56,6 +58,7 @@ internal sealed class GpuShaderWarmup
             _sweep = startupHost == EffectHost.Win2D;
             _machiHint = _sweep ? null : machiHint;
             _machiWarmup = _sweep ? null : machiWarmup;
+            _foliaWarmup = _sweep ? null : foliaWarmup;
             _capabilityProbeMask = _sweep ? TemporalReconstruction.AllCapabilitiesMask : capabilityProbeMask;
             _autoMachiSr = !_sweep && autoMachiSr;
             _state = WarmupState.Running;
@@ -144,6 +147,14 @@ internal sealed class GpuShaderWarmup
                 if (_machiHint is { } hint && _machiWarmup is { } machiWarmup)
                 {
                     Task background = machiWarmup(native, hint, _shutdownCts.Token);
+                    if (!background.IsCompleted)
+                    {
+                        lock (_gate) _backgroundWork.Add(background);
+                    }
+                }
+                if (_foliaWarmup is { } foliaWarmup)
+                {
+                    Task background = foliaWarmup(native, _shutdownCts.Token);
                     if (!background.IsCompleted)
                     {
                         lock (_gate) _backgroundWork.Add(background);
