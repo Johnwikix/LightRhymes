@@ -47,6 +47,10 @@
 - `Effects/Folia/FoliaAssets.cs` 为 `Noise()` 增加纯托管 8 位 PNG 解码与只读缓存，消除辞曲新境与光迹万象初始化时创建的临时 Win2D `CanvasDevice`。
 - `Effects/Folia/FoliaShaderLibrary.cs` 为内置 HLSL 读取与拼接结果增加线程安全惰性缓存，减少启动建管线时的重复流读取与字符串拼接。
 
+## 2026-12-24 移除光迹万象夜间自动生成的地面露水积水
+
+- `Effects/Folia/Shaders/MachiTrace.hlsl` 在 `WetGround` 中移除与 `Lighting.z` 绑定的夜间 `dew` 湿润/积水下限，使城镇道路与地面（材质 4、9、39）严格按天气湿度与积水量（`SkyWetness.w` / `Puddles.w`）生成水膜和积水，修复无雨入夜后地面凭空出现积水的问题；保留赛博朋克场景主沥青路面（`StreetAsphaltMaterial`，材质 22）原有的常驻湿路与车辙积水表现。
+
 ## 2026-12-24 提升辞曲新境社区插件着色器与频谱丝带音频动效平滑度
 
 - `Effects/Folia/FoliaGpuEffect.Plugins.cs`、`Effects/Folia/FoliaGpuEffect.cs` 为社区插件着色器常量缓冲（`energy`、`bass`、`bands[512]`、`features[18]`）新增零分配渲染帧率两级指数平滑（攻击 35 ms / 释放 200 ms / 跟随 45 ms，同插件热重载或缩放不复位），并保留 JS `onFrame` 原始频谱输入不变。

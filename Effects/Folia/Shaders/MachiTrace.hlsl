@@ -594,16 +594,12 @@ float2 RainRipple(float2 position, float scale, float time, float salt)
 void WetGround(inout Surface s, float exposed, float footprint, bool filtered)
 {
     bool asphalt = s.material == StreetAsphaltMaterial;
-    if (exposed <= 0 || s.face.y <= .5) return;
-    // In the hours after sunset, moisture persists in worn patches of
-    // asphalt and between flags. Ripples still require active rainfall.
-    float dew = (TownRoad(s.material) ? .684 : .54) * smoothstep(.78, 1.42, Lighting.z);
-    if (!asphalt && max(dew, max(SkyWetness.w, Puddles.w)) <= 0) return;
+    if (exposed <= 0 || s.face.y <= .5 || (!asphalt && max(SkyWetness.w, Puddles.w) <= 0)) return;
     float2 p = s.p.xz;
     float shelter = Shelter(s.p);
     // Residual water collects in ruts and against the kerb. The crown and
     // aggregate break up the reflection even at peak rainfall.
-    float fill = asphalt ? Puddles.w : max(Puddles.w, dew);
+    float fill = Puddles.w;
     float low = 0;
     if (asphalt)
     {
