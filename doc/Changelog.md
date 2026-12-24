@@ -2,6 +2,11 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-24 外置光迹万象 226 MB 场景与材质资源以缩小主程序体积
+
+- `WinExSpectrumTest.csproj` 将 `External/Folia/Machi/*.bc7` 与 `*.machi.br`（共 7 个文件、226.05 MB）由 `<EmbeddedResource>` 迁至 `<Content>` 并映射至 `Assets/Machi/`（`CopyToOutputDirectory`/`CopyToPublishDirectory="PreserveNewest"`、`ExcludeFromSingleFile="true"`）。
+- `Effects/Folia/FoliaMachi.Assets.cs`、`Effects/Folia/MachiDxrBackend.Materials.cs` 新增白名单流式读取入口 `OpenMachiAssetStream`（`.machi.br` 使用 `SequentialScan`，`.bc7` 使用 `RandomAccess`），按需从 `AppContext.BaseDirectory/Assets/Machi/` 打开。
+
 ## 2026-12-24 辞曲新境社区插件后台初始化与两阶段纹理懒解码
 
 - `Service/FoliaPlugins/FoliaModePluginService.cs`、`Service/FoliaPlugins/FoliaPluginProbeCoordinator.cs` 将目录创建、上次崩溃恢复（`LoadAndCheckPreviousCrash`）与 `FileSystemWatcher` 启动移至后台线程并增加 `EnsureBootstrappedAsync` 屏障（写入新探针前强制等待恢复完成）；`InitializeAsync` 不再把调用方令牌链接到服务生命周期令牌；`RefreshAsync`/`RetryAsync` 改为通过后台工作队列执行并立即打断防抖等待，避免 UI 线程同步扫描目录或丢弃显式刷新。

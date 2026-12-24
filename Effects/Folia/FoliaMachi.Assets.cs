@@ -339,13 +339,24 @@ internal sealed partial class FoliaMachi
     private static string NormalizeSceneId(string sceneId) =>
         sceneId is "station" or "kowloon" or "cruise" or CyberpunkSceneId ? sceneId : "konbini";
 
+    internal static FileStream OpenMachiAssetStream(string fileName, bool randomAccess = false)
+    {
+        if (fileName is not ("konbini.machi.br" or "station.machi.br" or "kowloon.machi.br"
+            or "cruise.machi.br" or "cyberpunk.machi.br" or "Surfaces.bc7" or "SetDressing.bc7"))
+            throw new InvalidDataException($"Unexpected Machi asset '{fileName}'.");
+        string path = Path.Combine(AppContext.BaseDirectory, "Assets", "Machi", fileName);
+        if (!File.Exists(path))
+            throw new InvalidDataException($"Missing Machi asset '{fileName}' at '{path}'.");
+        return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            bufferSize: 65536, randomAccess ? FileOptions.RandomAccess : FileOptions.SequentialScan);
+    }
+
     private static FoliaMachi LoadCore(string sceneId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (DecodedScenes.TryGetValue(sceneId, out var cached) && cached.TryGetTarget(out var decoded))
             return decoded;
-        using Stream stream = typeof(FoliaMachi).Assembly.GetManifestResourceStream($"Spectrum.Folia.Machi.{sceneId}.machi.br")
-            ?? throw new InvalidDataException($"The Machi scene '{sceneId}' is missing.");
+        using Stream stream = OpenMachiAssetStream($"{sceneId}.machi.br", randomAccess: false);
         using var brotli = new BrotliStream(stream, CompressionMode.Decompress);
         using var reader = new BinaryReader(brotli);
         var (weather, steam) = sceneId switch

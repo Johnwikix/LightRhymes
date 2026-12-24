@@ -71,8 +71,7 @@ internal sealed unsafe partial class MachiDxrBackend
 
     private MaterialMaps LoadMaterialMaps(string asset, uint edge, ushort sourceSlices, ushort levels, int descriptor, uint layers)
     {
-        using Stream stream = typeof(MachiDxrBackend).Assembly.GetManifestResourceStream("Spectrum.Folia.Machi." + asset)
-            ?? throw new InvalidDataException($"Missing Machi texture array {asset}.");
+        using Stream stream = FoliaMachi.OpenMachiAssetStream(asset, randomAccess: true);
         using var header = new BinaryReader(stream);
         if (header.ReadUInt32() != 0x31524250 || header.ReadUInt32() != edge
             || header.ReadUInt32() != sourceSlices || header.ReadUInt32() != levels)
