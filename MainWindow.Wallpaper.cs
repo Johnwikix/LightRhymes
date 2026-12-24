@@ -37,9 +37,10 @@ public sealed partial class MainWindow
             if (!TryRestoreRequestedWallpaper(notifyOnError: true) && GetWallpaperTarget() is not null)
                 Settings.WallpaperEnabled = false;
         }
-        else if (_wallpaperHost is not null)
+        else
         {
-            if (!TryRestoreWidget())
+            MyCanvas.SetStartupPlacementPending(false);
+            if (_wallpaperHost is not null && !TryRestoreWidget())
                 Settings.WallpaperEnabled = true;
         }
 
@@ -60,13 +61,20 @@ public sealed partial class MainWindow
 
     internal void RestoreStartupWallpaper()
     {
-        if (App.IsExiting || _closing || !Settings.WallpaperEnabled || _wallpaperHost is not null) return;
-        if (!TryRestoreRequestedWallpaper(notifyOnError: true) && _wallpaperHost is null)
+        try
         {
-            if (Settings.MainWindowPlacement is { IsFullScreen: true } placement)
-                RestoreWidgetPresenter(placement);
-            if (Settings.IsLocked)
-                ApplyLock();
+            if (App.IsExiting || _closing || !Settings.WallpaperEnabled || _wallpaperHost is not null) return;
+            if (!TryRestoreRequestedWallpaper(notifyOnError: true) && _wallpaperHost is null)
+            {
+                if (Settings.MainWindowPlacement is { IsFullScreen: true } placement)
+                    RestoreWidgetPresenter(placement);
+                if (Settings.IsLocked)
+                    ApplyLock();
+            }
+        }
+        finally
+        {
+            MyCanvas.SetStartupPlacementPending(false);
         }
     }
 

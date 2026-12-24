@@ -155,7 +155,11 @@ namespace WinExSpectrumTest
             }
             finally { _movingWidgetPlacement = false; }
             if (Settings.WallpaperEnabled)
-                DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, RestoreStartupWallpaper);
+            {
+                MyCanvas.SetStartupPlacementPending(true);
+                if (!DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, RestoreStartupWallpaper))
+                    MyCanvas.SetStartupPlacementPending(false);
+            }
         }
 
         private void MainWindow_Activated(object sender, WindowActivatedEventArgs args)
@@ -783,6 +787,7 @@ namespace WinExSpectrumTest
         {
             if (_closing) return;
             _closing = true;
+            if (_canvasInitialized) MyCanvas.SetStartupPlacementPending(false);
             StopRevealTimer();
             try { _welcome?.Hide(); }
             catch (Exception error) { AppLog.Caught(error); }

@@ -33,6 +33,7 @@ internal sealed partial class VisualizerWindowManager
     private NotifyIconControl? _tray;
     private Window? _trayHost;
     private DispatcherQueueTimer? _machiLocationTimer;
+    private ResourceLoader? _resources;
 
     internal VisualizerWindowManager(DispatcherQueue dispatcher, SpectrumAnalyzer analyzer)
     {
@@ -45,6 +46,7 @@ internal sealed partial class VisualizerWindowManager
     internal IReadOnlyList<MainWindow> OpenWindows { get; }
     internal IReadOnlyList<VisualizerDisplay> Displays => _displays.Items;
     internal MainWindow? ActiveWindow => _activeWindow ?? _windows.FirstOrDefault();
+    internal ResourceLoader Resources => _resources ??= new();
     internal event EventHandler? WindowsChanged;
     internal event EventHandler? DisplaysChanged;
     internal bool IsOpen(MainWindow window) => !App.IsExiting && _windows.Contains(window);
@@ -69,16 +71,21 @@ internal sealed partial class VisualizerWindowManager
         StartPolicies(_trayHost, shortcuts);
         StartupTiming.MarkPoliciesStarted();
 
-        foreach (AppSettings profile in settings)
+        for (int i = 0; i < settings.Count; i++)
         {
             if (App.IsExiting) return;
-            try { await OpenAsync(profile, activate: false); }
+            AppSettings profile = settings[i];
+            try { await OpenAsync(profile, activate: false, deferBatchRefresh: true); }
             catch (Exception error) { AppLog.Caught(error, $"Could not restore visualizer {profile.WindowId}."); }
+            if (settings.Count > 1 && i + 1 < settings.Count && !App.IsExiting)
+                await Task.Yield();
         }
 
         if (App.IsExiting) return;
         if (_windows.Count == 0)
             throw new InvalidOperationException("No visualizer window could be restored.");
+        UpdateWindowTitles();
+        WindowsChanged?.Invoke(this, EventArgs.Empty);
         var active = _windows.FirstOrDefault(window => !window.Settings.WallpaperEnabled && !window.Settings.IsLocked)
             ?? _windows[0];
         MarkActive(active);
@@ -135,7 +142,7 @@ internal sealed partial class VisualizerWindowManager
         finally { _sessionChanges.Release(); }
     }
 
-    private async Task<MainWindow> OpenAsync(AppSettings settings, bool activate)
+    private async Task<MainWindow> OpenAsync(AppSettings settings, bool activate, bool deferBatchRefresh = false)
     {
         settings.ResolveFoliaSelection(Service.FoliaPlugins.FoliaModePluginService.Shared.Current);
         var window = new MainWindow(settings, this, _analyzer);
@@ -144,12 +151,12 @@ internal sealed partial class VisualizerWindowManager
             window.InitializeWindow(_analyzer);
             window.RestoreWindowPlacement();
             _windows.Add(window);
-            UpdateWindowTitles();
+            if (!deferBatchRefresh) UpdateWindowTitles();
             window.ApplyPolicy(Paused || _locked, EcoMode, false);
             window.ShowInitial(activate);
             StartupTiming.MarkFirstWindowShown();
             if (activate) MarkActive(window);
-            WindowsChanged?.Invoke(this, EventArgs.Empty);
+            if (!deferBatchRefresh) WindowsChanged?.Invoke(this, EventArgs.Empty);
             return window;
         }
         catch
@@ -367,8 +374,7 @@ internal sealed partial class VisualizerWindowManager
         try
         {
             if (await DataJsonService.SaveSettingAsync(window.Settings) || App.IsExiting) return;
-            var resources = new ResourceLoader();
-            ShowTrayWarning(window.Title, resources.GetString("WindowSaveError"));
+            ShowTrayWarning(window.Title, Resources.GetString("WindowSaveError"));
         }
         catch (Exception error) { AppLog.Caught(error, "Could not save the visualizer settings."); }
     }
@@ -418,7 +424,7 @@ internal sealed partial class VisualizerWindowManager
             if (!IsOpen(window)) return;
             if (occupied is null)
             {
-                ShowTrayWarning(window.Title, new ResourceLoader().GetString("WindowMoveError"));
+                ShowTrayWarning(window.Title, Resources.GetString("WindowMoveError"));
                 return;
             }
             ShowWindowManagement();
@@ -443,7 +449,7 @@ internal sealed partial class VisualizerWindowManager
                     if (window.WallpaperDisplay is not { } moved || !SameDisplay(moved, current))
                     {
                         window.SetDisplayPreference(original, _displays.Find(original));
-                        ShowTrayWarning(window.Title, new ResourceLoader().GetString("WindowMoveError"));
+                        ShowTrayWarning(window.Title, Resources.GetString("WindowMoveError"));
                     }
                     SaveWindowSettings(window);
                 }
@@ -471,7 +477,7 @@ internal sealed partial class VisualizerWindowManager
         else _hideHintShown = true;
         try
         {
-            var resources = new ResourceLoader();
+            var resources = Resources;
             _tray?.NotifyIcon.ShowNotification(resources.GetString("AppMainTitle"),
                 resources.GetString(wallpaper ? "WallpaperHint" : "HiddenHint"), H.NotifyIcon.Core.NotificationIcon.Info);
         }

@@ -519,7 +519,7 @@ public partial class SettingViewModel
                     Rendering.MachiRenderStatus.Unavailable => "MachiStageFailed",
                     _ => "MachiDxrAvailable"
                 };
-            string message = new ResourceLoader().GetString(key);
+            string message = _strings.GetString(key);
             return upscaler == null ? message : string.Format(CultureInfo.CurrentCulture, message, upscaler);
         }
     }
@@ -554,7 +554,7 @@ public partial class SettingViewModel
         set => _settings.FoliaPendoloMotionStrength = (float)value;
     }
 
-    public string FoliaLyricsStatus => new ResourceLoader().GetString(_owner.FoliaPlayback.Status switch
+    public string FoliaLyricsStatus => _strings.GetString(_owner.FoliaPlayback.Status switch
     {
         LyricsPlaybackStatus.ReadyManual => "ManualReady",
         LyricsPlaybackStatus.Loading => "FoliaStatusloading",

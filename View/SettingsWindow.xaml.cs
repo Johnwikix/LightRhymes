@@ -13,6 +13,7 @@ namespace WinExSpectrumTest.View;
 public sealed partial class SettingsWindow : WindowEx
 {
     private readonly VisualizerWindowManager _windows;
+    private readonly ResourceLoader _resources = new();
     private readonly Dictionary<MainWindow, NavigationViewItem> _windowItems = [];
     private WindowManagementPage? _managementPage;
     private AboutPage? _aboutPage;
@@ -27,7 +28,7 @@ public sealed partial class SettingsWindow : WindowEx
         _windows = windows;
         try
         {
-            string title = new ResourceLoader().GetString("SettingsNavigationTitle");
+            string title = _resources.GetString("SettingsNavigationTitle");
             Title = title;
             InitializeComponent();
             InitializeTitleBar(title);
@@ -106,7 +107,7 @@ public sealed partial class SettingsWindow : WindowEx
         }
         if (_closed || PageHost.XamlRoot is null) return false;
         if (ReferenceEquals(PageHost.Content, _managementPage)) _managementPage?.CancelPendingConfirmation();
-        var resources = new ResourceLoader();
+        var resources = _resources;
         var dialog = new ContentDialog
         {
             XamlRoot = PageHost.XamlRoot,
@@ -240,7 +241,7 @@ public sealed partial class SettingsWindow : WindowEx
         var target = editor.Target;
         var title = target.Title;
         var dispatcher = DispatcherQueue;
-        var errorMessage = new ResourceLoader().GetString("WindowSaveError");
+        var errorMessage = _resources.GetString("WindowSaveError");
         _ = target.ViewModel.PersistSettingsAsync().ContinueWith(task =>
         {
             if (task.IsFaulted || !task.Result)

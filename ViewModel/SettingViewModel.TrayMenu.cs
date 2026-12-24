@@ -1,7 +1,6 @@
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.Input;
-using Microsoft.Windows.ApplicationModel.Resources;
 using WinExSpectrumTest.Effects;
 using WinExSpectrumTest.Effects.Folia;
 using WinExSpectrumTest.Effects.Rayscape;
@@ -18,6 +17,7 @@ public partial class SettingViewModel
     private const string MachiSceneGroup = "QuickSceneMachiScene";
 
     private ObservableCollection<MenuModel>? _sceneMenu;
+    private System.Func<IEnumerable<MenuModel>>? _sceneMenuProvider;
     private MenuModel[]? _foliaSceneMenu;
     private MenuModel[]? _machiSceneMenu;
 
@@ -37,7 +37,7 @@ public partial class SettingViewModel
     private string CurrentFoliaModeName => ResolveEffectiveFoliaModeName(
         _settings.EffectiveFoliaSelection,
         Service.FoliaPlugins.FoliaModePluginService.Shared.Current,
-        static id => new ResourceLoader().GetString("FoliaModeName_" + id));
+        id => _strings.GetString("FoliaModeName_" + id));
 
     internal static string ResolveEffectiveFoliaModeName(
         Service.FoliaPlugins.FoliaPluginSelection selection,
@@ -56,9 +56,10 @@ public partial class SettingViewModel
         return effective;
     }
     private string CurrentMachiSceneName =>
-        new ResourceLoader().GetString("MachiSceneName_" + _settings.FoliaMachiScene);
+        _strings.GetString("MachiSceneName_" + _settings.FoliaMachiScene);
 
     public ObservableCollection<MenuModel> SceneMenu => _sceneMenu ??= CreateSceneMenu();
+    public System.Func<IEnumerable<MenuModel>> SceneMenuProvider => _sceneMenuProvider ??= () => SceneMenu;
     private IReadOnlyList<MenuModel> FoliaSceneMenu => _foliaSceneMenu ??= CreateFoliaSceneMenu();
     private IReadOnlyList<MenuModel> MachiSceneMenu => _machiSceneMenu ??= CreateMachiSceneMenu();
 
@@ -135,8 +136,14 @@ public partial class SettingViewModel
 
     private void RebuildFoliaSceneMenuForCatalog()
     {
+        if (_sceneMenu is null)
+        {
+            _foliaSceneMenu = null;
+            OnPropertyChanged(nameof(FoliaSceneMenuTitle));
+            FoliaSceneMenuRebuilt?.Invoke();
+            return;
+        }
         _foliaSceneMenu = CreateFoliaSceneMenu();
-        if (_sceneMenu is null) return;
         foreach (var item in _sceneMenu)
         {
             if (item.Tag is FoliaGpuEffect.EffectId)
@@ -249,7 +256,6 @@ public partial class SettingViewModel
     private MenuModel[] CreateFoliaSceneMenu()
     {
         EnsureFoliaPluginSubscription();
-        var resources = new ResourceLoader();
         string lyricMode = _settings.EffectiveFoliaSelection.EffectiveId;
         var items = new List<MenuModel>(FoliaSettings.LyricModes.Length + 8);
         for (int i = 0; i < FoliaSettings.LyricModes.Length; i++)
@@ -257,7 +263,7 @@ public partial class SettingViewModel
             string mode = FoliaSettings.LyricModes[i];
             items.Add(new MenuModel
             {
-                Title = resources.GetString("FoliaModeName_" + mode),
+                Title = _strings.GetString("FoliaModeName_" + mode),
                 Tag = mode,
                 GroupName = FoliaLyricGroup,
                 IsChecked = mode == lyricMode,
@@ -283,14 +289,13 @@ public partial class SettingViewModel
 
     private MenuModel[] CreateMachiSceneMenu()
     {
-        var resources = new ResourceLoader();
         var items = new MenuModel[FoliaMachiScenes.Length];
         for (int i = 0; i < items.Length; i++)
         {
             string scene = FoliaMachiScenes[i];
             items[i] = new MenuModel
             {
-                Title = resources.GetString("MachiSceneName_" + scene),
+                Title = _strings.GetString("MachiSceneName_" + scene),
                 Tag = scene,
                 GroupName = MachiSceneGroup,
                 IsChecked = scene == _settings.FoliaMachiScene,

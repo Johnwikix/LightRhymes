@@ -60,7 +60,9 @@ public sealed partial class CanvasPanel : UserControl
     private Task? _switchTask;
     private Task? _stopTask;
     private bool _switching;
-    private bool CanRender => !_disposed && !_suspended && !_switching && (_root?.IsHostVisible ?? true);
+    private bool _startupPlacementPending;
+    private ResourceLoader? _resources;
+    private bool CanRender => !_disposed && !_suspended && !_switching && !_startupPlacementPending && (_root?.IsHostVisible ?? true);
 
     public CanvasPanel()
     {
@@ -422,7 +424,7 @@ public sealed partial class CanvasPanel : UserControl
         MachiLoadingRing.IsActive = loading;
         MachiLoadingRing.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
         MachiStatusCard.Visibility = message == null ? Visibility.Collapsed : Visibility.Visible;
-        if (message != null) MachiStatusText.Text = new ResourceLoader().GetString(message);
+        if (message != null) MachiStatusText.Text = (_resources ??= new()).GetString(message);
     }
 
     private double CurrentDpiScale()
@@ -517,6 +519,13 @@ public sealed partial class CanvasPanel : UserControl
     {
         _hostSuspended = suspended;
         UpdateSuspension();
+    }
+
+    internal void SetStartupPlacementPending(bool pending)
+    {
+        if (_startupPlacementPending == pending) return;
+        _startupPlacementPending = pending;
+        ApplyActivity();
     }
 
     internal void ApplyPolicy(bool paused, bool reduce)

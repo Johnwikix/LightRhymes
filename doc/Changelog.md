@@ -2,6 +2,13 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-24 优化托盘/场景菜单惰性构建、资源加载复用与壁纸启动首帧布局
+
+- `Extensions/MenuFlyoutExtensions.cs`、`ViewModel/SettingViewModel.TrayMenu.cs`、`MainWindow.xaml` 新增 `ItemsSourceProvider` 并仅在菜单打开或子菜单加载时构建条目，将主窗口 `SceneSwitcher` 切换为两层惰性构建；目录变更在菜单尚未展开时仅清空缓存而不提前重建。
+- `ViewModel/SettingViewModel.TrayMenu.cs`、`SettingViewModel.Windows.cs`、`SettingViewModel.cs`、`SettingViewModel.Folia.cs`、`Canvas/CanvasPanel.xaml.cs`、`VisualizerWindowManager.cs`、`View/SettingsWindow.xaml.cs` 复用 UI 线程 `ResourceLoader` 实例（`CanvasPanel` 与 `VisualizerWindowManager` 按需惰性创建），避免高频读取或批量标题刷新时重复创建资源加载器。
+- `VisualizerWindowManager.cs` 在 `RestoreAsync` 恢复多窗口期间延迟批量刷新窗口标题与 `WindowsChanged` 通知，并在多窗口间 `Task.Yield()` 让出首窗口布局调度。
+- `Canvas/CanvasPanel.xaml.cs`、`MainWindow.xaml.cs`、`MainWindow.Wallpaper.cs` 新增正交的 `StartupPlacementPending` 状态：壁纸模式启动在 `RestoreStartupWallpaper` 完成前暂缓 `CanRender`（并在关闭、入队失败或提前切回小组件时清除），避免首帧按小组件尺寸误启动渲染。
+
 ## 2026-12-24 新增辞曲新境核心渲染与字形管线后台定向预热
 
 - `Effects/Folia/FoliaGpuEffect.cs` 抽取 `CreateStageRootSignature` 与静态 `CreatePipeline`（与运行期共用完全一致的管线描述与缓存键），新增 `BeginStartupWarmup` / `WarmupCorePipelines` 在后台限并发预热 5 个核心 `Stage` 图形 PSO（不阻塞 `IsReady`）。

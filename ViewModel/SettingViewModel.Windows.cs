@@ -1,6 +1,5 @@
 using System;
 using System.Globalization;
-using Microsoft.Windows.ApplicationModel.Resources;
 using WinExSpectrumTest.Model;
 
 namespace WinExSpectrumTest.ViewModel;
@@ -15,14 +14,14 @@ public partial class SettingViewModel
     private void ShowSettingsError(string? resourceKey)
     {
         if (_disposed) return;
-        _settingsError = resourceKey is null ? "" : new ResourceLoader().GetString(resourceKey);
+        _settingsError = resourceKey is null ? "" : _strings.GetString(resourceKey);
         OnPropertyChanged(nameof(SettingsError));
         OnPropertyChanged(nameof(HasSettingsError));
     }
 
     internal static string GetWindowLabel(AppSettings settings, VisualizerWindowManager manager)
     {
-        var resources = new ResourceLoader();
+        var resources = manager.Resources;
         string defaultLabel = resources.GetString("WindowDefaultLabel");
         int index = 1;
         foreach (MainWindow window in manager.OpenWindows)

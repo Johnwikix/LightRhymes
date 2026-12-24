@@ -85,7 +85,7 @@
                     </StackPanel>
                     <DropDownButton.Flyout>
                         <MenuFlyout
-                            extensions:MenuFlyoutExtensions.ItemsSource="{x:Bind ViewModel.SceneMenu, Mode=OneWay}"
+                            extensions:MenuFlyoutExtensions.ItemsSourceProvider="{x:Bind ViewModel.SceneMenuProvider}"
                             extensions:MenuFlyoutExtensions.PrepareCommand="{x:Bind ViewModel.PrepareSceneMenuCommand}" />
                     </DropDownButton.Flyout>
                 </DropDownButton>

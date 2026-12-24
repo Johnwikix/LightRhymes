@@ -32,19 +32,51 @@ public static class MenuFlyoutExtensions
 
     public static IEnumerable<MenuModel> GetItemsSource(DependencyObject element) => (IEnumerable<MenuModel>)element.GetValue(ItemsSourceProperty);
 
+    public static readonly DependencyProperty ItemsSourceProviderProperty =
+        DependencyProperty.RegisterAttached("ItemsSourceProvider", typeof(Func<IEnumerable<MenuModel>>), typeof(MenuFlyoutExtensions), new PropertyMetadata(null, OnItemsSourceProviderChanged));
+
+    public static void SetItemsSourceProvider(DependencyObject element, Func<IEnumerable<MenuModel>>? value) => element.SetValue(ItemsSourceProviderProperty, value);
+
+    public static Func<IEnumerable<MenuModel>>? GetItemsSourceProvider(DependencyObject element) => (Func<IEnumerable<MenuModel>>?)element.GetValue(ItemsSourceProviderProperty);
+
     private static void OnItemsSourceChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
         switch (d)
         {
             case MenuFlyout flyout:
                 flyout.Opening -= OnFlyoutOpening;
-                flyout.Opening += OnFlyoutOpening;
-                Rebuild(flyout);
+                if (e.NewValue is not null || GetItemsSourceProvider(flyout) is not null)
+                    flyout.Opening += OnFlyoutOpening;
+                if (e.NewValue is not null)
+                    Rebuild(flyout);
                 break;
             case MenuFlyoutSubItem subItem:
                 subItem.Loaded -= OnSubItemLoaded;
-                subItem.Loaded += OnSubItemLoaded;
-                Rebuild(subItem);
+                if (e.NewValue is not null || GetItemsSourceProvider(subItem) is not null)
+                    subItem.Loaded += OnSubItemLoaded;
+                if (e.NewValue is not null)
+                    Rebuild(subItem);
+                break;
+        }
+    }
+
+    private static void OnItemsSourceProviderChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        switch (d)
+        {
+            case MenuFlyout flyout:
+                flyout.Opening -= OnFlyoutOpening;
+                if (e.NewValue is not null || GetItemsSource(flyout) is not null)
+                    flyout.Opening += OnFlyoutOpening;
+                if (e.NewValue is not null && flyout.IsOpen)
+                    Rebuild(flyout);
+                break;
+            case MenuFlyoutSubItem subItem:
+                subItem.Loaded -= OnSubItemLoaded;
+                if (e.NewValue is not null || GetItemsSource(subItem) is not null)
+                    subItem.Loaded += OnSubItemLoaded;
+                if (e.NewValue is not null && subItem.IsLoaded)
+                    Rebuild(subItem);
                 break;
         }
     }
@@ -58,12 +90,15 @@ public static class MenuFlyoutExtensions
 
     private static void Rebuild(DependencyObject host)
     {
-        var models = GetItemsSource(host);
-        // Host 类型在 OnItemsSourceChanged 已过滤；此处再取一次以兼容任意宿主调用。
+        // Host 类型在 OnItemsSourceChanged / OnItemsSourceProviderChanged 已过滤；此处再取一次以兼容任意宿主调用。
         IList<MenuFlyoutItemBase>? items = (host as MenuFlyout)?.Items ?? (host as MenuFlyoutSubItem)?.Items;
-        if (models == null || items == null) return;
+        var source = GetItemsSource(host);
+        var provider = GetItemsSourceProvider(host);
+        if (items == null || (source == null && provider == null)) return;
         var prepare = GetPrepareCommand(host);
         if (prepare?.CanExecute(null) == true) prepare.Execute(null);
+        var models = GetItemsSource(host) ?? GetItemsSourceProvider(host)?.Invoke();
+        if (models == null) return;
         items.Clear();
         foreach (var model in models)
         {

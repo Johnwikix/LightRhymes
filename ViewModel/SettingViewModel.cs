@@ -39,7 +39,7 @@ namespace WinExSpectrumTest.ViewModel
         }
         public string HdrWhiteLabel => $"{_settings.HdrWhiteNits:0} nit";
         public string HdrPeakLabel => $"{_settings.HdrPeakNits:0} nit";
-        public string HdrStatusText => new Microsoft.Windows.ApplicationModel.Resources.ResourceLoader().GetString(
+        public string HdrStatusText => _strings.GetString(
             _owner.HdrStatus.Mode switch
             {
                 WinExSpectrumTest.Rendering.HdrOutputMode.Unsupported => "HdrStatusUnsupported",
@@ -534,14 +534,14 @@ namespace WinExSpectrumTest.ViewModel
             get
             {
                 if (Effects.EffectRegistry.Resolve(_settings.VisualEffect).Host != Effects.EffectHost.Gpu)
-                    return new Microsoft.Windows.ApplicationModel.Resources.ResourceLoader().GetString("GpuReconstructionWin2D");
+                    return _strings.GetString("GpuReconstructionWin2D");
                 var status = _owner.Reconstruction.Status;
                 if (_settings.VisualEffect == Effects.Rayscape.RayscapeGpuEffect.EffectId)
                     return MachiRendererStatus;
                 string key = !_owner.Reconstruction.Known ? "GpuReconstructionPending" :
                     status.UnsupportedScale ? "GpuReconstructionScaleUnsupported" :
                     status.Requested != status.Active ? "GpuReconstructionFallback" : "GpuReconstructionReady";
-                return new Microsoft.Windows.ApplicationModel.Resources.ResourceLoader().GetString(key);
+                return _strings.GetString(key);
             }
         }
 
