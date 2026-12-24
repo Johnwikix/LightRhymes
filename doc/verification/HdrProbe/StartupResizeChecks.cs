@@ -79,6 +79,7 @@ internal static class StartupResizeChecks
             Require(stop.Wait(TimeSpan.FromSeconds(30)), "Warmup shutdown did not drain");
             VerifyCancelledStartup();
             VerifyDelayedSweepHandoffAndCancel();
+            VerifyBackgroundWarmupDrain();
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
@@ -160,6 +161,30 @@ internal static class StartupResizeChecks
         Require(Stopwatch.GetElapsedTime(cancelStop).TotalSeconds < 1, "Canceled delayed sweep waited for timer");
         Require(canceled.PreparedModes == 0, "Canceled delayed sweep ran prematurely");
         Console.WriteLine("PASS delayed sweep handoff and cancellation");
+    }
+
+    private static void VerifyBackgroundWarmupDrain()
+    {
+        var warmup = new GpuShaderWarmup();
+        int backgroundFinished = 0;
+        using var started = new ManualResetEventSlim(false);
+        var hint = new MachiStartupHint("konbini", "nrd", 1, false, false);
+        Task work = warmup.Start(EffectHost.Gpu, hint, (_, _, token) =>
+            Task.Run(async () =>
+            {
+                started.Set();
+                try { await Task.Delay(5000, token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+                await Task.Delay(80).ConfigureAwait(false);
+                Volatile.Write(ref backgroundFinished, 1);
+            }, CancellationToken.None),
+            capabilityProbeMask: 0, autoMachiSr: false);
+        Require(work.Wait(TimeSpan.FromSeconds(15)), "GPU warmup handoff task did not finish");
+        Require(started.Wait(TimeSpan.FromSeconds(5)), "Background warmup task did not start");
+        Require(warmup.IsReady, "Background warmup task must not block IsReady");
+        Require(warmup.StopAsync().Wait(TimeSpan.FromSeconds(10)), "StopAsync did not complete");
+        Require(Volatile.Read(ref backgroundFinished) == 1, "StopAsync returned before background warmup task drained");
+        Console.WriteLine("PASS non-blocking background warmup drained before StopAsync completed");
     }
 
     private static void CheckPixels(float4[] pixels)

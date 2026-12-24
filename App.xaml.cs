@@ -185,7 +185,8 @@ namespace WinExSpectrumTest
 
             if (rayscapeProfile is not null)
             {
-                string sceneId = Effects.Folia.FoliaMachi.ResolveSceneId(rayscapeProfile.FoliaMachiScene, Effects.Folia.FoliaSong.Empty);
+                var track = MediaInfoService.CurrentTrack;
+                string sceneId = Effects.Folia.FoliaMachi.ResolveSceneId(rayscapeProfile.FoliaMachiScene, track.Title, track.Artist);
                 Effects.Folia.FoliaMachi.Preload(sceneId);
                 var hint = new Rendering.MachiStartupHint(
                     sceneId,
@@ -194,7 +195,7 @@ namespace WinExSpectrumTest
                     rayscapeProfile.EffectiveFoliaMachiGpuQuality.IsTemporal,
                     rayscapeProfile.FoliaMachiBloom);
                 _ = ShaderWarmup.Start(Effects.EffectHost.Gpu, hint,
-                    static (device, startupHint) => Effects.Folia.MachiDxrBackend.BeginStartupWarmup(device, startupHint),
+                    static (device, startupHint, token) => Effects.Folia.MachiDxrBackend.BeginStartupWarmup(device, startupHint, token),
                     capabilityProbeMask: startupCapabilityMask,
                     autoMachiSr: autoMachiSr);
             }

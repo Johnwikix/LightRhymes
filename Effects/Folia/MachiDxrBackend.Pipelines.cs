@@ -138,15 +138,16 @@ internal sealed unsafe partial class MachiDxrBackend
     private static RootParameter1 Root(RootParameterType type, uint register) =>
         new(type, new RootDescriptor1(register, 0), ShaderVisibility.All);
 
-    internal static void BeginStartupWarmup(ID3D12Device device, in MachiStartupHint hint)
+    internal static Task BeginStartupWarmup(ID3D12Device device, in MachiStartupHint hint, CancellationToken cancellationToken = default)
     {
+        if (cancellationToken.IsCancellationRequested) return Task.CompletedTask;
         ID3D12Device5? dev5 = null;
         try
         {
             var options = device.CheckFeatureSupport<FeatureDataD3D12Options5>(Vortice.Direct3D12.Feature.Options5);
             if (options.RaytracingTier < RaytracingTier.Tier1_0 ||
                 device.CheckHighestShaderModel(ShaderModel.Model6_3) < ShaderModel.Model6_3)
-                return;
+                return Task.CompletedTask;
 
             uint vendorId;
             using (var factory = DXGI.CreateDXGIFactory2<IDXGIFactory4>(false))
@@ -154,24 +155,27 @@ internal sealed unsafe partial class MachiDxrBackend
                 Unsafe.BitCast<long, Vortice.Luid>(device.AdapterLuid)))
             {
                 var description = adapter.Description1;
-                if ((description.Flags & AdapterFlags.Software) != 0) return;
+                if ((description.Flags & AdapterFlags.Software) != 0) return Task.CompletedTask;
                 vendorId = description.VendorId;
             }
 
-            _ = MachiAccelerationWarmup.Begin(device);
+            Task accelTask = MachiAccelerationWarmup.Begin(device);
             dev5 = device.QueryInterfaceOrNull<ID3D12Device5>();
-            if (dev5 == null) return;
+            if (dev5 == null) return accelTask;
             bool inlineSupported = options.RaytracingTier >= RaytracingTier.Tier1_1 &&
                 dev5.CheckHighestShaderModel(ShaderModel.Model6_5) >= ShaderModel.Model6_5;
             long cacheGeneration = GpuPipelineCache.Generation;
             var startupHint = hint;
             var ownedDevice = dev5;
             dev5 = null;
-            _ = Task.Run(() => RunStartupWarmup(ownedDevice, startupHint, vendorId, inlineSupported, cacheGeneration));
+            Task psoTask = Task.Run(() => RunStartupWarmup(ownedDevice, startupHint, vendorId, inlineSupported, cacheGeneration, cancellationToken),
+                CancellationToken.None);
+            return accelTask.IsCompleted ? psoTask : Task.WhenAll(accelTask, psoTask);
         }
         catch (Exception error)
         {
             AppLog.Caught(error, "Machi startup warmup could not start.");
+            return Task.CompletedTask;
         }
         finally
         {
@@ -180,16 +184,17 @@ internal sealed unsafe partial class MachiDxrBackend
     }
 
     private static void RunStartupWarmup(ID3D12Device5 device, MachiStartupHint hint, uint vendorId,
-        bool inlineSupported, long cacheGeneration)
+        bool inlineSupported, long cacheGeneration, CancellationToken cancellationToken)
     {
         try
         {
             using (device)
-            using (var traceRoot = inlineSupported ? CreateTraceRootSignature(device) : null)
-            using (var resolveRoot = CreateResolveRootSignature(device))
-            using (var oceanRoot = hint.SceneId == "cruise" ? CreateOceanRootSignature(device) : null)
-            using (var stageRoot = Rayscape.RayscapeGpuEffect.CreateStageRootSignature(device, out string stageLayoutKey))
             {
+                if (cancellationToken.IsCancellationRequested || GpuPipelineCache.Generation != cacheGeneration) return;
+                using var traceRoot = inlineSupported ? CreateTraceRootSignature(device) : null;
+                using var resolveRoot = CreateResolveRootSignature(device);
+                using var oceanRoot = hint.SceneId == "cruise" ? CreateOceanRootSignature(device) : null;
+                using var stageRoot = Rayscape.RayscapeGpuEffect.CreateStageRootSignature(device, out string stageLayoutKey);
                 var work = new List<Action>(16);
                 if (inlineSupported && traceRoot != null)
                 {
@@ -264,7 +269,7 @@ internal sealed unsafe partial class MachiDxrBackend
 
                 Parallel.ForEach(work, new ParallelOptions { MaxDegreeOfParallelism = 4 }, action =>
                 {
-                    if (GpuPipelineCache.Generation != cacheGeneration) return;
+                    if (cancellationToken.IsCancellationRequested || GpuPipelineCache.Generation != cacheGeneration) return;
                     try { action(); }
                     catch (Exception error) { AppLog.Caught(error, "Machi startup warmup item failed."); }
                 });

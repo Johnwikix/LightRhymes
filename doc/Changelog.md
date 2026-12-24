@@ -2,6 +2,11 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-24 统一启动预热后台任务收尾与光迹万象场景单飞预加载
+
+- `Rendering/GpuShaderWarmup.cs`、`Effects/Folia/MachiDxrBackend.Pipelines.cs` 将光追管线/加速结构预热纳入统一的后台任务集合与取消令牌管理（不阻塞 `IsReady`），在 `StopAsync()` 中等待所有后台预热任务完成后再释放设备租约并销毁取消令牌，同时在 `RunStartupWarmup` 各条目检查取消状态。
+- `Effects/Folia/FoliaMachi.Assets.cs`、`App.xaml.cs` 将 `Preload` 与 `Load` 统一至 `InFlightPreloads` 单飞表（单个调用方取消不中止共享解压），切换预加载目标时立即清空旧强引用；`ResolveSceneId` 新增 `(requested, title, artist)` 重载并在启动时非阻塞读取当前 `MediaInfoService.CurrentTrack` 快照作为 `auto` 场景种子。
+
 ## 2026-12-24 超分辨率能力按需掩码探测与设置页懒补全
 
 - `Native/Reconstruction/Reconstruction.cpp` 新增 `ReconstructionCapabilitiesMasked(device, probeMask)` 按需加载/探测 XeSS、FSR、DLSS（`probeMask == 0` 立即返回 0 不加载任何厂商 DLL），保留原 `ReconstructionCapabilities(device)` 转发全量掩码以维持兼容，并重编 `Spectrum.Reconstruction.dll`。

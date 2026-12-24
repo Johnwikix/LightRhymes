@@ -1,5 +1,6 @@
 using ComputeSharp;
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using WinExSpectrumTest.Audio;
@@ -17,6 +18,8 @@ internal sealed class GpuShaderWarmup
     private enum WarmupState { Idle, Scheduled, Running, HandingOff, HandedOff, Stopped }
 
     private readonly object _gate = new();
+    private readonly List<Task> _backgroundWork = [];
+    private readonly CancellationTokenSource _shutdownCts = new();
     private WarmupState _state = WarmupState.Idle;
     private int _stopRequested;
     private CancellationTokenSource? _delayCts;
@@ -26,7 +29,7 @@ internal sealed class GpuShaderWarmup
     private GpuDeviceLease? _device;
     private bool _sweep;
     private MachiStartupHint? _machiHint;
-    private Action<Vortice.Direct3D12.ID3D12Device, MachiStartupHint>? _machiWarmup;
+    private Func<Vortice.Direct3D12.ID3D12Device, MachiStartupHint, CancellationToken, Task>? _machiWarmup;
     private bool _autoMachiSr;
     private uint _capabilityProbeMask = TemporalReconstruction.AllCapabilitiesMask;
     internal uint PreparedModes { get; private set; }
@@ -37,7 +40,7 @@ internal sealed class GpuShaderWarmup
     internal bool IsReady => Volatile.Read(ref _work)?.IsCompleted ?? true;
 
     internal Task Start(EffectHost startupHost, MachiStartupHint? machiHint = null,
-        Action<Vortice.Direct3D12.ID3D12Device, MachiStartupHint>? machiWarmup = null,
+        Func<Vortice.Direct3D12.ID3D12Device, MachiStartupHint, CancellationToken, Task>? machiWarmup = null,
         uint capabilityProbeMask = TemporalReconstruction.AllCapabilitiesMask,
         bool autoMachiSr = false)
     {
@@ -139,7 +142,13 @@ internal sealed class GpuShaderWarmup
             {
                 using var native = _device.OpenNativeDevice();
                 if (_machiHint is { } hint && _machiWarmup is { } machiWarmup)
-                    machiWarmup(native, hint);
+                {
+                    Task background = machiWarmup(native, hint, _shutdownCts.Token);
+                    if (!background.IsCompleted)
+                    {
+                        lock (_gate) _backgroundWork.Add(background);
+                    }
+                }
                 if (_autoMachiSr)
                     ProbeMachiAutoCapabilities(native);
                 else if (_capabilityProbeMask != 0)
@@ -224,16 +233,35 @@ internal sealed class GpuShaderWarmup
             Volatile.Write(ref _stopRequested, 1);
             _delayCts?.Cancel();
             _delayCts = null;
+            _shutdownCts.Cancel();
             Task? delayTask = _delayTask;
             Task? work = _work;
             // Even an already completed warmup must release the device off the UI thread.
             return _shutdown = Task.Run(async () =>
             {
-                if (delayTask != null) await delayTask.ConfigureAwait(false);
-                Task? liveWork;
-                lock (_gate) liveWork = _work ?? work;
-                if (liveWork != null) await liveWork.ConfigureAwait(false);
-                ReleaseDeviceCache();
+                try
+                {
+                    if (delayTask != null) await delayTask.ConfigureAwait(false);
+                    Task? liveWork;
+                    lock (_gate) liveWork = _work ?? work;
+                    if (liveWork != null) await liveWork.ConfigureAwait(false);
+                    Task[] background;
+                    lock (_gate)
+                    {
+                        background = _backgroundWork.Count == 0 ? [] : _backgroundWork.ToArray();
+                        _backgroundWork.Clear();
+                    }
+                    if (background.Length > 0)
+                    {
+                        try { await Task.WhenAll(background).ConfigureAwait(false); }
+                        catch (Exception ex) { App.WriteCrashLog("GPU background warmup shutdown", ex.Message, ex); }
+                    }
+                }
+                finally
+                {
+                    ReleaseDeviceCache();
+                    _shutdownCts.Dispose();
+                }
             });
         }
     }
