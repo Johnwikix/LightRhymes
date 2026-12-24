@@ -210,15 +210,39 @@ public partial class SettingViewModel
         if (!_disposed && key == _owner.FoliaPlayback.CurrentKey) _owner.FoliaPlayback.RefreshOptions();
     }
 
-    internal bool ApplyScene(SaveSetting scene)
+    internal enum SceneApplyResult
     {
-        if (_disposed || App.IsExiting || !_owner.WindowsManager.IsOpen(_owner) ||
-            (scene.VisualEffect == "rayscape" && !MachiAvailable)) return false;
+        Applied,
+        DxrUnavailable,
+        PluginMissing,
+        PluginQuarantined,
+        PluginIncompatible,
+        PluginInvalid,
+        Cancelled
+    }
+
+    internal SceneApplyResult ApplyScene(SaveSetting scene)
+    {
+        if (_disposed || App.IsExiting || !_owner.WindowsManager.IsOpen(_owner))
+            return SceneApplyResult.Cancelled;
+        if (scene.VisualEffect == "rayscape" && !MachiAvailable)
+            return SceneApplyResult.DxrUnavailable;
         if (Array.IndexOf(SonicThemes, scene.SonicTheme) < 0) scene.SonicTheme = SonicThemes[0];
-        DataJsonService.ApplyEffectSettings(_settings, scene, scene.VisualEffect);
+        DataJsonService.ApplyEffectSettings(_settings, scene, scene.VisualEffect, mergePluginParameters: true);
         VisualEffect = scene.VisualEffect;
         ReloadSettings();
-        return true;
+        if (scene.VisualEffect == "folia" && FoliaSettings.IsValidCommunityId(_settings.RequestedFoliaLyricMode))
+        {
+            return _settings.EffectiveFoliaSelection.Status switch
+            {
+                Service.FoliaPlugins.FoliaPluginSelectionStatus.Missing => SceneApplyResult.PluginMissing,
+                Service.FoliaPlugins.FoliaPluginSelectionStatus.Quarantined => SceneApplyResult.PluginQuarantined,
+                Service.FoliaPlugins.FoliaPluginSelectionStatus.Incompatible => SceneApplyResult.PluginIncompatible,
+                Service.FoliaPlugins.FoliaPluginSelectionStatus.Invalid or Service.FoliaPlugins.FoliaPluginSelectionStatus.Failed => SceneApplyResult.PluginInvalid,
+                _ => SceneApplyResult.Applied
+            };
+        }
+        return SceneApplyResult.Applied;
     }
 
     internal string CachePath => LyricsDiskCache.GetFolder(_settings);

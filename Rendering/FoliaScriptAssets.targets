@@ -1,0 +1,18 @@
+<Project>
+  <PropertyGroup>
+    <FoliaScriptRoot>$(MSBuildThisFileDirectory)..\</FoliaScriptRoot>
+    <FoliaScriptOutDir Condition="'$(FoliaScriptOutDir)' == ''">$(FoliaScriptRoot)Native\FoliaScript\bin\</FoliaScriptOutDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Include="$(FoliaScriptOutDir)Spectrum.FoliaScript.dll" Link="Spectrum.FoliaScript.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(FoliaScriptRoot)External\Folia\quickjs-ng\LICENSE" Link="Licenses\quickjs-ng.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="BuildFoliaScriptBridge" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true' and '$(SkipFoliaScriptNativeBuild)' != 'true'">
+    <PropertyGroup>
+      <_FoliaScriptOutArg>$([System.String]::Copy('$(FoliaScriptOutDir)').TrimEnd('\').TrimEnd('/'))</_FoliaScriptOutArg>
+      <_FoliaScriptIntArg Condition="'$(FoliaScriptIntDir)' != ''"> -IntDir &quot;$([System.String]::Copy('$(FoliaScriptIntDir)').TrimEnd('\').TrimEnd('/'))&quot;</_FoliaScriptIntArg>
+    </PropertyGroup>
+    <Exec Command="pwsh -NoProfile -File &quot;$(FoliaScriptRoot)Native\FoliaScript\Build.ps1&quot; -OutDir &quot;$(_FoliaScriptOutArg)&quot;$(_FoliaScriptIntArg)" />
+    <Error Condition="!Exists('$(FoliaScriptOutDir)Spectrum.FoliaScript.dll')" Text="FoliaScript native bridge is missing." />
+  </Target>
+</Project>

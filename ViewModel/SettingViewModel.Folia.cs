@@ -138,7 +138,7 @@ public partial class SettingViewModel
     public bool IsFoliaWenflashMode => FoliaLyricMode == "wenflash";
     public bool HasFoliaModeSettings => IsFoliaFumeMode || IsFoliaTemperaMode || IsFoliaLumiereMode ||
         IsFoliaSonnetMode || IsFoliaDioramaMode || ShowFoliaPendoloSettings || IsFoliaMetaphorMode ||
-        IsFoliaNebbiaMode || IsFoliaWenflashMode;
+        IsFoliaNebbiaMode || IsFoliaWenflashMode || IsCommunityFoliaMode;
 
     public bool CanAdjustFoliaLumiereScenery => !FoliaLumiereTextOnly;
 

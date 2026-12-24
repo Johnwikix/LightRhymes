@@ -16,7 +16,21 @@ internal sealed unsafe partial class FoliaGpuEffect
     private FoliaSceneRequest DesiredScene(FoliaSong song)
     {
         float dpi = _size.PixelsPerDip;
-        string mode = _settings.FoliaLyricMode;
+        var selection = _settings.EffectiveFoliaSelection;
+        if (selection.ModeId == FoliaModeId.Community && selection.Plugin is { IsRunnable: true } plugin)
+        {
+            return new(song, _settings.FoliaFontFamily, _settings.FoliaFontWeight,
+                plugin.Id, _settings.FoliaBackground, _size.OutputWidth / dpi,
+                _size.OutputHeight / dpi, _settings.FoliaFontScale, _settings.FoliaTemperaDecor, _settings.FoliaResolvedTheme,
+                SubtitleFamily: _settings.SubtitleFontFamily,
+                ImageEffectIndex: FoliaSettings.IndexOf(FoliaSettings.ImageEffects, _settings.FoliaImageEffect),
+                Plugin: plugin,
+                PluginRevision: plugin.Revision,
+                PluginPrepareRevision: _settings.FoliaPluginPrepareRevision,
+                PluginActivationId: selection.ActivationId,
+                PluginParameters: _settings.ActiveFoliaPluginParameters);
+        }
+        string mode = selection.EffectiveId;
         int weight = _settings.FoliaFontWeight;
         if (mode == FoliaSettings.WenflashMode && weight == 300)
             weight = 700;
@@ -102,7 +116,18 @@ internal sealed unsafe partial class FoliaGpuEffect
                 if (isCurrent && ready.Error != null)
                 {
                     App.WriteCrashLog("Folia scene preparation", ready.Error.Message, ready.Error);
-                    _scenePreparationFailed = true;
+                    if (ready.Request.Plugin is { } failedPlugin && IsActiveCommunityPlugin
+                        && _activePluginScene!.Plugin.Id == failedPlugin.Id)
+                    {
+                        // Preserve last good scene during hot-reload compile/prepare errors.
+                        _settings.ReportFoliaPluginRuntimeFault(ready.Request.PluginActivationId, ready.Error.Message, quarantined: false);
+                    }
+                    else
+                    {
+                        if (ready.Request.Plugin is not null)
+                            _settings.ReportFoliaPluginRuntimeFault(ready.Request.PluginActivationId, ready.Error.Message, quarantined: false);
+                        _scenePreparationFailed = true;
+                    }
                     _upload?.Dispose();
                     _upload = null;
                 }
@@ -181,7 +206,6 @@ internal sealed unsafe partial class FoliaGpuEffect
             _sonnet = plan.Sonnet;
             _diorama = plan.Diorama;
             _fume = plan.Fume;
-            _tilt = plan.Tilt;
             if (_hasScene && _activeRequest.Mode == "pendolo" && request.Mode == "pendolo")
                 plan.Pendolo.ContinueClockFrom(_pendolo);
             _pendolo = plan.Pendolo;
@@ -191,6 +215,7 @@ internal sealed unsafe partial class FoliaGpuEffect
             _metaphor = plan.Metaphor;
             _nebbia = plan.Nebbia;
             _wenflash = plan.Wenflash;
+            ReplaceActivePluginScene(scene.TakePluginScene());
             _latent.SetPalette(request.Song, scene.Colors);
             _activeRequest = request;
             CommitBackgroundTransition();

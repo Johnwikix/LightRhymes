@@ -15,7 +15,7 @@ namespace WinExSpectrumTest.Effects.Folia;
 
 /// <summary>Single-slot native stage. The host completes the preceding frame before PrepareFrame.
 /// GPU resources and mapped memory are owned exclusively by its render worker.</summary>
-internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITemporalGpuEffect, IBottomInsetAwareGpuEffect
+internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITemporalGpuEffect, IBottomInsetAwareGpuEffect, IGpuFrameCompletionObserver
 {
     private readonly FoliaPlaybackState playback;
     private readonly AppSettings _settings;
@@ -29,7 +29,7 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
         _settings = settings;
         _forceCpuGlyphs = forceCpuGlyphs;
         _glyphStore = new();
-        _preparation = new(_glyphStore, PrepareScenePipelines);
+        _preparation = new(_glyphStore, PrepareScenePipelines, settings.WindowId);
     }
     internal const string EffectId = "folia";
     private const int Capacity = 32768;
@@ -51,7 +51,6 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
     private FoliaSonnet _sonnet = new();
     private FoliaDiorama _diorama = new();
     private FoliaFume _fume = new();
-    private FoliaTilt _tilt = new();
     private FoliaPendolo _pendolo = new();
     private FoliaTempera _tempera = new();
     private FoliaMonet _monet = new();
@@ -71,6 +70,7 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
     private readonly FoliaRealtimeMotion _realtimeMotion = new();
     private FoliaAudioResponse _lastAudioResponse = FoliaAudioResponse.Standard, _sampledAudioResponse;
     private string _lastMode = "", _lastBackground = "";
+    private FoliaModeId _activeModeId = FoliaModeId.Wenflash;
     private bool _lastCoverBackground;
     private int? _lastSubtitleFontSize;
     private const double TrackPauseGraceSeconds = .25;
@@ -208,8 +208,13 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
         var stage = NativeStage(request.Mode);
         PrepareModePipelines(request.Mode, token);
         PrepareNativePipelines(stage, token);
-        if (request.Mode is "lumiere" or "hanabi")
+        if (request.Mode is "lumiere" or "hanabi" || request.Plugin?.Capabilities.UsesBloom == true)
             _bloomPipelines ??= new(_device, _pipelineGeneration, token);
+        if (request.Plugin is { } plugin && (plugin.BackgroundShader != null || plugin.PostShader != null || plugin.Textures.Count > 0))
+        {
+            _pluginGpu ??= new(_device, _pipelineGeneration);
+            _pluginGpu.PreparePlugin(plugin, token);
+        }
         // Nebbia can switch to the configured shared backdrop without preparing a new lyric plan.
         if (UsesSharedBackground(stage) || stage == FoliaNativeStage.Nebbia)
             PrepareBackgroundPipelines(request.Background, request.ImageEffectIndex, token);
@@ -328,6 +333,9 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
                 CreateStageLayer();
             }
             _bloom?.Resize(size.Width, size.Height, _textures[4]!);
+            _pluginGpu?.Resize(size.Width, size.Height);
+            if (_activePluginScene is { IsDisposed: false } pScene)
+                pScene.GpuProbePromoted = false;
             if (_latentTarget != null)
                 ResizeLatent();
         }
@@ -443,8 +451,9 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
         bool modeChanged = _lastMode != mode;
         bool backgroundChanged = _lastBackground != backgroundMode;
         int imageEffectIndex = _hasScene ? _activeRequest.ImageEffectIndex : 0;
-        int modeIndex = FoliaSettings.IndexOf(FoliaSettings.LyricModes, mode);
-        int? subtitleFontSize = _settings.BottomSubtitleEnabled && (native || FoliaLyricLayout.UsesBottomSubtitle(modeIndex))
+        FoliaModeId modeId = FoliaSettings.ResolveModeId(mode);
+        _activeModeId = modeId;
+        int? subtitleFontSize = _settings.BottomSubtitleEnabled && (native || FoliaLyricLayout.UsesBottomSubtitle(modeId))
             ? _settings.SubtitleFontSize : null;
         bool seek = Math.Abs(position - _lastPosition) > .5;
         bool motionReset = songChanged || modeChanged || seek || elapsedSeconds > .25;
@@ -500,14 +509,15 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
         _lineIndex = lineIndex;
         // PrepareFrame follows the preceding-frame fence. Exclusive mode resources can
         // be released here instead of retaining the largest visited mode until shutdown.
-        bool needsBloom = mode is "lumiere" or "hanabi";
+        bool needsBloom = mode is "lumiere" or "hanabi"
+            || (IsActiveCommunityPlugin && _activePluginScene!.Plugin.Capabilities.UsesBloom);
         if (!needsBloom && _bloom != null)
         {
             _bloom.Dispose();
             _bloom = null;
         }
         bool needsLayer = windowBackdrop || _nativeStage is not (FoliaNativeStage.None or FoliaNativeStage.Nebbia)
-            || mode is "sonnet" or "tempera" or "lumiere" || backgroundMode == "latent";
+            || mode is "sonnet" or "tempera" or "lumiere" || backgroundMode == "latent" || needsBloom;
         if (needsLayer && _textures[4] == null)
         {
             CreateStageLayer();
@@ -535,9 +545,54 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
             _clockVertices = null;
             _clockMesh = null;
         }
+        if (IsActiveCommunityPlugin)
+        {
+            _data[0] = new(_size.Width, _size.Height, _size.OutputWidth, _size.OutputHeight);
+            _data[1] = new(backgroundMode is "monet" or "nomand" ? (float)_backgroundTime : (float)_animation, (float)position, energy, (float)elapsedSeconds);
+            _data[2] = new(FoliaSettings.IndexOf(FoliaSettings.BackgroundModes, backgroundMode), (float)FoliaModeId.Community, imageEffectIndex, 1);
+            _data[27] = _data[3];
+            _data[3] = new(_temporal ? _frame.JitterX : 0, _temporal ? _frame.JitterY : 0,
+                _frame.Reset || audioStopped || hdrOutputChanged ? 1 : 0, localHistoryCut ? 1 : 0);
+            _data[40] = new(_hdrOutput ? 1 : 0, _hdrPeakToWhite, 0, 0);
+            for (int i = 0; i < 10; i++)
+                _data[4 + i] = new(song.Palette[i % song.Palette.Length], 1);
+            _data[14] = new(_atlas!.Width, _atlas.Height, song.CoverWidth, song.CoverHeight);
+            _data[15] = new(_settings.FoliaCoverBackground ? 1 : 0, FoliaDistanceField.Range, _size.PixelsPerDip, _temporal ? 1 : 0);
+            _data[16] = new(_monetDrift.At(_backgroundTime), 0);
+            float pDpi = float.IsFinite(_size.PixelsPerDip) && _size.PixelsPerDip > 0 ? _size.PixelsPerDip : 1f;
+            float pW = _hasScene ? _activeRequest.Width : _size.OutputWidth / pDpi;
+            float pH = _hasScene ? _activeRequest.Height : _size.OutputHeight / pDpi;
+            float pBottom = _size.BottomInsetPixels / pDpi;
+            var pInstances = _prepared.AsSpan();
+            bool pShared = _activePluginScene!.Plugin.Capabilities.UsesSharedBackground
+                && _activePluginScene.Plugin.BackgroundMode != Service.FoliaPlugins.FoliaPluginBackgroundMode.Replace;
+            _geometry.UpdateRealtimeAudio(audio, (float)delta, pShared && backgroundMode == "common" && realtimeMotion,
+                playing: clock.Playing || clock.Timestamp == 0, reset: motionReset || backgroundChanged);
+            _backgroundCount = pShared && backgroundMode == "common"
+                ? _geometry.Write(pInstances[..HostBgCap], song, realtimeMotion, (float)_animation, pW, pH, response.Gain)
+                : 0;
+            ExecuteCommunityPluginFrame(audio, response.Enabled, delta, position, lineIndex, pW, pH, fontScale, pDpi,
+                pBottom, energy, bass, ambientPlaying, seek, motionReset, subtitleFontSize);
+            if (_hdrOutput && _count > 0 && _lyricPaperMask != null)
+                _data[40].W = 1;
+            _pluginGpu?.ReleaseCompletedUploads();
+            _pluginGpu?.UpdateConstants(
+                _data[0],
+                _data[1],
+                new(song.CoverWidth > 0 && song.CoverHeight > 0 ? 1 : 0, _hdrOutput ? 1 : 0, _hdrPeakToWhite, song.IsLightTheme ? 1 : 0),
+                new(song.CoverWidth, song.CoverHeight, bass, pDpi),
+                _data.AsSpan(4, 10),
+                _settings.ActiveFoliaPluginParameters.PluginId == _activePluginScene.Plugin.Id
+                    ? _settings.ActiveFoliaPluginParameters.Slots
+                    : _activePluginScene.PrepareParameters.Slots,
+                _pluginBandsBuffer,
+                _pluginFeaturesBuffer);
+            _data.AsSpan().CopyTo(new Span<Vector4>(_mappedFrame, _data.Length));
+            return;
+        }
         _data[0] = new(_size.Width, _size.Height, _size.OutputWidth, _size.OutputHeight);
         _data[1] = new(backgroundMode is "monet" or "nomand" ? (float)_backgroundTime : (float)_animation, (float)position, energy, (float)elapsedSeconds);
-        _data[2] = new(FoliaSettings.IndexOf(FoliaSettings.BackgroundModes, backgroundMode), modeIndex, imageEffectIndex, 1);
+        _data[2] = new(FoliaSettings.IndexOf(FoliaSettings.BackgroundModes, backgroundMode), (float)modeId, imageEffectIndex, 1);
         _data[27] = _data[3];
         _data[3] = new(_temporal ? _frame.JitterX : 0, _temporal ? _frame.JitterY : 0,
             _frame.Reset || wenflashCut || audioStopped || hdrOutputChanged ? 1 : 0, localHistoryCut ? 1 : 0);
@@ -585,20 +640,20 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
         _backgroundCount = drawCommonGeometry
             ? _geometry.Write(instances, song, realtimeMotion, (float)_animation, layoutWidth, layoutHeight, response.Gain)
             : 0;
-        if ((int)_data[2].Y == 12)
+        if (modeId == FoliaModeId.Lumiere)
         {
             _lumiere.Update(_settings, new Span<Vector4>(_lightData, 52), song, _stagePosition, _size.Width, _size.Height, bass, response);
         }
-        if ((int)_data[2].Y == 1)
+        if (modeId == FoliaModeId.Cadenza)
         {
             _cadenza.FrameDelta = (float)elapsedSeconds;
             _cadenza.Energy = clock.Playing ? energy : 0;
         }
-        if ((int)_data[2].Y == 3)
+        if (modeId == FoliaModeId.Fume)
         {
             _fume.SetAudio(features, clock.Playing, response);
         }
-        if ((int)_data[2].Y == 8)
+        if (modeId == FoliaModeId.Diorama)
         {
             _diorama.Energy = energy;
             _diorama.FrameDelta = (float)elapsedSeconds;
@@ -632,7 +687,7 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
         if (_glowWords.Chat is { } chat) chat.Delta = (float)elapsedSeconds;
         _glowWords.Energy = clock.Playing ? energy : 0;
         _monet.FrameDelta = (float)elapsedSeconds;
-        _glowWords.Begin(lineIndex, (int)_data[2].Y, position);
+        _glowWords.Begin(lineIndex, modeId, position);
         _data[38] = _data[39] = default;
         float bottomInsetDip = _size.BottomInsetPixels / dpi;
         bool stageReset = wenflash ? songChanged || modeChanged || wenflashSeek : motionReset;
@@ -642,7 +697,7 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
         else if (mode == FoliaSettings.OverprintMode)
             _count = WriteOverprint(foreground, layoutWidth, layoutHeight, bottomInsetDip, lineIndex, subtitleFontSize, elapsedSeconds);
         else
-            _count = FoliaLyricLayout.Write(_settings, foreground, _atlas, song, _stagePosition, (float)_lineAmbient, modeIndex, layoutWidth, layoutHeight, fontScale, _lumiere, _cadenza, _tempera, _sonnet, _diorama, _fume, _tilt, _pendolo, _glowWords, _partita, _monet, subtitleFontSize, _lyricsVisible, lineIndex, bottomInsetDip);
+            _count = FoliaLyricLayout.Write(_settings, foreground, _atlas, song, _stagePosition, (float)_lineAmbient, modeId, layoutWidth, layoutHeight, fontScale, _lumiere, _cadenza, _tempera, _sonnet, _diorama, _fume, _pendolo, _glowWords, _partita, _monet, subtitleFontSize, _lyricsVisible, lineIndex, bottomInsetDip);
         if (_hdrOutput && (_count != 0 || mode == "lumiere" && _lumiere.HasScene))
         {
             if (_nativeStage is FoliaNativeStage.Metaphor or FoliaNativeStage.Nebbia)
@@ -679,8 +734,10 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
         UploadImages(commands);
         if (!CanPresentFrame) return;
         SetFoliaState(commands);
-        if ((int)_data[2].Y != 11) RecordLyricCoverage(commands);
-        if (_nativeStage == FoliaNativeStage.None)
+        if (_activeModeId != FoliaModeId.Tempera) RecordLyricCoverage(commands);
+        if (IsActiveCommunityPlugin)
+            RecordCommunityPluginStage(commands);
+        else if (_nativeStage == FoliaNativeStage.None)
             RecordSharedStage(commands);
         else
             RecordNativeStage(commands);
@@ -728,26 +785,26 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
     private void RecordSharedStage(ID3D12GraphicsCommandList commands)
     {
         RecordSharedBackground(commands);
-        int mode = (int)_data[2].Y;
-        if (_count == 0 && mode is not (11 or 12)) return;
-        if (mode == 12)
+        FoliaModeId mode = _activeModeId;
+        if (_count == 0 && mode is not (FoliaModeId.Tempera or FoliaModeId.Lumiere)) return;
+        if (mode == FoliaModeId.Lumiere)
         {
             RenderLumiere(commands);
             return;
         }
-        if (mode == 10)
+        if (mode == FoliaModeId.Sonnet)
         {
             RenderSonnet(commands);
             return;
         }
 
-        bool tempera = mode == 11;
+        bool tempera = mode == FoliaModeId.Tempera;
         if (!tempera || _stageGraphicsCount > 0)
         {
             commands.ResourceBarrierTransition(_textures[3]!, ResourceStates.PixelShaderResource, ResourceStates.RenderTarget);
             commands.OMSetRenderTargets(Rtv(0));
             Bind(commands, 0);
-            if (mode == 9 && _clockVertices != null)
+            if (mode == FoliaModeId.Pendolo && _clockVertices != null)
             {
                 DrawSprites(commands, _backgroundCount, _stageGraphicsCount);
                 commands.SetPipelineState(_clockwork!);
@@ -870,6 +927,9 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
         if (_disposed)
             return;
         _disposed = true;
+        GpuGraphics.DisposeResource(_pluginGpu);
+        _pluginGpu = null;
+        DisposeActivePluginScene();
         try { _preparation.Dispose(); }
         catch (Exception error) { App.WriteCrashLog("Folia preparation shutdown", error.Message, error); }
         _upload?.Dispose();
@@ -890,7 +950,6 @@ internal sealed unsafe partial class FoliaGpuEffect : IGpuVisualizerEffect, ITem
         _sonnet = null!;
         _diorama = null!;
         _fume = null!;
-        _tilt = null!;
         _pendolo = null!;
         _clockMesh = null;
         _tempera = null!;

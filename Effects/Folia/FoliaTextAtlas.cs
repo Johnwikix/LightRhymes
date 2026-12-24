@@ -41,7 +41,7 @@ internal readonly record struct FoliaTextBounds(float Left, float Top, float Rig
 
 internal sealed record FoliaPreparedLine(FoliaLine Source, FoliaPreparedGlyph[] Glyphs, float Width, FoliaPreparedGlyph[] Translation, float TranslationWidth)
 {
-    internal FoliaGlyph[] TiltItalic { get; init; } = [];
+    internal FoliaGlyph[] ItalicGlyphs { get; init; } = [];
     internal FoliaTextBounds OriginalBounds { get; } = FoliaTextBounds.Measure(Glyphs);
     internal FoliaTextBounds TranslationBounds { get; } = FoliaTextBounds.Measure(Translation);
     private readonly FoliaPreparedGlyph[]? _subtitleGlyphs;
@@ -463,7 +463,7 @@ internal sealed class FoliaTextAtlas : IDisposable
                 var subtitleTranslation = separateSubtitle ? PrepareText(line.Translation, subtitleGlyphs, out _) : translation;
                 Lines[i] = new(line, preparedArray, offset, translation, translationWidth)
                 {
-                    TiltItalic = italics.ToArray(),
+                    ItalicGlyphs = italics.ToArray(),
                     SubtitleGlyphs = subtitleOriginal,
                     SubtitleTranslation = subtitleTranslation
                 };

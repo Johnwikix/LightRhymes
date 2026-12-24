@@ -2,6 +2,15 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-24 辞曲新境社区歌词模式插件系统与倾斜模式样例化
+
+- 新增基于 **QuickJS-ng v0.19.0**（纯 C 沙箱，无 `eval`/`Function`/WASM/异步/IO）的原生桥接 `Native/FoliaScript/`（`Spectrum.FoliaScript.dll`）与托管封装 `Effects/Folia/Scripting/`，固定依赖与校验锁位于 `External/Folia/quickjs-ng/`；每帧经单次 `FoliaScript_Frame` 调用在 C 侧直接写入 112 字节 `FoliaInstance`，支持软预算（2 ms）/硬超时（8 ms）与取消隔离。
+- 新增社区插件目录与安全加载管线 `Service/FoliaPlugins/`（Manifest v1 校验、重复键/符号链接/越界路径拦截、单层嵌套发现、重复 ID 冲突保护、内容哈希隔离与崩溃/TDR 探针 `active-probe.json`/`quarantine.json`、`FileSystemWatcher` 防抖热重载）。
+- 新增隔离 HLSL 插件管线 `Rendering/ShaderCompiler.Plugin.cs`、`Rendering/ShaderIncludeSandbox.cs`（2 槽 `ID3DInclude` 内存快照沙箱与 `D3DReflect` 寄存器白名单）、`Effects/Folia/Shaders/PluginFullscreen.hlsl`、`PluginApi.hlsl`、`Effects/Folia/FoliaPluginGpuResources.cs`；修复 `Effects/Folia/FoliaBloom.cs` 图形模式背景权重默认 0.25 导致插件背景变暗的问题（社区模式显式传 `backgroundWeight: 1f`）；通过 `IGpuFrameCompletionObserver` 与 `GpuGraphics.cs` 在 10 帧健康完成后清除 GPU 探针。
+- 新增设置持久化与动态 UI：`Model/FoliaModeId.cs`、`SaveSetting.FoliaPlugins.cs`、`AppSettings.FoliaPlugins.cs`、`Manager/SettingsJsonContext.cs`、`Service/DataJsonService.cs`、`Service/ScenePresets.cs`、`ViewModel/FoliaPluginParameterViewModel.cs`、`ViewModel/SettingViewModel.FoliaPlugins.cs`、`View/WindowSettingsPage.xaml(.cs)` 及全部 8 种语言 `Resources.resw`（`RequestedId` 与 `EffectiveId` 分离、OneWay `ItemsSource`/`SelectedIndex` 防栈溢出、动态托盘子菜单与可运行模式快捷键循环）。
+- 抽离原生倾斜（`tilt`）为官方样例模板 `doc/FoliaModeSamples/tilt/`（`community.lightrhymes.tilt`），移除 `FoliaTilt*.cs`、`FoliaModeId.LegacyTilt`（保留槽位 `5` 永久禁用）及 8 份 resw 中的旧 `tilt` 键；新增全功能参考插件 `doc/FoliaModeSamples/spectral-ribbons/` 及文档 `doc/FoliaModePlugin.d.ts`、`doc/FoliaModeManifest.schema.json`、`doc/FoliaModePluginGuide.md`。
+- 兼容与迁移：存量用户配置的 `FoliaLyricMode = "tilt"` 在 `FoliaSettings.NormalizeLyricMode` 中自动映射为 `"community.lightrhymes.tilt"`；若用户未安装该社区插件，界面保留原请求并回退至默认 `"wenflash"` 渲染；内置歌词模式精简为 17 个。
+
 ## 2026-12-24 持久化用户数据与日志迁移至文档目录
 
 - 新增 `Service/UserDataPaths.cs` 统一管理 `Documents\LightRhymes\` 下的 `Settings\`、`Presets\`、`MyLyrics\`、`Logs\` 路径与一次性幂等迁移；迁移按不覆盖、跳过 `.tmp`、`session.json` 后置提交、保留源副本及 `.storage-migration` 完成标记执行，避免卸载重装后丢失或复活已删除文件。

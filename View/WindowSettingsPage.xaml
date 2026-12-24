@@ -858,30 +858,140 @@
                             FontSize="16" />
                         <controls:SettingsCard x:Name="FoliaLyricsModeCard" x:Uid="FoliaLyricsMode">
                             <ComboBox
+                                x:Name="FoliaModeCombo"
                                 Width="220"
                                 AutomationProperties.AutomationId="FoliaLyricMode"
                                 AutomationProperties.LabeledBy="{x:Bind FoliaLyricsModeCard}"
-                                SelectedIndex="{x:Bind ViewModel.FoliaLyricModeIndex, Mode=TwoWay}">
-                                <ComboBoxItem x:Uid="FoliaOption_classic" />
-                                <ComboBoxItem x:Uid="FoliaOption_cadenza" />
-                                <ComboBoxItem x:Uid="FoliaOption_partita" />
-                                <ComboBoxItem x:Uid="FoliaOption_fume" />
-                                <ComboBoxItem x:Uid="FoliaOption_cappella" />
-                                <ComboBoxItem x:Uid="FoliaOption_tilt" />
-                                <ComboBoxItem x:Uid="FoliaOption_claddagh" />
-                                <ComboBoxItem x:Uid="FoliaOption_monet" />
-                                <ComboBoxItem x:Uid="FoliaOption_diorama" />
-                                <ComboBoxItem x:Uid="FoliaOption_pendolo" />
-                                <ComboBoxItem x:Uid="FoliaOption_sonnet" />
-                                <ComboBoxItem x:Uid="FoliaOption_tempera" />
-                                <ComboBoxItem x:Uid="FoliaOption_lumiere" />
-                                <ComboBoxItem x:Uid="FoliaOption_hanabi" />
-                                <ComboBoxItem x:Uid="FoliaOption_metaphor" />
-                                <ComboBoxItem x:Uid="FoliaOption_nebbia" />
-                                <ComboBoxItem x:Uid="FoliaOption_wenflash" />
-                                <ComboBoxItem x:Uid="FoliaOption_overprint" />
+                                ItemsSource="{x:Bind ViewModel.FoliaModeOptions, Mode=OneWay}"
+                                SelectedIndex="{x:Bind ViewModel.SelectedFoliaModeIndex, Mode=OneWay}"
+                                SelectionChanged="OnFoliaModeSelectionChanged">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:FoliaModeOptionItem">
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                            <TextBlock
+                                                Grid.Column="0"
+                                                Text="{x:Bind DisplayName}"
+                                                TextTrimming="CharacterEllipsis"
+                                                VerticalAlignment="Center" />
+                                            <Border
+                                                Grid.Column="1"
+                                                Padding="6,1"
+                                                CornerRadius="4"
+                                                Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                                Visibility="{x:Bind HasBadge}"
+                                                VerticalAlignment="Center">
+                                                <TextBlock
+                                                    FontSize="11"
+                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                    Text="{x:Bind StatusBadge}" />
+                                            </Border>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
                             </ComboBox>
                         </controls:SettingsCard>
+                        <controls:SettingsExpander
+                            x:Name="FoliaCommunityModeSettings"
+                            x:Uid="FoliaCommunitySettings"
+                            IsExpanded="False">
+                            <controls:SettingsExpander.Resources>
+                                <DataTemplate x:Key="FoliaPluginSliderTemplate" x:DataType="vm:FoliaPluginSliderParameterViewModel">
+                                    <controls:SettingsCard Header="{x:Bind Label}" Description="{x:Bind Description}">
+                                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                            <Slider
+                                                Width="160"
+                                                VerticalAlignment="Center"
+                                                Minimum="{x:Bind Minimum}"
+                                                Maximum="{x:Bind Maximum}"
+                                                StepFrequency="{x:Bind Step}"
+                                                Value="{x:Bind Value, Mode=TwoWay}" />
+                                            <NumberBox
+                                                Width="76"
+                                                VerticalAlignment="Center"
+                                                Minimum="{x:Bind Minimum}"
+                                                Maximum="{x:Bind Maximum}"
+                                                SmallChange="{x:Bind Step}"
+                                                SpinButtonPlacementMode="Compact"
+                                                Value="{x:Bind Value, Mode=TwoWay}" />
+                                        </StackPanel>
+                                    </controls:SettingsCard>
+                                </DataTemplate>
+                                <DataTemplate x:Key="FoliaPluginToggleTemplate" x:DataType="vm:FoliaPluginToggleParameterViewModel">
+                                    <controls:SettingsCard Header="{x:Bind Label}" Description="{x:Bind Description}">
+                                        <ToggleSwitch
+                                            VerticalAlignment="Center"
+                                            IsOn="{x:Bind IsOn, Mode=TwoWay}" />
+                                    </controls:SettingsCard>
+                                </DataTemplate>
+                                <DataTemplate x:Key="FoliaPluginChoiceTemplate" x:DataType="vm:FoliaPluginChoiceParameterViewModel">
+                                    <controls:SettingsCard Header="{x:Bind Label}" Description="{x:Bind Description}">
+                                        <ComboBox
+                                            Width="200"
+                                            VerticalAlignment="Center"
+                                            ItemsSource="{x:Bind OptionLabels}"
+                                            SelectedIndex="{x:Bind SelectedIndex, Mode=TwoWay}" />
+                                    </controls:SettingsCard>
+                                </DataTemplate>
+                                <DataTemplate x:Key="FoliaPluginColorTemplate" x:DataType="vm:FoliaPluginColorParameterViewModel">
+                                    <controls:SettingsCard Header="{x:Bind Label}" Description="{x:Bind Description}">
+                                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                            <TextBox
+                                                Width="112"
+                                                VerticalAlignment="Center"
+                                                MaxLength="9"
+                                                Text="{x:Bind HexText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                            <Button VerticalAlignment="Center" x:Uid="FoliaPluginColorPick">
+                                                <Button.Flyout>
+                                                    <Flyout>
+                                                        <ColorPicker
+                                                            IsAlphaEnabled="True"
+                                                            Color="{x:Bind SelectedColor, Mode=TwoWay}" />
+                                                    </Flyout>
+                                                </Button.Flyout>
+                                            </Button>
+                                        </StackPanel>
+                                    </controls:SettingsCard>
+                                </DataTemplate>
+                                <vm:FoliaPluginParameterTemplateSelector
+                                    x:Key="FoliaPluginParamSelector"
+                                    SliderTemplate="{StaticResource FoliaPluginSliderTemplate}"
+                                    ToggleTemplate="{StaticResource FoliaPluginToggleTemplate}"
+                                    ChoiceTemplate="{StaticResource FoliaPluginChoiceTemplate}"
+                                    ColorTemplate="{StaticResource FoliaPluginColorTemplate}" />
+                            </controls:SettingsExpander.Resources>
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button x:Uid="FoliaPluginOpenFolder" Command="{x:Bind ViewModel.OpenFoliaPluginFolderCommand}" />
+                                <Button x:Uid="FoliaPluginRefresh" Command="{x:Bind ViewModel.RefreshFoliaPluginsCommand}" />
+                            </StackPanel>
+                            <controls:SettingsExpander.Items>
+                                <controls:SettingsCard
+                                    Header="{x:Bind ViewModel.FoliaPluginMetaText, Mode=OneWay}"
+                                    Visibility="{x:Bind ViewModel.IsCommunityFoliaMode, Mode=OneWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button
+                                            x:Uid="FoliaPluginRetry"
+                                            Command="{x:Bind ViewModel.RetryFoliaPluginCommand}"
+                                            Visibility="{x:Bind ViewModel.CanUnquarantineFoliaPlugin, Mode=OneWay}" />
+                                        <Button
+                                            x:Uid="FoliaPluginResetParams"
+                                            Command="{x:Bind ViewModel.ResetFoliaPluginParametersCommand}"
+                                            Visibility="{x:Bind ViewModel.HasFoliaPluginParameters, Mode=OneWay}" />
+                                    </StackPanel>
+                                </controls:SettingsCard>
+                                <InfoBar
+                                    Margin="16,4"
+                                    IsClosable="False"
+                                    IsOpen="{x:Bind ViewModel.ShowFoliaPluginDiagnostic, Mode=OneWay}"
+                                    Severity="{x:Bind ViewModel.FoliaPluginDiagnosticSeverity, Mode=OneWay}"
+                                    Title="{x:Bind ViewModel.FoliaPluginDiagnosticTitle, Mode=OneWay}"
+                                    Message="{x:Bind ViewModel.FoliaPluginDiagnosticMessage, Mode=OneWay}"
+                                    Visibility="{x:Bind ViewModel.ShowFoliaPluginDiagnostic, Mode=OneWay}" />
+                                <ItemsControl
+                                    ItemsSource="{x:Bind ViewModel.FoliaPluginParameterItems, Mode=OneWay}"
+                                    ItemTemplateSelector="{StaticResource FoliaPluginParamSelector}"
+                                    Visibility="{x:Bind ViewModel.HasFoliaPluginParameters, Mode=OneWay}" />
+                            </controls:SettingsExpander.Items>
+                        </controls:SettingsExpander>
                         <controls:SettingsCard x:Name="FoliaAudioResponseCard" x:Uid="FoliaAudioResponse">
                             <ComboBox
                                 Width="220"

@@ -404,7 +404,6 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaOption_partita.Content" xml:space="preserve"><value>Partita</value></data>
   <data name="FoliaOption_fume.Content" xml:space="preserve"><value>Fume</value></data>
   <data name="FoliaOption_cappella.Content" xml:space="preserve"><value>Cappella</value></data>
-  <data name="FoliaOption_tilt.Content" xml:space="preserve"><value>Tilt</value></data>
   <data name="FoliaOption_claddagh.Content" xml:space="preserve"><value>Claddagh</value></data>
   <data name="FoliaOption_monet.Content" xml:space="preserve"><value>Monet</value></data>
   <data name="FoliaOption_diorama.Content" xml:space="preserve"><value>Diorama</value></data>
@@ -417,7 +416,6 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaModeName_partita" xml:space="preserve"><value>Partita</value></data>
   <data name="FoliaModeName_fume" xml:space="preserve"><value>Fume</value></data>
   <data name="FoliaModeName_cappella" xml:space="preserve"><value>Cappella</value></data>
-  <data name="FoliaModeName_tilt" xml:space="preserve"><value>Tilt</value></data>
   <data name="FoliaModeName_claddagh" xml:space="preserve"><value>Claddagh</value></data>
   <data name="FoliaModeName_monet" xml:space="preserve"><value>Monet</value></data>
   <data name="FoliaModeName_diorama" xml:space="preserve"><value>Diorama</value></data>
@@ -972,4 +970,23 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="SearchDxr" xml:space="preserve"><value>Ray tracing · DXR · Denoiser · Sampling · Bounces</value></data>
   <data name="SearchRendering" xml:space="preserve"><value>Anti-aliasing · Render scale · DLSS · FSR · XeSS</value></data>
   <data name="SearchFoliaMotion" xml:space="preserve"><value>Folia · Audio response · Camera motion</value></data>
+  <data name="FoliaCommunitySettings.Description" xml:space="preserve"><value>Hot-reloadable lyric mode plugins from your local plugin folder.</value></data>
+  <data name="FoliaCommunitySettings.Header" xml:space="preserve"><value>Community lyric modes</value></data>
+  <data name="FoliaPluginBadgeCommunity" xml:space="preserve"><value>Community</value></data>
+  <data name="FoliaPluginBadgeIncompatible" xml:space="preserve"><value>Incompatible</value></data>
+  <data name="FoliaPluginBadgeInvalid" xml:space="preserve"><value>Invalid</value></data>
+  <data name="FoliaPluginBadgeMissing" xml:space="preserve"><value>Missing</value></data>
+  <data name="FoliaPluginBadgeQuarantined" xml:space="preserve"><value>Quarantined</value></data>
+  <data name="FoliaPluginColorPick.Content" xml:space="preserve"><value>Pick</value></data>
+  <data name="FoliaPluginOpenFolder.Content" xml:space="preserve"><value>Open folder</value></data>
+  <data name="FoliaPluginRefresh.Content" xml:space="preserve"><value>Refresh</value></data>
+  <data name="FoliaPluginResetParams.Content" xml:space="preserve"><value>Reset parameters</value></data>
+  <data name="FoliaPluginRetry.Content" xml:space="preserve"><value>Retry plugin</value></data>
+  <data name="FoliaPluginStatusDiscovering" xml:space="preserve"><value>Loading community modes…</value></data>
+  <data name="FoliaPluginStatusFailed" xml:space="preserve"><value>Community mode failed to run</value></data>
+  <data name="FoliaPluginStatusIncompatible" xml:space="preserve"><value>Incompatible community mode</value></data>
+  <data name="FoliaPluginStatusInvalid" xml:space="preserve"><value>Invalid community mode</value></data>
+  <data name="FoliaPluginStatusMissing" xml:space="preserve"><value>Community mode not found</value></data>
+  <data name="FoliaPluginStatusPreparing" xml:space="preserve"><value>Preparing community mode…</value></data>
+  <data name="FoliaPluginStatusQuarantined" xml:space="preserve"><value>Community mode disabled after failure</value></data>
 </root>

@@ -85,6 +85,10 @@ float4 VignettePS(float4 p:SV_Position,float2 uv:TEXCOORD0):SV_Target {
 }
 float Cross2(float2 a,float2 b){return a.x*b.y-a.y*b.x;}
 float InversionLuminance(float2 uv){return dot(BackdropTexture.SampleLevel(LinearClamp,uv,0).rgb,float3(.2126,.7152,.0722));}
+// Frozen FoliaModeId values shared with C# (Model/FoliaModeId.cs). Never reuse removed slot 5 (tilt).
+static const uint FOLIA_MODE_SONNET = 10u;
+static const uint FOLIA_MODE_LUMIERE = 12u;
+
 float4 CopyPS(float4 p:SV_Position,float2 uv:TEXCOORD0):SV_Target {
     float4 stage = BackdropTexture.SampleLevel(LinearClamp,uv,0);
     float3 color = max(stage.rgb,0);
@@ -104,7 +108,7 @@ float4 CopyPS(float4 p:SV_Position,float2 uv:TEXCOORD0):SV_Target {
         if (HdrLighting.w == 2) {
             maskUv = TemperaLensUv(uv, centered) + Jitter.xy / Screen.xy;
             visibility -= saturate(smoothstep(.52, 1.08, length(centered)) * TemperaTuning.w * .6);
-        } else if (Parameters.y == 10) {
+        } else if ((uint)Parameters.y == FOLIA_MODE_SONNET) {
             maskUv = SonnetLensUv(uv, centered);
             visibility = saturate(PostProcess.z);
             if (SonnetOptions.x > .5)
@@ -113,7 +117,7 @@ float4 CopyPS(float4 p:SV_Position,float2 uv:TEXCOORD0):SV_Target {
         if (all(maskUv >= 0) && all(maskUv <= 1)) {
             float coverage = BackgroundHistoryTexture.SampleLevel(LinearClamp, maskUv, 0).r * visibility;
             // Lumiere's lit letters stay translucent by design, even at full glyph coverage.
-            float weight = Parameters.y == 12 ? smoothstep(.48, .78, coverage) : LyricPaperWhiteWeight(coverage);
+            float weight = (uint)Parameters.y == FOLIA_MODE_LUMIERE ? smoothstep(.48, .78, coverage) : LyricPaperWhiteWeight(coverage);
             linearColor = HdrLighting.w == 4 ? LiftFoliaLight(linearColor, weight, 1) : LiftLyricInk(linearColor, weight);
         }
     }

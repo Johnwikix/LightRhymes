@@ -275,7 +275,7 @@ public sealed partial class WindowManagementViewModel : ObservableObject
 
     private void OnSettingsChanged(string name)
     {
-        if (name is nameof(AppSettings.VisualEffect) or nameof(AppSettings.FoliaLyricMode) or nameof(AppSettings.FoliaMachiScene) or
+        if (name is nameof(AppSettings.VisualEffect) or nameof(AppSettings.FoliaLyricMode) or nameof(AppSettings.EffectiveFoliaSelection) or nameof(AppSettings.FoliaMachiScene) or
             nameof(AppSettings.WindowName) or nameof(AppSettings.TargetDisplayId) or
             nameof(AppSettings.IsLocked) or nameof(AppSettings.WallpaperEnabled) or nameof(AppSettings.IsRunningBackend))
             QueueRefresh();

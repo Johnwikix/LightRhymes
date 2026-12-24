@@ -91,3 +91,10 @@ internal interface IBottomInsetAwareGpuEffect
 {
     void SetBottomInsetPixels(int bottomInsetPixels);
 }
+
+/// <summary>Optional hook notified after the host fence completes with a healthy device (or fails with device removal).</summary>
+internal interface IGpuFrameCompletionObserver
+{
+    void OnGpuFrameCompleted();
+    void OnGpuFrameFailed(Exception error);
+}

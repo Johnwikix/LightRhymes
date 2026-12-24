@@ -757,6 +757,7 @@ namespace WinExSpectrumTest.ViewModel
             _disposed = true;
             _settingsSaveTimer.Stop();
             _settingsSaveTimer.Tick -= OnSaveSettingsTick;
+            DetachFoliaPluginSubscription();
             _analyzer.SampleRateChanged -= OnSampleRateChanged;
             _settings.Changed -= OnSettingsChanged;
             _owner.FoliaPlayback.Changed -= OnFoliaStatusChanged;
@@ -829,6 +830,20 @@ namespace WinExSpectrumTest.ViewModel
                 OnPropertyChanged(nameof(MachiGenerationDescription));
                 return;
             }
+            if (name == nameof(AppSettings.EffectiveFoliaSelection))
+            {
+                RebuildFoliaModeOptions(Service.FoliaPlugins.FoliaModePluginService.Shared.Current);
+                RefreshFoliaPluginParameters();
+                NotifyFoliaPluginState();
+                NotifyFoliaModeSettings();
+                NotifySceneSelection();
+                return;
+            }
+            if (name == nameof(AppSettings.ActiveFoliaPluginParameters))
+            {
+                OnPropertyChanged(nameof(ActiveFoliaPluginParametersMarker));
+                return;
+            }
             if (name.StartsWith("Folia", StringComparison.Ordinal))
             {
                 if (name == nameof(AppSettings.FoliaTheme)) NotifyFoliaThemeSettings();
@@ -860,7 +875,11 @@ namespace WinExSpectrumTest.ViewModel
                 if (name == nameof(AppSettings.FoliaFontFamily))
                     OnPropertyChanged(nameof(SelectedFoliaFont));
                 if (name == nameof(AppSettings.FoliaLyricMode))
+                {
                     NotifyFoliaModeSettings();
+                    RefreshFoliaPluginParameters();
+                    NotifyFoliaPluginState();
+                }
                 else if (name == nameof(AppSettings.FoliaRealtimeMotion))
                     OnPropertyChanged(nameof(CanAdjustFoliaStageAudio));
                 else if (name == nameof(AppSettings.FoliaLumiereTextOnly))
@@ -979,6 +998,8 @@ namespace WinExSpectrumTest.ViewModel
             VisualEffect = _settings.VisualEffect;
             OnPropertyChanged(nameof(VisualEffectIndex));
             NotifyFoliaSettings();
+            RefreshFoliaPluginParameters();
+            NotifyFoliaPluginState();
             OnPropertyChanged(nameof(SelectedRayscapeBoardFont));
             OnPropertyChanged(nameof(RayscapeBoardFontWeight));
             NotifyLyricsSettings();

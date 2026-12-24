@@ -90,7 +90,11 @@ namespace WinExSpectrumTest.Model
 
         private bool _foliaCoverBackground;
         public bool FoliaCoverBackground { get => _foliaCoverBackground; set => Set(ref _foliaCoverBackground, value); }
-        public string FoliaLyricMode { get => _foliaLyricMode; set => Set(ref _foliaLyricMode, FoliaSettings.NormalizeLyricMode(value)); }
+        public string FoliaLyricMode
+        {
+            get => _foliaLyricMode;
+            set => SetFoliaLyricModeAndResolve(value, Service.FoliaPlugins.FoliaModePluginService.Shared.Current);
+        }
         private string _foliaBackground = "common";
         public string FoliaBackground { get => _foliaBackground; set => Set(ref _foliaBackground, FoliaSettings.NormalizeBackground(value)); }
         private string _foliaImageEffect = "dithering";

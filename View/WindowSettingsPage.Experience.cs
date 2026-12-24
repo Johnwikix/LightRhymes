@@ -22,6 +22,7 @@ public sealed partial class WindowSettingsPage
     private long _nextAudioStatusUpdate;
     private TimeSpan AudioInterval => TimeSpan.FromMilliseconds(_meterInView ? 16 : AudioStatusIntervalMs);
     private readonly Dictionary<string, (int Index, string? Name)> _search = new();
+    private long _searchCatalogVersion = -1;
 
     private void OnUnloaded(object sender, RoutedEventArgs args) => StopMonitoring();
 
@@ -96,8 +97,11 @@ public sealed partial class WindowSettingsPage
     private void SearchChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
         if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
-        if (_search.Count == 0)
+        long currentCatalogVersion = Service.FoliaPlugins.FoliaModePluginService.Shared.Current.Version;
+        if (_search.Count == 0 || _searchCatalogVersion != currentCatalogVersion)
         {
+            _search.Clear();
+            _searchCatalogVersion = currentCatalogVersion;
             for (int i = 0; i < SectionSelector.Items.Count; i++) _search[SectionSelector.Items[i].Text] = (i, null);
             AddSearchEntries(0, "Presets", "Effects", "Audio", "Subtitle", "Lyrics", "Cache", "Appearance",
                 "Quality", "Hdr", "Advanced", "Tray");
@@ -109,6 +113,8 @@ public sealed partial class WindowSettingsPage
             _search[_resources.GetString("SearchFoliaMotion")] = (3, "FoliaAudioResponseCard");
             foreach (var mode in Model.FoliaSettings.LyricModes)
                 _search[_resources.GetString("FoliaModeName_" + mode)] = (3, "FoliaLyricsModeCard");
+            foreach (var plugin in Service.FoliaPlugins.FoliaModePluginService.Shared.Current.AllPlugins)
+                _search[plugin.ResolveName()] = (3, "FoliaLyricsModeCard");
         }
         sender.ItemsSource = _search.Keys.Where(key => key.Contains(sender.Text.Trim(), StringComparison.CurrentCultureIgnoreCase)).ToArray();
     }

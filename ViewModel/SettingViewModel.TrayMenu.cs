@@ -34,8 +34,18 @@ public partial class SettingViewModel
     }
     internal string FoliaSceneMenuTitle => EffectRegistry.GetDisplayName(FoliaGpuEffect.EffectId) + " · " + CurrentFoliaModeName;
     internal string RayscapeSceneMenuTitle => EffectRegistry.GetDisplayName(RayscapeGpuEffect.EffectId) + " · " + CurrentMachiSceneName;
-    private string CurrentFoliaModeName =>
-        new ResourceLoader().GetString("FoliaModeName_" + FoliaSettings.NormalizeLyricMode(_settings.FoliaLyricMode));
+    private string CurrentFoliaModeName
+    {
+        get
+        {
+            string requested = _settings.RequestedFoliaLyricMode;
+            if (FoliaSettings.TryGetBuiltIn(requested, out _))
+                return new ResourceLoader().GetString("FoliaModeName_" + requested);
+            if (Service.FoliaPlugins.FoliaModePluginService.Shared.Current.TryGet(requested, out var plugin) && plugin is not null)
+                return plugin.ResolveName();
+            return requested;
+        }
+    }
     private string CurrentMachiSceneName =>
         new ResourceLoader().GetString("MachiSceneName_" + _settings.FoliaMachiScene);
 
@@ -107,6 +117,34 @@ public partial class SettingViewModel
     [RelayCommand]
     private void PreviousSubMode() => SwitchSubMode(-1);
 
+    private void RebuildFoliaSceneMenuForCatalog()
+    {
+        _foliaSceneMenu = CreateFoliaSceneMenu();
+        if (_sceneMenu is null) return;
+        foreach (var item in _sceneMenu)
+        {
+            if (item.Tag is FoliaGpuEffect.EffectId)
+            {
+                item.Children = _foliaSceneMenu;
+                break;
+            }
+        }
+        OnPropertyChanged(nameof(FoliaSceneMenuTitle));
+        OnPropertyChanged(nameof(SceneMenu));
+        FoliaSceneMenuRebuilt?.Invoke();
+    }
+
+    internal event System.Action? FoliaSceneMenuRebuilt;
+
+    private List<string> GetRunnableFoliaModes()
+    {
+        var list = new List<string>(FoliaSettings.LyricModes.Length + 8);
+        foreach (var mode in FoliaSettings.BuiltInModes) list.Add(mode.Id);
+        foreach (var plugin in Service.FoliaPlugins.FoliaModePluginService.Shared.Current.AllPlugins)
+            if (plugin.IsRunnable) list.Add(plugin.Id);
+        return list;
+    }
+
     private void SwitchSubMode(int direction)
     {
         if (_disposed) return;
@@ -115,9 +153,11 @@ public partial class SettingViewModel
         {
             case FoliaGpuEffect.EffectId:
             {
-                var modes = FoliaSettings.LyricModes;
-                int index = System.Math.Max(0, FoliaSettings.IndexOf(modes, FoliaSettings.NormalizeLyricMode(_settings.FoliaLyricMode)));
-                FoliaLyricMode = modes[(index + step + modes.Length) % modes.Length];
+                var modes = GetRunnableFoliaModes();
+                if (modes.Count == 0) return;
+                int index = modes.IndexOf(_settings.RequestedFoliaLyricMode);
+                if (index < 0) index = 0;
+                FoliaLyricMode = modes[(index + step + modes.Count) % modes.Count];
                 break;
             }
             case RayscapeGpuEffect.EffectId:
@@ -179,12 +219,12 @@ public partial class SettingViewModel
     private MenuModel[] CreateFoliaSceneMenu()
     {
         var resources = new ResourceLoader();
-        string lyricMode = _settings.FoliaLyricMode;
-        var items = new MenuModel[FoliaSettings.LyricModes.Length];
-        for (int i = 0; i < items.Length; i++)
+        string lyricMode = _settings.RequestedFoliaLyricMode;
+        var items = new List<MenuModel>(FoliaSettings.LyricModes.Length + 8);
+        for (int i = 0; i < FoliaSettings.LyricModes.Length; i++)
         {
             string mode = FoliaSettings.LyricModes[i];
-            items[i] = new MenuModel
+            items.Add(new MenuModel
             {
                 Title = resources.GetString("FoliaModeName_" + mode),
                 Tag = mode,
@@ -192,9 +232,22 @@ public partial class SettingViewModel
                 IsChecked = mode == lyricMode,
                 AutomationId = "SwitchEffect_" + FoliaGpuEffect.EffectId + "_" + mode,
                 Command = SelectFoliaLyricModeCommand
-            };
+            });
         }
-        return items;
+        foreach (var plugin in Service.FoliaPlugins.FoliaModePluginService.Shared.Current.AllPlugins)
+        {
+            items.Add(new MenuModel
+            {
+                Title = plugin.ResolveName(),
+                Tag = plugin.Id,
+                GroupName = FoliaLyricGroup,
+                IsChecked = plugin.Id == lyricMode,
+                IsEnabled = plugin.IsRunnable,
+                AutomationId = "SwitchEffect_" + FoliaGpuEffect.EffectId + "_" + plugin.Id,
+                Command = SelectFoliaLyricModeCommand
+            });
+        }
+        return items.ToArray();
     }
 
     private MenuModel[] CreateMachiSceneMenu()

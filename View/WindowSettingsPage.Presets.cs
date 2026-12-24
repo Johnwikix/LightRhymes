@@ -16,7 +16,19 @@ public sealed partial class WindowSettingsPage
     private async Task ApplySceneAsync(MainWindow target, SaveSetting scene)
     {
         if (ViewModel == null || !Target.WindowsManager.IsOpen(target)) return;
-        if (!target.ViewModel.ApplyScene(scene)) await AskAsync("SceneTitle", _resources.GetString("MachiRequiresDxr"));
+        var result = target.ViewModel.ApplyScene(scene);
+        if (result == WinExSpectrumTest.ViewModel.SettingViewModel.SceneApplyResult.Applied
+            || result == WinExSpectrumTest.ViewModel.SettingViewModel.SceneApplyResult.Cancelled)
+            return;
+        string key = result switch
+        {
+            WinExSpectrumTest.ViewModel.SettingViewModel.SceneApplyResult.DxrUnavailable => "MachiRequiresDxr",
+            WinExSpectrumTest.ViewModel.SettingViewModel.SceneApplyResult.PluginMissing => "FoliaPluginStatusMissing",
+            WinExSpectrumTest.ViewModel.SettingViewModel.SceneApplyResult.PluginQuarantined => "FoliaPluginStatusQuarantined",
+            WinExSpectrumTest.ViewModel.SettingViewModel.SceneApplyResult.PluginIncompatible => "FoliaPluginStatusIncompatible",
+            _ => "FoliaPluginStatusInvalid"
+        };
+        await AskAsync("SceneTitle", _resources.GetString(key));
     }
 
     private async void BrowseScenes(object sender, RoutedEventArgs args) => await RunActionAsync(sender, async () =>

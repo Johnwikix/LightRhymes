@@ -105,7 +105,7 @@ public sealed partial class NotifyIconControl : UserControl
             WindowMenu menu;
             if (previous < 0)
             {
-                menu = new WindowMenu(_windows, window, DispatcherQueue, _resources);
+                menu = new WindowMenu(_windows, window, DispatcherQueue, _resources, () => TrayMenu.IsOpen);
             }
             else
             {
@@ -206,12 +206,16 @@ public sealed partial class NotifyIconControl : UserControl
         private readonly MenuFlyoutItem _wallpaper;
         private readonly MenuFlyoutItem _lockItem;
         private readonly List<(MenuModel Model, MenuFlyoutItemBase Item)> _scenes = [];
+        private readonly Func<bool> _isMenuOpen;
         private bool _refreshQueued;
+        private bool _foliaSubmenuRebuildPending;
+        private readonly string _groupPrefix;
 
-        internal WindowMenu(VisualizerWindowManager windows, MainWindow window, DispatcherQueue dispatcher, ResourceLoader resources)
+        internal WindowMenu(VisualizerWindowManager windows, MainWindow window, DispatcherQueue dispatcher, ResourceLoader resources, Func<bool> isMenuOpen)
         {
             _windows = windows;
             _dispatcher = dispatcher;
+            _isMenuOpen = isMenuOpen;
             Window = window;
             Item = new MenuFlyoutSubItem
             {
@@ -227,10 +231,10 @@ public sealed partial class NotifyIconControl : UserControl
             Item.Items.Add(_showWindow);
             Item.Items.Add(new MenuFlyoutSeparator());
 
-            string groupPrefix = "Tray" + window.Settings.WindowId.ToString("N");
+            _groupPrefix = "Tray" + window.Settings.WindowId.ToString("N");
             foreach (MenuModel model in window.ViewModel.SceneMenu)
             {
-                if (MenuFlyoutExtensions.CreateItem(model, groupPrefix, ExecuteSceneCommand) is not { } scene) continue;
+                if (MenuFlyoutExtensions.CreateItem(model, _groupPrefix, ExecuteSceneCommand) is not { } scene) continue;
                 _scenes.Add((model, scene));
                 Item.Items.Add(scene);
             }
@@ -247,6 +251,7 @@ public sealed partial class NotifyIconControl : UserControl
             window.PresentationChanged += OnPresentationChanged;
             window.Settings.Changed += OnSettingsChanged;
             window.ViewModel.PropertyChanged += OnViewModelChanged;
+            window.ViewModel.FoliaSceneMenuRebuilt += OnFoliaSceneMenuRebuilt;
         }
 
         internal MainWindow? Window { get; private set; }
@@ -303,6 +308,12 @@ public sealed partial class NotifyIconControl : UserControl
             if (args.PropertyName == nameof(SettingViewModel.MachiAvailable)) QueueRefresh();
         }
 
+        private void OnFoliaSceneMenuRebuilt()
+        {
+            _foliaSubmenuRebuildPending = true;
+            QueueRefresh();
+        }
+
         private void OnLoaded(object sender, RoutedEventArgs args) => Refresh();
 
         private void OnPresentationChanged(object? sender, EventArgs args) => QueueRefresh();
@@ -332,6 +343,19 @@ public sealed partial class NotifyIconControl : UserControl
             viewModel.PrepareSceneMenuCommand.Execute(null);
             foreach (var (model, item) in _scenes)
             {
+                if (model.Tag is FoliaGpuEffect.EffectId && item is MenuFlyoutSubItem foliaSub && _foliaSubmenuRebuildPending && !_isMenuOpen())
+                {
+                    _foliaSubmenuRebuildPending = false;
+                    foliaSub.Items.Clear();
+                    if (model.Children is { } updatedChildren)
+                    {
+                        foreach (var child in updatedChildren)
+                        {
+                            if (MenuFlyoutExtensions.CreateItem(child, _groupPrefix, ExecuteSceneCommand) is { } created)
+                                foliaSub.Items.Add(created);
+                        }
+                    }
+                }
                 string? title = model.Tag switch
                 {
                     FoliaGpuEffect.EffectId => viewModel.FoliaSceneMenuTitle,
@@ -355,7 +379,8 @@ public sealed partial class NotifyIconControl : UserControl
             else if (item is MenuFlyoutSubItem submenu && model.Children is { } children)
             {
                 submenu.Text = title ?? model.Title ?? "";
-                for (int i = 0; i < children.Count; i++) RefreshSceneItem(submenu.Items[i], children[i]);
+                int count = Math.Min(submenu.Items.Count, children.Count);
+                for (int i = 0; i < count; i++) RefreshSceneItem(submenu.Items[i], children[i]);
             }
         }
 
@@ -366,6 +391,7 @@ public sealed partial class NotifyIconControl : UserControl
             window.PresentationChanged -= OnPresentationChanged;
             window.Settings.Changed -= OnSettingsChanged;
             window.ViewModel.PropertyChanged -= OnViewModelChanged;
+            window.ViewModel.FoliaSceneMenuRebuilt -= OnFoliaSceneMenuRebuilt;
             Item.Loaded -= OnLoaded;
             Item.IsEnabled = false;
             Item.Items.Clear();

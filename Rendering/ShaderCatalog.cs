@@ -50,6 +50,7 @@ internal static class ShaderCatalog
         foreach (string name in new[] { "mesh-gradient", "dithering", "image-dithering", "fluted-glass", "paper-texture", "halftone-dots", "lens-distortion", "Lumiere", "Print", "Sonnet" })
             Pair(FoliaShaderLibrary.Background(name), "Fullscreen", "PS");
         Pair(FoliaShaderLibrary.Background("Sora"), "VS", "PS");
+        compile(FoliaShaderLibrary.Load("PluginFullscreen"), "VS", "vs_5_0");
         Pair(FoliaShaderLibrary.Load("Bloom"), "VS", "Down", "Up", "Combine", "CombineLinear");
         foreach (string entry in new[] { "GenerateMtsdf", "CorrectMtsdf", "ShadowHorizontal", "ShadowVertical" })
             compile(FoliaShaderLibrary.Load("GlyphGenerator"), entry, "cs_5_0");

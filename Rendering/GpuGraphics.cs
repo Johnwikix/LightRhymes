@@ -568,8 +568,12 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             return false;
         }
         if (_temporal != null && !RecordReconstruction(in frame, elapsed)) return false;
-        return ComposeAndPresent(white, peak);
+        bool presented = ComposeAndPresent(white, peak);
+        if (presented && _effect is IGpuFrameCompletionObserver) _pendingObserverNotice = true;
+        return presented;
     }
+
+    private bool _pendingObserverNotice;
 
     private bool RecordReconstruction(in TemporalFrame frame, double elapsed)
     {
@@ -750,19 +754,38 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
 
     private void WaitForFence(ID3D12Fence fence, ulong value)
     {
-        if (fence.CompletedValue >= value)
+        try
         {
-            _device.DeviceRemovedReason.CheckError();
-            return;
+            if (fence.CompletedValue >= value)
+            {
+                _device.DeviceRemovedReason.CheckError();
+            }
+            else
+            {
+                long started = CaptureTimings ? Stopwatch.GetTimestamp() : 0;
+                fence.SetEventOnCompletion(value, _gpuDone.SafeWaitHandle.DangerousGetHandle()).CheckError();
+                while (fence.CompletedValue < value)
+                {
+                    if (!_gpuDone.WaitOne(100)) _device.DeviceRemovedReason.CheckError();
+                }
+                if (CaptureTimings) LastGpuWaitMilliseconds += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                _device.DeviceRemovedReason.CheckError();
+            }
+            if (_pendingObserverNotice && ReferenceEquals(fence, _fence))
+            {
+                _pendingObserverNotice = false;
+                if (_effect is IGpuFrameCompletionObserver observer) observer.OnGpuFrameCompleted();
+            }
         }
-        long started = CaptureTimings ? Stopwatch.GetTimestamp() : 0;
-        fence.SetEventOnCompletion(value, _gpuDone.SafeWaitHandle.DangerousGetHandle()).CheckError();
-        while (fence.CompletedValue < value)
+        catch (Exception ex)
         {
-            if (!_gpuDone.WaitOne(100)) _device.DeviceRemovedReason.CheckError();
+            if (_pendingObserverNotice && ReferenceEquals(fence, _fence))
+            {
+                _pendingObserverNotice = false;
+                if (_effect is IGpuFrameCompletionObserver observer) observer.OnGpuFrameFailed(ex);
+            }
+            throw;
         }
-        if (CaptureTimings) LastGpuWaitMilliseconds += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-        _device.DeviceRemovedReason.CheckError();
     }
 
     private void ReleaseBackBuffers()

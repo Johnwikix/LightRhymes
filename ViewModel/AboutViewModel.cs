@@ -170,6 +170,13 @@ internal sealed partial class AboutViewModel : ObservableObject, IDisposable
             {
                 var vm = window.ViewModel;
                 text.AppendLine().Append($"{vm.ActiveSceneName} | {vm.HdrStatusText} | {vm.GpuReconstructionStatus} | {vm.SampleRate} Hz");
+                if (Model.FoliaSettings.IsValidCommunityId(window.Settings.RequestedFoliaLyricMode))
+                {
+                    var sel = window.Settings.EffectiveFoliaSelection;
+                    string ver = sel.Plugin?.Version ?? "?";
+                    string hash = sel.Plugin?.ContentHash is { Length: > 15 } h ? h[..15] : sel.Plugin?.ContentHash ?? "";
+                    text.Append($" | plugin={sel.RequestedId}@{ver} ({sel.Status}) {hash}");
+                }
             }
             var data = new DataPackage();
             data.SetText(text.ToString());

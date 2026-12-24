@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "apiVersion": 1,
+  "id": "community.lightrhymes.spectral-ribbons",
+  "version": "1.0.0",
+  "minHostVersion": "1.0.0",
+  "name": {
+    "default": "Spectral Ribbons",
+    "en-us": "Spectral Ribbons",
+    "zh-CN": "频谱丝带",
+    "ja-JP": "スペクトルリボン"
+  },
+  "description": {
+    "default": "Reference sample showcasing custom HLSL background/post shaders, #include, static texture, Bloom, audio spectrum, and all 4 parameter types.",
+    "zh-CN": "官方参考插件：展示自定义背景/后处理 HLSL 着色器、#include、静态纹理、Bloom、频谱响应及全部 4 类参数。"
+  },
+  "author": "LightRhymes",
+  "license": "MIT",
+  "entry": "mode.js",
+  "capabilities": {
+    "needsAudio": true,
+    "needsArtwork": false,
+    "needsPalette": true,
+    "needsItalicGlyphs": false,
+    "usesSharedBackground": false,
+    "usesBottomSubtitle": true,
+    "usesLineHandoff": true,
+    "usesBloom": true
+  },
+  "render": {
+    "backgroundMode": "replace",
+    "colorSpace": "linear-srgb",
+    "bloomStrength": 0.9
+  },
+  "backgroundShader": {
+    "entry": "bg.hlsl"
+  },
+  "postShader": {
+    "entry": "post.hlsl"
+  },
+  "textures": [
+    {
+      "slot": 0,
+      "file": "noise.png",
+      "colorSpace": "linear",
+      "filter": "linear",
+      "address": "wrap"
+    }
+  ],
+  "parameters": [
+    {
+      "key": "ribbonIntensity",
+      "slot": 0,
+      "type": "slider",
+      "label": { "default": "Ribbon intensity", "zh-CN": "丝带强度" },
+      "description": { "default": "Controls the brightness of the flowing spectral ribbons.", "zh-CN": "控制流动频谱丝带的亮度。" },
+      "min": 0.2,
+      "max": 2.0,
+      "step": 0.05,
+      "default": 1.0,
+      "affects": "frame"
+    },
+    {
+      "key": "showBloomHalo",
+      "slot": 1,
+      "type": "toggle",
+      "label": { "default": "Bloom halo", "zh-CN": "辉光光环" },
+      "default": true,
+      "affects": "frame"
+    },
+    {
+      "key": "waveStyle",
+      "slot": 2,
+      "type": "choice",
+      "label": { "default": "Wave style", "zh-CN": "波动样式" },
+      "options": [
+        { "value": "silk", "label": { "default": "Silk", "zh-CN": "丝滑" } },
+        { "value": "pulse", "label": { "default": "Pulse", "zh-CN": "脉冲" } },
+        { "value": "harmonic", "label": { "default": "Harmonic", "zh-CN": "谐波" } }
+      ],
+      "default": "silk",
+      "affects": "frame"
+    },
+    {
+      "key": "accentColor",
+      "slot": 3,
+      "type": "color",
+      "label": { "default": "Accent tint", "zh-CN": "强调色" },
+      "default": "#66D9FFFF",
+      "affects": "frame"
+    }
+  ]
+}

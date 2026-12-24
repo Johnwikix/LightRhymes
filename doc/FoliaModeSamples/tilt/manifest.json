@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "apiVersion": 1,
+  "id": "community.lightrhymes.tilt",
+  "version": "1.0.0",
+  "minHostVersion": "1.0.0",
+  "name": {
+    "default": "Tilt",
+    "en-us": "Tilt",
+    "zh-CN": "倾斜",
+    "ja-JP": "チルト",
+    "de-DE": "Neigung",
+    "es-ES": "Inclinación",
+    "fr-FR": "Inclinaison",
+    "pt-BR": "Inclinação",
+    "ru-RU": "Наклон"
+  },
+  "description": {
+    "default": "Editorial split-line lyric layout with alternating italic emphasis and animated entrance pulses.",
+    "zh-CN": "将歌词切分为错落短句，对强调行启用真实斜体与入场律动。"
+  },
+  "author": "LightRhymes",
+  "license": "MIT",
+  "entry": "mode.js",
+  "capabilities": {
+    "needsAudio": false,
+    "needsArtwork": false,
+    "needsPalette": true,
+    "needsItalicGlyphs": true,
+    "usesSharedBackground": true,
+    "usesBottomSubtitle": true,
+    "usesLineHandoff": true,
+    "usesBloom": false
+  },
+  "render": {
+    "backgroundMode": "shared",
+    "colorSpace": "linear-srgb"
+  }
+}

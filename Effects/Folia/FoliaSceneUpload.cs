@@ -122,6 +122,8 @@ internal sealed class FoliaSceneUpload : IDisposable
 
     internal bool CanRetainFor(in FoliaSceneRequest request)
     {
+        if (Scene.Request.Plugin?.Id != request.Plugin?.Id || Scene.Request.PluginRevision != request.PluginRevision)
+            return false;
         if (Cover != null && FoliaSong.SameCoverImage(Scene.Request.Song, request.Song))
             return true;
         if (ModeAtlas != null && ModeAtlasSource is FoliaAssets.EmojiAtlas && request.Mode == "cappella")

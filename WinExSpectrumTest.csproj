@@ -155,6 +155,7 @@
   </Target>
   <Import Project="Rendering\ReconstructionAssets.targets" />
   <Import Project="Rendering/FoliaTextAssets.targets" />
+  <Import Project="Rendering/FoliaScriptAssets.targets" />
   <Import Project="Rendering/ShaderAssets.targets" />
   <Import Project="Rendering/DxcAssets.targets" />
   <ItemGroup>

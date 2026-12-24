@@ -116,12 +116,14 @@ namespace WinExSpectrumTest
         {
             AppLog.Info("Loading visualizer window settings.");
             var loadingSettings = DataJsonService.LoadWindowSettingsAsync();
+            var initializingPlugins = Service.FoliaPlugins.FoliaModePluginService.Shared.InitializeAsync();
             bool preview = FoliaPlaybackService.PreviewEnabled;
             // Media initialization runs on the worker pool. Starting it alongside
             // settings I/O lets the first effect replay the snapshot on activation.
             if (!preview) _ = MediaInfoService.InitializeAsync();
             _analyzer = new SpectrumAnalyzer(captureAudio: false);
             var settings = await loadingSettings;
+            await initializingPlugins;
             if (IsExiting) return;
             if (preview)
             {
@@ -232,6 +234,8 @@ namespace WinExSpectrumTest
                 catch (Exception ex) { WriteCrashLog("Media shutdown", ex.Message, ex); }
                 mediaMs = Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
             }
+            try { await Service.FoliaPlugins.FoliaModePluginService.Shared.DisposeAsync(); }
+            catch (Exception error) { AppLog.Caught(error, "Folia mode plugin service shutdown failed."); }
             try { Effects.Folia.FoliaPlanCache.Clear(); }
             catch (Exception error) { AppLog.Caught(error, "Folia plan cache cleanup failed."); }
             try { Effects.Folia.FoliaPendoloMesh.Clear(); }

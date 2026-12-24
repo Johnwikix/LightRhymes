@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LightRhymes Folia Mode Plugin Manifest v1",
+  "type": "object",
+  "required": ["schemaVersion", "apiVersion", "id", "version", "name", "entry"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "apiVersion": { "const": 1 },
+    "id": {
+      "type": "string",
+      "maxLength": 96,
+      "pattern": "^community\\.[a-z0-9][a-z0-9-]{0,31}(?:\\.[a-z0-9][a-z0-9-]{0,31})+$"
+    },
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "minHostVersion": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(?:\\.\\d+)?$" },
+    "name": {
+      "type": "object",
+      "required": ["default"],
+      "additionalProperties": { "type": "string" }
+    },
+    "description": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "author": { "type": "string", "maxLength": 128 },
+    "license": { "type": "string", "maxLength": 128 },
+    "entry": { "type": "string", "pattern": "\\.js$" },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "needsAudio": { "type": "boolean" },
+        "needsArtwork": { "type": "boolean" },
+        "needsPalette": { "type": "boolean" },
+        "needsItalicGlyphs": { "type": "boolean" },
+        "needsStrokePaths": { "type": "boolean" },
+        "usesSharedBackground": { "type": "boolean" },
+        "usesBottomSubtitle": { "type": "boolean" },
+        "usesLineHandoff": { "type": "boolean" },
+        "usesBloom": { "type": "boolean" }
+      }
+    },
+    "render": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "backgroundMode": { "enum": ["shared", "replace", "overlay"] },
+        "colorSpace": { "const": "linear-srgb" },
+        "bloomStrength": { "type": "number", "minimum": 0, "maximum": 3 }
+      }
+    },
+    "backgroundShader": { "$ref": "#/$defs/shader" },
+    "postShader": { "$ref": "#/$defs/shader" },
+    "textures": {
+      "type": "array",
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "required": ["slot", "file"],
+        "additionalProperties": false,
+        "properties": {
+          "slot": { "type": "integer", "minimum": 0, "maximum": 3 },
+          "file": { "type": "string" },
+          "colorSpace": { "enum": ["srgb", "linear"] },
+          "filter": { "enum": ["linear", "point"] },
+          "address": { "enum": ["clamp", "wrap"] }
+        }
+      }
+    },
+    "parameters": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "required": ["key", "slot", "type", "label", "default"],
+        "additionalProperties": false,
+        "properties": {
+          "key": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9_]{0,47}$" },
+          "slot": { "type": "integer", "minimum": 0, "maximum": 31 },
+          "type": { "enum": ["slider", "toggle", "choice", "color"] },
+          "label": { "type": "object", "required": ["default"], "additionalProperties": { "type": "string" } },
+          "description": { "type": "object", "additionalProperties": { "type": "string" } },
+          "default": {},
+          "min": { "type": "number" },
+          "max": { "type": "number" },
+          "step": { "type": "number", "exclusiveMinimum": 0 },
+          "affects": { "enum": ["frame", "prepare"] },
+          "options": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "required": ["value", "label"],
+              "additionalProperties": false,
+              "properties": {
+                "value": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,47}$" },
+                "label": { "type": "object", "required": ["default"], "additionalProperties": { "type": "string" } }
+              }
+            }
+          }
+        }
+      }
+    },
+    "requiredFeatures": { "type": "array", "items": { "type": "string" } },
+    "passes": { "type": "array" },
+    "meshes": { "type": "array" },
+    "extensions": { "type": "object" }
+  },
+  "$defs": {
+    "shader": {
+      "type": "object",
+      "required": ["entry"],
+      "additionalProperties": false,
+      "properties": {
+        "entry": { "type": "string", "pattern": "\\.hlsl$" },
+        "precompiled": { "type": "string", "pattern": "\\.cso$" },
+        "precompiledHash": { "type": "string" }
+      }
+    }
+  }
+}

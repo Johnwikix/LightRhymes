@@ -345,7 +345,6 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaOption_partita.Content" xml:space="preserve"><value>Partita</value></data>
   <data name="FoliaOption_fume.Content" xml:space="preserve"><value>Fume</value></data>
   <data name="FoliaOption_cappella.Content" xml:space="preserve"><value>Cappella</value></data>
-  <data name="FoliaOption_tilt.Content" xml:space="preserve"><value>Tilt</value></data>
   <data name="FoliaOption_claddagh.Content" xml:space="preserve"><value>Claddagh</value></data>
   <data name="FoliaOption_monet.Content" xml:space="preserve"><value>Monet</value></data>
   <data name="FoliaOption_diorama.Content" xml:space="preserve"><value>Diorama</value></data>
@@ -358,7 +357,6 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaModeName_partita" xml:space="preserve"><value>Partita</value></data>
   <data name="FoliaModeName_fume" xml:space="preserve"><value>Fume</value></data>
   <data name="FoliaModeName_cappella" xml:space="preserve"><value>Cappella</value></data>
-  <data name="FoliaModeName_tilt" xml:space="preserve"><value>Tilt</value></data>
   <data name="FoliaModeName_claddagh" xml:space="preserve"><value>Claddagh</value></data>
   <data name="FoliaModeName_monet" xml:space="preserve"><value>Monet</value></data>
   <data name="FoliaModeName_diorama" xml:space="preserve"><value>Diorama</value></data>
@@ -913,4 +911,23 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="RenderDebugGeneration" xml:space="preserve"><value>DLSS FG SUBMIT | REAL {0:F1} FPS | GENERADOS {1:F1} FPS</value></data>
   <data name="RenderDebugGenerationTarget" xml:space="preserve"><value>OBJETIVO DE SALIDA {0:0.##} FPS</value></data>
   <data name="RenderDebugSlotWait" xml:space="preserve"><value>ESPERA SWAP CHAIN {0:F2} ms</value></data>
+  <data name="FoliaCommunitySettings.Description" xml:space="preserve"><value>Complementos recargables en caliente desde tu carpeta local.</value></data>
+  <data name="FoliaCommunitySettings.Header" xml:space="preserve"><value>Modos de letras de la comunidad</value></data>
+  <data name="FoliaPluginBadgeCommunity" xml:space="preserve"><value>Comunidad</value></data>
+  <data name="FoliaPluginBadgeIncompatible" xml:space="preserve"><value>Incompatible</value></data>
+  <data name="FoliaPluginBadgeInvalid" xml:space="preserve"><value>Inválido</value></data>
+  <data name="FoliaPluginBadgeMissing" xml:space="preserve"><value>Ausente</value></data>
+  <data name="FoliaPluginBadgeQuarantined" xml:space="preserve"><value>Aislado</value></data>
+  <data name="FoliaPluginColorPick.Content" xml:space="preserve"><value>Elegir</value></data>
+  <data name="FoliaPluginOpenFolder.Content" xml:space="preserve"><value>Abrir carpeta</value></data>
+  <data name="FoliaPluginRefresh.Content" xml:space="preserve"><value>Actualizar</value></data>
+  <data name="FoliaPluginResetParams.Content" xml:space="preserve"><value>Restablecer parámetros</value></data>
+  <data name="FoliaPluginRetry.Content" xml:space="preserve"><value>Reintentar</value></data>
+  <data name="FoliaPluginStatusDiscovering" xml:space="preserve"><value>Cargando modos de la comunidad…</value></data>
+  <data name="FoliaPluginStatusFailed" xml:space="preserve"><value>Error al ejecutar el modo</value></data>
+  <data name="FoliaPluginStatusIncompatible" xml:space="preserve"><value>Modo de la comunidad incompatible</value></data>
+  <data name="FoliaPluginStatusInvalid" xml:space="preserve"><value>Modo de la comunidad no válido</value></data>
+  <data name="FoliaPluginStatusMissing" xml:space="preserve"><value>Modo de la comunidad no encontrado</value></data>
+  <data name="FoliaPluginStatusPreparing" xml:space="preserve"><value>Preparando modo de la comunidad…</value></data>
+  <data name="FoliaPluginStatusQuarantined" xml:space="preserve"><value>Desactivado tras un fallo</value></data>
 </root>

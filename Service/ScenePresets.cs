@@ -79,7 +79,12 @@ internal static class ScenePresets
     {
         // Project into a clean profile before serializing. Never export a window snapshot directly.
         var scene = new AppSettings { VisualEffect = current.VisualEffect };
-        DataJsonService.ApplyEffectSettings(scene, DataJsonService.CreateSaveSetting(current), current.VisualEffect);
+        var saved = DataJsonService.CreateSaveSetting(current);
+        if (current.VisualEffect == "folia" && FoliaSettings.IsValidCommunityId(current.RequestedFoliaLyricMode))
+            saved.FoliaPluginParameters = current.GetSavedFoliaPluginParametersCopy(current.RequestedFoliaLyricMode);
+        else
+            saved.FoliaPluginParameters = null;
+        DataJsonService.ApplyEffectSettings(scene, saved, current.VisualEffect);
         return DataJsonService.CreateSaveSetting(scene);
     }
 
@@ -94,8 +99,15 @@ internal static class ScenePresets
         if (preset is not { LightRhymesVersion: 1, Scene: { } scene } ||
             scene.VisualEffect is not ("aurora-ring" or "sonic-topography" or "folia" or "rayscape") ||
             scene.FoliaLyricMode is "machi" or "still" ||
+            (!FoliaSettings.IsBuiltIn(scene.FoliaLyricMode) && !FoliaSettings.IsValidCommunityId(scene.FoliaLyricMode)) ||
             scene.FoliaFontFamily?.Length > 256 || scene.RayscapeBoardFontFamily?.Length > 256)
             throw new InvalidDataException();
+        if (scene.FoliaPluginParameters is { } pluginParams)
+        {
+            if (pluginParams.Count > FoliaPluginSavedParameters.MaxGroupsPerWindow)
+                throw new InvalidDataException();
+            scene.FoliaPluginParameters = AppSettings.SanitizePluginParameterDictionary(pluginParams);
+        }
         // Older spectrum controls do not clamp values in AppSettings. Bound external input here.
         scene.RotationSpeed = Math.Clamp(scene.RotationSpeed, 0, 100);
         scene.CoverOpacity = Math.Clamp(scene.CoverOpacity, 0, 1);

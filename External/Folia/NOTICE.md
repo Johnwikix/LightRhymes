@@ -104,3 +104,11 @@ decoration and matte implementations adapt the AGPL-3.0 sources in
 `WenflashLyricStage.PhraseArtGeometry.cs` contains the ordered geometry from
 `wenflashPhraseArt.ts` and `wenflashPvMotifs.ts`. Spectrum builds it with the
 native scene and renders it with DirectWrite glyphs and Direct3D 12 sprites.
+
+### QuickJS-ng
+
+Folia community mode scripting embeds [QuickJS-ng](https://github.com/quickjs-ng/quickjs)
+version `v0.19.0` (commit `1be9d97be830a174ac53ff64fa3d819d264c62df`) in
+`External/Folia/quickjs-ng/`, built without JIT or `quickjs-libc`.
+QuickJS-ng is distributed under the MIT license in `quickjs-ng/LICENSE`.
+

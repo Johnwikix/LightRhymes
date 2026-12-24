@@ -93,7 +93,7 @@ namespace WinExSpectrumTest.Service
 
         // An imported preset can affect only the selected effect. The other effects,
         // desktop integration, location, online access, folders and song history stay local.
-        internal static void ApplyEffectSettings(AppSettings runtime, SaveSetting settings, string effect)
+        internal static void ApplyEffectSettings(AppSettings runtime, SaveSetting settings, string effect, bool mergePluginParameters = false)
         {
             if (effect == "folia")
             {
@@ -182,7 +182,9 @@ namespace WinExSpectrumTest.Service
                 runtime.FoliaPendoloMotionStrength = settings.FoliaPendoloMotionStrength;
                 runtime.FoliaAudioResponse = settings.FoliaAudioResponse;
                 runtime.FoliaCameraMotion = settings.FoliaCameraMotion;
-                runtime.FoliaLyricMode = settings.FoliaLyricMode;
+                if (settings.FoliaPluginParameters != null || !mergePluginParameters)
+                    runtime.ApplySavedFoliaPluginParameters(settings.FoliaPluginParameters, mergeSingleGroup: mergePluginParameters);
+                runtime.SetFoliaLyricModeAndResolve(settings.FoliaLyricMode, Service.FoliaPlugins.FoliaModePluginService.Shared.Current);
                 runtime.FoliaCoverBackground = settings.FoliaCoverBackground;
                 runtime.FoliaBackground = settings.FoliaBackground;
                 runtime.FoliaWenflashMonochrome = settings.FoliaWenflashMonochrome;
@@ -376,7 +378,8 @@ namespace WinExSpectrumTest.Service
                 FoliaPendoloMotionStrength = runtime.FoliaPendoloMotionStrength,
                 FoliaAudioResponse = runtime.FoliaAudioResponse,
                 FoliaCameraMotion = runtime.FoliaCameraMotion,
-                FoliaLyricMode = runtime.FoliaLyricMode,
+                FoliaLyricMode = runtime.RequestedFoliaLyricMode,
+                FoliaPluginParameters = runtime.GetSavedFoliaPluginParametersCopy(),
                 FoliaCoverBackground = runtime.FoliaCoverBackground,
                 FoliaBackground = runtime.FoliaBackground,
                 FoliaWenflashMonochrome = runtime.FoliaWenflashMonochrome,

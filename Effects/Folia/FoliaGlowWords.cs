@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Numerics;
 using System.Threading;
 
+using WinExSpectrumTest.Model;
+
 namespace WinExSpectrumTest.Effects.Folia;
 
 /// <summary>Render-owned waiting / active / passed transitions shared by Classic and Partita.</summary>
@@ -18,7 +20,8 @@ internal sealed class FoliaGlowWords
     }
     private long _atlasIdentity;
     private Motion[] _words = [];
-    private int _line = -1, _mode = -1;
+    private int _line = -1;
+    private FoliaModeId? _mode;
     private double _elapsed, _position = double.NaN;
     internal double HandoffTime { get; private set; }
     internal FoliaLineHandoff? Handoff { get; private set; }
@@ -118,7 +121,7 @@ internal sealed class FoliaGlowWords
         float diameter = font * 1.5f * (.2f + (targetScale - .2f) * progress);
         painter.Shape(2, center.X - diameter * .5f, center.Y - diameter * .5f, diameter, diameter, color, .8f * (1 - progress));
     }
-    internal void Begin(int line, int mode, double time)
+    internal void Begin(int line, FoliaModeId mode, double time)
     {
         if (_line != line || _mode != mode || double.IsNaN(_position) || Math.Abs(time - _position) > .5)
         {

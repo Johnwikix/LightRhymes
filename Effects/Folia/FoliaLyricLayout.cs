@@ -7,10 +7,11 @@ namespace WinExSpectrumTest.Effects.Folia;
 /// <summary>Native lyric stage entry. Specialized layouts share timing / glyph coverage, never a XAML text overlay.</summary>
 internal static partial class FoliaLyricLayout
 {
-    internal static bool UsesBottomSubtitle(int mode) => mode is not (3 or 4 or 7 or 9);
+    internal static bool UsesBottomSubtitle(FoliaModeId mode) => mode is not (
+        FoliaModeId.Fume or FoliaModeId.Cappella or FoliaModeId.Monet or FoliaModeId.Pendolo);
 
     internal static int Write(AppSettings settings, Span<FoliaInstance> output, FoliaTextAtlas atlas, FoliaSong song,
-        double time, float animationTime, int mode, float width, float height, float fontScale, FoliaLumiere lumiere, FoliaCadenza cadenza, FoliaTempera tempera, FoliaSonnet sonnet, FoliaDiorama diorama, FoliaFume fume, FoliaTilt tilt, FoliaPendolo pendolo, FoliaGlowWords glowWords, FoliaPartita partita, FoliaMonet monet, int? subtitleFontSize, bool showSong = true, int? lineAnchor = null, float bottomInset = 0)
+        double time, float animationTime, FoliaModeId mode, float width, float height, float fontScale, FoliaLumiere lumiere, FoliaCadenza cadenza, FoliaTempera tempera, FoliaSonnet sonnet, FoliaDiorama diorama, FoliaFume fume, FoliaPendolo pendolo, FoliaGlowWords glowWords, FoliaPartita partita, FoliaMonet monet, int? subtitleFontSize, bool showSong = true, int? lineAnchor = null, float bottomInset = 0)
     {
         var painter = new FoliaPainter(output, width, height, bottomInset);
         var palette = song.Palette;
@@ -19,18 +20,18 @@ internal static partial class FoliaLyricLayout
         {
             switch (mode)
             {
-                case 7 when showSong: monet.Write(ref painter, atlas, song, 0, time); break;
-                case 9: pendolo.Write(ref painter, atlas, -1, time, primary, secondary); break;
-                case 10: sonnet.Write(settings, ref painter, time, primary, secondary, accent, showLyrics: false); break;
-                case 11: tempera.Write(settings, ref painter, atlas, -1, time, fontScale, showLyrics: false); break;
-                case 12: lumiere.Write(settings, ref painter, atlas, time, fontScale, showLyrics: false); break;
+                case FoliaModeId.Monet when showSong: monet.Write(ref painter, atlas, song, 0, time); break;
+                case FoliaModeId.Pendolo: pendolo.Write(ref painter, atlas, -1, time, primary, secondary); break;
+                case FoliaModeId.Sonnet: sonnet.Write(settings, ref painter, time, primary, secondary, accent, showLyrics: false); break;
+                case FoliaModeId.Tempera: tempera.Write(settings, ref painter, atlas, -1, time, fontScale, showLyrics: false); break;
+                case FoliaModeId.Lumiere: lumiere.Write(settings, ref painter, atlas, time, fontScale, showLyrics: false); break;
             }
             return painter.Count;
         }
         int anchor = lineAnchor ?? FindLine(atlas.Lines, time);
         int active = UsesBottomSubtitle(mode) ? atlas.Timeline.FindActive(anchor, time) : -1;
         int index = Math.Clamp(anchor, 0, atlas.Lines.Length - 1);
-        bool timed = mode is 0 or 1 or 2 or 5;
+        bool timed = mode is FoliaModeId.Classic or FoliaModeId.Cadenza or FoliaModeId.Partita;
         if (timed && active >= 0)
             index = active;
         var timing = atlas.Lines[index].Source.Timing;
@@ -38,40 +39,37 @@ internal static partial class FoliaLyricLayout
         if (!timed || active >= 0)
         switch (mode)
         {
-            case 1:
+            case FoliaModeId.Cadenza:
                 cadenza.Write(ref painter, atlas.Lines[index], index, time, primary, accent);
                 break;
-            case 2:
+            case FoliaModeId.Partita:
                 partita.Write(ref painter, atlas.Lines[index], index, time, animationTime, fontScale, primary, accent, glowWords);
                 break;
-            case 3:
+            case FoliaModeId.Fume:
                 fume.Write(settings, ref painter, atlas, index, time, primary, secondary, accent);
                 break;
-            case 4:
+            case FoliaModeId.Cappella:
                 Cappella(ref painter, atlas, index, time, fontScale, palette[0], primary, secondary, accent, glowWords.Chat!);
                 break;
-            case 5:
-                tilt.Write(ref painter, atlas.Lines[index], index, time, fontScale, primary, accent);
-                break;
-            case 6:
+            case FoliaModeId.Claddagh:
                 Claddagh(ref painter, atlas.Lines, index, time, animationTime, fontScale, primary, accent, glowWords.Energy);
                 break;
-            case 7:
+            case FoliaModeId.Monet:
                 monet.Write(ref painter, atlas, song, index, time);
                 break;
-            case 8:
+            case FoliaModeId.Diorama:
                 diorama.Write(settings, ref painter, atlas, index, time, fontScale, primary, secondary, accent, palette[0]);
                 break;
-            case 9:
+            case FoliaModeId.Pendolo:
                 pendolo.Write(ref painter, atlas, index, time, primary, secondary);
                 break;
-            case 10:
+            case FoliaModeId.Sonnet:
                 sonnet.Write(settings, ref painter, time, primary, secondary, accent);
                 break;
-            case 11:
+            case FoliaModeId.Tempera:
                 tempera.Write(settings, ref painter, atlas, index, time, fontScale);
                 break;
-            case 12:
+            case FoliaModeId.Lumiere:
                 lumiere.Write(settings, ref painter, atlas, time, fontScale);
                 break;
             default:
@@ -83,7 +81,7 @@ internal static partial class FoliaLyricLayout
         int firstSubtitle = painter.Count;
         if (subtitleFontSize is int size)
             Subtitle(ref painter, atlas, active, primary, secondary, size);
-        if (mode == 10)
+        if (mode == FoliaModeId.Sonnet)
             sonnet.SubtitleCount = painter.Count - firstSubtitle;
         return painter.Count;
     }

@@ -16,6 +16,7 @@ public sealed partial class WindowSettingsPage : UserControl
     private readonly Dictionary<string, Grid> _sections = [];
     private string? _lyricsCacheFolderBeforeEdit;
     private ContentDialog? _dialog;
+    private bool _updatingFoliaSelection;
 
     internal WindowSettingsPage(SettingsWindow owner, MainWindow target, string? section)
     {
@@ -84,6 +85,23 @@ public sealed partial class WindowSettingsPage : UserControl
             viewModel.LyricsCacheFolder = input.Text;
     }
 
+    private void OnFoliaModeSelectionChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (_updatingFoliaSelection || ViewModel is not { } vm || sender is not ComboBox combo) return;
+        if (combo.SelectedItem is not FoliaModeOptionItem item) return;
+        long catalogVersion = vm.FoliaOptionsCatalogVersion;
+        _updatingFoliaSelection = true;
+        try
+        {
+            if (!vm.TrySelectFoliaMode(item.Id, catalogVersion))
+                combo.SelectedIndex = vm.SelectedFoliaModeIndex;
+        }
+        finally
+        {
+            _updatingFoliaSelection = false;
+        }
+    }
+
     private void OnLyricsCacheFolderGotFocus(object sender, RoutedEventArgs e) =>
         _lyricsCacheFolderBeforeEdit = ViewModel?.LyricsCacheFolder;
 
@@ -96,6 +114,7 @@ public sealed partial class WindowSettingsPage : UserControl
         StopMonitoring();
         SectionSelector.SelectionChanged -= OnSectionSelectionChanged;
         Target.FoliaPlayback.CancelChoices();
+        ViewModel?.FlushPendingFoliaEdits();
         ViewModel = null;
         if (_dialog is { } dialog)
         {

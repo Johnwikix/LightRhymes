@@ -13,7 +13,7 @@ using Vortice.Direct3D;
 namespace WinExSpectrumTest.Rendering;
 
 /// <summary>Loads build-time bytecode or a persistent runtime cache; compilation is only a cache-miss fallback.</summary>
-internal static class ShaderCompiler
+internal static partial class ShaderCompiler
 {
     // Only initialization calls this cache. Reuse bytecode across sizes and hosts;
     // Lazy also prevents startup warmup and a consumer compiling the same source twice.

@@ -1,0 +1,25 @@
+﻿package: quickjs-ng
+repository: https://github.com/quickjs-ng/quickjs
+tag: v0.19.0
+commit: 1be9d97be830a174ac53ff64fa3d819d264c62df
+license: MIT
+files:
+  - LICENSE: sha256:53457ad029723be6a273ecba41b90ed76cccdb62fe8139d8ee2365983b47f6e4
+  - quickjs.c: sha256:22a40f9781856cad950975d929e8f8a7def25189b6e7ab70e17d8f526a859c55
+  - dtoa.c: sha256:ecfd6fa900b6d7f80d6f00d33dfe6cb4e0552ddbe256f0e7cca502ede455f9b6
+  - libregexp.c: sha256:0d88a22c495623a3a86d6ceef5e71c824ba12fd8bcf52bf4cdad8aa5b5043038
+  - libunicode.c: sha256:bc6f6c3761eb28047f3f2c0c405236986083874c64a607c0d6a1516aab29a95b
+  - quickjs.h: sha256:fc9d5e0ac870cd076c20993b79dc5463632e9d641a2aceeef78d16e16c83a069
+  - quickjs-atom.h: sha256:e33e5e2340494974b8f33f2bfd77f4fd00f696cd1d77f0e95408b2468e435582
+  - quickjs-opcode.h: sha256:7a0c83c43dff3d3732f0aeac21d23cbe63acf5a77cda73e0b97d848be88f1ec9
+  - quickjs-c-atomics.h: sha256:9e01ec23bd13086b950b7bf0481b6f50bcdc99d4527e740c35de8eb8d852aedc
+  - cutils.h: sha256:7882b077be97d1bdc79a6cb2de6a40405bacb100af10f5e718fecbe7e735b8bf
+  - list.h: sha256:bff00f874bd10ac546d613e2433e043eef991e8880e8c2a4fe0220b58f3c0cca
+  - dtoa.h: sha256:ae28bfa866c399886ab092624f7f70edee7336e030a67f30139661416465c7bc
+  - libregexp.h: sha256:ee6e5dfb367a63f83d46fb64c9073339ba9b06ad4de202b0143b2b30397047e6
+  - libregexp-opcode.h: sha256:00701bc29a1db2bd82cb965530204a08b9e193edebe1a15247b13b4a6ff28f07
+  - libunicode.h: sha256:6b44e3390be7b9f0acd128234c67c697fb8cbca60d1605debd0df1b6b98466b7
+  - libunicode-table.h: sha256:81beb35cc0cff00a515bcd3382a5f7ddd67b3f06ca45015762fdd2dc8765c2f8
+  - builtin-array-fromasync.h: sha256:1f1a750b7ae9c4c9186233ef1a6e63a8778aef1d97b068b7a61e60489af90479
+  - builtin-iterator-zip.h: sha256:26611670157f62197b90487b036b4d61afebe878886d6bc950346b4f7f978a0a
+  - builtin-iterator-zip-keyed.h: sha256:c99b5c1a625ac1f96e8a0f92cedf8eac38dbfc7b1fe69f8601a0cb84844f4ceb

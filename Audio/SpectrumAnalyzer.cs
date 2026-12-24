@@ -145,6 +145,7 @@ namespace WinExSpectrumTest.Audio
         // slot. The writer never waits for render workers or changes a slot any of them holds.
         private readonly Publication[] _publications = [new(), new(), new(), new()];
         private static readonly float[] SilentFeatures = new float[FeatureIndex.Count];
+        private static readonly float[] SilentBands = new float[BandCount];
         private Publication _published;
         private float _skippedSeconds;
         private readonly float[] _prevBands = new float[BandCount];
@@ -175,6 +176,7 @@ namespace WinExSpectrumTest.Audio
             public ReadOnlySpan<float> Features => _slot.Features;
             private bool IsCurrentCapture => _slot is not null && _slot.CaptureStop?.IsCompleted != true;
             internal ReadOnlySpan<float> CurrentFeatures => IsCurrentCapture ? _slot.Features : SilentFeatures;
+            internal ReadOnlySpan<float> CurrentBands => IsCurrentCapture ? _slot.Bands : SilentBands;
             internal float MeterLevel => _slot.MeterLevel;
             internal long PublishedTimestamp => IsCurrentCapture ? _slot.PublishedTimestamp : 0;
             public int PulseTriggerCount => _slot.PulseCount;

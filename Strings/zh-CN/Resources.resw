@@ -404,7 +404,6 @@ CPU 工作 {3:F2} ms | Present {4:F2} ms | GPU 等待 {5:F2} ms
   <data name="FoliaOption_partita.Content" xml:space="preserve"><value>云阶</value></data>
   <data name="FoliaOption_fume.Content" xml:space="preserve"><value>烟岚</value></data>
   <data name="FoliaOption_cappella.Content" xml:space="preserve"><value>清唱</value></data>
-  <data name="FoliaOption_tilt.Content" xml:space="preserve"><value>倾斜</value></data>
   <data name="FoliaOption_claddagh.Content" xml:space="preserve"><value>环抱</value></data>
   <data name="FoliaOption_monet.Content" xml:space="preserve"><value>印象</value></data>
   <data name="FoliaOption_diorama.Content" xml:space="preserve"><value>镜台</value></data>
@@ -417,7 +416,6 @@ CPU 工作 {3:F2} ms | Present {4:F2} ms | GPU 等待 {5:F2} ms
   <data name="FoliaModeName_partita" xml:space="preserve"><value>云阶</value></data>
   <data name="FoliaModeName_fume" xml:space="preserve"><value>烟岚</value></data>
   <data name="FoliaModeName_cappella" xml:space="preserve"><value>清唱</value></data>
-  <data name="FoliaModeName_tilt" xml:space="preserve"><value>倾斜</value></data>
   <data name="FoliaModeName_claddagh" xml:space="preserve"><value>环抱</value></data>
   <data name="FoliaModeName_monet" xml:space="preserve"><value>印象</value></data>
   <data name="FoliaModeName_diorama" xml:space="preserve"><value>镜台</value></data>
@@ -972,4 +970,23 @@ CPU 工作 {3:F2} ms | Present {4:F2} ms | GPU 等待 {5:F2} ms
   <data name="SearchDxr" xml:space="preserve"><value>光追 · DXR · 降噪 · 采样 · 反弹</value></data>
   <data name="SearchRendering" xml:space="preserve"><value>抗锯齿 · 渲染比例 · DLSS · FSR · XeSS</value></data>
   <data name="SearchFoliaMotion" xml:space="preserve"><value>辞曲新境 · 音频响应 · 镜头运动</value></data>
+  <data name="FoliaCommunitySettings.Description" xml:space="preserve"><value>从本地插件目录动态热加载的歌词效果模式。</value></data>
+  <data name="FoliaCommunitySettings.Header" xml:space="preserve"><value>社区歌词模式</value></data>
+  <data name="FoliaPluginBadgeCommunity" xml:space="preserve"><value>社区</value></data>
+  <data name="FoliaPluginBadgeIncompatible" xml:space="preserve"><value>不兼容</value></data>
+  <data name="FoliaPluginBadgeInvalid" xml:space="preserve"><value>无效</value></data>
+  <data name="FoliaPluginBadgeMissing" xml:space="preserve"><value>缺失</value></data>
+  <data name="FoliaPluginBadgeQuarantined" xml:space="preserve"><value>已隔离</value></data>
+  <data name="FoliaPluginColorPick.Content" xml:space="preserve"><value>选色</value></data>
+  <data name="FoliaPluginOpenFolder.Content" xml:space="preserve"><value>打开目录</value></data>
+  <data name="FoliaPluginRefresh.Content" xml:space="preserve"><value>刷新</value></data>
+  <data name="FoliaPluginResetParams.Content" xml:space="preserve"><value>重置参数</value></data>
+  <data name="FoliaPluginRetry.Content" xml:space="preserve"><value>解除隔离并重试</value></data>
+  <data name="FoliaPluginStatusDiscovering" xml:space="preserve"><value>正在扫描社区模式…</value></data>
+  <data name="FoliaPluginStatusFailed" xml:space="preserve"><value>社区模式运行失败</value></data>
+  <data name="FoliaPluginStatusIncompatible" xml:space="preserve"><value>社区模式版本不兼容</value></data>
+  <data name="FoliaPluginStatusInvalid" xml:space="preserve"><value>社区模式无效</value></data>
+  <data name="FoliaPluginStatusMissing" xml:space="preserve"><value>未找到指定的社区模式</value></data>
+  <data name="FoliaPluginStatusPreparing" xml:space="preserve"><value>正在准备社区模式…</value></data>
+  <data name="FoliaPluginStatusQuarantined" xml:space="preserve"><value>社区模式因异常已隔离</value></data>
 </root>

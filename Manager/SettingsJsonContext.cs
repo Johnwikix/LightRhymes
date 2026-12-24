@@ -16,6 +16,20 @@ namespace WinExSpectrumTest.Manager
     [JsonSerializable(typeof(Services.Lyrics.OriginalSoundPreferences))]
     [JsonSerializable(typeof(Services.Lyrics.LyricsContent))]
     [JsonSerializable(typeof(Services.Lyrics.LyricsCacheEntry))]
+    [JsonSerializable(typeof(FoliaPluginManifest))]
+    [JsonSerializable(typeof(FoliaPluginCapabilities))]
+    [JsonSerializable(typeof(FoliaPluginRenderOptions))]
+    [JsonSerializable(typeof(FoliaPluginShaderManifest))]
+    [JsonSerializable(typeof(FoliaPluginTextureManifest))]
+    [JsonSerializable(typeof(FoliaPluginParameterManifest))]
+    [JsonSerializable(typeof(FoliaPluginChoiceManifest))]
+    [JsonSerializable(typeof(FoliaPluginSavedParameters))]
+    [JsonSerializable(typeof(FoliaPluginSavedValue))]
+    [JsonSerializable(typeof(FoliaPluginProbeFile))]
+    [JsonSerializable(typeof(FoliaPluginProbeEntry))]
+    [JsonSerializable(typeof(FoliaPluginQuarantineFile))]
+    [JsonSerializable(typeof(FoliaPluginQuarantineEntry))]
+    [JsonSerializable(typeof(Dictionary<string, FoliaPluginSavedParameters>))]
     internal partial class SettingsJsonContext : JsonSerializerContext
     {
     }

@@ -167,7 +167,8 @@ internal sealed unsafe class FoliaBloom : IDisposable
         commands.ResourceBarrierTransition(_textures[target]!, ResourceStates.RenderTarget, ResourceStates.PixelShaderResource);
     }
     internal void Apply(ID3D12GraphicsCommandList commands, ID3D12Resource output, CpuDescriptorHandle target, bool text,
-        float strength, bool linearHdr = false, float streaks = 0, bool hanabiScreen = false, bool preserveHighlights = false)
+        float strength, bool linearHdr = false, float streaks = 0, bool hanabiScreen = false, bool preserveHighlights = false,
+        float? backgroundWeight = null)
     {
         commands.ResourceBarrierTransition(_textures[0]!, ResourceStates.RenderTarget, ResourceStates.PixelShaderResource);
         commands.SetDescriptorHeaps(_srv);
@@ -201,7 +202,7 @@ internal sealed unsafe class FoliaBloom : IDisposable
         Bind(commands, 0, source);
         Constants(commands, 0, threshold, knee, hanabiScreen ? 1 : 0, preserveHighlights ? 1 : 0,
             linearHdr || hanabiScreen ? strength : (text ? 1.15f : 1.5f) * strength,
-            linearHdr ? streaks : text || hanabiScreen ? 1 : .25f);
+            linearHdr ? streaks : backgroundWeight ?? (text || hanabiScreen ? 1 : .25f));
         commands.SetPipelineState(linearHdr ? _pipelines.CombineLinear : _pipelines.Combine);
         commands.ResourceBarrierTransition(output, ResourceStates.PixelShaderResource, ResourceStates.RenderTarget);
         commands.OMSetRenderTargets(target);
