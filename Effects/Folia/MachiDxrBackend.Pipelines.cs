@@ -26,17 +26,30 @@ internal sealed unsafe partial class MachiDxrBackend
 
         Add(0);
         Add(MachiDxrShaders.ResetOpticalPass);
+        bool community = sceneId?.StartsWith("community.", StringComparison.Ordinal) == true;
         bool land = sceneId != "cruise";
         bool hasAlpha = sceneId is "kowloon" or FoliaMachi.CyberpunkSceneId;
+        // The ID cannot tell us whether a community mesh contains glazing or
+        // alpha-tested panels. Prepare both choices before recording its first frame.
+        if (community) Add(MachiDxrShaders.FogPass);
         Add(land ? MachiDxrShaders.PaneFogPass : MachiDxrShaders.FogPass);
         if (land && !hasAlpha) Add(MachiDxrShaders.CachedFogPass);
-        if (land && sceneId != FoliaMachi.CyberpunkSceneId)
+        if (land && !community && sceneId != FoliaMachi.CyberpunkSceneId)
         {
             Add(MachiDxrShaders.PaneBeamFogPass);
             if (!hasAlpha) Add(MachiDxrShaders.CachedBeamFogPass);
         }
 
         bool useRr = denoising == MachiDenoisingMode.RayReconstruction && nvidiaAdapter;
+        if (community)
+        {
+            // A failed RR dispatch can retrace the same frame with NRD, and SR
+            // can fall back to native size. Do not wait for PSO creation there.
+            Add(MachiDxrShaders.SolidPass);
+            Add(MachiDxrShaders.OpticalPass);
+            if (denoising != MachiDenoisingMode.None && samplesPerPixel <= 3)
+                Add(MachiDxrShaders.ResampledPass);
+        }
         if (samplesPerPixel == 1)
         {
             if (useRr)
@@ -49,8 +62,17 @@ internal sealed unsafe partial class MachiDxrBackend
                 Add(withoutDisks.Solid);
                 Add(withoutDisks.Optical);
                 if (!land) Add(withoutDisks.Ocean);
+                if (community)
+                {
+                    var alpha = MachiDxrShaders.RayReconstructionPasses(land, hasAlpha: true, noDisks: false);
+                    var alphaNoDisks = MachiDxrShaders.RayReconstructionPasses(land, hasAlpha: true, noDisks: true);
+                    Add(alpha.Solid);
+                    Add(alpha.Optical);
+                    Add(alphaNoDisks.Solid);
+                    Add(alphaNoDisks.Optical);
+                }
             }
-            else if (denoising == MachiDenoisingMode.None)
+            if (denoising == MachiDenoisingMode.None)
             {
                 if (superResolution)
                 {
@@ -70,12 +92,18 @@ internal sealed unsafe partial class MachiDxrBackend
                     if (!land) Add(MachiDxrShaders.OceanPass);
                 }
             }
-            else
+            else if (!useRr || community && superResolution)
             {
                 if (superResolution)
                 {
                     var withDisks = MachiDxrShaders.NrdSrPasses(land, hasAlpha, noDisks: false, resample: true);
                     var withoutDisks = MachiDxrShaders.NrdSrPasses(land, hasAlpha, noDisks: true, resample: true);
+                    if (community)
+                    {
+                        var alpha = MachiDxrShaders.NrdSrPasses(land, hasAlpha: true, noDisks: false, resample: true);
+                        Add(alpha.Solid);
+                        Add(alpha.Optical);
+                    }
                     Add(withDisks.Solid);
                     Add(withDisks.Optical);
                     if (!land) Add(withDisks.Ocean);
@@ -375,7 +403,12 @@ internal sealed unsafe partial class MachiDxrBackend
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 if (_inlinePasses![index] is { } existing) return existing;
                 device = _inlineDevice!.QueryInterface<ID3D12Device5>();
-                root = TraceRoot.QueryInterface<ID3D12RootSignature>();
+                try { root = TraceRoot.QueryInterface<ID3D12RootSignature>(); }
+                catch
+                {
+                    device.Dispose();
+                    throw;
+                }
             }
             ID3D12PipelineState pipeline;
             int resolved;
@@ -551,9 +584,6 @@ internal sealed unsafe partial class MachiDxrBackend
                 var ownedDevice = bgDevice;
                 var ownedRoot = bgRoot;
                 var ownedCts = cts;
-                bgDevice = null;
-                bgRoot = null;
-                cts = null;
                 _ = Task.Run(() =>
                 {
                     try
@@ -603,6 +633,10 @@ internal sealed unsafe partial class MachiDxrBackend
                         ownedDevice.Dispose();
                     }
                 });
+                // Transfer ownership only once scheduling succeeds.
+                bgDevice = null;
+                bgRoot = null;
+                cts = null;
             }
             catch (Exception error)
             {

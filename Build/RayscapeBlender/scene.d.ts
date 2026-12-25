@@ -13,6 +13,13 @@ interface RayscapeFrame {
     feature(index: number): number
     /** Scalar value in manifest.parameters order, starting at 0. */
     param(index: number): number
+    readonly math: {
+        clamp(value: number, min: number, max: number): number
+        ease(value: number): number
+        bezier(x1: number, y1: number, x2: number, y2: number, value: number): number
+        random(seed: number, offset?: number): number
+        fround(value: number): number
+    }
 }
 
 interface RayscapeScene {

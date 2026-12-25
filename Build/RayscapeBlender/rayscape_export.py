@@ -17,8 +17,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import struct
-import tempfile
 import unicodedata
 
 import bpy
@@ -130,8 +130,9 @@ def position(v, name):
 
 
 def direction(v, name):
-    require(v.length_squared > 1e-16, f"{name} 方向无效")
-    return xyz(v.normalized())
+    n = v.normalized()
+    require(v.length_squared > 1e-16 and abs(n.length_squared - 1) <= 0.002, f"{name} 方向无效")
+    return xyz(n)
 
 
 def camera(scene, graph):
@@ -144,7 +145,8 @@ def camera(scene, graph):
     eye = cam.matrix_world.translation
     view = -cam.matrix_world.col[2].xyz.normalized()
     target = eye + settings.distance * view
-    require((target - eye).xy.length >= 0.01, "相机与目标的水平距离须至少 1 cm")
+    require(np.float32((target - eye).xy.length_squared) >= np.float32(0.0001),
+            "相机与目标的水平距离须至少 1 cm")
     return dict(eye=position(eye, cam.name), target=position(target, cam.name),
                 sweep=settings.sweep, period=settings.period, lens=data.lens)
 
@@ -157,8 +159,9 @@ def parameters(settings):
         require(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]{0,47}", p.key) and p.key not in keys,
                 f"参数 ID 无效或重复：{p.key}")
         keys.add(p.key)
-        span = p.maximum - p.minimum
-        require(0 < p.step_size <= span <= 10000 * p.step_size
+        # The reader computes both the width and interval count in binary32.
+        span = float(np.float32(p.maximum - p.minimum))
+        require(0 < p.step_size <= span and np.float32(span / p.step_size) <= 10000
                 and p.minimum <= p.initial <= p.maximum, f"{p.key} 范围、步长或默认值无效")
         result.append(dict(id=p.key, label=label(p.label, p.key), min=p.minimum,
                            max=p.maximum, step=p.step_size, default=p.initial))
@@ -171,12 +174,17 @@ def light(obj, world):
     inner = outer = -1
     if lamp.type == "SPOT":
         angle = lamp.spot_size / 2
-        outer = max(0, math.cos(angle))
-        inner = math.cos(angle * (1 - max(0.01, lamp.spot_blend)))
-    intensity = lamp.energy / (4 * math.pi)
+        outer = np.float32(max(0, math.cos(angle)))
+        inner = np.float32(math.cos(angle * (1 - max(0.01, lamp.spot_blend))))
+        require(outer < inner <= 1 and inner - outer >= np.finfo(np.float32).tiny,
+                f"{obj.name} 聚光角差过小")
+    intensity = np.float32(lamp.energy / (4 * math.pi))
     radius = lamp.cutoff_distance if lamp.use_custom_distance else 25
-    require(0 <= intensity <= 100000 and 0.01 <= radius <= 1000
+    require(0 <= intensity <= 100000 and np.float32(0.01) <= radius <= 1000
             and all(0 <= x <= 1 for x in lamp.color), f"{obj.name} 光源能量、范围或颜色越界")
+    luma = np.dot(np.array(lamp.color, dtype=np.float32), np.array([0.2126, 0.7152, 0.0722], dtype=np.float32))
+    weight = luma * intensity * np.float32(4 if outer < 0 else 2 * (1 - outer))
+    require(weight == 0 or weight >= np.finfo(np.float32).tiny, f"{obj.name} 光源权重过小")
     return struct.pack("<13f", *position(world.translation, obj.name),
                        *direction(-world.col[2].xyz, obj.name), *lamp.color, intensity, radius, inner, outer)
 
@@ -413,6 +421,20 @@ def panel_size(points, uv, name, kind):
         return half(w), half(h)
 
 
+def check_normals(packed, name):
+    # Interpolating valid corner normals can still give a zero vector at a
+    # hit. Match the reader's test on normals decoded from the packed bytes.
+    a, b, c = (Vector(n) / 32767 for n in packed)
+    if a.dot(b) > 0 and a.dot(c) > 0:
+        return
+    for x, y in ((a, b), (a, c), (b, c)):
+        require(x.dot(y) >= 0 or x.cross(y).length_squared >= 1e-8, f"{name} 三角形的顶点法线相反")
+    plane = (b - a).cross(c - a)
+    if plane.length_squared and plane.dot(a) ** 2 <= plane.length_squared * 1e-12:
+        require(any(x.cross(y).dot(plane) < 0 for x, y in ((a, b), (b, c), (c, a))),
+                f"{name} 三角形的顶点法线会相互抵消")
+
+
 class Geometry:
     vertex = struct.Struct("<3f3h2H6B2H")
     index = struct.Struct("<I")
@@ -466,9 +488,11 @@ class Geometry:
                 a, b, c = (p[2:] if surface.kind == 7 else p for p in encoded)
                 require((b[0] - a[0]) * (c[1] - a[1]) != (b[1] - a[1]) * (c[0] - a[0]),
                         f"{name} 屏幕 UV 在 16 位量化后退化")
-            for i, point, (u, v, ou, ov) in zip(corners, points, encoded):
-                n = direction(normal_matrix @ normals[i].vector, name)
-                data = self.vertex.pack(*position(point, name), *(round(x * 32767) for x in n),
+            packed = [tuple(round(x * 32767) for x in direction(normal_matrix @ normals[i].vector, name))
+                      for i in corners]
+            check_normals(packed, name)
+            for n, point, (u, v, ou, ov) in zip(packed, points, encoded):
+                data = self.vertex.pack(*position(point, name), *n,
                                         u, v, surface.kind, surface.gain, *surface.rgb, surface.surface, ou, ov)
                 index = table.get(data)
                 if index is None:
@@ -528,19 +552,93 @@ def preview_bytes(image):
     return data
 
 
+PACKAGE_FILES = ("manifest.json", "scene.machi.gz", "scene.js", "preview.png")
+
+
+def path_exists(path, *, directory=False):
+    # lstat also sees dangling links, which exists() would mistake for unused names.
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    linked = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    expected = stat.S_ISDIR if directory else stat.S_ISREG
+    require(not linked and expected(info.st_mode), f"路径类型无效或包含链接：{path}")
+    if not directory:
+        require(info.st_mode & stat.S_IWRITE, f"目标为只读文件：{path}")
+    return True
+
+
+def output_parent(path):
+    parent = Path(os.path.abspath(path))
+    for part in (*reversed(parent.parents), parent):
+        if not path_exists(part, directory=True):
+            part.mkdir()
+    return parent
+
+
+def unique_fields(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs), "目标清单含重复字段，请检查原文件")
+    return result
+
+
+def check_destination(folder, identifier):
+    # Removing an optional resource must not remove an external Blender source,
+    # even after the author deselects that resource in the exporter.
+    resolved = folder.resolve()
+    targets = {resolved / name for name in PACKAGE_FILES}
+    for path in [bpy.data.filepath, *bpy.utils.blend_paths(absolute=True, packed=False)]:
+        if path and Path(path).name.lower() in PACKAGE_FILES:
+            require(Path(path).resolve() not in targets, f"导出路径与工程源文件冲突：{path}")
+    existing = [name for name in PACKAGE_FILES if path_exists(folder / name)]
+    if existing:
+        require("manifest.json" in existing, "目标已有未托管的模型或脚本，请换目录")
+        with (folder / "manifest.json").open("rb") as stream:
+            raw = stream.read(65537)
+        require(len(raw) <= 65536, "目标清单超过 64 KiB，请检查原文件")
+        previous = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_fields)
+        require(isinstance(previous, dict) and previous.get("id") == identifier
+                and type(previous.get("formatVersion")) is int and previous["formatVersion"] == 1,
+                "目标目录已有其他作品或版本")
+    return existing
+
+
+def restore_package(folder, backup, existing, installed):
+    failures = []
+    for name in installed:
+        if name not in existing:
+            try:
+                (folder / name).unlink(missing_ok=True)
+            except OSError as exc:
+                failures.append(str(exc))
+    for name in reversed(existing):
+        # Only make the old package visible again if every resource is back.
+        if failures and name == "manifest.json":
+            break
+        try:
+            if path_exists(backup / name):
+                if name in installed:
+                    os.replace(backup / name, folder / name)
+                else:
+                    (backup / name).rename(folder / name)
+        except (OSError, ValueError) as exc:
+            failures.append(str(exc))
+    return failures
+
+
 def publish(folder, manifest, geometry, lights, settings):
-    # Stage alongside the destination so each rename stays on one volume.
-    # Back up each old resource in the staging directory for rollback on I/O failure.
-    folder.mkdir(parents=True, exist_ok=True)
-    names = ["scene.machi.gz", "scene.js", "preview.png", "manifest.json"]
-    current = folder / "manifest.json"
-    if current.exists():
-        previous = json.loads(current.read_text(encoding="utf-8"))
-        require(previous.get("id") == manifest["id"], "目标目录已有其他作品")
-    else:
-        require(not any((folder / n).exists() for n in names), "目标已有未托管的模型或脚本，请换目录")
-    with tempfile.TemporaryDirectory(dir=folder, prefix=".export-") as tmp:
-        stage = Path(tmp)
+    # A fixed, hidden sibling serializes exports of this ID, stays on the
+    # same volume and keeps partially written packages out of discovery.
+    work = folder.with_name(f".{folder.name}.export")
+    try:
+        work.mkdir()
+    except FileExistsError:
+        raise ValueError(f"该作品正在导出或上次导出未完成，请检查：{work}") from None
+    keep_backup = False
+    try:
+        stage = work / "new"
+        stage.mkdir()
         content = json.dumps(manifest, allow_nan=False, ensure_ascii=False, indent=2).encode("utf-8")
         require(len(content) <= 65536, "清单超过 64 KiB")
         (stage / "manifest.json").write_bytes(content)
@@ -552,26 +650,34 @@ def publish(folder, manifest, geometry, lights, settings):
                     "scene.js 为空、含 NUL 或超过 128 KiB")
             (stage / "scene.js").write_bytes(source)
         geometry.write(stage / "scene.machi.gz", manifest, lights)
-        replaced = []
+        exists = path_exists(folder, directory=True)
+        existing = check_destination(folder, manifest["id"])
+        if not exists:
+            stage.rename(folder)
+            return
+
+        # Withdraw the old manifest first and publish the new one last. The
+        # scanner cannot accept an old manifest paired with new resources.
+        backup = work / "old"
+        backup.mkdir()
+        staged = [name for name in reversed(PACKAGE_FILES) if (stage / name).exists()]
+        keep_backup = True
         try:
-            for name in names:
-                src, dest = stage / name, folder / name
-                backup = stage / (name + ".old")
-                if dest.exists():
-                    # Copying keeps the old manifest visible until the last replace.
-                    shutil.copyfile(dest, backup)
-                if src.exists():
-                    os.replace(src, dest)
-                elif dest.exists():
-                    dest.unlink()
-                replaced.append((dest, backup))
-        except OSError:
-            for dest, backup in reversed(replaced):
-                if backup.exists():
-                    os.replace(backup, dest)
-                else:
-                    dest.unlink(missing_ok=True)
+            for name in existing:
+                (folder / name).rename(backup / name)
+            for name in staged:
+                os.replace(stage / name, folder / name)
+        except BaseException as error:
+            installed = [name for name in staged if not (stage / name).exists()]
+            failures = restore_package(folder, backup, existing, installed)
+            if failures:
+                raise OSError(f"导出失败：{error}。部分文件未恢复，请检查 {backup}：{' / '.join(failures)}") from error
+            keep_backup = False
             raise
+        keep_backup = False
+    finally:
+        if not keep_backup:
+            shutil.rmtree(work)
 
 
 def export_scene(context, parent):
@@ -591,7 +697,7 @@ def export_scene(context, parent):
     batches, lights, atlas = collect(graph, weather)
     geometry = Geometry(atlas)
     geometry.build(batches, manifest["actors"])
-    folder = Path(parent) / identifier
+    folder = output_parent(parent) / identifier
     publish(folder, manifest, geometry, lights, settings)
     return folder, len(geometry.vertices) // 32, len(geometry.indices) // 12
 

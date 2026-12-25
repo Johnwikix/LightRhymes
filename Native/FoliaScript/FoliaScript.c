@@ -116,10 +116,10 @@ FOLIA_SCRIPT_EXPORT int32_t FOLIA_SCRIPT_CALL FoliaScript_Compile(
 
     FoliaBeginTimeout(s, s->config.compileTimeoutMs);
     JSValue result = JS_Eval(s->ctx, buf, sourceLength, s->scriptFileName, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT);
-    FoliaEndTimeout(s);
     free(buf);
 
     if (JS_IsException(result)) {
+        FoliaEndTimeout(s);
         int32_t fallback = FoliaClassifyInterruptError(s, FOLIA_PHASE_COMPILE);
         FoliaCaptureJsException(s, FOLIA_PHASE_COMPILE, fallback);
         if (s->lastError.code == FOLIA_ERR_OOM || s->lastError.code == FOLIA_ERR_TIMEOUT || s->lastError.code == FOLIA_ERR_STACK_OVERFLOW)
@@ -128,20 +128,28 @@ FOLIA_SCRIPT_EXPORT int32_t FOLIA_SCRIPT_CALL FoliaScript_Compile(
     }
 
     if (JS_IsPromise(result)) {
+        FoliaEndTimeout(s);
         JS_FreeValue(s->ctx, result);
         FoliaSetError(s, FOLIA_ERR_PROMISE_NOT_ALLOWED, FOLIA_PHASE_COMPILE, 0, 0, s->scriptFileName, "Top-level Promise is not permitted in Folia plugins.");
         return FOLIA_ERR_PROMISE_NOT_ALLOWED;
     }
     JS_FreeValue(s->ctx, result);
 
-    /* Global properties may have script-defined getters. */
+    /* Script-defined entry getters share the deadline with top-level evaluation. */
     bool rayscape = (s->config.capabilityFlags & FOLIA_CAP_RAYSCAPE) != 0;
-    FoliaBeginTimeout(s, s->config.compileTimeoutMs);
     JSValue global = JS_GetGlobalObject(s->ctx);
     JSValue prep = rayscape ? JS_UNDEFINED : JS_GetPropertyStr(s->ctx, global, "onPrepare");
-    JSValue frame = JS_GetPropertyStr(s->ctx, global, "onFrame");
+    JSValue frame = JS_IsException(prep) ? JS_UNDEFINED : JS_GetPropertyStr(s->ctx, global, "onFrame");
     JS_FreeValue(s->ctx, global);
     FoliaEndTimeout(s);
+
+    if (JS_IsException(prep) || JS_IsException(frame)) {
+        JS_FreeValue(s->ctx, prep);
+        JS_FreeValue(s->ctx, frame);
+        FoliaCaptureJsException(s, FOLIA_PHASE_COMPILE, FoliaClassifyInterruptError(s, FOLIA_PHASE_COMPILE));
+        s->faulted = true;
+        return s->lastError.code;
+    }
 
     if (!JS_IsUndefined(prep) && !JS_IsFunction(s->ctx, prep)) {
         JS_FreeValue(s->ctx, prep);

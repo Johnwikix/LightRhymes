@@ -117,6 +117,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
     private FoliaMachi? _installedMachi;
     private FoliaMachi.Plan? _machiPlan;
     private Task<MachiDxrBackend.TracePipeline>? _machiPipelinePreparation;
+    private Task<MachiDxrBackend.TracePipeline>? _otherPipelinePreparation;
     private MachiDxrBackend.TracePipeline? _machiTracePipeline;
     private bool _communityLights;
     private MachiDxrBackend? _machiBackend;
@@ -124,6 +125,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
     private MachiFrameStatus _machiFrameStatus;
     private string? _machiRequestedScene;
     private RayscapeSceneDefinition? _rejectedScene;
+    private RayscapeSceneDefinition? _staleScene;
     private long _machiRequestStarted, _machiPipelineStarted;
     private bool _machiStartupBackendFailed;
     private bool _waitForMachiVendorInitialization;
@@ -149,7 +151,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
     private ReconstructionMode _machiSuperResolutionMode;
     private string _machiDlssPreset = "k";
     private MachiDenoisingMode _machiDenoising;
-    private (FoliaSong Song, string Scene, string Denoiser)? _failedMachiSelection;
+    private (FoliaSong Song, string Scene, RayscapeSceneDefinition? Community, string Denoiser)? _failedMachiSelection;
 
     internal RayscapeGpuEffect(FoliaPlaybackState playback, AppSettings settings, bool forceCpuGlyphs = false)
     {
@@ -162,8 +164,11 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
 
     public bool UsesSceneHighlights => true;
     public void SetHdrOutput(bool hdr, float whiteNits, float peakNits) => _hdrOutput = hdr;
+    private bool HasCommunityRuntime(in FoliaSceneRequest request) =>
+        ReferenceEquals(_activeRequest.CommunityScene, request.CommunityScene) &&
+        (request.CommunityScene == null || _activeScene?.Scene.Community is { Failed: false });
     private bool CanPresentMachi => _machiActive && _installedMachi?.SceneId == _machiRequestedScene &&
-        ReferenceEquals(_activeRequest.CommunityScene, _requested.CommunityScene) &&
+        HasCommunityRuntime(_requested) &&
         _failedMachiSelection == null && !WaitingForMachiVendorInitialization;
     public bool CanPresentFrame => CanPresentMachi ||
         _requested.Mode == "classic" && (_classicPreparationFailed || _hasScene && _activeRequest.Mode == "classic");
@@ -327,6 +332,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         // Never install uploads or mutate shared descriptors while the previous
         // frame is live. A background result arriving after this check stays queued.
         if ((uint)slot >= _uploadSlots || _machiFrameStatus != MachiFrameStatus.Ready || !CanPresentMachi || _upload != null ||
+            _otherPipelinePreparation is { IsCompleted: true } ||
             _preparation.HasReady || !_hasRequest || _activeScene == null || _activeScene.Scene.Community is { Probing: true } ||
             _textures[4] == null || (_bloom != null) != _settings.FoliaMachiBloom ||
             !_requested.Matches(_activeRequest) ||
@@ -359,8 +365,16 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         var request = DesiredScene(_playback.Song, _size);
         UpdatePreparedScene(request);
 
-        bool machiReady = request.Mode == "machi" && _machi != null && _machiPlan?.SceneId == _machiRequestedScene
-            && ReferenceEquals(request.CommunityScene, _activeRequest.CommunityScene)
+        if (_otherPipelinePreparation is { IsCompleted: true } idle)
+        {
+            RetireMachiPreparation(idle);
+            _otherPipelinePreparation = null;
+        }
+        // A quick switch back can match the retained plan before the replacement
+        // trace pipeline has finished. Only startup staging accepts a null pipeline.
+        bool machiReady = request.Mode == "machi" && _machiTracePipeline != null
+            && _machi != null && _machiPlan?.SceneId == _machiRequestedScene
+            && HasCommunityRuntime(request)
             && _failedMachiSelection == null;
         PrepareMachiTargets(machiReady);
         _machiBackend?.RetireGeometryUploads();
@@ -537,17 +551,23 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         var selection = _settings.EffectiveRayscapeSelection;
         var community = selection.Definition;
         string machiScene = selection.EffectiveId;
-        if (_rejectedScene != null)
+        if (_staleScene != null)
         {
-            if (ReferenceEquals(community, _rejectedScene))
-            {
-                community = null;
-                machiScene = "konbini";
-            }
-            else _rejectedScene = null;
+            // UI dispatch can coalesce the disappearance and return of an unchanged
+            // definition. A superseded activation must not reject it permanently.
+            if (!ReferenceEquals(community, _staleScene) ||
+                RayscapeSceneService.Shared.Current.TryGet(_staleScene.Id, out var current) && ReferenceEquals(current, _staleScene))
+                _staleScene = null;
+        }
+        if (!ReferenceEquals(community, _rejectedScene)) _rejectedScene = null;
+        if (_rejectedScene != null || _staleScene != null)
+        {
+            community = null;
+            machiScene = "konbini";
         }
         if (_failedMachiSelection is { } failed && (!ReferenceEquals(song, failed.Song)
-            || machiScene != failed.Scene || _settings.FoliaMachiDenoiser != failed.Denoiser))
+            || machiScene != failed.Scene || !ReferenceEquals(community, failed.Community)
+            || _settings.FoliaMachiDenoiser != failed.Denoiser))
             _failedMachiSelection = null;
         string mode = _hardwareRaytracing && _failedMachiSelection == null ? "machi" : "classic";
         string? idleScene = null;
@@ -574,6 +594,9 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         _classicPreparationFailed = false;
         string? scene = request.Mode == "machi" ? request.ResolveMachiScene() : null;
         bool versionChanged = !ReferenceEquals(request.CommunityScene, _requested.CommunityScene);
+        // Keep the old atlas and cover for reuse, but retire its script lease before
+        // the worker opens a new startup probe. A switch back needs a live runtime.
+        if (versionChanged) _preparation.Retire(_activeScene?.Scene.TakeCommunity());
         if (_machiRequestedScene != scene || versionChanged || retry)
         {
             if (_machiBackend is { TraceReady: false }) ReleaseMachiTargets();
@@ -607,11 +630,19 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             {
                 if (isCurrent && ready.Error != null)
                 {
-                    App.WriteCrashLog("Rayscape scene preparation", ready.Error.Message, ready.Error);
+                    if (ready.Error is not OperationCanceledException)
+                        App.WriteCrashLog("Rayscape scene preparation", ready.Error.Message, ready.Error);
                     _upload?.Dispose();
                     _upload = null;
-                    if (request.CommunityScene is { } failedScene)
-                        _rejectedScene = failedScene;
+                    if (request.CommunityScene is { } failedScene && ready.Community == null)
+                    {
+                        if (ready.Error is OperationCanceledException)
+                        {
+                            _staleScene = failedScene;
+                            _hasRequest = false;
+                        }
+                        else _rejectedScene = failedScene;
+                    }
                     else if (request.Mode == "machi")
                         RecordMachiFailure(request);
                     else
@@ -677,7 +708,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             _song = scene.Song;
             // A newly compiled script may jump to a different pose without
             // requiring a geometry replacement. Discard the old motion history.
-            if (request.CommunityScene != null && !ReferenceEquals(request.CommunityScene, _activeRequest.CommunityScene)
+            if (scene.Community != null && !ReferenceEquals(scene.Community, _activeScene?.Scene.Community)
                 && ReferenceEquals(plan.Machi, _installedMachi))
                 _machiBackend?.ResetHistory();
             _machi = plan.Machi;
@@ -710,7 +741,11 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         if (_communityLights != community)
         {
             if (_machiBackend != null) ReleaseMachiTargets();
-            DisposeMachiPipeline();
+            GpuGraphics.DisposeResource(_machiTracePipeline);
+            _machiTracePipeline = null;
+            // The driver build cannot be cancelled. Keep at most one build per
+            // shader family, reusing it if the user switches back before it ends.
+            (_machiPipelinePreparation, _otherPipelinePreparation) = (_otherPipelinePreparation, _machiPipelinePreparation);
             _communityLights = community;
         }
         if (_machiTracePipeline != null || _machiPipelinePreparation != null) return;
@@ -777,12 +812,8 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         return _machiStaticCamera;
     }
 
-    private void DisposeMachiPipeline()
+    private static void RetireMachiPreparation(Task<MachiDxrBackend.TracePipeline>? pending)
     {
-        GpuGraphics.DisposeResource(_machiTracePipeline);
-        _machiTracePipeline = null;
-        var pending = _machiPipelinePreparation;
-        _machiPipelinePreparation = null;
         if (pending != null)
             _ = pending.ContinueWith(static task =>
             {
@@ -800,7 +831,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
 
     private void SetMachiFailure(in FoliaSceneRequest request, string denoiser)
     {
-        _failedMachiSelection = (request.Song, request.MachiScene, denoiser);
+        _failedMachiSelection = (request.Song, request.MachiScene, request.CommunityScene, denoiser);
         SetMachiFrameStatus(MachiFrameStatus.Failed);
     }
 
@@ -946,12 +977,9 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         catch (Exception ex)
         {
             App.WriteCrashLog("Machi DXR initialization", ex.Message, ex);
-            if (_activeScene?.Scene.Community is { } community && _activeRequest.CommunityScene != null)
-            {
-                community.Fail(ex.Message);
-                _rejectedScene = community.Definition;
-            }
-            else RecordMachiFailure(_activeRequest);
+            // Driver and device failures here also affect the built-in renderer.
+            // They do not establish that the package or its script is invalid.
+            RecordMachiFailure(_activeRequest);
             ReleaseMachiTargets();
         }
         Descriptors();
@@ -1741,7 +1769,13 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         _prepared = [];
 
         ReleaseMachiTargets();
-        DisposeMachiPipeline();
+        GpuGraphics.DisposeResource(_machiTracePipeline);
+        _machiTracePipeline = null;
+        RetireMachiPreparation(_machiPipelinePreparation);
+        RetireMachiPreparation(_otherPipelinePreparation);
+        _machiPipelinePreparation = _otherPipelinePreparation = null;
+        _rejectedScene = _staleScene = null;
+        _failedMachiSelection = null;
         GpuGraphics.DisposeResource(_machiPanel);
         GpuGraphics.DisposeResource(_machiWeather);
         GpuGraphics.DisposeResource(_machiBowSpray);

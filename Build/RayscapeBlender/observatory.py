@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rayscape_export as exporter
 
 
+IDENTIFIER = "community.lightrhymes.observatory"
 SCRIPT = """// Actor indices follow the exported manifest. Rotations are in radians.
 let phase = 0;
 let bass = 0;
@@ -450,7 +451,7 @@ def setup():
     camera.data.sensor_width = (36**2 + 24**2)**0.5 * 16 / (16**2 + 9**2)**0.5
     scene.camera = camera
     settings = scene.rayscape
-    settings.identifier = "community.lightrhymes.observatory"
+    settings.identifier = IDENTIFIER
     settings.title, settings.author = "星轨观测站", "LightRhymes"
     settings.distance, settings.sweep, settings.period = view.length, 4.2, 48
     settings.board = 5.78 / 2.035
@@ -535,8 +536,12 @@ if __name__ == "__main__":
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
     if not bpy.app.background or bpy.data.filepath:
         raise RuntimeError("Use background Blender with --factory-startup and no input file")
+    parent = exporter.output_parent(args.output)
+    project = parent / "Observatory.blend"
+    package = parent / IDENTIFIER
+    if exporter.path_exists(project) or exporter.path_exists(package, directory=True):
+        raise FileExistsError("Observatory.blend or its package already exists. Choose a fresh output directory.")
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    bpy.context.preferences.filepaths.save_version = 0
     exporter.register()
     scene = bpy.context.scene
     blue = material("Deep sea enamel", (0.021, 0.073, 0.112), 13, metal=0.39, rough=0.31)
@@ -556,8 +561,13 @@ if __name__ == "__main__":
     if args.preview:
         preview()
     bpy.context.view_layer.update()
-    parent = args.output.resolve()
-    parent.mkdir(parents=True, exist_ok=True)
-    bpy.ops.wm.save_as_mainfile(filepath=str(parent / "Observatory.blend"), compress=True)
-    folder, vertices, triangles = exporter.export_scene(bpy.context, parent)
-    print(f"Exported {folder}: {vertices} vertices, {triangles} triangles")
+    with tempfile.TemporaryDirectory(dir=parent, prefix=".observatory-") as tmp:
+        draft = Path(tmp) / project.name
+        bpy.ops.wm.save_as_mainfile(filepath=str(draft), compress=True, copy=True)
+        folder, vertices, triangles = exporter.export_scene(bpy.context, tmp)
+        # Create the final names only after generation. An author may have
+        # saved a project or published another package during the render.
+        with draft.open("rb") as source, project.open("xb") as dest:
+            dest.write(source.read())
+        folder.rename(package)
+    print(f"Exported {package}: {vertices} vertices, {triangles} triangles")

@@ -16,12 +16,14 @@ internal sealed class RayscapeDirectoryScanner
     private sealed record CachedPackage(Stamp? Manifest, Stamp? Geometry, Stamp? Script, RayscapeSceneDefinition Scene);
     private readonly Dictionary<string, CachedPackage> _cache = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Stamp> _previews = new(StringComparer.Ordinal);
+    private bool _previewChanged;
     private RayscapeSceneDefinition[] _discovered = [];
     internal bool HasSharingErrors { get; private set; }
 
     internal void Scan(string root, HashSet<string>? changedFiles, CancellationToken token)
     {
         HasSharingErrors = false;
+        _previewChanged = false;
         _previews.Clear();
         var directories = Directory.EnumerateDirectories(root)
             .Where(static d => !Path.GetFileName(d).StartsWith('.'))
@@ -41,8 +43,13 @@ internal sealed class RayscapeDirectoryScanner
         _discovered = results;
     }
 
-    internal void DirectoryError(string root, Exception error) =>
+    internal void DirectoryError(string root, Exception error)
+    {
+        // File events may have been lost while the root was unavailable or over the package limit.
+        _cache.Clear();
+        _previews.Clear();
         _discovered = [new("", Path.GetFileName(root), root, new(), Diagnostic: error.Message)];
+    }
 
     // A retry must retire the old runtime even when no render frame observed the brief fallback.
     internal void Invalidate(RayscapeSceneDefinition scene) => _cache.Remove(scene.DirectoryPath);
@@ -70,7 +77,14 @@ internal sealed class RayscapeDirectoryScanner
 
             var geometryStamp = Inspect(directory, Geometry);
             var scriptStamp = Inspect(directory, Script);
-            if (Inspect(directory, Preview) is { } previewStamp) _previews[directory] = previewStamp;
+            if (Inspect(directory, Preview) is { } previewStamp)
+            {
+                _previews[directory] = previewStamp;
+                // An editor can preserve both file size and timestamps. Notify the preview
+                // consumer without reading the image or invalidating the render definition.
+                if (changedFiles?.Contains(Path.Combine(directory, Preview)) == true)
+                    _previewChanged = true;
+            }
             bool geometryChanged = dirty || changedFiles!.Contains(Path.Combine(directory, Geometry))
                 || cached?.Geometry != geometryStamp;
             bool scriptChanged = dirty || changedFiles!.Contains(Path.Combine(directory, Script))
@@ -117,8 +131,9 @@ internal sealed class RayscapeDirectoryScanner
                 duplicates.Add(scene.Id);
 
         var entries = new RayscapeSceneDefinition[_discovered.Length];
-        bool changed = previous.Entries.Count != entries.Length || previous == RayscapeSceneCatalog.Empty
+        bool changed = _previewChanged || previous.Entries.Count != entries.Length || previous == RayscapeSceneCatalog.Empty
             || !previous.PreviewsMatch(_previews);
+        _previewChanged = false;
         for (int i = 0; i < entries.Length; i++)
         {
             var scene = _discovered[i];

@@ -214,6 +214,7 @@ public partial class SettingViewModel
     {
         Applied,
         DxrUnavailable,
+        RayscapeFallback,
         PluginMissing,
         PluginQuarantined,
         PluginIncompatible,
@@ -231,6 +232,11 @@ public partial class SettingViewModel
         DataJsonService.ApplyEffectSettings(_settings, scene, scene.VisualEffect, mergePluginParameters: true);
         VisualEffect = scene.VisualEffect;
         ReloadSettings();
+        if (scene.VisualEffect == "rayscape")
+        {
+            var selection = _settings.EffectiveRayscapeSelection;
+            if (selection.EffectiveId != selection.RequestedId) return SceneApplyResult.RayscapeFallback;
+        }
         if (scene.VisualEffect == "folia" && FoliaSettings.IsValidCommunityId(_settings.RequestedFoliaLyricMode))
         {
             return _settings.EffectiveFoliaSelection.Status switch

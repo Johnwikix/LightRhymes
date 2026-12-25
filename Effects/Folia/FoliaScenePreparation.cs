@@ -143,6 +143,7 @@ internal sealed class FoliaPreparedScene(FoliaSceneRequest request, FoliaTextAtl
     private FoliaTextAtlas? _owner = atlas?.Retain();
     private RayscapeSceneRuntime? _community = community?.Retain();
     internal RayscapeSceneRuntime? Community => _community;
+    internal RayscapeSceneRuntime? TakeCommunity() => Interlocked.Exchange(ref _community, null);
 
     internal FoliaPluginScene? PluginScene => Volatile.Read(ref _pluginScene);
     internal FoliaPluginScene? TakePluginScene() => Interlocked.Exchange(ref _pluginScene, null);
@@ -150,7 +151,7 @@ internal sealed class FoliaPreparedScene(FoliaSceneRequest request, FoliaTextAtl
 
     public void Dispose()
     {
-        Interlocked.Exchange(ref _community, null)?.Dispose();
+        TakeCommunity()?.Dispose();
         var pluginScene = Interlocked.Exchange(ref _pluginScene, null);
         pluginScene?.Dispose();
         var pluginGpuPackage = Interlocked.Exchange(ref _pluginGpuPackage, null);
@@ -396,12 +397,13 @@ internal sealed class FoliaScenePreparation : IDisposable
             catch (Exception error)
             {
                 pluginGpuPackage?.Dispose();
-                if (request.CommunityScene != null && ReferenceEquals(_community?.Definition, request.CommunityScene))
-                    _community!.Fail(error.Message);
                 AppLog.Caught(error);
+                // A loaded runtime means that a later host step (theme, glyphs or layout)
+                // failed. Preserve that distinction without failing the live script.
+                var loaded = ReferenceEquals(_community?.Definition, request.CommunityScene) ? _community : null;
                 lock (_gate)
                     if (!_stopped && !token.IsCancellationRequested)
-                        Interlocked.Exchange(ref _ready, new(requested, null, null, [], error))?.Dispose();
+                        Interlocked.Exchange(ref _ready, new(requested, null, null, [], error, community: loaded))?.Dispose();
             }
             finally
             {

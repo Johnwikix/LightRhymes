@@ -47,8 +47,8 @@ internal sealed class RayscapeParameter
 {
     public string Id { get; init; } = "";
     public string Label { get; init; } = "";
-    public float Min { get; init; }
-    public float Max { get; init; }
-    public float Step { get; init; }
-    public float Default { get; init; }
+    public required float Min { get; init; }
+    public required float Max { get; init; }
+    public required float Step { get; init; }
+    public required float Default { get; init; }
 }

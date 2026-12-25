@@ -31,7 +31,7 @@ internal sealed partial class FoliaMachi
                     cached._communityAssetHash == definition.AssetHash && definition.AssetHash.Length != 0)
                     return cached;
 
-            using var reader = new BinaryReader(definition.OpenGeometry());
+            using var reader = new BinaryReader(definition.OpenGeometry(token));
             var scene = new FoliaMachi(reader, definition, token);
             token.ThrowIfCancellationRequested();
             CommunityCache.Entries[CommunityCache.Next] = new(scene);
@@ -112,7 +112,7 @@ internal sealed partial class FoliaMachi
             StaticIndexCount -= panes;
             Actors = [new Actor((uint)StaticIndexCount, (uint)panes, PaneActorKind, default, default), .. Actors];
         }
-        _boardFaces = BuildBoardFaces();
+        _boardFaces = BuildBoardFaces(token);
         Layout = new VertexLayout(Mesh, token, community: true);
     }
 
@@ -248,6 +248,11 @@ internal sealed partial class FoliaMachi
             new(normal, u), new(v, x, y, source.Surface));
     }
 
+    // Materials 3, 5 and 7 interpolate gain at each hit. Use their mean for
+    // both the package limit and DXR sampling, even when the first corner is dark.
+    internal static float CommunityEmissionGain(in Vertex a, in Vertex b, in Vertex c) =>
+        (a.Color.W + b.Color.W + c.Color.W) / 3;
+
     private void ValidateCommunityTriangles(CancellationToken token)
     {
         int luminous = 0;
@@ -269,20 +274,9 @@ internal sealed partial class FoliaMachi
                 throw new InvalidDataException($"Degenerate community triangle {i / 3}.");
             if (NormalsCancel(a.NormalUvX, b.NormalUvX, c.NormalUvX))
                 throw new InvalidDataException($"Community triangle {i / 3} has opposing normals.");
-            if (material is 2 or 6 or 8 or SpectrumDisplayMaterial)
-            {
-                float area = (b.NormalUvX.W - a.NormalUvX.W) * (c.UvY.X - a.UvY.X)
-                    - (c.NormalUvX.W - a.NormalUvX.W) * (b.UvY.X - a.UvY.X);
-                if (area == 0)
-                    throw new InvalidDataException($"Degenerate panel UV at community triangle {i / 3}.");
-            }
-            if (material == 7)
-            {
-                float area = (b.UvY.Y - a.UvY.Y) * (c.UvY.Z - a.UvY.Z)
-                    - (c.UvY.Y - a.UvY.Y) * (b.UvY.Z - a.UvY.Z);
-                if (area == 0)
-                    throw new InvalidDataException($"Degenerate media UV at community triangle {i / 3}.");
-            }
+            if (material is 2 or 6 or 7 or 8 or SpectrumDisplayMaterial &&
+                HasDegeneratePanelUv(a, b, c, overlay: material == 7))
+                throw new InvalidDataException($"Degenerate panel UV at community triangle {i / 3}.");
             if (material is SpectrumDisplayMaterial or TidegateLightMaterial &&
                 (a.UvY.Y != b.UvY.Y || a.UvY.Y != c.UvY.Y || a.UvY.Z != b.UvY.Z || a.UvY.Z != c.UvY.Z ||
                  a.Color.W != b.Color.W || a.Color.W != c.Color.W))
@@ -290,13 +284,28 @@ internal sealed partial class FoliaMachi
             // Each luminous face can grow both the DXR alias table and the
             // connected-component maps used to illuminate fog and precipitation.
             bool emits = material is 2 or 6 or 8 or 11 or SpectrumDisplayMaterial or TidegateLightMaterial ||
-                material is 3 or 5 or 7 && a.Color.W > 0;
+                material is 3 or 5 or 7 && CommunityEmissionGain(a, b, c) > 0;
             if (emits && ++luminous > 250_000)
                 throw new InvalidDataException("Community scenes support up to 250,000 emitting triangles.");
         }
 
         static Vector3 Position(in Vertex vertex) =>
             new(vertex.PositionMaterial.X, vertex.PositionMaterial.Y, vertex.PositionMaterial.Z);
+    }
+
+    private static bool HasDegeneratePanelUv(in Vertex a, in Vertex b, in Vertex c, bool overlay)
+    {
+        // Recover the exact 16-bit coordinates used by the exporter. Computing
+        // this determinant in float can both lose a one-unit area and turn
+        // collinear texels into a triangle. Products can exceed signed 32 bits.
+        var (au, av) = PackedUv(a, overlay);
+        var (bu, bv) = PackedUv(b, overlay);
+        var (cu, cv) = PackedUv(c, overlay);
+        return (bu - au) * (cv - av) == (cu - au) * (bv - av);
+
+        static (long U, long V) PackedUv(in Vertex vertex, bool overlay) => overlay
+            ? ((long)MathF.Round((vertex.UvY.Y + 2) * 16383.75f), (long)MathF.Round((vertex.UvY.Z + 2) * 16383.75f))
+            : ((long)MathF.Round(vertex.NormalUvX.W * 65535), (long)MathF.Round(vertex.UvY.X * 65535));
     }
 
     // The trace normalizes the interpolated normal. Unit length at each
@@ -307,8 +316,7 @@ internal sealed partial class FoliaMachi
         Vector3 b = new(second.X, second.Y, second.Z);
         Vector3 c = new(third.X, third.Y, third.Z);
         if (Vector3.Dot(a, b) > 0 && Vector3.Dot(a, c) > 0) return false;
-        if ((a + b).LengthSquared() < 1e-8f || (a + c).LengthSquared() < 1e-8f ||
-            (b + c).LengthSquared() < 1e-8f) return true;
+        if (Opposite(a, b) || Opposite(a, c) || Opposite(b, c)) return true;
         Vector3 plane = Vector3.Cross(b - a, c - a);
         float length = plane.LengthSquared();
         float offset = Vector3.Dot(plane, a);
@@ -316,5 +324,10 @@ internal sealed partial class FoliaMachi
         return Vector3.Dot(Vector3.Cross(a, b), plane) >= 0 &&
                Vector3.Dot(Vector3.Cross(b, c), plane) >= 0 &&
                Vector3.Dot(Vector3.Cross(c, a), plane) >= 0;
+
+        // Packed normals can differ in length. An antiparallel pair can
+        // cancel away from the midpoint, even if their sum is nonzero.
+        static bool Opposite(Vector3 x, Vector3 y) =>
+            Vector3.Dot(x, y) < 0 && Vector3.Cross(x, y).LengthSquared() < 1e-8f;
     }
 }

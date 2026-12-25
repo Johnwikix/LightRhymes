@@ -76,7 +76,8 @@ static JSValue JsMathClamp(JSContext *ctx, JSValueConst this_val, int argc, JSVa
 {
     (void)this_val;
     double x, lo, hi;
-    if (argc < 3 || !FoliaStrictDouble(ctx, argv[0], &x) || !FoliaStrictDouble(ctx, argv[1], &lo) || !FoliaStrictDouble(ctx, argv[2], &hi))
+    if (argc < 3) return JS_ThrowTypeError(ctx, "math.clamp() requires a value and two bounds.");
+    if (!FoliaStrictDouble(ctx, argv[0], &x) || !FoliaStrictDouble(ctx, argv[1], &lo) || !FoliaStrictDouble(ctx, argv[2], &hi))
         return JS_EXCEPTION;
     if (x < lo) return JS_NewFloat64(ctx, lo);
     if (x > hi) return JS_NewFloat64(ctx, hi);
@@ -87,7 +88,8 @@ static JSValue JsMathEase(JSContext *ctx, JSValueConst this_val, int argc, JSVal
 {
     (void)this_val;
     double x;
-    if (argc < 1 || !FoliaStrictDouble(ctx, argv[0], &x)) return JS_EXCEPTION;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "math.ease() requires a value.");
+    if (!FoliaStrictDouble(ctx, argv[0], &x)) return JS_EXCEPTION;
     float f = FoliaClampF((float)x, 0.0f, 1.0f);
     return JS_NewFloat64(ctx, (double)(f * f * (3.0f - 2.0f * f)));
 }
@@ -96,8 +98,8 @@ static JSValue JsMathBezier(JSContext *ctx, JSValueConst this_val, int argc, JSV
 {
     (void)this_val;
     double x1, y1, x2, y2, v;
-    if (argc < 5
-        || !FoliaStrictDouble(ctx, argv[0], &x1)
+    if (argc < 5) return JS_ThrowTypeError(ctx, "math.bezier() requires two control points and a value.");
+    if (!FoliaStrictDouble(ctx, argv[0], &x1)
         || !FoliaStrictDouble(ctx, argv[1], &y1)
         || !FoliaStrictDouble(ctx, argv[2], &x2)
         || !FoliaStrictDouble(ctx, argv[3], &y2)
@@ -110,7 +112,8 @@ static JSValue JsMathRandom(JSContext *ctx, JSValueConst this_val, int argc, JSV
 {
     (void)this_val;
     double seed, offset = 0.0;
-    if (argc < 1 || !FoliaStrictDouble(ctx, argv[0], &seed) || !FoliaOptDouble(ctx, argc, argv, 1, 0.0, &offset))
+    if (argc < 1) return JS_ThrowTypeError(ctx, "math.random() requires a seed.");
+    if (!FoliaStrictDouble(ctx, argv[0], &seed) || !FoliaOptDouble(ctx, argc, argv, 1, 0.0, &offset))
         return JS_EXCEPTION;
     return JS_NewFloat64(ctx, (double)FoliaRandom(seed, offset));
 }
@@ -119,7 +122,8 @@ static JSValue JsMathFRound(JSContext *ctx, JSValueConst this_val, int argc, JSV
 {
     (void)this_val;
     double v;
-    if (argc < 1 || !FoliaStrictDouble(ctx, argv[0], &v)) return JS_EXCEPTION;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "math.fround() requires a value.");
+    if (!FoliaStrictDouble(ctx, argv[0], &v)) return JS_EXCEPTION;
     return JS_NewFloat64(ctx, (double)(float)v);
 }
 

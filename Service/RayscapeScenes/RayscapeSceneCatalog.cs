@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
+using System.Threading;
 
 namespace WinExSpectrumTest.Service.RayscapeScenes;
 
@@ -20,8 +21,8 @@ internal sealed record RayscapeSceneDefinition(
 {
     internal bool IsReady => Diagnostic.Length == 0 && !IsQuarantined && ContentHash.Length != 0;
 
-    internal Stream OpenGeometry() => IsReady
-        ? RayscapePackage.OpenGeometry(DirectoryPath, GeometryHash)
+    internal Stream OpenGeometry(CancellationToken token = default) => IsReady
+        ? RayscapePackage.OpenGeometry(DirectoryPath, GeometryHash, token)
         : throw new InvalidOperationException(Diagnostic);
 }
 

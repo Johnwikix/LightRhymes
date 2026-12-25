@@ -72,7 +72,7 @@ internal static class RayscapeManifestReader
         }
     }
 
-    private static bool ValidParameterId(string id)
+    internal static bool ValidParameterId(string id)
     {
         if (id.Length is 0 or > 48 || !(char.IsAsciiLetter(id[0]) || id[0] == '_'))
             return false;

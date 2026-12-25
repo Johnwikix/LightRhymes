@@ -1,16 +1,19 @@
 using System;
 using System.Buffers;
 using System.Buffers.Binary;
+using System.ComponentModel;
 using System.IO;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32.SafeHandles;
 
 namespace WinExSpectrumTest.Service.RayscapeScenes;
 
 /// <summary>Fixed package names only. The catalog never owns compressed or expanded geometry.</summary>
-internal static class RayscapePackage
+internal static partial class RayscapePackage
 {
     internal const string Manifest = "manifest.json";
     internal const string Geometry = "scene.machi.gz";
@@ -77,30 +80,63 @@ internal static class RayscapePackage
 
     private static FileStream Open(string directory, string name, int limit)
     {
-        CheckDirectory(Path.GetDirectoryName(directory)!);
-        CheckDirectory(directory);
-        var stamp = Inspect(directory, name);
-        var file = new FileStream(Path.Combine(directory, name), FileMode.Open, FileAccess.Read,
-            FileShare.Read | FileShare.Delete, 64 * 1024, FileOptions.SequentialScan);
+        // OPEN_REPARSE_POINT applies only to the last component. Hold the two directories
+        // without delete/write sharing until the data handle is bound to the checked file.
+        using var root = OpenWithoutLinks(Path.GetDirectoryName(directory)!, directory: true);
+        using var package = OpenWithoutLinks(directory, directory: true);
+        var handle = OpenWithoutLinks(Path.Combine(directory, name), directory: false);
         try
         {
-            if (file.Length is 0 || file.Length > limit)
+            long length = RandomAccess.GetLength(handle);
+            if (length is 0 || length > limit)
                 throw new InvalidDataException($"{name} must contain 1 to {limit} bytes.");
-            CheckDirectory(directory);
-            if (stamp != Inspect(directory, name) || stamp?.Length != file.Length)
-                throw new IOException($"{name} changed while opening the package.");
-            return file;
+            return new FileStream(handle, FileAccess.Read, 64 * 1024);
         }
         catch
         {
-            file.Dispose();
+            handle.Dispose();
             throw;
         }
     }
 
+    private static SafeFileHandle OpenWithoutLinks(string path, bool directory)
+    {
+        const uint GenericRead = 0x80000000, OpenExisting = 3;
+        const uint OpenReparsePoint = 0x00200000, BackupSemantics = 0x02000000, SequentialScan = 0x08000000;
+        var handle = CreateFileW(path, GenericRead, directory ? FileShare.Read : FileShare.Read | FileShare.Delete,
+            0, OpenExisting, OpenReparsePoint | (directory ? BackupSemantics : SequentialScan), 0);
+        try
+        {
+            if (handle.IsInvalid)
+            {
+                var error = new Win32Exception(Marshal.GetLastPInvokeError());
+                throw new IOException($"Cannot open {path}. {error.Message}", error);
+            }
+            const FileAttributes mask = FileAttributes.Directory | FileAttributes.ReparsePoint;
+            if ((File.GetAttributes(handle) & mask) != (directory ? FileAttributes.Directory : 0))
+                throw new InvalidDataException($"Unexpected file type or link at {path}.");
+            return handle;
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    private static partial SafeFileHandle CreateFileW(string path, uint access, FileShare share,
+        nint securityAttributes, uint creation, uint flags, nint template);
+
     internal static string HashGeometry(string directory, CancellationToken token)
     {
         using var file = Open(directory, Geometry, MaxCompressed);
+        return HashGeometry(file, token);
+    }
+
+    private static string HashGeometry(FileStream file, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
         try
@@ -133,13 +169,21 @@ internal static class RayscapePackage
         return Convert.ToHexString(hash.GetHashAndReset());
     }
 
-    internal static Stream OpenGeometry(string directory, string geometryHash)
+    internal static Stream OpenGeometry(string directory, string geometryHash, CancellationToken token = default)
     {
         // Verify and inflate the same open handle, even if an exporter replaces the path in between.
-        var file = Open(directory, Geometry, MaxCompressed);
+        token.ThrowIfCancellationRequested();
+        FileStream file;
+        try { file = Open(directory, Geometry, MaxCompressed); }
+        catch (InvalidDataException ex)
+        {
+            // Discovery already checked the file type and length. A new failure here
+            // belongs to the replacement, so do not quarantine the previous content hash.
+            throw new IOException("scene.machi.gz changed after discovery.", ex);
+        }
         try
         {
-            if (Convert.ToHexString(SHA256.HashData(file)) != geometryHash)
+            if (HashGeometry(file, token) != geometryHash)
                 throw new IOException("scene.machi.gz changed after discovery. Refresh the scene catalog.");
             if (file.Length < 18)
                 throw new InvalidDataException("Truncated gzip header or footer.");
@@ -159,7 +203,8 @@ internal static class RayscapePackage
         }
     }
 
-    // A single gzip member. GZipStream verifies CRC but can report EOF for a truncated footer.
+    // GZipStream verifies CRC but can report EOF for a truncated footer. Limit the entire
+    // output to the final member's advertised size, including across concatenated members.
     private sealed class GeometryStream(FileStream file, uint expected) : Stream
     {
         private readonly GZipStream _gzip = new(file, CompressionMode.Decompress, leaveOpen: true);

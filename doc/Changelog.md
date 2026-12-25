@@ -2,6 +2,15 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-25 修复光迹万象社区场景更新与切换
+
+- `Service/RayscapeScenes/`、`App.xaml.cs` 校验文件句柄及父目录，修复更新被无关写入延迟、替换文件误隔离、取消等待与快速重启的探针清理问题。清单参数的四个数值字段均须填写。
+- `Effects/Rayscape/`、`Effects/Folia/FoliaScenePreparation.cs` 修复快速切回时管线尚未就绪、旧脚本续持及宿主故障误隔离。
+- `Effects/Folia/` 校验发光面、法线和量化 UV，修复全息歌词透明区域误发光，预备社区场景的降噪回退管线。
+- `Native/FoliaScript/` 限制异常文本解析，入口读取和顶层求值共享编译预算，补齐缺参和超时诊断。
+- `Model/`、`Service/ScenePresets.cs`、`View/`、`ViewModel/` 修复缺包参数保存、预设导入反馈及热更新后的过期选择、快捷键和参数回写。
+- `Build/RayscapeBlender/`、`doc/Rayscape*.md` 防止误覆盖工程源文件，更新失败时恢复旧包或保留备份，同步导出校验和脚本接口说明。
+
 ## 2026-12-25 光迹万象支持 Blender 社区 DXR 场景
 
 - `Build/RayscapeBlender/`、`doc/RayscapeSceneSamples/`、`doc/RayscapeBlender.md`、`doc/RayscapeSceneGuide.md` 新增导出插件、星轨观测站工程和场景包、制作教程与格式参考。

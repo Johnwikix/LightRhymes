@@ -114,21 +114,21 @@ namespace WinExSpectrumTest
         }
 
         private static Task? _startupTask;
+        private static async Task ObserveInitialScanAsync(Task scan, string failure)
+        {
+            try { await scan.ConfigureAwait(false); }
+            catch (Exception error) { AppLog.Caught(error, failure); }
+        }
+
         private static async Task StartAsync()
         {
             StartupTiming.MarkStartAsyncBegin();
             AppLog.Info("Loading visualizer window settings.");
             var loadingStartup = DataJsonService.LoadStartupSnapshotAsync();
-            var initializingPlugins = Service.FoliaPlugins.FoliaModePluginService.Shared.InitializeAsync();
-            var initializingScenes = Service.RayscapeScenes.RayscapeSceneService.Shared.InitializeAsync();
-            _ = initializingScenes.ContinueWith(
-                static t => AppLog.Caught(t.Exception!, "Rayscape initial scan failed."),
-                System.Threading.CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
-            _ = initializingPlugins.ContinueWith(
-                static t => AppLog.Caught(t.Exception!, "Folia plugin initial scan failed."),
-                System.Threading.CancellationToken.None,
-                TaskContinuationOptions.OnlyOnFaulted,
-                TaskScheduler.Default);
+            var initializingPlugins = ObserveInitialScanAsync(Service.FoliaPlugins.FoliaModePluginService.Shared.InitializeAsync(),
+                "Folia plugin initial scan failed.");
+            var initializingScenes = ObserveInitialScanAsync(Service.RayscapeScenes.RayscapeSceneService.Shared.InitializeAsync(),
+                "Rayscape initial scan failed.");
             bool preview = FoliaPlaybackService.PreviewEnabled;
             // Media initialization runs on the worker pool. Starting it alongside
             // settings I/O lets the first effect replay the snapshot on activation.
@@ -304,8 +304,9 @@ namespace WinExSpectrumTest
                 await CleanupAsync("Window shutdown", windows.StopAsync);
                 windowsMs = Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
             }
-            // The owning STA has now flushed the window profiles and detached
-            // wallpaper hosts and shortcuts. A waiting launch can safely restore.
+            // Drain the scene worker before handing over the shared probe files to a waiting launch.
+            try { await Service.RayscapeScenes.RayscapeSceneService.Shared.DisposeAsync(); }
+            catch (Exception error) { AppLog.Caught(error, "Rayscape scene service shutdown failed."); }
             try { Program.Instance?.Dispose(); }
             catch (Exception error) { AppLog.Caught(error, "Single-instance shutdown"); }
             if (_analyzer is { } analyzer)
@@ -334,8 +335,6 @@ namespace WinExSpectrumTest
             }
             try { await Service.FoliaPlugins.FoliaModePluginService.Shared.DisposeAsync(); }
             catch (Exception error) { AppLog.Caught(error, "Folia mode plugin service shutdown failed."); }
-            try { await Service.RayscapeScenes.RayscapeSceneService.Shared.DisposeAsync(); }
-            catch (Exception error) { AppLog.Caught(error, "Rayscape scene service shutdown failed."); }
             try { Effects.Folia.FoliaPlanCache.Clear(); }
             catch (Exception error) { AppLog.Caught(error, "Folia plan cache cleanup failed."); }
             try { Effects.Folia.FoliaPendoloMesh.Clear(); }

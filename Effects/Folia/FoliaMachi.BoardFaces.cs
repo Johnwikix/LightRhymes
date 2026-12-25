@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Threading;
 
 namespace WinExSpectrumTest.Effects.Folia;
 
@@ -20,12 +21,13 @@ internal sealed partial class FoliaMachi
             && Vector4.DistanceSquared(V, other.V) < 1e-6f;
     }
 
-    private BoardFace[] BuildBoardFaces()
+    private BoardFace[] BuildBoardFaces(CancellationToken token)
     {
         var faces = new List<BoardFace>(BoardFaceCapacity);
         int actor = -1;
         for (int i = 0; i < Indices.Length; i += 3)
         {
+            if ((i & 0x3fff) == 0) token.ThrowIfCancellationRequested();
             ref readonly var a = ref Mesh[Indices[i]];
             if (a.PositionMaterial.W != 2) continue;
             while (actor + 1 < Actors.Length && (uint)i >= Actors[actor + 1].FirstIndex)

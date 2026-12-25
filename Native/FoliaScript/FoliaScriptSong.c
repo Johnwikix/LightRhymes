@@ -578,7 +578,8 @@ static JSValue JsFrameBand(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     if (!s || !s->inFrame || !s->activeFrame)
         return JS_ThrowTypeError(ctx, "frame.band() can only be called during onFrame.");
     uint32_t idx = 0;
-    if (argc < 1 || !FoliaStrictUInt32(ctx, argv[0], &idx)) return JS_EXCEPTION;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "frame.band() requires an index.");
+    if (!FoliaStrictUInt32(ctx, argv[0], &idx)) return JS_EXCEPTION;
     if ((s->config.capabilityFlags & FOLIA_CAP_AUDIO) == 0 || !s->activeFrame->bands || idx >= s->activeFrame->bandCount)
         return JS_NewFloat64(ctx, 0.0);
     return JS_NewFloat64(ctx, s->activeFrame->bands[idx]);
@@ -591,7 +592,8 @@ static JSValue JsFrameFeature(JSContext *ctx, JSValueConst this_val, int argc, J
     if (!s || !s->inFrame || !s->activeFrame)
         return JS_ThrowTypeError(ctx, "frame.feature() can only be called during onFrame.");
     uint32_t idx = 0;
-    if (argc < 1 || !FoliaStrictUInt32(ctx, argv[0], &idx)) return JS_EXCEPTION;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "frame.feature() requires an index.");
+    if (!FoliaStrictUInt32(ctx, argv[0], &idx)) return JS_EXCEPTION;
     /* Expose only stable general features (0..17). */
     if ((s->config.capabilityFlags & FOLIA_CAP_AUDIO) == 0 || !s->activeFrame->features || idx >= s->activeFrame->featureCount || idx > 17u)
         return JS_NewFloat64(ctx, 0.0);
@@ -606,7 +608,8 @@ static JSValue JsFrameParam(JSContext *ctx, JSValueConst this_val, int argc, JSV
         return JS_ThrowTypeError(ctx, "frame.param() can only be called during onFrame.");
     uint32_t slot = 0;
     int32_t comp = 0;
-    if (argc < 1 || !FoliaStrictUInt32(ctx, argv[0], &slot)) return JS_EXCEPTION;
+    if (argc < 1) return JS_ThrowTypeError(ctx, "frame.param() requires an index.");
+    if (!FoliaStrictUInt32(ctx, argv[0], &slot)) return JS_EXCEPTION;
     if (argc >= 2 && !JS_IsUndefined(argv[1]) && !FoliaStrictInt32(ctx, argv[1], &comp)) return JS_EXCEPTION;
     if (!s->activeFrame->parameters || slot >= s->activeFrame->parameterCount)
         return JS_NewFloat64(ctx, 0.0);

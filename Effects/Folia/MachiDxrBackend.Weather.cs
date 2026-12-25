@@ -93,6 +93,8 @@ internal sealed unsafe partial class MachiDxrBackend
 
                 var normal = ToVector(a.NormalUvX);
                 var color = a.Color;
+                if (community && material == 3)
+                    color.W = FoliaMachi.CommunityEmissionGain(a, vertices[(int)indices[index + 1]], vertices[(int)indices[index + 2]]);
                 float control = a.UvY.Z;
                 if (material is 11 or FoliaMachi.CruiseWindowMaterial)
                     color = new(a.NormalUvX.W, a.UvY.X, a.UvY.Y, 1);

@@ -20,6 +20,11 @@ public sealed partial class WindowSettingsPage
         if (result == WinExSpectrumTest.ViewModel.SettingViewModel.SceneApplyResult.Applied
             || result == WinExSpectrumTest.ViewModel.SettingViewModel.SceneApplyResult.Cancelled)
             return;
+        if (result == WinExSpectrumTest.ViewModel.SettingViewModel.SceneApplyResult.RayscapeFallback)
+        {
+            await AskAsync("SceneTitle", target.ViewModel.RayscapeCommunityDescription);
+            return;
+        }
         string key = result switch
         {
             WinExSpectrumTest.ViewModel.SettingViewModel.SceneApplyResult.DxrUnavailable => "MachiRequiresDxr",

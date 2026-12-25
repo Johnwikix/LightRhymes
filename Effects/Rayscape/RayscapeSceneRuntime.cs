@@ -43,11 +43,22 @@ internal sealed class RayscapeSceneRuntime : IDisposable
     internal static RayscapeSceneRuntime Prepare(RayscapeSceneDefinition definition, CancellationToken token)
     {
         // This is the CPU preparation queue. The durable probe precedes both decoding and JS evaluation.
-        var activation = RayscapeSceneService.Shared.BeginActivationAsync(definition, token).GetAwaiter().GetResult();
+        var service = RayscapeSceneService.Shared;
+        var activation = service.BeginActivationAsync(definition, token).GetAwaiter().GetResult();
         FoliaScriptSession? script = null;
         try
         {
-            var asset = FoliaMachi.LoadCommunity(definition, token);
+            FoliaMachi asset;
+            try { asset = FoliaMachi.LoadCommunity(definition, token); }
+            catch (Exception error) when (IsFileAccessFailure(error))
+            {
+                // An export may replace or lock the file after discovery. Retry once only
+                // if the catalog still identifies the exact version covered by this probe.
+                service.RecheckAsync(definition, token).GetAwaiter().GetResult();
+                if (!service.Current.TryGet(definition.Id, out var current) || !ReferenceEquals(current, definition))
+                    throw new OperationCanceledException("The scene changed during preparation.", error, token);
+                asset = FoliaMachi.LoadCommunity(definition, token);
+            }
             token.ThrowIfCancellationRequested();
             if (definition.Script is { } bytes)
             {
@@ -63,11 +74,16 @@ internal sealed class RayscapeSceneRuntime : IDisposable
         catch (Exception error)
         {
             script?.Dispose();
-            if (token.IsCancellationRequested || error is OperationCanceledException) activation.Dispose();
-            else activation.Fail(error.Message);
+            if (!token.IsCancellationRequested && error is InvalidDataException or EndOfStreamException)
+                activation.Fail(error.Message);
+            else
+                activation.Dispose();
             throw;
         }
     }
+
+    private static bool IsFileAccessFailure(Exception error) =>
+        error is IOException and not EndOfStreamException or UnauthorizedAccessException;
 
     private static string ScriptError(FoliaScriptSession script, int result) =>
         script.LastError is { } error
@@ -84,7 +100,7 @@ internal sealed class RayscapeSceneRuntime : IDisposable
         if (!Failed) _activation.RecordCompletedFrame();
     }
 
-    internal void Fail(string reason)
+    private void Fail(string reason)
     {
         _failed = true;
         _activation.Fail(reason);

@@ -1078,7 +1078,14 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint surface
             s.emission = hologram.a >= .04 ? hologram.rgb * gain : 0;
         }
         else
+        {
+#ifdef MACHI_POINT_LIGHTS
+            // Community LED panels keep their background in RGB with zero
+            // coverage. Emitter and fog samples do not go through AnyHit.
+            if (hologram.a < .04) hologram.rgb = 0;
+#endif
             s.emission = hologram.rgb * float3(.28, 1.05, 1.27) * 2.8;
+        }
         s.base = 0;
     }
     bool ground = GroundMaterial(s.material);

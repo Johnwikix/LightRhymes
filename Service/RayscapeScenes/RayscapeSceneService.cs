@@ -55,7 +55,22 @@ internal sealed class RayscapeSceneService : IAsyncDisposable
     }
 
     internal Task RefreshAsync(CancellationToken token = default) =>
-        ExecuteAsync(() => { Scan(null); return true; }, token);
+        ExecuteAsync(() =>
+        {
+            // The directory itself may have been replaced since the last watch was attached.
+            RestartWatcher();
+            Scan(null);
+            return true;
+        }, token);
+
+    internal Task RecheckAsync(RayscapeSceneDefinition scene, CancellationToken token) =>
+        ExecuteAsync(() =>
+        {
+            // An exporter replaced or locked the model between discovery and activation.
+            if (Current.TryGet(scene.Id, out var current) && ReferenceEquals(scene, current))
+                Scan(new(StringComparer.OrdinalIgnoreCase) { scene.DirectoryPath });
+            return true;
+        }, token);
 
     internal Task RetryAsync(string id, string contentHash, CancellationToken token = default) =>
         ExecuteAsync(() =>
@@ -141,10 +156,14 @@ internal sealed class RayscapeSceneService : IAsyncDisposable
     {
         await InitializeAsync(token).ConfigureAwait(false);
         var result = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // A canceled preparation must not wait behind an unrelated large catalog scan.
+        // Once work starts, only the command may complete the result: it can own a durable probe.
+        using var queued = token.Register(() => result.TrySetCanceled(token));
         if (!Enqueue(() =>
         {
             try
             {
+                queued.Unregister();
                 _stop.Token.ThrowIfCancellationRequested();
                 token.ThrowIfCancellationRequested();
                 result.TrySetResult(work());
@@ -153,7 +172,6 @@ internal sealed class RayscapeSceneService : IAsyncDisposable
             catch (Exception ex) { result.TrySetException(ex); }
         }))
             throw new OperationCanceledException("Scene service stopped.");
-        // The command owns any newly persisted probe until its result has been handed to the caller.
         return await result.Task.ConfigureAwait(false);
     }
 
@@ -258,34 +276,36 @@ internal sealed class RayscapeSceneService : IAsyncDisposable
         lock (_gate)
         {
             if (_stop.IsCancellationRequested) return;
-            MarkChanged(e.FullPath, e.ChangeType);
-            if (e is RenamedEventArgs renamed) MarkChanged(renamed.OldFullPath, e.ChangeType);
-            if (_changes.Count == 0 && !_restartWatcher) return;
+            bool relevant = MarkChanged(e.FullPath, e.ChangeType);
+            if (e is RenamedEventArgs renamed) relevant |= MarkChanged(renamed.OldFullPath, e.ChangeType);
+            if (!relevant) return;
             _retries = 0;
             _debounce.Change(300, Timeout.Infinite);
         }
     }
 
-    private void MarkChanged(string path, WatcherChangeTypes change)
+    private bool MarkChanged(string path, WatcherChangeTypes change)
     {
-        if (_restartWatcher) return;
+        if (_restartWatcher) return false;
         string? parent = Path.GetDirectoryName(path);
         if (string.Equals(parent, RootDirectory, StringComparison.OrdinalIgnoreCase))
         {
             // Directory last-write events accompany every file replacement. Only invalidate on a real move.
-            if (change == WatcherChangeTypes.Changed) return;
+            if (change == WatcherChangeTypes.Changed || Path.GetFileName(path).StartsWith('.')) return false;
         }
         else
         {
-            if (!string.Equals(Path.GetDirectoryName(parent), RootDirectory, StringComparison.OrdinalIgnoreCase)) return;
+            if (parent is null || !string.Equals(Path.GetDirectoryName(parent), RootDirectory, StringComparison.OrdinalIgnoreCase)
+                || Path.GetFileName(parent).StartsWith('.')) return false;
             string name = Path.GetFileName(path);
             if (!name.Equals(RayscapePackage.Manifest, StringComparison.OrdinalIgnoreCase)
                 && !name.Equals(RayscapePackage.Geometry, StringComparison.OrdinalIgnoreCase)
                 && !name.Equals(RayscapePackage.Script, StringComparison.OrdinalIgnoreCase)
-                && !name.Equals(RayscapePackage.Preview, StringComparison.OrdinalIgnoreCase)) return;
+                && !name.Equals(RayscapePackage.Preview, StringComparison.OrdinalIgnoreCase)) return false;
         }
         if (_changes.Count >= 1024) _restartWatcher = true;
         else _changes.Add(path);
+        return true;
     }
 
     private void OnError(object sender, ErrorEventArgs e)
@@ -318,12 +338,14 @@ internal sealed class RayscapeSceneService : IAsyncDisposable
             _changes = new(StringComparer.OrdinalIgnoreCase);
             _scanQueued = false;
         }
-        if (files is null)
-        {
-            _watcher?.Dispose();
-            _watcher = null;
-        }
+        if (files is null) RestartWatcher();
         Scan(files);
+    }
+
+    private void RestartWatcher()
+    {
+        _watcher?.Dispose();
+        _watcher = null;
     }
 
     public ValueTask DisposeAsync()

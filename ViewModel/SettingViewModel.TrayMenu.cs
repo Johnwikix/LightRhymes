@@ -130,8 +130,8 @@ public partial class SettingViewModel
     [RelayCommand]
     private void SelectFoliaMachiScene(string? scene)
     {
-        if (_disposed || string.IsNullOrEmpty(scene) || !MachiAvailable) return;
-        FoliaMachiScene = scene;
+        if (_disposed || App.IsExiting || string.IsNullOrEmpty(scene) || !MachiAvailable
+            || !TrySelectRayscapeScene(scene)) return;
         VisualEffect = RayscapeGpuEffect.EffectId;
     }
 
@@ -222,8 +222,11 @@ public partial class SettingViewModel
             case RayscapeGpuEffect.EffectId:
             {
                 if (!MachiAvailable) return;
-                var scenes = new List<string>(RunnableRayscapeIds(RayscapeSceneService.Shared.Current));
-                FoliaMachiScene = ResolveNextModeId(scenes, _settings.EffectiveRayscapeSelection.EffectiveId, direction);
+                // The watcher can publish before the UI has processed its catalog notification.
+                var catalog = RayscapeSceneService.Shared.Current;
+                var scenes = new List<string>(RunnableRayscapeIds(catalog));
+                string current = AppSettings.EffectiveRayscapeId(catalog, _settings.FoliaMachiScene, out _);
+                _settings.ResolveRayscapeSelection(catalog, ResolveNextModeId(scenes, current, direction));
                 break;
             }
         }

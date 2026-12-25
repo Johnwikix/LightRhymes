@@ -241,6 +241,7 @@ void FoliaCaptureJsException(FoliaScriptSession *s, uint32_t phase, int32_t fall
     JSValue exc = JS_GetException(s->ctx);
     const char *msg = NULL;
     const char *stack = NULL;
+    size_t msgLen = 0, stackLen = 0;
     JSValue stackVal = JS_UNDEFINED;
 
     /* Error getters and toString can also execute authored code. */
@@ -251,23 +252,39 @@ void FoliaCaptureJsException(FoliaScriptSession *s, uint32_t phase, int32_t fall
             const char *nameStr = JS_ToCString(s->ctx, nameVal);
             if (nameStr) {
                 if (strcmp(nameStr, "SecurityError") == 0) code = FOLIA_ERR_SECURITY;
-                else if (strcmp(nameStr, "RangeError") == 0) {
-                    /* Could be stack overflow */
-                }
                 JS_FreeCString(s->ctx, nameStr);
             }
         }
         JS_FreeValue(s->ctx, nameVal);
-        stackVal = JS_GetPropertyStr(s->ctx, exc, "stack");
+        if (!JS_HasException(s->ctx))
+            stackVal = JS_GetPropertyStr(s->ctx, exc, "stack");
         if (JS_IsString(stackVal))
-            stack = JS_ToCString(s->ctx, stackVal);
+            stack = JS_ToCStringLen(s->ctx, &stackLen, stackVal);
     }
 
-    msg = JS_ToCString(s->ctx, exc);
+    if (!JS_HasException(s->ctx))
+        msg = JS_ToCStringLen(s->ctx, &msgLen, exc);
     FoliaEndTimeout(s);
-    if (msg && (strstr(msg, "stack overflow") != NULL || strstr(msg, "Maximum call stack size exceeded") != NULL))
+    /* A script controls both strings. Bound all location scans to the ABI
+       buffers, especially for multiline errors outside the VM interrupt loop. */
+    FoliaUtf8CopyTrunc(s->lastError.message, sizeof(s->lastError.message), msg ? msg : "JavaScript error", msg ? msgLen : 16);
+    FoliaUtf8CopyTrunc(s->lastError.stack, sizeof(s->lastError.stack), stack, stackLen);
+    if (msg) JS_FreeCString(s->ctx, msg);
+    if (stack) JS_FreeCString(s->ctx, stack);
+    JS_FreeValue(s->ctx, stackVal);
+    JS_FreeValue(s->ctx, exc);
+    if (JS_HasException(s->ctx))
+        JS_FreeValue(s->ctx, JS_GetException(s->ctx));
+    if (InterlockedCompareExchange(&s->interrupt.timedOut, 0, 0) != 0) {
+        FoliaSetError(s, FOLIA_ERR_TIMEOUT, phase, 0, 0, s->scriptFileName, "Script error handling timed out.");
+        return;
+    }
+
+    msg = s->lastError.message;
+    stack = s->lastError.stack;
+    if (strstr(msg, "stack overflow") != NULL || strstr(msg, "Maximum call stack size exceeded") != NULL)
         code = FOLIA_ERR_STACK_OVERFLOW;
-    else if (msg && strstr(msg, "out of memory") != NULL)
+    else if (strstr(msg, "out of memory") != NULL)
         code = FOLIA_ERR_OOM;
 
     int32_t line = 0, col = 0;
@@ -275,7 +292,7 @@ void FoliaCaptureJsException(FoliaScriptSession *s, uint32_t phase, int32_t fall
     ParseLocationFromStack(stack, s->scriptFileName, &line, &col, file, sizeof(file));
 
     /* QuickJS SyntaxError sometimes embeds "(file:line)" in message without a stack. */
-    if (line == 0 && msg)
+    if (line == 0)
         ParseLocationFromStack(msg, s->scriptFileName, &line, &col, file, sizeof(file));
 
     s->lastError.code = code;
@@ -283,13 +300,6 @@ void FoliaCaptureJsException(FoliaScriptSession *s, uint32_t phase, int32_t fall
     s->lastError.line = line;
     s->lastError.column = col;
     FoliaUtf8CopyTrunc(s->lastError.file, sizeof(s->lastError.file), file, strlen(file));
-    FoliaUtf8CopyTrunc(s->lastError.message, sizeof(s->lastError.message), msg ? msg : "JavaScript error", msg ? strlen(msg) : 16);
-    FoliaUtf8CopyTrunc(s->lastError.stack, sizeof(s->lastError.stack), stack ? stack : "", stack ? strlen(stack) : 0);
-
-    if (msg) JS_FreeCString(s->ctx, msg);
-    if (stack) JS_FreeCString(s->ctx, stack);
-    JS_FreeValue(s->ctx, stackVal);
-    JS_FreeValue(s->ctx, exc);
 }
 
 bool FoliaCheckThreadStack(const FoliaScriptSession *s)

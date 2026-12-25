@@ -24,9 +24,14 @@
 6. 保存工程，再点「导出场景包…」，也可用「文件 → 导出 → 映律 · 光迹万象」。选择**父目录**，例如 `RayscapeScenes`。插件自行创建与作品 ID 同名的子目录。重新导出同一 ID 会替换清单、模型、脚本和预览，取消选择脚本或预览会移除包里对应的旧文件。不要将手工修改的唯一副本保存在导出目录里。
 7. 等映律刷新后选择新场景。若看不到新作品，可手动刷新并查看「社区场景」诊断。
 
+把工程引用的外部脚本、图片等源文件与导出文件分开保存。插件会拒绝覆盖当前工程直接引用的外部文件，也会拒绝目标路径上的目录联接、符号链接和只读文件。更新已有包时，插件先移走旧清单，最后发布新清单。与这四个文件无关的其他文件会原样保留。
+
+如果导出中断或自动恢复失败，先确认没有同一作品正在导出，再检查父目录下的 `.<作品 ID>.export`。先备份该目录和作品目录，将 `old` 中尚未恢复的文件放回作品目录，最后恢复 `manifest.json`。确认原文件完整后移走临时目录，再重新导出。`new` 中的文件可能尚未写完。
+
 ## 网格、相机与光照
 
 - **几何**使用当前帧、当前视图层的求值结果。导出网格、曲线、文字和曲面，转换为三角形，保留按角拆分的法线、材质槽和活动 UV。修改器按视口的求值结果导出。负缩放会修正绕序。复杂的几何节点实例建议先「实现实例」。骨架和形态键保留导出时的姿势。至少保留一个有效的静态三角形。
+- **法线**若提示三角形的顶点法线相反或相互抵消，可在编辑模式检查面朝向，重新计算法线，或将相关面改为平直着色。
 - **排除对象**时，在「对象与材质」里把用途改为「忽略」，会同时跳过子级。也可关闭对象本身的渲染可见性。导出不依赖是否选中。
 - **坐标**在 Blender 中按 Z 轴朝上制作。导出会把位置和方向从 `(x, y, z)` 转成 `(x, z, -y)`，脚本使用转换后的世界坐标。相机、目标、网格、灯和旋转中心每轴范围为 ±1000 米。
 - **相机**取活动透视相机的世界位置、视线、焦距，按世界上方向构图。目标与眼点至少相隔 1 厘米水平距离。摆幅用度，周期用秒。镜头滚转、移轴和自定义感光元件尺寸不会写入。为接近 16∶9 的默认构图，示例用水平适配、感光宽度约 37.71 mm。映律用户的焦距和画面比例会改变取景。
@@ -76,6 +81,7 @@ function onFrame(frame, scene) {
 | `frame.playing`、`frame.feature(i)` | 播放状态和 0–17 号音频特征。索引见[开发参考](RayscapeSceneGuide.md)。 |
 | `frame.band(i)` | 第 0–511 个线性频段的值。与材质面板的 19 列编号分开使用。 |
 | `frame.param(i)` | 参数在面板中的顺序，从 0 开始。窗口保存的值按作品 ID 和参数 ID 关联。 |
+| `frame.math` | 提供 `clamp`、`ease`、`bezier`、`random` 和 `fround`，参数见 [scene.d.ts](../Build/RayscapeBlender/scene.d.ts)。 |
 | `scene.rotate(i, radians)` | 绕第 i 个活动对象的运动轴附加旋转，单位弧度，绝对值不超过 1000000。 |
 | `scene.translate(i, x, y, z)` | 附加世界空间平移，单位米，Y 向上，每轴绝对值不超过 1000。 |
 
@@ -100,10 +106,10 @@ function onFrame(frame, scene) {
 
 ## 从源码重新生成示例
 
-在仓库根目录运行以下命令。若 Blender 没有加入 PATH，请把 `blender` 换成可执行文件的完整路径，并用自己的空目录作为输出路径。`--preview` 会额外调用 Cycles 离线渲染预览并嵌入工程。生成器也会写入 `Observatory.blend`，请避免覆盖自己的修改。
+在仓库根目录运行以下命令。若 Blender 没有加入 PATH，请把 `blender` 换成可执行文件的完整路径。`--preview` 会额外调用 Cycles 离线渲染预览并嵌入工程。生成器遇到已有的 `Observatory.blend` 或 `community.lightrhymes.observatory` 目录会停止，请换一个输出目录。
 
 ```powershell
-blender --background --factory-startup --disable-autoexec --python-exit-code 1 --python Build/RayscapeBlender/observatory.py -- .tools/my-observatory --preview
+blender --background --factory-startup -noaudio --disable-autoexec --python-exit-code 1 --python Build/RayscapeBlender/observatory.py -- .tools/my-observatory --preview
 ```
 
 可在 [observatory.py](../Build/RayscapeBlender/observatory.py) 中查看天文仪、穹顶和设备的建模过程。场景文件结构见 [社区场景设计](design/rayscape-community-scenes.md)。

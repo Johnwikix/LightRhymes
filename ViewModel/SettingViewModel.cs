@@ -778,12 +778,19 @@ namespace WinExSpectrumTest.ViewModel
             }
             if (name is nameof(AppSettings.WindowName) or nameof(AppSettings.TargetDisplayId))
                 return;
+            if (name == nameof(AppSettings.EffectiveRayscapeSelection))
+            {
+                // Catalog updates alone should not write the profile.
+                UpdateRayscapeEditor(Service.RayscapeScenes.RayscapeSceneService.Shared.Current);
+                return;
+            }
             // Placement, display selection and wallpaper attachment have their own save boundary.
             if (name != nameof(AppSettings.WallpaperEnabled) && name != nameof(AppSettings.IsLocked))
             {
                 _settingsSaveTimer.Stop();
                 _settingsSaveTimer.Start();
             }
+            if (name == nameof(SaveSetting.RayscapeParameters)) return;
             if (!_applyingQuality && name is (nameof(AppSettings.RefreshRate) or nameof(AppSettings.GpuQuality) or
                 nameof(AppSettings.FoliaMachiGpuQualityOverride) or nameof(AppSettings.FoliaMachiGpuQuality) or
                 nameof(AppSettings.FoliaMachiSamplesPerPixel) or nameof(AppSettings.FoliaMachiMaxBounces)))
@@ -830,11 +837,6 @@ namespace WinExSpectrumTest.ViewModel
                 OnPropertyChanged(nameof(MachiDlssFrameGeneration));
                 OnPropertyChanged(nameof(MachiGenerationMultiplierIndex));
                 OnPropertyChanged(nameof(MachiGenerationDescription));
-                return;
-            }
-            if (name == nameof(AppSettings.EffectiveRayscapeSelection))
-            {
-                UpdateRayscapeEditor(Service.RayscapeScenes.RayscapeSceneService.Shared.Current);
                 return;
             }
             if (name == nameof(AppSettings.EffectiveFoliaSelection))

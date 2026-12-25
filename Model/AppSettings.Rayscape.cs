@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Threading;
 using WinExSpectrumTest.Service.RayscapeScenes;
 
@@ -14,6 +15,9 @@ internal sealed record RayscapeSelection(string RequestedId, string EffectiveId,
 
 public partial class AppSettings
 {
+    internal static readonly ReadOnlyCollection<string> BuiltInRayscapeScenes =
+        Array.AsReadOnly<string>(["auto", "konbini", "station", "kowloon", "cruise", "cyberpunk"]);
+
     // Keep room for all 128 installed packages and previously removed scenes.
     private const int MaxRayscapeGroups = 256;
     private readonly Dictionary<string, Dictionary<string, float>> _rayscapeValues = new(StringComparer.Ordinal);
@@ -26,20 +30,21 @@ public partial class AppSettings
         set => ResolveRayscapeSelection(RayscapeSceneService.Shared.Current, value ?? "auto");
     }
 
+    internal static string EffectiveRayscapeId(RayscapeSceneCatalog catalog, string id, out RayscapeSceneDefinition? scene)
+    {
+        scene = null;
+        if (BuiltInRayscapeScenes.Contains(id)) return id;
+        if (!catalog.TryGet(id, out var candidate) || !candidate.IsReady) return "konbini";
+        scene = candidate;
+        return id;
+    }
+
     internal void ResolveRayscapeSelection(RayscapeSceneCatalog catalog, string? requested = null)
     {
         var previous = EffectiveRayscapeSelection;
         string id = requested ?? previous.RequestedId;
-        RayscapeSceneDefinition? scene = null;
-        if (RayscapeManifestReader.ValidId(id))
-        {
-            if (catalog.TryGet(id, out var candidate) && candidate.IsReady)
-                scene = candidate;
-        }
-        else if (id is not ("konbini" or "station" or "kowloon" or "cruise" or "cyberpunk"))
-            id = "auto";
-
-        string effective = scene == null && id.StartsWith("community.", StringComparison.Ordinal) ? "konbini" : id;
+        if (!BuiltInRayscapeScenes.Contains(id) && !RayscapeManifestReader.ValidId(id)) id = "auto";
+        string effective = EffectiveRayscapeId(catalog, id, out var scene);
         float[] values = [];
         if (scene != null)
         {
@@ -87,7 +92,7 @@ public partial class AppSettings
             else group[p.Id] = value;
             if (group.Count == 0) _rayscapeValues.Remove(scene.Id);
         }
-        ResolveRayscapeSelection(RayscapeSceneService.Shared.Current);
+        PublishRayscapeParameterEdit();
     }
 
     private void MakeRoomForRayscapeGroup()
@@ -104,8 +109,15 @@ public partial class AppSettings
 
     internal void ResetRayscapeParameters()
     {
-        lock (_rayscapeValues) _rayscapeValues.Remove(FoliaMachiScene);
+        lock (_rayscapeValues)
+            if (!_rayscapeValues.Remove(FoliaMachiScene)) return;
+        PublishRayscapeParameterEdit();
+    }
+
+    private void PublishRayscapeParameterEdit()
+    {
         ResolveRayscapeSelection(RayscapeSceneService.Shared.Current);
+        Changed?.Invoke(nameof(SaveSetting.RayscapeParameters));
     }
 
     internal Dictionary<string, Dictionary<string, float>>? GetSavedRayscapeParameters(string? onlyScene = null)
@@ -122,10 +134,16 @@ public partial class AppSettings
 
     internal void ApplyRayscapeSettings(SaveSetting saved, bool merge)
     {
+        bool edited;
         lock (_rayscapeValues)
         {
-            if (!merge) _rayscapeValues.Clear();
-            else if (saved.FoliaMachiScene != null) _rayscapeValues.Remove(saved.FoliaMachiScene);
+            if (merge)
+                edited = saved.FoliaMachiScene != null && _rayscapeValues.Remove(saved.FoliaMachiScene);
+            else
+            {
+                edited = _rayscapeValues.Count != 0;
+                _rayscapeValues.Clear();
+            }
             if (saved.RayscapeParameters != null)
                 foreach (var (id, values) in saved.RayscapeParameters)
                 {
@@ -135,13 +153,16 @@ public partial class AppSettings
                     foreach (var (name, value) in values)
                     {
                         if (group.Count >= 16) break;
-                        if (name.Length is > 0 and <= 48 && float.IsFinite(value)) group[name] = value;
+                        if (RayscapeManifestReader.ValidParameterId(name) && float.IsFinite(value)) group[name] = value;
                     }
                     if (group.Count == 0) continue;
                     MakeRoomForRayscapeGroup();
                     _rayscapeValues[id] = group;
+                    edited = true;
                 }
         }
         FoliaMachiScene = saved.FoliaMachiScene ?? "auto";
+        // Missing scenes and obsolete keys can change persisted overrides without changing the render snapshot.
+        if (edited) Changed?.Invoke(nameof(SaveSetting.RayscapeParameters));
     }
 }

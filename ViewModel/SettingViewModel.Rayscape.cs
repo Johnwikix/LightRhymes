@@ -24,10 +24,11 @@ public sealed record RayscapeSceneIssue(string Title, string Details, IAsyncRela
 
 public sealed class RayscapeParameterViewModel : ObservableObject
 {
-    private readonly Action<float> _commit;
+    private readonly Action<RayscapeParameterViewModel, float> _commit;
     private double _value;
 
-    internal RayscapeParameterViewModel(RayscapeParameter parameter, float value, Action<float> commit)
+    internal RayscapeParameterViewModel(RayscapeParameter parameter, float value,
+        Action<RayscapeParameterViewModel, float> commit)
     {
         Label = parameter.Label;
         Minimum = parameter.Min;
@@ -48,7 +49,7 @@ public sealed class RayscapeParameterViewModel : ObservableObject
         {
             if (!double.IsFinite(value)) return;
             float next = (float)Math.Clamp(value, Minimum, Maximum);
-            if (next != _value) _commit(next);
+            if (next != _value) _commit(this, next);
         }
     }
 
@@ -57,8 +58,6 @@ public sealed class RayscapeParameterViewModel : ObservableObject
 
 public partial class SettingViewModel
 {
-    private static readonly string[] BuiltInRayscapeScenes =
-        ["auto", "konbini", "station", "kowloon", "cruise", "cyberpunk"];
     private RayscapeSceneCatalog? _rayscapeCatalog;
     private RayscapeSelection? _rayscapeEditor;
     private bool _updatingRayscapePicker;
@@ -95,7 +94,18 @@ public partial class SettingViewModel
     {
         // SelectionChanged also fires while WinUI reconciles ItemsSource after a catalog update.
         if (!_isInitialized || _disposed || _updatingRayscapePicker || option.Id == FoliaMachiScene) return;
-        FoliaMachiScene = option.Id;
+        if (!RayscapeSceneOptions.Contains(option) || !TrySelectRayscapeScene(option.Id))
+            OnPropertyChanged(nameof(RayscapeSceneIndex));
+    }
+
+    private bool TrySelectRayscapeScene(string id)
+    {
+        // A flyout may still be open when a package is removed or quarantined.
+        var catalog = RayscapeSceneService.Shared.Current;
+        if (!AppSettings.BuiltInRayscapeScenes.Contains(id)
+            && (!catalog.TryGet(id, out var scene) || !scene.IsReady)) return false;
+        _settings.ResolveRayscapeSelection(catalog, id);
+        return true;
     }
 
     private void AttachRayscapeCatalog()
@@ -160,7 +170,7 @@ public partial class SettingViewModel
 
     private static IEnumerable<string> RunnableRayscapeIds(RayscapeSceneCatalog catalog)
     {
-        foreach (string id in BuiltInRayscapeScenes) yield return id;
+        foreach (string id in AppSettings.BuiltInRayscapeScenes) yield return id;
         foreach (var scene in catalog.Entries)
             if (scene.IsReady) yield return scene.Id;
     }
@@ -208,9 +218,12 @@ public partial class SettingViewModel
             for (int i = 0; i < scene.Manifest.Parameters.Length; i++)
             {
                 int index = i;
-                RayscapeParameters.Add(new(scene.Manifest.Parameters[i], selection.Parameters[i], value =>
+                RayscapeParameters.Add(new(scene.Manifest.Parameters[i], selection.Parameters[i], (editor, value) =>
                 {
-                    if (!_disposed && _isInitialized) _settings.SetRayscapeParameter(scene, index, value);
+                    // A delayed NumberBox commit may outlive a switch away and back to the same definition.
+                    if (!_disposed && _isInitialized && index < RayscapeParameters.Count
+                        && ReferenceEquals(RayscapeParameters[index], editor))
+                        _settings.SetRayscapeParameter(scene, index, value);
                 }));
             }
         }

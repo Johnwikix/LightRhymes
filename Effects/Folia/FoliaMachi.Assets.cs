@@ -190,7 +190,7 @@ internal sealed partial class FoliaMachi
             StaticIndexCount -= panes;
             Actors = [new Actor((uint)StaticIndexCount, (uint)panes, PaneActorKind, default, default), ..Actors];
         }
-        _boardFaces = sceneId == CyberpunkSceneId ? [] : BuildBoardFaces();
+        _boardFaces = sceneId == CyberpunkSceneId ? [] : BuildBoardFaces(cancellationToken);
         SignPixels = new byte[checked(SignWidth * SignHeight * 4)];
         reader.BaseStream.ReadExactly(SignPixels);
         cancellationToken.ThrowIfCancellationRequested();
