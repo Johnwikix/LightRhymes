@@ -1000,7 +1000,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="SonicCommunitySettings.Header" xml:space="preserve"><value>Community scenes and layers</value></data>
   <data name="SonicComposition.Header" xml:space="preserve"><value>This window</value></data>
   <data name="SonicComposition.Description" xml:space="preserve"><value>Choose one scene and up to four layers. Layers run in the order shown within each render stage.</value></data>
-  <data name="SonicUseTerrain.Content" xml:space="preserve"><value>Use built-in terrain</value></data>
+  <data name="SonicUseTerrain.Content" xml:space="preserve"><value>Switch to Rhythm Ridge</value></data>
   <data name="SonicUp.Content" xml:space="preserve"><value>Move up</value></data>
   <data name="SonicDown.Content" xml:space="preserve"><value>Move down</value></data>
   <data name="SonicRemove.Content" xml:space="preserve"><value>Remove</value></data>
@@ -1009,13 +1009,13 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="SonicAdd.Content" xml:space="preserve"><value>Add layer</value></data>
   <data name="SonicTrust.Content" xml:space="preserve"><value>Review access</value></data>
   <data name="SonicRevoke.Content" xml:space="preserve"><value>Revoke access</value></data>
-  <data name="SonicBuiltIn" xml:space="preserve"><value>Built-in terrain</value></data>
+  <data name="SonicBuiltIn" xml:space="preserve"><value>Rhythm Ridge</value></data>
   <data name="SonicLayers" xml:space="preserve"><value>Layers</value></data>
   <data name="SonicScene" xml:space="preserve"><value>Scene</value></data>
   <data name="SonicLayer" xml:space="preserve"><value>Layer</value></data>
   <data name="SonicPartial" xml:space="preserve"><value>Some selections are unavailable. See Community scenes and layers for details.</value></data>
   <data name="SonicLayerSkipped" xml:space="preserve"><value>Unavailable. This layer is skipped until it is ready.</value></data>
-  <data name="SonicTerrainFallback" xml:space="preserve"><value>Unavailable. The built-in terrain is active until this scene is ready.</value></data>
+  <data name="SonicTerrainFallback" xml:space="preserve"><value>Rhythm Ridge is active until this scene is available again.</value></data>
   <data name="SonicNoDepth" xml:space="preserve"><value>Skipped because the scene provides no depth data.</value></data>
   <data name="SonicPrevious" xml:space="preserve"><value>Previously approved version</value></data>
   <data name="SonicTrusted" xml:space="preserve"><value>Approved</value></data>

@@ -2,6 +2,11 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-26 修复社区设置展开闪退，命名默认场景「律动山脊」
+
+- `View/WindowSettingsPage.xaml` 将音域回响、辞曲新境和光迹万象的社区列表、提示和预览移至展开区页脚，避免将设置卡片样式应用到其他控件。
+- `Strings/*/Resources.resw`、`View/WindowSettingsPage.Experience.cs` 和文档同步场景名「律动山脊」（Rhythm Ridge），可按名称搜索，已有场景选择和预设不变。
+
 ## 2026-12-25 音域回响社区场景和特效
 
 - `Service/SonicModes` 按内容版本授权、监视和隔离 `Plugins/SonicModes` 下的场景与图层。

@@ -117,6 +117,7 @@ public sealed partial class WindowSettingsPage
             AddSearchEntries(1, "Spectrum", "Rotation");
             AddSearchEntries(2, "Sonic");
             _search[_resources.GetString("SearchSonicCommunity")] = (2, "SonicCommunitySettings");
+            _search[_resources.GetString("SonicBuiltIn")] = (2, "SonicCommunitySettings");
             foreach (var entry in sonic.Entries)
             {
                 _search.TryAdd(entry.Name, (2, "SonicCommunitySettings"));

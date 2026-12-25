@@ -45,7 +45,7 @@
 ### Four visualization effects
 
 - **Aurora Ring (default)** is a Win2D spectrum widget in SDR. Its palette comes from the album cover provided by SMTC. Beats send ripples through the ring, and the cover pulses with the bass.
-- **Sonic Topography** uses a dedicated D3D12 + ComputeSharp render thread for audio-driven terrain, beat ripples and meteor particles. It supports SDR and HDR10.
+- **Sonic Topography** opens with Rhythm Ridge, a landscape of audio-driven peaks, beat ripples and meteor particles. It runs on a dedicated D3D12 + ComputeSharp render thread and supports SDR and HDR10.
 - **Sonic community packages** can replace the terrain with a custom surface or a particle scene, or add layers to a scene. Open the folder under **Sonic Topography → Community scenes and layers**, copy one complete [sample folder](doc/SonicModeSamples/) into it and refresh. Check the source and code before choosing **Review access** to approve that version. Then choose **Use scene** or **Add layer**. See the [installation and authoring guide](doc/SonicModeGuide.md) in Chinese.
 - **Folia** is a D3D12 lyric stage with 18 lyric modes, 5 animated backgrounds and 5 cover filters. It offers cover-derived palettes, preset themes, keyword colors and separate controls for stage font, scale and weight. Fume's geometric background and Diorama's progressive lyric color are enabled by default.
 - **Wenflash** is the default lyric mode for new windows. Words appear in time with the vocals, with optional black-and-white inversion and animated letterboxing. Existing windows keep their selected mode.

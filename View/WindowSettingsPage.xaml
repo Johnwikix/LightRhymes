@@ -786,51 +786,56 @@
                                     <Button x:Uid="SonicUseTerrain" Command="{x:Bind ViewModel.UseSonicTerrainCommand}"
                                         Visibility="{x:Bind ViewModel.CanUseBuiltIn, Mode=OneWay}" />
                                 </controls:SettingsCard>
-                                <ItemsControl ItemsSource="{x:Bind ViewModel.SonicParts, Mode=OneWay}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate x:DataType="vm:SonicPartEditor">
-                                            <StackPanel Spacing="4">
-                                                <controls:SettingsCard Header="{x:Bind Title}">
-                                                    <StackPanel Spacing="6" Orientation="Horizontal">
-                                                        <Button x:Uid="SonicUp" Command="{x:Bind Up}" IsEnabled="{x:Bind CanMoveUp}"
-                                                            Visibility="{x:Bind IsLayer}" />
-                                                        <Button x:Uid="SonicDown" Command="{x:Bind Down}" IsEnabled="{x:Bind CanMoveDown}"
-                                                            Visibility="{x:Bind IsLayer}" />
-                                                        <Button x:Uid="SonicRemove" Command="{x:Bind Remove}" Visibility="{x:Bind IsLayer}" />
-                                                    </StackPanel>
-                                                </controls:SettingsCard>
-                                                <TextBlock Margin="16,0,16,4" TextWrapping="Wrap" Text="{x:Bind Status}"
-                                                    Visibility="{x:Bind HasStatus}" />
-                                                <ItemsControl ItemsSource="{x:Bind Parameters}" Visibility="{x:Bind HasParameters}"
-                                                    ItemTemplate="{StaticResource CommunityParameterTemplate}" />
-                                                <Button x:Uid="FoliaPluginResetParams" Margin="16,0,16,8" HorizontalAlignment="Right"
-                                                    Visibility="{x:Bind HasParameters}" Command="{x:Bind Reset}" />
-                                            </StackPanel>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                                <TextBlock x:Uid="SonicInstallHint" Margin="16,12,16,4" TextWrapping="Wrap" />
-                                <ItemsControl ItemsSource="{x:Bind ViewModel.SonicPackages, Mode=OneWay}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate x:DataType="vm:SonicPackageRow">
-                                            <StackPanel Margin="16,10,16,14" Spacing="6">
-                                                <TextBlock Text="{x:Bind Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                                <TextBlock Text="{x:Bind Details}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                                                    Style="{ThemeResource CaptionTextBlockStyle}" />
-                                                <TextBlock Text="{x:Bind Diagnostic}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                                                    Visibility="{x:Bind HasDiagnostic}" />
-                                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                                    <Button x:Uid="SonicSelect" Command="{x:Bind SelectScene}" Visibility="{x:Bind CanSelect}" />
-                                                    <Button x:Uid="SonicAdd" Command="{x:Bind AddLayer}" Visibility="{x:Bind CanAdd}" />
-                                                    <Button x:Uid="SonicTrust" Click="ConfirmSonicTrust" Visibility="{x:Bind CanTrust}" />
-                                                    <Button x:Uid="FoliaPluginRetry" Command="{x:Bind Retry}" Visibility="{x:Bind CanRetry}" />
-                                                    <Button x:Uid="SonicRevoke" Command="{x:Bind Revoke}" Visibility="{x:Bind CanRevoke}" />
-                                                </StackPanel>
-                                            </StackPanel>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
                             </controls:SettingsExpander.Items>
+                            <!-- The expander styles each direct item as a SettingsCard. Keep mixed content in the footer. -->
+                            <controls:SettingsExpander.ItemsFooter>
+                                <StackPanel>
+                                    <ItemsControl ItemsSource="{x:Bind ViewModel.SonicParts, Mode=OneWay}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="vm:SonicPartEditor">
+                                                <StackPanel Spacing="4">
+                                                    <controls:SettingsCard Header="{x:Bind Title}">
+                                                        <StackPanel Spacing="6" Orientation="Horizontal">
+                                                            <Button x:Uid="SonicUp" Command="{x:Bind Up}" IsEnabled="{x:Bind CanMoveUp}"
+                                                                Visibility="{x:Bind IsLayer}" />
+                                                            <Button x:Uid="SonicDown" Command="{x:Bind Down}" IsEnabled="{x:Bind CanMoveDown}"
+                                                                Visibility="{x:Bind IsLayer}" />
+                                                            <Button x:Uid="SonicRemove" Command="{x:Bind Remove}" Visibility="{x:Bind IsLayer}" />
+                                                        </StackPanel>
+                                                    </controls:SettingsCard>
+                                                    <TextBlock Margin="16,0,16,4" TextWrapping="Wrap" Text="{x:Bind Status}"
+                                                        Visibility="{x:Bind HasStatus}" />
+                                                    <ItemsControl ItemsSource="{x:Bind Parameters}" Visibility="{x:Bind HasParameters}"
+                                                        ItemTemplate="{StaticResource CommunityParameterTemplate}" />
+                                                    <Button x:Uid="FoliaPluginResetParams" Margin="16,0,16,8" HorizontalAlignment="Right"
+                                                        Visibility="{x:Bind HasParameters}" Command="{x:Bind Reset}" />
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <TextBlock x:Uid="SonicInstallHint" Margin="16,12,16,4" TextWrapping="Wrap" />
+                                    <ItemsControl ItemsSource="{x:Bind ViewModel.SonicPackages, Mode=OneWay}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="vm:SonicPackageRow">
+                                                <StackPanel Margin="16,10,16,14" Spacing="6">
+                                                    <TextBlock Text="{x:Bind Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                                    <TextBlock Text="{x:Bind Details}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                                        Style="{ThemeResource CaptionTextBlockStyle}" />
+                                                    <TextBlock Text="{x:Bind Diagnostic}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                                        Visibility="{x:Bind HasDiagnostic}" />
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <Button x:Uid="SonicSelect" Command="{x:Bind SelectScene}" Visibility="{x:Bind CanSelect}" />
+                                                        <Button x:Uid="SonicAdd" Command="{x:Bind AddLayer}" Visibility="{x:Bind CanAdd}" />
+                                                        <Button x:Uid="SonicTrust" Click="ConfirmSonicTrust" Visibility="{x:Bind CanTrust}" />
+                                                        <Button x:Uid="FoliaPluginRetry" Command="{x:Bind Retry}" Visibility="{x:Bind CanRetry}" />
+                                                        <Button x:Uid="SonicRevoke" Command="{x:Bind Revoke}" Visibility="{x:Bind CanRevoke}" />
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </controls:SettingsExpander.ItemsFooter>
                         </controls:SettingsExpander>
                         <TextBlock
                             x:Uid="SonicTerrainSection"
@@ -1054,19 +1059,23 @@
                                             Visibility="{x:Bind ViewModel.HasFoliaPluginParameters, Mode=OneWay}" />
                                     </StackPanel>
                                 </controls:SettingsCard>
-                                <InfoBar
-                                    Margin="16,4"
-                                    IsClosable="False"
-                                    IsOpen="{x:Bind ViewModel.ShowFoliaPluginDiagnostic, Mode=OneWay}"
-                                    Severity="{x:Bind ViewModel.FoliaPluginDiagnosticSeverity, Mode=OneWay}"
-                                    Title="{x:Bind ViewModel.FoliaPluginDiagnosticTitle, Mode=OneWay}"
-                                    Message="{x:Bind ViewModel.FoliaPluginDiagnosticMessage, Mode=OneWay}"
-                                    Visibility="{x:Bind ViewModel.ShowFoliaPluginDiagnostic, Mode=OneWay}" />
-                                <ItemsControl
-                                    ItemsSource="{x:Bind ViewModel.FoliaPluginParameterItems, Mode=OneWay}"
-                                    ItemTemplateSelector="{StaticResource FoliaPluginParamSelector}"
-                                    Visibility="{x:Bind ViewModel.HasFoliaPluginParameters, Mode=OneWay}" />
                             </controls:SettingsExpander.Items>
+                            <controls:SettingsExpander.ItemsFooter>
+                                <StackPanel>
+                                    <InfoBar
+                                        Margin="16,4"
+                                        IsClosable="False"
+                                        IsOpen="{x:Bind ViewModel.ShowFoliaPluginDiagnostic, Mode=OneWay}"
+                                        Severity="{x:Bind ViewModel.FoliaPluginDiagnosticSeverity, Mode=OneWay}"
+                                        Title="{x:Bind ViewModel.FoliaPluginDiagnosticTitle, Mode=OneWay}"
+                                        Message="{x:Bind ViewModel.FoliaPluginDiagnosticMessage, Mode=OneWay}"
+                                        Visibility="{x:Bind ViewModel.ShowFoliaPluginDiagnostic, Mode=OneWay}" />
+                                    <ItemsControl
+                                        ItemsSource="{x:Bind ViewModel.FoliaPluginParameterItems, Mode=OneWay}"
+                                        ItemTemplateSelector="{StaticResource FoliaPluginParamSelector}"
+                                        Visibility="{x:Bind ViewModel.HasFoliaPluginParameters, Mode=OneWay}" />
+                                </StackPanel>
+                            </controls:SettingsExpander.ItemsFooter>
                         </controls:SettingsExpander>
                         <controls:SettingsCard x:Name="FoliaAudioResponseCard" x:Uid="FoliaAudioResponse">
                             <ComboBox
@@ -2607,29 +2616,33 @@
                                         Command="{x:Bind ViewModel.ResetRayscapeParametersCommand}"
                                         Visibility="{x:Bind ViewModel.HasRayscapeParameters, Mode=OneWay}" />
                                 </controls:SettingsCard>
-                                <Image
-                                    x:Name="RayscapePreviewImage"
-                                    MaxHeight="220" Margin="16,4,16,8"
-                                    Stretch="Uniform" Visibility="Collapsed"
-                                    AutomationProperties.Name="{x:Bind ViewModel.RayscapeSceneInfo, Mode=OneWay}" />
-                                <ItemsControl ItemsSource="{x:Bind ViewModel.RayscapeParameters}"
-                                    ItemTemplate="{StaticResource CommunityParameterTemplate}"
-                                    Visibility="{x:Bind ViewModel.HasRayscapeParameters, Mode=OneWay}" />
-                                <ItemsControl ItemsSource="{x:Bind ViewModel.RayscapeSceneIssues}"
-                                    Visibility="{x:Bind ViewModel.HasRayscapeSceneIssues, Mode=OneWay}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate x:DataType="vm:RayscapeSceneIssue">
-                                            <InfoBar Margin="16,4" IsClosable="False" IsOpen="True" Severity="Warning"
-                                                Title="{x:Bind Title}" Message="{x:Bind Details}">
-                                                <InfoBar.ActionButton>
-                                                    <Button x:Uid="RayscapeRetry" Command="{x:Bind RetryCommand}"
-                                                        Visibility="{x:Bind CanRetry}" />
-                                                </InfoBar.ActionButton>
-                                            </InfoBar>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
                             </controls:SettingsExpander.Items>
+                            <controls:SettingsExpander.ItemsFooter>
+                                <StackPanel>
+                                    <Image
+                                        x:Name="RayscapePreviewImage"
+                                        MaxHeight="220" Margin="16,4,16,8"
+                                        Stretch="Uniform" Visibility="Collapsed"
+                                        AutomationProperties.Name="{x:Bind ViewModel.RayscapeSceneInfo, Mode=OneWay}" />
+                                    <ItemsControl ItemsSource="{x:Bind ViewModel.RayscapeParameters}"
+                                        ItemTemplate="{StaticResource CommunityParameterTemplate}"
+                                        Visibility="{x:Bind ViewModel.HasRayscapeParameters, Mode=OneWay}" />
+                                    <ItemsControl ItemsSource="{x:Bind ViewModel.RayscapeSceneIssues}"
+                                        Visibility="{x:Bind ViewModel.HasRayscapeSceneIssues, Mode=OneWay}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="vm:RayscapeSceneIssue">
+                                                <InfoBar Margin="16,4" IsClosable="False" IsOpen="True" Severity="Warning"
+                                                    Title="{x:Bind Title}" Message="{x:Bind Details}">
+                                                    <InfoBar.ActionButton>
+                                                        <Button x:Uid="RayscapeRetry" Command="{x:Bind RetryCommand}"
+                                                            Visibility="{x:Bind CanRetry}" />
+                                                    </InfoBar.ActionButton>
+                                                </InfoBar>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </controls:SettingsExpander.ItemsFooter>
                         </controls:SettingsExpander>
                         <controls:SettingsCard x:Uid="FoliaMachiTimeOfDay">
                             <ComboBox Width="220" SelectedIndex="{x:Bind ViewModel.FoliaMachiTimeOfDayIndex, Mode=TwoWay}">
