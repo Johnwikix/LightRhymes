@@ -23,6 +23,7 @@ public sealed partial class WindowSettingsPage
     private TimeSpan AudioInterval => TimeSpan.FromMilliseconds(_meterInView ? 16 : AudioStatusIntervalMs);
     private readonly Dictionary<string, (int Index, string? Name)> _search = new();
     private long _searchCatalogVersion = -1;
+    private Service.RayscapeScenes.RayscapeSceneCatalog? _searchRayscapeCatalog;
 
     private void OnUnloaded(object sender, RoutedEventArgs args) => StopMonitoring();
 
@@ -98,10 +99,12 @@ public sealed partial class WindowSettingsPage
     {
         if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
         long currentCatalogVersion = Service.FoliaPlugins.FoliaModePluginService.Shared.Current.Version;
-        if (_search.Count == 0 || _searchCatalogVersion != currentCatalogVersion)
+        var scenes = Service.RayscapeScenes.RayscapeSceneService.Shared.Current;
+        if (_search.Count == 0 || _searchCatalogVersion != currentCatalogVersion || !ReferenceEquals(_searchRayscapeCatalog, scenes))
         {
             _search.Clear();
             _searchCatalogVersion = currentCatalogVersion;
+            _searchRayscapeCatalog = scenes;
             for (int i = 0; i < SectionSelector.Items.Count; i++) _search[SectionSelector.Items[i].Text] = (i, null);
             AddSearchEntries(0, "Presets", "Effects", "Audio", "Subtitle", "Lyrics", "Cache", "Appearance",
                 "Quality", "Hdr", "Advanced", "Tray");
@@ -115,6 +118,9 @@ public sealed partial class WindowSettingsPage
                 _search[_resources.GetString("FoliaModeName_" + mode)] = (3, "FoliaLyricsModeCard");
             foreach (var plugin in Service.FoliaPlugins.FoliaModePluginService.Shared.Current.AllPlugins)
                 _search[plugin.ResolveName()] = (3, "FoliaLyricsModeCard");
+            _search[_resources.GetString("SearchRayscapeCommunity")] = (4, "RayscapeCommunitySettings");
+            foreach (var scene in scenes.Entries)
+                _search.TryAdd(scene.Name, (4, scene.IsReady ? "RayscapeSceneCard" : "RayscapeCommunitySettings"));
         }
         sender.ItemsSource = _search.Keys.Where(key => key.Contains(sender.Text.Trim(), StringComparison.CurrentCultureIgnoreCase)).ToArray();
     }

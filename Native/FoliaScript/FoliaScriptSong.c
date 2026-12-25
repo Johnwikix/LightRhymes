@@ -681,7 +681,14 @@ bool FoliaRegisterFrameObject(FoliaScriptSession *s)
         "width", "height", "scale", "bottomInset", "pixelsPerDip", "energy", "bass", "hdr",
         "renderWidth", "renderHeight", "hasCover", "lightTheme"
     };
+    bool rayscape = (s->config.capabilityFlags & FOLIA_CAP_RAYSCAPE) != 0;
+    if (rayscape) {
+        props[3] = "time";
+        props[5] = "delta";
+    }
     for (int i = 0; i < 25; ++i) {
+        /* Scene scripts receive position, time, delta and playing only. */
+        if (rayscape && i != 0 && i != 3 && i != 5 && i != 8) continue;
         JSAtom atom = JS_NewAtom(ctx, props[i]);
         JSValue getter = JS_NewCFunctionMagic(ctx, (JSCFunctionMagic *)JsFrameGetProp, props[i], 0, JS_CFUNC_getter_magic, i);
         JS_DefinePropertyGetSet(ctx, obj, atom, getter, JS_UNDEFINED, JS_PROP_ENUMERABLE);
@@ -692,8 +699,10 @@ bool FoliaRegisterFrameObject(FoliaScriptSession *s)
     FoliaDefineMethod(ctx, obj, "band", JsFrameBand, 1);
     FoliaDefineMethod(ctx, obj, "feature", JsFrameFeature, 1);
     FoliaDefineMethod(ctx, obj, "param", JsFrameParam, 2);
-    FoliaDefineMethod(ctx, obj, "palette", JsFramePalette, 2);
-    FoliaDefineMethod(ctx, obj, "colorSrgb", JsFrameColorSrgb, 2);
+    if (!rayscape) {
+        FoliaDefineMethod(ctx, obj, "palette", JsFramePalette, 2);
+        FoliaDefineMethod(ctx, obj, "colorSrgb", JsFrameColorSrgb, 2);
+    }
 
     JS_PreventExtensions(ctx, obj);
     s->frameObj = obj;

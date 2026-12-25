@@ -243,6 +243,8 @@ void FoliaCaptureJsException(FoliaScriptSession *s, uint32_t phase, int32_t fall
     const char *stack = NULL;
     JSValue stackVal = JS_UNDEFINED;
 
+    /* Error getters and toString can also execute authored code. */
+    FoliaBeginTimeout(s, s->config.frameHardTimeoutMs);
     if (JS_IsObject(exc)) {
         JSValue nameVal = JS_GetPropertyStr(s->ctx, exc, "name");
         if (JS_IsString(nameVal)) {
@@ -262,6 +264,7 @@ void FoliaCaptureJsException(FoliaScriptSession *s, uint32_t phase, int32_t fall
     }
 
     msg = JS_ToCString(s->ctx, exc);
+    FoliaEndTimeout(s);
     if (msg && (strstr(msg, "stack overflow") != NULL || strstr(msg, "Maximum call stack size exceeded") != NULL))
         code = FOLIA_ERR_STACK_OVERFLOW;
     else if (msg && strstr(msg, "out of memory") != NULL)

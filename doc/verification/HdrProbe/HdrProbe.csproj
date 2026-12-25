@@ -35,6 +35,7 @@
     <EmbeddedResource Include="../../../External/FXAA/Fxaa3_11.h" LogicalName="Spectrum.Fxaa3_11.h" />
     <Compile Include="../../../Model/AppSettings.cs;../../../Model/AppSettings.FoliaTheme.cs;../../../Model/AppSettings.FoliaTuning.cs;../../../Model/AppSettings.FoliaScenes.cs;../../../Model/FoliaThemeSettings.cs;../../../Model/MainWindowPlacement.cs;../../../Model/WindowSession.cs;../../../Model/SaveSetting.cs;../../../Model/SaveSetting.FoliaTuning.cs;../../../Model/SaveSetting.FoliaScenes.cs;../../../Manager/SettingsJsonContext.cs;../../../Manager/SettingManager.cs" LinkBase="Settings" />
     <!-- Keep the serialization context and the settings it references together. -->
+    <Compile Include="../../../Model/AppSettings.Rayscape.cs;../../../Service/RayscapeScenes/*.cs" LinkBase="Rayscape" />
     <Compile Include="../../../Model/ShortcutSettings.cs;../../../Service/ScenePreset.cs" LinkBase="Settings" />
     <Compile Include="../../../Services/Lyrics/LyricsContent.cs" LinkBase="Lyrics" />
     <PackageReference Include="ComputeSharp" Version="3.2.0" />

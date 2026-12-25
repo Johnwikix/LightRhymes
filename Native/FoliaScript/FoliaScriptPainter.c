@@ -864,11 +864,58 @@ static JSValue JsPainterSetBloom(JSContext *ctx, JSValueConst this_val, int argc
     return JS_UNDEFINED;
 }
 
+/* Scene scripts own a fixed slot per exported actor. The existing native ABI
+   carries xyz translation and rotation in the main slice's first float4. */
+static JSValue ScenePose(JSContext *ctx, int argc, JSValueConst *argv, bool rotate)
+{
+    FoliaScriptSession *s = (FoliaScriptSession *)JS_GetContextOpaque(ctx);
+    if (!CheckPainterActive(ctx, s)) return JS_EXCEPTION;
+    if (argc < (rotate ? 2 : 4)) return JS_ThrowTypeError(ctx, "Missing actor transform arguments.");
+    uint32_t index;
+    if (!FoliaStrictUInt32(ctx, argv[0], &index)) return JS_EXCEPTION;
+    if (index >= s->painter.capacities[2]) return JS_ThrowRangeError(ctx, "Invalid actor index.");
+    if (!CheckMutationBudget(ctx, &s->painter, 1)) return JS_EXCEPTION;
+    double values[3];
+    for (int i = 0; i < (rotate ? 1 : 3); ++i) {
+        if (!FoliaStrictDouble(ctx, argv[i + 1], &values[i])) return JS_EXCEPTION;
+        if (fabs(values[i]) > (rotate ? 1000000.0 : 1000.0))
+            return JS_ThrowRangeError(ctx, "Actor transform exceeds scene limits.");
+    }
+    FoliaFloat4 *pose = &s->painter.slices[2][index].rect;
+    if (rotate) pose->w = (float)values[0];
+    else {
+        pose->x = (float)values[0];
+        pose->y = (float)values[1];
+        pose->z = (float)values[2];
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue JsSceneRotate(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
+{
+    (void)self;
+    return ScenePose(ctx, argc, argv, true);
+}
+
+static JSValue JsSceneTranslate(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
+{
+    (void)self;
+    return ScenePose(ctx, argc, argv, false);
+}
+
 bool FoliaRegisterPainterObject(FoliaScriptSession *s)
 {
     JSContext *ctx = s->ctx;
     JSValue obj = JS_NewObject(ctx);
     if (JS_IsException(obj)) return false;
+
+    if (s->config.capabilityFlags & FOLIA_CAP_RAYSCAPE) {
+        FoliaDefineMethod(ctx, obj, "rotate", JsSceneRotate, 2);
+        FoliaDefineMethod(ctx, obj, "translate", JsSceneTranslate, 4);
+        JS_PreventExtensions(ctx, obj);
+        s->painterObj = obj;
+        return true;
+    }
 
     const char *props[] = { "width", "height", "bottomInset", "usableHeight", "count", "remaining" };
     for (int i = 0; i < 6; ++i) {

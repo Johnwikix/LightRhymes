@@ -1643,6 +1643,11 @@ float3 SampleAperture(AnalyticEmitter light, float2 uv, out float3 normal, out H
 // static panels and moving headlights. Only the latter need an instance read.
 float3 SampleBeam(AnalyticEmitter light, float2 uv, out float3 normal)
 {
+#ifdef MACHI_POINT_LIGHTS
+    // Community lights have a position and an optional cone, with no aperture.
+    normal = light.directionOuter.xyz;
+    return light.positionRange.xyz;
+#else
     float column = uv.x * light.faceCount;
     uint slot = min((uint)column, light.faceCount - 1);
     BeamFace face = BeamFaces[light.firstFace + slot];
@@ -1664,6 +1669,7 @@ float3 SampleBeam(AnalyticEmitter light, float2 uv, out float3 normal)
     }
     normal = normalize(normal);
     return p;
+#endif
 }
 
 // The authored intensity is for the complete fixture. Its area PDF cancels
@@ -1672,11 +1678,16 @@ float BeamProfile(AnalyticEmitter light, float3 normal, float3 outgoing, bool di
 {
     float projected = saturate(dot(outgoing, normal));
     if (diffusePanel) return projected;
+#ifdef MACHI_POINT_LIGHTS
+    if (light.directionOuter.w < 0) return 1;
+    return smoothstep(light.directionOuter.w, light.radianceInner.w, dot(outgoing, light.directionOuter.xyz));
+#else
     uint profile = light.flags & AnalyticProfileMask;
     if (profile != 0)
         return projected * HeadlightAttenuation(light.directionOuter.xyz, outgoing, profile);
     float cone = dot(outgoing, light.directionOuter.xyz);
     return projected * smoothstep(light.directionOuter.w, light.radianceInner.w, cone);
+#endif
 }
 
 void AnalyticLighting(Surface s, float3 view, AnalyticEmitter light, float2 apertureSample,
@@ -1712,7 +1723,12 @@ void DirectBeams(Surface s, float3 view, uint3 path, uint vertex, bool accumulat
     float3 dFactor, float3 sFactor, out float3 diffuse, out float3 specular, out float3 momentD, out float3 momentS)
 {
     diffuse = specular = momentD = momentS = 0;
+#ifdef MACHI_POINT_LIGHTS
+    // Every sample of a point light would trace the same visibility ray.
+    const uint strata = 1;
+#else
     uint strata = Sampling().beamSamples;
+#endif
     [loop]
     for (uint i = 0; i < (uint)AnalyticLightControl.x; i++)
     {

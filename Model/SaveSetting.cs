@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Text.Json.Serialization;
 
 namespace WinExSpectrumTest.Model
@@ -50,8 +51,10 @@ namespace WinExSpectrumTest.Model
         public bool FoliaSonnetTransitions { get; set; } = true;
         /// <summary>Gets or sets whether sonnet: film and lens post processing is enabled.</summary>
         public bool FoliaSonnetPostProcess { get; set; } = true;
-        /// <summary>Whether Metaphor uses light ink on dark paper.</summary>
+        /// <summary>Requested built-in or community scene ID, retained during fallback.</summary>
         public string FoliaMachiScene { get; set; } = "auto";
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public Dictionary<string, Dictionary<string, float>>? RayscapeParameters { get; set; }
         public string FoliaMachiCamera { get; set; } = "cinematic";
         public bool FoliaMachiMotion { get; set; }
         public int FoliaMachiFocalLengthMm { get; set; } = AppSettings.MachiDefaultFocalLengthMm;

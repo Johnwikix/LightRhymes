@@ -54,6 +54,7 @@
 
 ### 光迹万象的硬件路径追踪
 
+- **社区场景**支持用 Blender 制作独立布景。在「光迹万象 → 社区场景」打开目录，复制整个[星轨观测站场景包](doc/RayscapeSceneSamples/community.lightrhymes.observatory/)，再从场景列表选择它。作者可安装[导出插件](Build/RayscapeBlender/rayscape_export.py)，从[可编辑工程](doc/RayscapeSceneSamples/Observatory.blend)或空白场景开始。参见 [Blender 教程](doc/RayscapeBlender.md)与[格式和脚本接口](doc/RayscapeSceneGuide.md)。
 - **硬件要求**为 DXR Tier 1.0 与 Shader Model 6.3。支持 DXR 1.1 和 Shader Model 6.5 的设备可使用内联射线查询。设置页显示硬件能力与实际运行的降噪和重建状态。
 - 在**光迹万象 → 场景**或托盘里手选**夜班街口**。悬空歌词逐词浮起，重音以对比色点亮，路面浅水映出笔画和店灯。轻轨桥侧显示 19 段频谱、分组峰值和总电平。开启**缓慢运镜**可从行人视角看夜宵铺、换电柜与临停货车。
 - **按歌曲自动选择**沿用原来的四套布景。五套布景均已重建，补充店铺陈设、车辆、灯具和远景；街区有车辆、发光招牌、雨地积水和玻璃反射。邮轮带波浪驱动的船体运动、甲板歌词屏，两舷客舱窗格随频谱逐格点亮，船首浪花随波面起伏。雨丝、檐滴、飞溅和雪花会被场景灯光与车辆前灯照亮。资源规格见 [布景资产说明](External/Folia/Machi/README.md)。

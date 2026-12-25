@@ -30,6 +30,7 @@ internal static class UserDataPaths
     internal static string PresetsDirectory => Path.Combine(RootDirectory, "Presets");
     internal static string MyLyricsDirectory => Path.Combine(RootDirectory, "MyLyrics");
     internal static string FoliaModesDirectory => Path.Combine(RootDirectory, "FoliaModes");
+    internal static string RayscapeScenesDirectory => Path.Combine(RootDirectory, "RayscapeScenes");
     internal static string LogsDirectory => Path.Combine(RootDirectory, "Logs");
 
     internal static string UnpackagedFallbackLogsDirectory

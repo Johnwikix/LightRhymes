@@ -42,6 +42,7 @@ internal static class FoliaScriptConstants
     internal const uint CapSubtitle = 1u << 5;
     internal const uint CapLineHandoff = 1u << 6;
     internal const uint CapBloom = 1u << 7;
+    internal const uint CapRayscape = 1u << 8;
 
     internal const uint LineWordSynced = 1u << 0;
     internal const uint LineIsChorus = 1u << 1;

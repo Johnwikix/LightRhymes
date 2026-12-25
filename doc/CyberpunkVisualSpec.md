@@ -2,7 +2,7 @@
 
 光迹万象「赛博朋克」场景的美术定稿与制作规格。本文给出建模、材质、动画和离屏验收的**设计目标**。坐标为首轮布景值，画面百分比由针孔相机估算。实际网格、渲染图和测试结果须另行核对。
 
-沿用 `VisualEffect = "rayscape"`、`FoliaMachiScene = "cyberpunk"` 和[共享 DXR 接入契约](CyberpunkDxrContract.md)。设置页用 `MachiSceneCyberpunk.Content`，托盘用 `MachiSceneName_cyberpunk`。保留旧存档、其他四景及自动选景规则。场景自行设计商号、图形、车辆和街道，店招只传达街上实际提供的服务。
+沿用 `VisualEffect = "rayscape"`、`FoliaMachiScene = "cyberpunk"` 和[共享 DXR 接入契约](CyberpunkDxrContract.md)。设置页和托盘共用 `MachiSceneName_cyberpunk`。保留旧存档、其他四景及自动选景规则。场景自行设计商号、图形、车辆和街道，店招只传达街上实际提供的服务。
 
 ## 一、末班车经过的几秒钟
 

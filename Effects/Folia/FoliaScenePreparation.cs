@@ -6,8 +6,10 @@ using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 using WinExSpectrumTest.Effects.Folia.Scripting;
+using WinExSpectrumTest.Effects.Rayscape;
 using WinExSpectrumTest.Model;
 using WinExSpectrumTest.Service.FoliaPlugins;
+using WinExSpectrumTest.Service.RayscapeScenes;
 
 namespace WinExSpectrumTest.Effects.Folia;
 
@@ -16,7 +18,8 @@ internal readonly record struct FoliaSceneRequest(FoliaSong Song, string Family,
     string MachiScene = "auto", string? MachiIdleScene = null, string SubtitleFamily = LyricSubtitleLayout.DefaultFontFamily,
     int ImageEffectIndex = 0, bool PrepareBackgroundTransition = false, Vector3[]? WenflashPalette = null,
     FoliaPluginDefinition? Plugin = null, long PluginRevision = 0, long PluginPrepareRevision = 0,
-    long PluginActivationId = 0, FoliaPluginParameterSnapshot? PluginParameters = null)
+    long PluginActivationId = 0, FoliaPluginParameterSnapshot? PluginParameters = null,
+    RayscapeSceneDefinition? CommunityScene = null)
 {
     internal bool IsCommunityPlugin => Plugin is not null;
 
@@ -62,9 +65,10 @@ internal readonly record struct FoliaSceneRequest(FoliaSong Song, string Family,
     }
 
     internal bool MatchesMachiGeometry(in FoliaSceneRequest other) =>
-        MachiScene == other.MachiScene && MachiIdleScene == other.MachiIdleScene;
+        MachiScene == other.MachiScene && MachiIdleScene == other.MachiIdleScene
+        && ReferenceEquals(CommunityScene, other.CommunityScene);
 
-    internal string ResolveMachiScene() => MachiIdleScene ?? FoliaMachi.ResolveSceneId(MachiScene, Song);
+    internal string ResolveMachiScene() => CommunityScene?.Id ?? MachiIdleScene ?? FoliaMachi.ResolveSceneId(MachiScene, Song);
 }
 
 /// <summary>Prepared off-thread, then transferred exclusively to the render worker. No GPU resources.</summary>
@@ -102,7 +106,7 @@ internal sealed class FoliaModePlan
             case "machi":
                 string sceneId = request.ResolveMachiScene();
                 Machi = machi ?? FoliaMachi.Load(sceneId, token);
-                MachiPlan = FoliaMachi.Prepare(atlas, request.Song, sceneId, token);
+                MachiPlan = FoliaMachi.Prepare(atlas, request.Song, sceneId, token, request.CommunityScene?.Manifest);
                 break;
         }
         if (atlas.Lines.Length != 0)
@@ -125,7 +129,8 @@ internal sealed class FoliaModePlan
 
 internal sealed class FoliaPreparedScene(FoliaSceneRequest request, FoliaTextAtlas? atlas,
     FoliaModePlan? plan, Vector3[] colors, Exception? error = null, FoliaSong? renderedSong = null,
-    FoliaPluginScene? pluginScene = null, FoliaPluginGpuPackage? pluginGpuPackage = null) : IDisposable
+    FoliaPluginScene? pluginScene = null, FoliaPluginGpuPackage? pluginGpuPackage = null,
+    RayscapeSceneRuntime? community = null) : IDisposable
 {
     internal FoliaSceneRequest Request { get; } = request;
     internal FoliaTextAtlas? Atlas { get; } = atlas;
@@ -136,6 +141,8 @@ internal sealed class FoliaPreparedScene(FoliaSceneRequest request, FoliaTextAtl
     private FoliaPluginScene? _pluginScene = pluginScene;
     private FoliaPluginGpuPackage? _pluginGpuPackage = pluginGpuPackage;
     private FoliaTextAtlas? _owner = atlas?.Retain();
+    private RayscapeSceneRuntime? _community = community?.Retain();
+    internal RayscapeSceneRuntime? Community => _community;
 
     internal FoliaPluginScene? PluginScene => Volatile.Read(ref _pluginScene);
     internal FoliaPluginScene? TakePluginScene() => Interlocked.Exchange(ref _pluginScene, null);
@@ -143,6 +150,7 @@ internal sealed class FoliaPreparedScene(FoliaSceneRequest request, FoliaTextAtl
 
     public void Dispose()
     {
+        Interlocked.Exchange(ref _community, null)?.Dispose();
         var pluginScene = Interlocked.Exchange(ref _pluginScene, null);
         pluginScene?.Dispose();
         var pluginGpuPackage = Interlocked.Exchange(ref _pluginGpuPackage, null);
@@ -179,6 +187,7 @@ internal sealed class FoliaScenePreparation : IDisposable
     private FoliaSceneRequest _atlasRequest, _planRequest;
     private FoliaModePlan? _plan;
     private FoliaMachi? _machiGeometry;
+    private RayscapeSceneRuntime? _community;
     private (byte[]? Pixels, int Width, int Height) _cover;
     private Vector3[] _colors = [];
     private readonly FoliaThemeResolver _themes = new();
@@ -193,7 +202,7 @@ internal sealed class FoliaScenePreparation : IDisposable
         {
             if (_stopped) return;
             _pending = request;
-            if (request.Mode != "machi" || _machiGeometry != null &&
+            if (request.Mode != "machi" || request.CommunityScene != null || _machiGeometry != null &&
                 _machiGeometry.SceneId != request.ResolveMachiScene())
                 Volatile.Write(ref _machiGeometry, null);
             // Late album art must not cancel/restart expensive glyph preparation for the same text.
@@ -284,10 +293,22 @@ internal sealed class FoliaScenePreparation : IDisposable
                 string? sceneId = request.Mode == "machi" ? request.ResolveMachiScene() : null;
                 // Drop a superseded worker preview before decoding a third mesh.
                 // The render worker owns an independent reference to its active plan.
-                if (_plan?.Machi != null && _plan.Machi.SceneId != sceneId)
+                if (_plan?.Machi != null && (_plan.Machi.SceneId != sceneId ||
+                    !ReferenceEquals(request.CommunityScene, _planRequest.CommunityScene)))
                     _plan = null;
+                if (_community != null && (_community.Failed || !ReferenceEquals(_community.Definition, request.CommunityScene)))
+                {
+                    _community.Dispose();
+                    _community = null;
+                }
                 FoliaMachi? machi = null;
-                if (sceneId != null)
+                if (request.CommunityScene is { } definition)
+                {
+                    // Only publish an external scene together with its validated script and probe.
+                    _community ??= RayscapeSceneRuntime.Prepare(definition, token);
+                    machi = _community.Geometry;
+                }
+                else if (sceneId != null)
                 {
                     machi = FoliaMachi.Load(sceneId, token);
                     // DXR can build its scene resources while this worker prepares the glyphs.
@@ -359,7 +380,8 @@ internal sealed class FoliaScenePreparation : IDisposable
                     _cover = default;
                     _colors = [];
                 }
-                var result = new FoliaPreparedScene(requested, _atlas, _plan, _colors, renderedSong: request.Song, pluginScene: pluginScene, pluginGpuPackage: pluginGpuPackage);
+                var result = new FoliaPreparedScene(requested, _atlas, _plan, _colors, renderedSong: request.Song,
+                    pluginScene: pluginScene, pluginGpuPackage: pluginGpuPackage, community: _community);
                 pluginGpuPackage = null;
                 lock (_gate)
                     if (!_stopped && !token.IsCancellationRequested)
@@ -374,6 +396,8 @@ internal sealed class FoliaScenePreparation : IDisposable
             catch (Exception error)
             {
                 pluginGpuPackage?.Dispose();
+                if (request.CommunityScene != null && ReferenceEquals(_community?.Definition, request.CommunityScene))
+                    _community!.Fail(error.Message);
                 AppLog.Caught(error);
                 lock (_gate)
                     if (!_stopped && !token.IsCancellationRequested)
@@ -524,6 +548,8 @@ internal sealed class FoliaScenePreparation : IDisposable
         // dispatches to UI or waits for rendering, so joining here has no circular dependency.
         work?.GetAwaiter().GetResult();
         _machiGeometry = null;
+        _community?.Dispose();
+        _community = null;
         Interlocked.Exchange(ref _ready, null)?.Dispose();
         _atlas?.Dispose();
         _atlas = null;

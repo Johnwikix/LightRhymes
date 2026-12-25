@@ -229,7 +229,7 @@ namespace WinExSpectrumTest.Service
             {
                 runtime.FoliaMachiTimeOfDay = settings.FoliaMachiTimeOfDay;
                 runtime.FoliaMachiWeather = settings.FoliaMachiWeather;
-                runtime.FoliaMachiScene = settings.FoliaMachiScene;
+                runtime.ApplyRayscapeSettings(settings, mergePluginParameters);
                 runtime.FoliaMachiCamera = settings.FoliaMachiCamera;
                 runtime.FoliaMachiMotion = settings.FoliaMachiMotion;
                 runtime.FoliaMachiFocalLengthMm = settings.FoliaMachiFocalLengthMm;
@@ -383,6 +383,7 @@ namespace WinExSpectrumTest.Service
                 FoliaMachiTimeOfDay = runtime.FoliaMachiTimeOfDay,
                 FoliaMachiWeather = runtime.FoliaMachiWeather,
                 FoliaMachiScene = runtime.FoliaMachiScene,
+                RayscapeParameters = runtime.GetSavedRayscapeParameters(),
                 FoliaMachiCamera = runtime.FoliaMachiCamera,
                 FoliaMachiMotion = runtime.FoliaMachiMotion,
                 FoliaMachiFocalLengthMm = runtime.FoliaMachiFocalLengthMm,

@@ -1,6 +1,7 @@
 using System;
 using System.Numerics;
 using System.Threading;
+using WinExSpectrumTest.Service.RayscapeScenes;
 
 namespace WinExSpectrumTest.Effects.Folia;
 
@@ -24,8 +25,9 @@ internal sealed partial class FoliaMachi
         private readonly Vector3 _lit, _boardBackground, _translationInk;
         private readonly Vector3 _steadyInk, _steadyAccent, _cardArtistInk;
         private readonly Vector3 _sungInk, _sungAccent, _pendingInk, _pendingCueInk, _sweepInk;
-        private readonly float _boardHeight;
-        private readonly float _translationWidth;
+        private readonly float _boardHeight, _painterHeight;
+        private readonly float _translationWidth, _translationHeight;
+        private readonly bool _community;
         private readonly double _duration;
         internal string SceneId { get; }
         internal float DoorInterval { get; }
@@ -49,11 +51,13 @@ internal sealed partial class FoliaMachi
             return signChorus > .5f;
         }
 
-        internal Plan(FoliaTextAtlas atlas, FoliaSong song, string sceneId, CancellationToken token)
+        internal Plan(FoliaTextAtlas atlas, FoliaSong song, string sceneId, CancellationToken token,
+            RayscapeManifest? manifest = null)
         {
             _duration = song.Duration > 0 ? song.Duration : song.Lines.Length == 0 ? 0 : BoardEnd(song.Lines[^1]);
             _atlas = atlas;
             SceneId = sceneId;
+            _community = manifest != null;
             uint fanSeed = Hash("machi-fan:", sceneId, "");
             FanSpeed = 1.6f + 1.6f * NextRandom(ref fanSeed);
             uint actorSeed = Hash("machi:", song.Title, song.Artist);
@@ -62,7 +66,7 @@ internal sealed partial class FoliaMachi
             DoorPhase = NextRandom(ref actorSeed);
             DoorInterval = 22 + 18 * NextRandom(ref actorSeed);
             DoorEvents = sceneId == "konbini" ? BuildDoorEvents(song.Lines, DoorInterval, DoorPhase) : [];
-            _boardHeight = PanelWidth * (sceneId switch
+            _boardHeight = manifest != null ? PanelWidth / manifest.BoardAspect : PanelWidth * (sceneId switch
             {
                 "station" => 2.02f / 4.79f,
                 "kowloon" => 1.8f / 4.2f,
@@ -70,7 +74,11 @@ internal sealed partial class FoliaMachi
                 CyberpunkSceneId => 1.85f / 8.40f,
                 _ => 2.18f / 5.46f
             });
-            _translationWidth = TranslationUvHeight * (sceneId switch
+            // Compose arbitrary Blender panels in a full-width virtual canvas
+            // before packing them into atlas bands. Otherwise painter culling
+            // drops glyphs on tall boards and at the ends of wide translations.
+            _translationHeight = manifest != null ? PanelWidth / manifest.TranslationAspect : TranslationUvHeight;
+            _translationWidth = manifest != null ? PanelWidth : TranslationUvHeight * (sceneId switch
             {
                 "station" => 1.22f / .37f,
                 "kowloon" => 3f / 1.1f,
@@ -78,6 +86,7 @@ internal sealed partial class FoliaMachi
                 CyberpunkSceneId => 7.40f / .50f,
                 _ => 5.20f / .44f
             });
+            _painterHeight = Math.Max(PanelHeight, Math.Max(_boardHeight, _translationHeight));
             _titleSignBounds = sceneId is "konbini" or "kowloon"
                 ? FoliaTextBounds.Measure(atlas.Title)
                 : new(0, 0, atlas.TitleWidth, 0);
@@ -151,13 +160,13 @@ internal sealed partial class FoliaMachi
 
         private void PrepareRows(CancellationToken token)
         {
-            var translationSize = new Vector2(_translationWidth, TranslationUvHeight);
+            var translationSize = new Vector2(_translationWidth, _translationHeight);
             FoliaGlyph? space = _atlas.CharacterGlyphs.TryGetValue(" ", out var blank) ? blank : null;
             for (int i = 0; i < _rows.Length; i++)
             {
                 token.ThrowIfCancellationRequested();
                 FoliaPreparedLine line = _atlas.Lines[i];
-                _rows[i] = SceneId == CyberpunkSceneId
+                _rows[i] = _community || SceneId == CyberpunkSceneId
                     ? LayoutMeasuredRows(line.Glyphs, line.Width, new(PanelWidth, _boardHeight), 3, token, space)
                     : LayoutRows(line.Glyphs, line.Width, new(PanelWidth, _boardHeight), 3, token);
                 _wordSweep[i] = PrepareWordSweep(line);
@@ -175,7 +184,7 @@ internal sealed partial class FoliaMachi
         internal int WritePanel(Span<FoliaInstance> output, int target, double position, double ambientTime, float scale,
             bool showContent = true, bool showTranslation = true)
         {
-            var painter = new FoliaPainter(output, PanelWidth, PanelHeight);
+            var painter = new FoliaPainter(output, PanelWidth, _painterHeight);
             if (SceneId == CyberpunkSceneId)
             {
                 if (!showContent) return 0;
@@ -202,6 +211,9 @@ internal sealed partial class FoliaMachi
                 return painter.Count;
             }
             painter.Shape(3, 0, 0, PanelWidth, BoardHeight, _boardBackground, 1);
+            // Material 8 tests alpha for cutouts, including during word sweeps.
+            // MachiPanelPS keeps the LED background in RGB only for these atlases.
+            if (_community && painter.Count > 0) output[0].Effect.W = -1;
             if (!showContent) return painter.Count;
             int firstGlyph = painter.Count;
             double switched = target >= 0 ? (position - _atlas.Lines[target].Source.Start) / .3 : 1;
@@ -412,9 +424,10 @@ internal sealed partial class FoliaMachi
             foreach (ref readonly Row row in rows)
                 widest = Math.Max(widest, row.Width);
             float fill = Math.Min(VerticalFill(rows.Length) * scale, .94f / (rows.Length * LineGap));
-            float font = Fit(widest, TranslationUvHeight * fill, _translationWidth);
+            float font = Fit(widest, _translationHeight * fill, _translationWidth);
             float rowHeight = font * LineGap;
-            float y = center - (rows.Length - 1) * rowHeight * .5f;
+            float layoutCenter = _community ? _translationHeight * .5f : center;
+            float y = layoutCenter - (rows.Length - 1) * rowHeight * .5f;
             int start = painter.Count;
             foreach (ref readonly Row row in rows)
             {
@@ -422,7 +435,19 @@ internal sealed partial class FoliaMachi
                 PaintText(ref painter, text[row.Start..row.End], x, y, font, _translationInk);
                 y += rowHeight;
             }
-            StretchBand(output[start..painter.Count], PanelWidth / _translationWidth);
+            if (_community)
+            {
+                float stretch = TranslationUvHeight / _translationHeight;
+                foreach (ref FoliaInstance glyph in output[start..painter.Count])
+                {
+                    glyph.Rect.Y = center + (glyph.Rect.Y - layoutCenter) * stretch;
+                    glyph.Rect.W *= stretch;
+                }
+            }
+            else
+            {
+                StretchBand(output[start..painter.Count], PanelWidth / _translationWidth);
+            }
         }
 
         private void WriteTitleSign(ref FoliaPainter painter, Span<FoliaInstance> output)
@@ -521,7 +546,7 @@ internal sealed partial class FoliaMachi
 
         private static float VerticalFill(int rows) => rows == 1 ? .56f : .86f / (Math.Max(1, rows) * LineGap);
 
-        private static Row[] LayoutMeasuredRows(ReadOnlySpan<FoliaPreparedGlyph> glyphs, float textWidth, Vector2 size,
+        private Row[] LayoutMeasuredRows(ReadOnlySpan<FoliaPreparedGlyph> glyphs, float textWidth, Vector2 size,
             int maxRows, CancellationToken token, FoliaGlyph? space)
         {
             var rows = LayoutRows(glyphs, textWidth, size, maxRows, token, space);
@@ -535,7 +560,7 @@ internal sealed partial class FoliaMachi
             return rows;
         }
 
-        private static Row[] LayoutRows(ReadOnlySpan<FoliaPreparedGlyph> glyphs, float textWidth, Vector2 size,
+        private Row[] LayoutRows(ReadOnlySpan<FoliaPreparedGlyph> glyphs, float textWidth, Vector2 size,
             int maxRows, CancellationToken token, FoliaGlyph? space = null)
         {
             if (glyphs.IsEmpty) return [];
@@ -572,7 +597,7 @@ internal sealed partial class FoliaMachi
             return best[..chosen].ToArray();
         }
 
-        private static int FindBreak(ReadOnlySpan<FoliaPreparedGlyph> glyphs, int start, int maximum, float target,
+        private int FindBreak(ReadOnlySpan<FoliaPreparedGlyph> glyphs, int start, int maximum, float target,
             CancellationToken token, FoliaGlyph? space)
         {
             int selected = start + 1;
@@ -580,9 +605,12 @@ internal sealed partial class FoliaMachi
             for (int i = selected; i <= maximum; i++)
             {
                 if ((i & 255) == 0) token.ThrowIfCancellationRequested();
-                bool wordBreak = glyphs[i - 1].Word != glyphs[i].Word
-                    || space is { } blank && (glyphs[i - 1].Glyph == blank || glyphs[i].Glyph == blank);
+                bool gap = space is { } blank && (glyphs[i - 1].Glyph == blank || glyphs[i].Glyph == blank);
+                bool wordBreak = glyphs[i - 1].Word != glyphs[i].Word || gap;
                 float penalty = wordBreak ? 0 : .8f;
+                // Timed syllables can split a single word. Prefer a nearby space
+                // on author-sized panels while still fitting unspaced scripts.
+                if (_community && !gap) penalty += 2;
                 float error = MathF.Abs(target - glyphs[i].Offset) + penalty;
                 if (error >= best) continue;
                 best = error;
@@ -666,8 +694,9 @@ internal sealed partial class FoliaMachi
         }
     }
 
-    internal static Plan Prepare(FoliaTextAtlas atlas, FoliaSong song, string sceneId, CancellationToken token = default) =>
-        new(atlas, song, sceneId, token);
+    internal static Plan Prepare(FoliaTextAtlas atlas, FoliaSong song, string sceneId,
+        CancellationToken token = default, RayscapeManifest? manifest = null) =>
+        new(atlas, song, sceneId, token, manifest);
 
     private static double BoardEnd(FoliaLine line) => line.Words.Length == 0 ?
         line.Timing.RenderEnd : Math.Max(line.Start + .067, line.Words[^1].End);

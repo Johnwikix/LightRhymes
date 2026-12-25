@@ -150,7 +150,6 @@ namespace WinExSpectrumTest.Model
             set => Set(ref _rayscapeBoardFontWeight, Math.Clamp(value, 100, 900));
         }
 
-        private string _foliaMachiScene = "auto";
         private bool _foliaMachiMotion;
         public const int MachiMinimumFocalLengthMm = 28, MachiDefaultFocalLengthMm = 55, MachiMaximumFocalLengthMm = 105;
         private int _foliaMachiFocalLengthMm = MachiDefaultFocalLengthMm;
@@ -168,7 +167,6 @@ namespace WinExSpectrumTest.Model
         private int _foliaMachiSamplesPerPixel = 1, _foliaMachiMaxBounces = 8;
         public int FoliaMachiSamplesPerPixel { get => _foliaMachiSamplesPerPixel; set => Set(ref _foliaMachiSamplesPerPixel, Math.Clamp(value, 1, MachiSamplesPerPixelLimit)); }
         public int FoliaMachiMaxBounces { get => _foliaMachiMaxBounces; set => Set(ref _foliaMachiMaxBounces, Math.Clamp(value, 1, MachiBounceLimit)); }
-        public string FoliaMachiScene { get => _foliaMachiScene; set => Set(ref _foliaMachiScene, value is "konbini" or "station" or "kowloon" or "cruise" or "cyberpunk" ? value : "auto"); }
         private string _foliaMachiCamera = "cinematic";
         public string FoliaMachiCamera
         {

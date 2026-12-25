@@ -731,6 +731,8 @@ SpriteOutput MachiPanelVS(uint vertex:SV_VertexID,uint id:SV_InstanceID) {
 float4 MachiPanelPS(SpriteOutput input) : SV_Target {
     Instance glyph=Instances[input.instance];
     float band=glyph.glyphData.w;
+    if (band == 5)
+        return float4(ToLinear(CoverTexture.SampleLevel(LinearClamp,input.uv,0).rgb), 1);
     float lower=band==0 ? 0 : (band==1 ? 320 : 320+40*band);
     float upper=band==0 ? 320 : (band==1 ? 400 : (band==4 ? 560 : lower+40));
     // The physical target supersamples the logical 1024 x 560 layout.
@@ -761,7 +763,7 @@ float4 MachiPanelPS(SpriteOutput input) : SV_Target {
     if (band==0 && ink.a>0) {
         ink.rgb=ToLinear(saturate(ink.rgb/ink.a))*ink.a;
         // The board text highlight reads glyph coverage. Keep the background in RGB only.
-        if (NativeLyric.y>0 && glyph.shape.x==3) ink.a=0;
+        if ((NativeLyric.y>0 || glyph.effect.w<0) && glyph.shape.x==3) ink.a=0;
     }
     return ink;
 }

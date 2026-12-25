@@ -29,11 +29,14 @@ internal sealed partial class FoliaMachi
         internal const int MaterialBits = 6;
         internal uint[] Tags { get; }
         internal int WaterCount { get; }
+        internal bool IsCommunity { get; }
         internal FinishData[] Shared { get; }
 
         // Called on the scene preparation worker after all material overrides.
-        internal VertexLayout(ReadOnlySpan<Vertex> source, CancellationToken token)
+        internal VertexLayout(ReadOnlySpan<Vertex> source, CancellationToken token, bool community = false)
         {
+            IsCommunity = community;
+            int maxCachedFinishes = community ? 65_536 : int.MaxValue;
             token.ThrowIfCancellationRequested();
             // Even if every point is unique, both tables must fit the upper tag bits.
             if (source.Length >= 1 << (31 - MaterialBits))
@@ -62,6 +65,10 @@ internal sealed partial class FoliaMachi
                 var key = new FinishKey(v.Color.AsVector128().AsUInt32(), v.UvY.AsVector128().AsUInt32());
                 if (i == water || key != previous)
                 {
+                    // Package authors can give every vertex a different UV or
+                    // tint. Bound the scratch dictionary without invalidating
+                    // any existing tag in the append-only finish buffer.
+                    if (slots.Count >= maxCachedFinishes) slots.Clear();
                     ref uint id = ref CollectionsMarshal.GetValueRefOrAddDefault(slots, key, out bool found);
                     if (!found)
                     {

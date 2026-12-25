@@ -134,10 +134,14 @@ FOLIA_SCRIPT_EXPORT int32_t FOLIA_SCRIPT_CALL FoliaScript_Compile(
     }
     JS_FreeValue(s->ctx, result);
 
+    /* Global properties may have script-defined getters. */
+    bool rayscape = (s->config.capabilityFlags & FOLIA_CAP_RAYSCAPE) != 0;
+    FoliaBeginTimeout(s, s->config.compileTimeoutMs);
     JSValue global = JS_GetGlobalObject(s->ctx);
-    JSValue prep = JS_GetPropertyStr(s->ctx, global, "onPrepare");
+    JSValue prep = rayscape ? JS_UNDEFINED : JS_GetPropertyStr(s->ctx, global, "onPrepare");
     JSValue frame = JS_GetPropertyStr(s->ctx, global, "onFrame");
     JS_FreeValue(s->ctx, global);
+    FoliaEndTimeout(s);
 
     if (!JS_IsUndefined(prep) && !JS_IsFunction(s->ctx, prep)) {
         JS_FreeValue(s->ctx, prep);
@@ -148,7 +152,8 @@ FOLIA_SCRIPT_EXPORT int32_t FOLIA_SCRIPT_CALL FoliaScript_Compile(
     if (!JS_IsFunction(s->ctx, frame)) {
         JS_FreeValue(s->ctx, prep);
         JS_FreeValue(s->ctx, frame);
-        FoliaSetError(s, FOLIA_ERR_MISSING_ENTRY, FOLIA_PHASE_COMPILE, 0, 0, s->scriptFileName, "Required function onFrame(frame, painter) is missing.");
+        FoliaSetError(s, FOLIA_ERR_MISSING_ENTRY, FOLIA_PHASE_COMPILE, 0, 0, s->scriptFileName,
+            rayscape ? "Required function onFrame(frame, scene) is missing." : "Required function onFrame(frame, painter) is missing.");
         return FOLIA_ERR_MISSING_ENTRY;
     }
     if (JS_IsAsyncFunction(frame) || (!JS_IsUndefined(prep) && JS_IsAsyncFunction(prep))) {
@@ -161,6 +166,8 @@ FOLIA_SCRIPT_EXPORT int32_t FOLIA_SCRIPT_CALL FoliaScript_Compile(
     s->onPrepareFn = prep;
     s->onFrameFn = frame;
     s->compiled = true;
+    /* A scene has no lyric atlas or onPrepare song snapshot. */
+    if (rayscape) s->prepared = true;
     return FOLIA_OK;
 }
 

@@ -213,6 +213,7 @@ public sealed partial class NotifyIconControl : UserControl
         private readonly Func<bool> _isMenuOpen;
         private bool _refreshQueued;
         private bool _foliaSubmenuRebuildPending;
+        private bool _rayscapeSubmenuRebuildPending;
         private readonly string _groupPrefix;
 
         internal WindowMenu(VisualizerWindowManager windows, MainWindow window, DispatcherQueue dispatcher, ResourceLoader resources, Func<bool> isMenuOpen)
@@ -256,6 +257,7 @@ public sealed partial class NotifyIconControl : UserControl
             window.Settings.Changed += OnSettingsChanged;
             window.ViewModel.PropertyChanged += OnViewModelChanged;
             window.ViewModel.FoliaSceneMenuRebuilt += OnFoliaSceneMenuRebuilt;
+            window.ViewModel.RayscapeMenuRebuilt += OnRayscapeMenuRebuilt;
         }
 
         internal MainWindow? Window { get; private set; }
@@ -310,12 +312,19 @@ public sealed partial class NotifyIconControl : UserControl
 
         private void OnViewModelChanged(object? sender, PropertyChangedEventArgs args)
         {
-            if (args.PropertyName == nameof(SettingViewModel.MachiAvailable)) QueueRefresh();
+            if (args.PropertyName is nameof(SettingViewModel.MachiAvailable)
+                or nameof(SettingViewModel.RayscapeSceneMenuTitle)) QueueRefresh();
         }
 
         private void OnFoliaSceneMenuRebuilt()
         {
             _foliaSubmenuRebuildPending = true;
+            QueueRefresh();
+        }
+
+        private void OnRayscapeMenuRebuilt()
+        {
+            _rayscapeSubmenuRebuildPending = true;
             QueueRefresh();
         }
 
@@ -348,16 +357,23 @@ public sealed partial class NotifyIconControl : UserControl
             viewModel.PrepareSceneMenuCommand.Execute(null);
             foreach (var (model, item) in _scenes)
             {
-                if (model.Tag is FoliaGpuEffect.EffectId && item is MenuFlyoutSubItem foliaSub && _foliaSubmenuRebuildPending && !_isMenuOpen())
+                bool rebuild = model.Tag switch
                 {
-                    _foliaSubmenuRebuildPending = false;
-                    foliaSub.Items.Clear();
+                    FoliaGpuEffect.EffectId => _foliaSubmenuRebuildPending,
+                    RayscapeGpuEffect.EffectId => _rayscapeSubmenuRebuildPending,
+                    _ => false
+                };
+                if (rebuild && item is MenuFlyoutSubItem submenu && !_isMenuOpen())
+                {
+                    if (model.Tag is FoliaGpuEffect.EffectId) _foliaSubmenuRebuildPending = false;
+                    else _rayscapeSubmenuRebuildPending = false;
+                    submenu.Items.Clear();
                     if (model.Children is { } updatedChildren)
                     {
                         foreach (var child in updatedChildren)
                         {
                             if (MenuFlyoutExtensions.CreateItem(child, _groupPrefix, ExecuteSceneCommand) is { } created)
-                                foliaSub.Items.Add(created);
+                                submenu.Items.Add(created);
                         }
                     }
                 }
@@ -424,6 +440,7 @@ public sealed partial class NotifyIconControl : UserControl
 
                     if (childModel is null)
                     {
+                        childItem.IsEnabled = false;
                         if (childItem is RadioMenuFlyoutItem staleRadio && staleRadio.IsChecked)
                             staleRadio.IsChecked = false;
                         continue;
@@ -456,6 +473,7 @@ public sealed partial class NotifyIconControl : UserControl
             window.Settings.Changed -= OnSettingsChanged;
             window.ViewModel.PropertyChanged -= OnViewModelChanged;
             window.ViewModel.FoliaSceneMenuRebuilt -= OnFoliaSceneMenuRebuilt;
+            window.ViewModel.RayscapeMenuRebuilt -= OnRayscapeMenuRebuilt;
             Item.Loaded -= OnLoaded;
             Item.IsEnabled = false;
             Item.Items.Clear();

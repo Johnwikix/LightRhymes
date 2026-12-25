@@ -501,6 +501,8 @@ internal sealed partial class FoliaMachi
     internal MachiCamera CreateCamera(float aspect, double ambientTime = 0, float motionWeight = 0,
         int focalLengthMm = AppSettings.MachiDefaultFocalLengthMm, bool classic = false)
     {
+        if (CommunityManifest is { } community)
+            return CreateCommunityCamera(community.Camera, aspect, ambientTime, motionWeight, focalLengthMm);
         if (SceneId == "cruise") return CreateCruiseCamera(aspect, ambientTime, motionWeight, focalLengthMm, classic);
         if (SceneId == CyberpunkSceneId) return CreateTidegateCamera(aspect, ambientTime, motionWeight, focalLengthMm, classic);
         if (classic) return CreateClassicStreetCamera(aspect, ambientTime, motionWeight, focalLengthMm);

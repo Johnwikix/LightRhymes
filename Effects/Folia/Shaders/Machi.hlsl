@@ -672,7 +672,8 @@ Particle WeatherVS(uint vertex:SV_VertexID,uint id:SV_InstanceID) {
     float center=layer<.14 ? 4.8 : layer<.58 ? 10 : (cruise ? 37 : 21);
     float2 velocity=cruise ? ApparentWind() : speed*Precipitation.yz;
     if (snow && !cruise) velocity*=2.4;
-    float2 gustAxis=normalize(float2(1,.34)+Precipitation.yz);
+    float2 gustAxis=float2(1,.34)+Precipitation.yz;
+    gustAxis=dot(gustAxis,gustAxis)>1e-8 ? normalize(gustAxis) : float2(1,0);
     float rate=.73+.27*seed;
     float gust=Scene.y*rate+phase*6.283;
     float excursion=snow?.34:.74;
@@ -686,6 +687,9 @@ Particle WeatherVS(uint vertex:SV_VertexID,uint id:SV_InstanceID) {
     }
     float opacity;
     float3 head=WeatherPosition(float3(Hash(float2(id,3)),phase,Hash(float2(id,8))),motion,center,opacity);
+    // Land scenes can limit precipitation to their authored footprint.
+    if (!cruise && Water.time>0)
+        opacity*=1-smoothstep(.9*Water.time,Water.time,max(abs(head.x),abs(head.z)));
     float4 clipPos=mul(float4(head,1),Camera);
     float padding=(snow ? 12 : .065*Screen.y+1)+MaxLensRadius();
     [branch] if (clipPos.w<=1.5 || any((abs(clipPos.xy)-clipPos.w)*Screen.xy > 2*padding*clipPos.w)) return o;
@@ -722,6 +726,7 @@ Particle WeatherVS(uint vertex:SV_VertexID,uint id:SV_InstanceID) {
     o.color=WeatherColor(head,axis,snow);
     float3 trail=upstream*(snow?.009:lerp(.017,.039,phase));
     float4 tail=mul(float4(head+trail,1),Camera);
+    if (tail.w<=.01) return o;
     float2 delta=(tail.xy/tail.w-clipPos.xy/clipPos.w)*Screen.xy*.5;
     float span=length(delta);
     float2 along=span>.001 ? delta/span : float2(0,1);

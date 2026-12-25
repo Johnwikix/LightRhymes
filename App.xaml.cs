@@ -120,6 +120,10 @@ namespace WinExSpectrumTest
             AppLog.Info("Loading visualizer window settings.");
             var loadingStartup = DataJsonService.LoadStartupSnapshotAsync();
             var initializingPlugins = Service.FoliaPlugins.FoliaModePluginService.Shared.InitializeAsync();
+            var initializingScenes = Service.RayscapeScenes.RayscapeSceneService.Shared.InitializeAsync();
+            _ = initializingScenes.ContinueWith(
+                static t => AppLog.Caught(t.Exception!, "Rayscape initial scan failed."),
+                System.Threading.CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             _ = initializingPlugins.ContinueWith(
                 static t => AppLog.Caught(t.Exception!, "Folia plugin initial scan failed."),
                 System.Threading.CancellationToken.None,
@@ -144,6 +148,7 @@ namespace WinExSpectrumTest
             }
 
             bool needsCommunityPlugin = false;
+            bool needsCommunityScene = false;
             bool hasGpuProfile = false;
             bool hasFoliaProfile = false;
             Model.AppSettings? rayscapeProfile = null;
@@ -157,6 +162,8 @@ namespace WinExSpectrumTest
                         hasFoliaProfile = true;
                     if (rayscapeProfile is null && descriptor.Id == Effects.Rayscape.RayscapeGpuEffect.EffectId)
                         rayscapeProfile = profile;
+                    if (descriptor.Id == Effects.Rayscape.RayscapeGpuEffect.EffectId)
+                        needsCommunityScene |= Model.FoliaSettings.IsValidCommunityId(profile.FoliaMachiScene);
                 }
                 if (descriptor.Id == Effects.Folia.FoliaGpuEffect.EffectId
                     && Model.FoliaSettings.IsValidCommunityId(profile.RequestedFoliaLyricMode))
@@ -193,8 +200,11 @@ namespace WinExSpectrumTest
             if (rayscapeProfile is not null)
             {
                 var track = MediaInfoService.CurrentTrack;
-                string sceneId = Effects.Folia.FoliaMachi.ResolveSceneId(rayscapeProfile.FoliaMachiScene, track.Title, track.Artist);
-                Effects.Folia.FoliaMachi.Preload(sceneId);
+                // External geometry is validated under the activation probe on the preparation worker.
+                bool community = Model.FoliaSettings.IsValidCommunityId(rayscapeProfile.FoliaMachiScene);
+                string sceneId = community ? rayscapeProfile.FoliaMachiScene :
+                    Effects.Folia.FoliaMachi.ResolveSceneId(rayscapeProfile.FoliaMachiScene, track.Title, track.Artist);
+                if (!community) Effects.Folia.FoliaMachi.Preload(sceneId);
                 var hint = new Rendering.MachiStartupHint(
                     sceneId,
                     rayscapeProfile.FoliaMachiDenoiser,
@@ -215,12 +225,15 @@ namespace WinExSpectrumTest
                     foliaWarmup: foliaWarmup);
             }
 
-            if (needsCommunityPlugin)
+            if (needsCommunityPlugin || needsCommunityScene)
             {
                 StartupTiming.MarkPluginWaitStart();
                 using var delayCts = new System.Threading.CancellationTokenSource();
                 Task delay = Task.Delay(2000, delayCts.Token);
-                Task winner = await Task.WhenAny(initializingPlugins, delay);
+                Task scans = needsCommunityPlugin && needsCommunityScene
+                    ? Task.WhenAll(initializingPlugins, initializingScenes)
+                    : needsCommunityPlugin ? initializingPlugins : initializingScenes;
+                Task winner = await Task.WhenAny(scans, delay);
                 bool timedOut = ReferenceEquals(winner, delay);
                 if (!timedOut) delayCts.Cancel();
                 StartupTiming.MarkPluginWaitEnd(waited: true, timedOut: timedOut);
@@ -233,7 +246,10 @@ namespace WinExSpectrumTest
 
             var pluginCatalog = Service.FoliaPlugins.FoliaModePluginService.Shared.Current;
             foreach (var profile in settings)
+            {
                 profile.ResolveFoliaSelection(pluginCatalog);
+                profile.ResolveRayscapeSelection(Service.RayscapeScenes.RayscapeSceneService.Shared.Current);
+            }
 
             var dispatcher = DispatcherQueue.GetForCurrentThread();
             var windows = new VisualizerWindowManager(dispatcher, _analyzer);
@@ -318,6 +334,8 @@ namespace WinExSpectrumTest
             }
             try { await Service.FoliaPlugins.FoliaModePluginService.Shared.DisposeAsync(); }
             catch (Exception error) { AppLog.Caught(error, "Folia mode plugin service shutdown failed."); }
+            try { await Service.RayscapeScenes.RayscapeSceneService.Shared.DisposeAsync(); }
+            catch (Exception error) { AppLog.Caught(error, "Rayscape scene service shutdown failed."); }
             try { Effects.Folia.FoliaPlanCache.Clear(); }
             catch (Exception error) { AppLog.Caught(error, "Folia plan cache cleanup failed."); }
             try { Effects.Folia.FoliaPendoloMesh.Clear(); }

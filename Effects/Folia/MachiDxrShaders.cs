@@ -17,8 +17,11 @@ internal static class MachiDxrShaders
 {
     private static readonly Lazy<string> TraceSource = new(BuildTrace);
     private static readonly Lazy<string> InlineTraceSource = new(() => "#define MACHI_INLINE_TRACE 1\n" + Trace);
+    private const string PointLights = "#define MACHI_POINT_LIGHTS 1\n";
+    private static readonly Lazy<string> CommunitySource = new(() => PointLights + Trace);
     private static readonly Lazy<string> ResolveSource = new(() => ExpandSharedIncludes(FoliaShaderLibrary.Load("MachiResolve")));
     internal static string Trace => TraceSource.Value;
+    internal static string CommunityTrace => CommunitySource.Value;
     internal static string InlineTrace => InlineTraceSource.Value;
     internal readonly record struct InlinePass(string Entry, string Defines = "", int Fallback = -1);
     private const string SolidRr = "#define MACHI_SOLID_RR 1\n";
@@ -128,7 +131,15 @@ internal static class MachiDxrShaders
             : (land ? LandRrPass : SolidOpaqueRrPass, OpticalRrPass, OceanRrPass);
     }
 
-    internal static string InlineSource(int index) => InlinePasses[index].Defines + InlineTrace;
+    internal static string InlineSource(int index, bool community = false)
+    {
+        var pass = InlinePasses[index];
+        // Community packages have no displaced ocean or moving headlight beams.
+        // Keep those unused fallback slots and the queue reset shared.
+        return community && pass.Entry is not ("ShadeOcean" or "TraceBeamFog" or "ResetOpticalQueue")
+            ? PointLights + pass.Defines + InlineTrace
+            : pass.Defines + InlineTrace;
+    }
     internal static int FallbackPass(int index)
     {
         int fallback = InlinePasses[index].Fallback;

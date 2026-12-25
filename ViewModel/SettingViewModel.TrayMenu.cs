@@ -6,6 +6,7 @@ using WinExSpectrumTest.Effects.Folia;
 using WinExSpectrumTest.Effects.Rayscape;
 using WinExSpectrumTest.Effects.Sonic;
 using WinExSpectrumTest.Model;
+using WinExSpectrumTest.Service.RayscapeScenes;
 
 namespace WinExSpectrumTest.ViewModel;
 
@@ -55,8 +56,14 @@ public partial class SettingViewModel
             return plugin.ResolveName();
         return effective;
     }
-    private string CurrentMachiSceneName =>
-        _strings.GetString("MachiSceneName_" + _settings.FoliaMachiScene);
+    private string CurrentMachiSceneName
+    {
+        get
+        {
+            var selection = _settings.EffectiveRayscapeSelection;
+            return selection.Definition?.Name ?? _strings.GetString("MachiSceneName_" + selection.EffectiveId);
+        }
+    }
 
     public ObservableCollection<MenuModel> SceneMenu => _sceneMenu ??= CreateSceneMenu();
     public System.Func<IEnumerable<MenuModel>> SceneMenuProvider => _sceneMenuProvider ??= () => SceneMenu;
@@ -68,7 +75,7 @@ public partial class SettingViewModel
     {
         string active = EffectRegistry.Resolve(_settings.VisualEffect).Id;
         string lyricMode = _settings.EffectiveFoliaSelection.EffectiveId;
-        string machiScene = _settings.FoliaMachiScene;
+        string machiScene = _settings.EffectiveRayscapeSelection.EffectiveId;
         foreach (var item in SceneMenu)
         {
             if (item.Tag is FoliaGpuEffect.EffectId && item.Children is { } foliaChildren)
@@ -123,7 +130,7 @@ public partial class SettingViewModel
     [RelayCommand]
     private void SelectFoliaMachiScene(string? scene)
     {
-        if (string.IsNullOrEmpty(scene) || !MachiAvailable) return;
+        if (_disposed || string.IsNullOrEmpty(scene) || !MachiAvailable) return;
         FoliaMachiScene = scene;
         VisualEffect = RayscapeGpuEffect.EffectId;
     }
@@ -159,6 +166,22 @@ public partial class SettingViewModel
 
     internal event System.Action? FoliaSceneMenuRebuilt;
 
+    private void RebuildRayscapeMenu()
+    {
+        _machiSceneMenu = null;
+        if (_sceneMenu is null) return;
+        foreach (var item in _sceneMenu)
+        {
+            if (item.Tag is not RayscapeGpuEffect.EffectId) continue;
+            item.Children = MachiSceneMenu;
+            break;
+        }
+        OnPropertyChanged(nameof(SceneMenu));
+        RayscapeMenuRebuilt?.Invoke();
+    }
+
+    internal event System.Action? RayscapeMenuRebuilt;
+
     private List<string> GetRunnableFoliaModes()
     {
         var list = new List<string>(FoliaSettings.LyricModes.Length + 8);
@@ -168,7 +191,7 @@ public partial class SettingViewModel
         return list;
     }
 
-    internal static string ResolveNextFoliaModeId(IReadOnlyList<string> runnableModes, string effectiveId, int direction)
+    internal static string ResolveNextModeId(IReadOnlyList<string> runnableModes, string effectiveId, int direction)
     {
         int step = direction < 0 ? -1 : 1;
         int index = -1;
@@ -187,21 +210,20 @@ public partial class SettingViewModel
     private void SwitchSubMode(int direction)
     {
         if (_disposed) return;
-        int step = direction < 0 ? -1 : 1;
         switch (EffectRegistry.Resolve(_settings.VisualEffect).Id)
         {
             case FoliaGpuEffect.EffectId:
             {
                 var modes = GetRunnableFoliaModes();
                 if (modes.Count == 0) return;
-                FoliaLyricMode = ResolveNextFoliaModeId(modes, _settings.EffectiveFoliaSelection.EffectiveId, direction);
+                FoliaLyricMode = ResolveNextModeId(modes, _settings.EffectiveFoliaSelection.EffectiveId, direction);
                 break;
             }
             case RayscapeGpuEffect.EffectId:
             {
                 if (!MachiAvailable) return;
-                int index = System.Math.Max(0, System.Array.IndexOf(FoliaMachiScenes, _settings.FoliaMachiScene));
-                FoliaMachiScene = FoliaMachiScenes[(index + step + FoliaMachiScenes.Length) % FoliaMachiScenes.Length];
+                var scenes = new List<string>(RunnableRayscapeIds(RayscapeSceneService.Shared.Current));
+                FoliaMachiScene = ResolveNextModeId(scenes, _settings.EffectiveRayscapeSelection.EffectiveId, direction);
                 break;
             }
         }
@@ -289,21 +311,21 @@ public partial class SettingViewModel
 
     private MenuModel[] CreateMachiSceneMenu()
     {
-        var items = new MenuModel[FoliaMachiScenes.Length];
-        for (int i = 0; i < items.Length; i++)
+        var catalog = RayscapeSceneService.Shared.Current;
+        var items = new List<MenuModel>();
+        foreach (string scene in RunnableRayscapeIds(catalog))
         {
-            string scene = FoliaMachiScenes[i];
-            items[i] = new MenuModel
+            items.Add(new MenuModel
             {
-                Title = _strings.GetString("MachiSceneName_" + scene),
+                Title = RayscapeName(scene, catalog),
                 Tag = scene,
                 GroupName = MachiSceneGroup,
-                IsChecked = scene == _settings.FoliaMachiScene,
+                IsChecked = scene == _settings.EffectiveRayscapeSelection.EffectiveId,
                 AutomationId = "SwitchEffect_" + RayscapeGpuEffect.EffectId + "_" + scene,
                 Command = SelectFoliaMachiSceneCommand
-            };
+            });
         }
-        return items;
+        return items.ToArray();
     }
 
     private static string GetEffectIconGlyph(string id) => id switch

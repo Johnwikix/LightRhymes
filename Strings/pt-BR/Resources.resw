@@ -930,4 +930,12 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaPluginStatusMissing" xml:space="preserve"><value>Modo da comunidade não encontrado</value></data>
   <data name="FoliaPluginStatusPreparing" xml:space="preserve"><value>Preparando modo da comunidade…</value></data>
   <data name="FoliaPluginStatusQuarantined" xml:space="preserve"><value>Desativado após falha</value></data>
+  <data name="RayscapeCommunitySettings.Header" xml:space="preserve"><value>Cenas da comunidade</value></data>
+  <data name="RayscapeRetry.Content" xml:space="preserve"><value>Tentar novamente</value></data>
+  <data name="RayscapeInstallHint" xml:space="preserve"><value>Copie a pasta completa de cada cena para cá e selecione a cena acima.</value></data>
+  <data name="RayscapeFallback" xml:space="preserve"><value>{0} está indisponível. A cena {1} será exibida até que a cena escolhida volte a ficar disponível.</value></data>
+  <data name="RayscapeDiscovering" xml:space="preserve"><value>Buscando</value></data>
+  <data name="RayscapePreviousCrash" xml:space="preserve"><value>O aplicativo foi fechado inesperadamente ao carregar esta versão. Confira os arquivos antes de tentar novamente.</value></data>
+  <data name="SearchRayscapeCommunity" xml:space="preserve"><value>Cenas da comunidade</value></data>
+  <data name="RayscapeRefreshError" xml:space="preserve"><value>Não foi possível atualizar as cenas da comunidade. Verifique as permissões da pasta e tente novamente.</value></data>
 </root>

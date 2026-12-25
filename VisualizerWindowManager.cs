@@ -60,6 +60,7 @@ internal sealed partial class VisualizerWindowManager
         _displays.Start();
         StartupTiming.MarkDisplaysStarted();
         Service.FoliaPlugins.FoliaModePluginService.Shared.CatalogChanged += OnFoliaPluginCatalogChanged;
+        Service.RayscapeScenes.RayscapeSceneService.Shared.CatalogChanged += OnRayscapeCatalogChanged;
         var pluginCatalog = Service.FoliaPlugins.FoliaModePluginService.Shared.Current;
         foreach (AppSettings profile in settings)
             profile.ResolveFoliaSelection(pluginCatalog);
@@ -145,6 +146,7 @@ internal sealed partial class VisualizerWindowManager
     private async Task<MainWindow> OpenAsync(AppSettings settings, bool activate, bool deferBatchRefresh = false)
     {
         settings.ResolveFoliaSelection(Service.FoliaPlugins.FoliaModePluginService.Shared.Current);
+        settings.ResolveRayscapeSelection(Service.RayscapeScenes.RayscapeSceneService.Shared.Current);
         var window = new MainWindow(settings, this, _analyzer);
         try
         {
@@ -502,6 +504,19 @@ internal sealed partial class VisualizerWindowManager
             window.Settings.ResolveFoliaSelection(catalog);
     }
 
+    private void OnRayscapeCatalogChanged(Service.RayscapeScenes.RayscapeSceneCatalog catalog)
+    {
+        if (App.IsExiting) return;
+        if (!_dispatcher.HasThreadAccess)
+        {
+            _dispatcher.TryEnqueue(() => OnRayscapeCatalogChanged(catalog));
+            return;
+        }
+        if (!ReferenceEquals(catalog, Service.RayscapeScenes.RayscapeSceneService.Shared.Current)) return;
+        foreach (var window in _windows)
+            window.Settings.ResolveRayscapeSelection(catalog);
+    }
+
     private void OnDisplaysChanged(object? sender, EventArgs args)
     {
         ReconcileDisplays();
@@ -570,6 +585,7 @@ internal sealed partial class VisualizerWindowManager
             }
             _settingsWindow = null;
             Service.FoliaPlugins.FoliaModePluginService.Shared.CatalogChanged -= OnFoliaPluginCatalogChanged;
+            Service.RayscapeScenes.RayscapeSceneService.Shared.CatalogChanged -= OnRayscapeCatalogChanged;
             _displays.Changed -= OnDisplaysChanged;
             RunCleanup(_displays.Dispose, "Display watcher shutdown");
             foreach (MainWindow window in _windows)

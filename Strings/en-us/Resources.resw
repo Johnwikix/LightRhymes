@@ -989,4 +989,12 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaPluginStatusMissing" xml:space="preserve"><value>Community mode not found</value></data>
   <data name="FoliaPluginStatusPreparing" xml:space="preserve"><value>Preparing community mode…</value></data>
   <data name="FoliaPluginStatusQuarantined" xml:space="preserve"><value>Community mode disabled after failure</value></data>
+  <data name="RayscapeCommunitySettings.Header" xml:space="preserve"><value>Community scenes</value></data>
+  <data name="RayscapeRetry.Content" xml:space="preserve"><value>Retry scene</value></data>
+  <data name="RayscapeInstallHint" xml:space="preserve"><value>Copy each complete scene folder here, then select it above.</value></data>
+  <data name="RayscapeFallback" xml:space="preserve"><value>{0} is unavailable. Showing {1} until the scene is available again.</value></data>
+  <data name="RayscapeDiscovering" xml:space="preserve"><value>Scanning</value></data>
+  <data name="RayscapePreviousCrash" xml:space="preserve"><value>The app closed unexpectedly while loading this version. Check the files before retrying.</value></data>
+  <data name="SearchRayscapeCommunity" xml:space="preserve"><value>Community scenes</value></data>
+  <data name="RayscapeRefreshError" xml:space="preserve"><value>Could not refresh community scenes. Check folder permissions and try again.</value></data>
 </root>

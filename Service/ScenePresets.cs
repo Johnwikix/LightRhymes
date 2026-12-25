@@ -84,6 +84,8 @@ internal static class ScenePresets
             saved.FoliaPluginParameters = current.GetSavedFoliaPluginParametersCopy(current.RequestedFoliaLyricMode);
         else
             saved.FoliaPluginParameters = null;
+        saved.RayscapeParameters = current.VisualEffect == "rayscape"
+            ? current.GetSavedRayscapeParameters(current.FoliaMachiScene) : null;
         DataJsonService.ApplyEffectSettings(scene, saved, current.VisualEffect);
         return DataJsonService.CreateSaveSetting(scene);
     }

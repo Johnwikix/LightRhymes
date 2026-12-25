@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
@@ -273,6 +274,11 @@ public sealed partial class WindowManagementViewModel : ObservableObject
     private void OnDisplaysChanged(object? sender, EventArgs args) => QueueRefresh();
     private void OnPresentationChanged(object? sender, EventArgs args) => QueueRefresh();
 
+    private void OnViewModelChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName == nameof(SettingViewModel.ActiveSceneName)) QueueRefresh();
+    }
+
     private void OnSettingsChanged(string name)
     {
         if (name is nameof(AppSettings.VisualEffect) or nameof(AppSettings.FoliaLyricMode) or nameof(AppSettings.EffectiveFoliaSelection) or nameof(AppSettings.FoliaMachiScene) or
@@ -303,6 +309,7 @@ public sealed partial class WindowManagementViewModel : ObservableObject
                 _items.Add(new WindowManagementItem(window));
                 window.PresentationChanged += OnPresentationChanged;
                 window.Settings.Changed += OnSettingsChanged;
+                window.ViewModel.PropertyChanged += OnViewModelChanged;
             }
         }
         finally { _syncingWindows = false; }
@@ -438,6 +445,7 @@ public sealed partial class WindowManagementViewModel : ObservableObject
     {
         window.PresentationChanged -= OnPresentationChanged;
         window.Settings.Changed -= OnSettingsChanged;
+        window.ViewModel.PropertyChanged -= OnViewModelChanged;
     }
 
     internal void Disconnect()

@@ -268,22 +268,8 @@ public partial class SettingViewModel
         get => _settings.FoliaSonnetPostProcess;
         set => _settings.FoliaSonnetPostProcess = value;
     }
-    private static readonly string[] FoliaMachiScenes = ["auto", "konbini", "station", "kowloon", "cruise", "cyberpunk"];
     private static readonly string[] FoliaMachiTimesOfDay = ["auto", "cycle", "day", "dusk", "night"];
     private static readonly string[] FoliaMachiWeathers = ["auto", "clear", "rain", "snow", "fog"];
-
-    /// <summary>Gets or sets the corresponding native renderer switch.</summary>
-    public string FoliaMachiScene
-    {
-        get => _settings.FoliaMachiScene;
-        set { if (value != null) _settings.FoliaMachiScene = value; }
-    }
-
-    public int FoliaMachiSceneIndex
-    {
-        get => Array.IndexOf(FoliaMachiScenes, _settings.FoliaMachiScene);
-        set { if (_isInitialized && (uint)value < (uint)FoliaMachiScenes.Length) FoliaMachiScene = FoliaMachiScenes[value]; }
-    }
 
     public string FoliaMachiTimeOfDay
     {
@@ -607,7 +593,6 @@ public partial class SettingViewModel
         OnPropertyChanged(nameof(FoliaMachiWeather));
         OnPropertyChanged(nameof(FoliaMachiWeatherIndex));
         OnPropertyChanged(nameof(FoliaMachiScene));
-        OnPropertyChanged(nameof(FoliaMachiSceneIndex));
         OnPropertyChanged(nameof(FoliaMachiCameraIndex));
         OnPropertyChanged(nameof(FoliaMachiMotion));
         OnPropertyChanged(nameof(FoliaMachiFocalLengthMm));

@@ -32,7 +32,7 @@ internal sealed unsafe partial class MachiDxrBackend
         return count;
     }
 
-    private sealed partial class FogSources
+    private sealed partial class FogSources(bool community)
     {
         // Paired with MachiWeather.hlsl. Use the complete connected-patch list,
         // before the fog pass limits itself to 64 sources. Reserve separate
@@ -68,6 +68,13 @@ internal sealed unsafe partial class MachiDxrBackend
 
                 if (material == FoliaMachi.SpectrumDisplayMaterial)
                 {
+                    // Blender may triangulate or subdivide a screen arbitrarily.
+                    if (community)
+                    {
+                        Add(new(new(patch.Center, patch.Area), new(ToVector(a.NormalUvX), material), a.Color,
+                            new(a.UvY.Y, a.UvY.Z, 0, 0)), true, patch.Area * .24f, 7);
+                        continue;
+                    }
                     // The triangular tower shares corners across three display faces.
                     // SpectrumDisplay.WriteFace emits two triangles per face. Use
                     // the one with the horizontal bottom edge and its diagonal.
@@ -138,7 +145,8 @@ internal sealed unsafe partial class MachiDxrBackend
             {
                 Vector3 intensity = lamp.Color * lamp.Intensity;
                 Add(new(new(lamp.Position, lamp.Range), new(lamp.Direction, 0), new(intensity, lamp.CosInner),
-                    new(lamp.CosOuter, lamp.Profile, 0, 0)), false, intensity.Length(), Math.Min(9, lamp.Range));
+                    new(lamp.CosOuter, lamp.LensFaces is { Length: 0 } ? -1f : lamp.Profile, 0, 0)),
+                    false, intensity.Length(), Math.Min(9, lamp.Range));
             }
 
             var words = MemoryMarshal.Cast<WeatherLight, uint>(CollectionsMarshal.AsSpan(lights));
@@ -165,6 +173,7 @@ internal sealed unsafe partial class MachiDxrBackend
                     float distance2 = delta.LengthSquared();
                     if (distance2 > reach.X * reach.X) continue;
                     if (light.NormalMaterial.W is not (3 or FoliaMachi.TidegateLightMaterial)
+                        && !(light.NormalMaterial.W == 0 && light.Controls.Y < 0 && light.Controls.X < 0)
                         && Vector3.Dot(ToVector(light.NormalMaterial), delta) < -1.74f) continue;
                     float score = power / (.6f + distance2);
                     int first = ((y * Depth + z) * width + x) * Slots + (music ? 0 : Slots / 2);

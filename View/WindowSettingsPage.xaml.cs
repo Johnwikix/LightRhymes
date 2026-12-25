@@ -113,6 +113,7 @@ public sealed partial class WindowSettingsPage : UserControl
         Unloaded -= OnUnloaded;
         StopMonitoring();
         SectionSelector.SelectionChanged -= OnSectionSelectionChanged;
+        DetachRayscapePreview();
         Target.FoliaPlayback.CancelChoices();
         ViewModel?.FlushPendingFoliaEdits();
         ViewModel = null;

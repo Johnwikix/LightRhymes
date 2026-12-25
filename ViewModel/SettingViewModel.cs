@@ -718,6 +718,7 @@ namespace WinExSpectrumTest.ViewModel
             _isInitialized = true;
             _settingsSaveTimer.Tick += OnSaveSettingsTick;
             _settings.Changed += OnSettingsChanged;
+            AttachRayscapeCatalog();
             _owner.FoliaPlayback.Changed += OnFoliaStatusChanged;
             _owner.HdrStatus.Changed += OnHdrStatusChanged;
             _owner.Reconstruction.Changed += OnReconstructionChanged;
@@ -758,6 +759,7 @@ namespace WinExSpectrumTest.ViewModel
             _settingsSaveTimer.Stop();
             _settingsSaveTimer.Tick -= OnSaveSettingsTick;
             DetachFoliaPluginSubscription();
+            Service.RayscapeScenes.RayscapeSceneService.Shared.CatalogChanged -= OnRayscapeCatalogChanged;
             _analyzer.SampleRateChanged -= OnSampleRateChanged;
             _settings.Changed -= OnSettingsChanged;
             _owner.FoliaPlayback.Changed -= OnFoliaStatusChanged;
@@ -830,6 +832,11 @@ namespace WinExSpectrumTest.ViewModel
                 OnPropertyChanged(nameof(MachiGenerationDescription));
                 return;
             }
+            if (name == nameof(AppSettings.EffectiveRayscapeSelection))
+            {
+                UpdateRayscapeEditor(Service.RayscapeScenes.RayscapeSceneService.Shared.Current);
+                return;
+            }
             if (name == nameof(AppSettings.EffectiveFoliaSelection))
             {
                 RebuildFoliaModeOptions(Service.FoliaPlugins.FoliaModePluginService.Shared.Current);
@@ -884,7 +891,7 @@ namespace WinExSpectrumTest.ViewModel
                     OnPropertyChanged(nameof(CanAdjustFoliaStageAudio));
                 else if (name == nameof(AppSettings.FoliaLumiereTextOnly))
                     OnPropertyChanged(nameof(CanAdjustFoliaLumiereScenery));
-                if (name is nameof(AppSettings.FoliaLyricMode) or nameof(AppSettings.FoliaMachiScene))
+                if (name == nameof(AppSettings.FoliaLyricMode))
                     NotifySceneSelection();
                 return;
             }
@@ -1037,7 +1044,6 @@ namespace WinExSpectrumTest.ViewModel
             nameof(AppSettings.FoliaNebbiaGlass) => nameof(FoliaNebbiaGlassIndex),
             nameof(AppSettings.FoliaBackground) => nameof(FoliaBackgroundIndex),
             nameof(AppSettings.FoliaImageEffect) => nameof(FoliaImageEffectIndex),
-            nameof(AppSettings.FoliaMachiScene) => nameof(FoliaMachiSceneIndex),
             nameof(AppSettings.FoliaMachiCamera) => nameof(FoliaMachiCameraIndex),
             nameof(AppSettings.FoliaMachiTimeOfDay) => nameof(FoliaMachiTimeOfDayIndex),
             nameof(AppSettings.FoliaMachiWeather) => nameof(FoliaMachiWeatherIndex),

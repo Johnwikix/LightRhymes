@@ -102,7 +102,9 @@ float3 LocalWeatherLight(float3 world, float3 p, out float3 direction)
             float reach = material == 0 ? min(9, source.w) : 7;
             if (r2 >= reach * reach) continue;
             float3 outgoing = delta * rsqrt(r2);
-            float projected = dot(outgoing, normal.xyz);
+            float cosine = dot(outgoing, normal.xyz);
+            bool analytic = material == 0 && controls.y < 0;
+            float projected = analytic ? 1 : cosine;
             if (material == 3 || material == 23) projected = max(.2, abs(projected));
             if (projected <= 0) continue;
             float4 color = asfloat(WeatherGrid.Load4(address + 32));
@@ -112,7 +114,7 @@ float3 LocalWeatherLight(float3 world, float3 p, out float3 direction)
             {
                 float beam = controls.y > 0
                     ? WeatherLighting.y * HeadlightAttenuation(normal.xyz, outgoing, (uint)controls.y)
-                    : WeatherLighting.z * smoothstep(controls.x, color.w, projected);
+                    : WeatherLighting.z * (analytic && controls.x < 0 ? 1 : smoothstep(controls.x, color.w, cosine));
                 energy = color.rgb * beam / (.12 + r2);
             }
             else

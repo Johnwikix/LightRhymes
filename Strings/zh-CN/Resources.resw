@@ -989,4 +989,12 @@ CPU 工作 {3:F2} ms | Present {4:F2} ms | GPU 等待 {5:F2} ms
   <data name="FoliaPluginStatusMissing" xml:space="preserve"><value>未找到指定的社区模式</value></data>
   <data name="FoliaPluginStatusPreparing" xml:space="preserve"><value>正在准备社区模式…</value></data>
   <data name="FoliaPluginStatusQuarantined" xml:space="preserve"><value>社区模式因异常已隔离</value></data>
+  <data name="RayscapeCommunitySettings.Header" xml:space="preserve"><value>社区场景</value></data>
+  <data name="RayscapeRetry.Content" xml:space="preserve"><value>解除隔离并重试</value></data>
+  <data name="RayscapeInstallHint" xml:space="preserve"><value>把每个场景的完整文件夹放入此目录，再从上方选择。</value></data>
+  <data name="RayscapeFallback" xml:space="preserve"><value>{0} 暂不可用，当前显示「{1}」。场景恢复后会自动切回。</value></data>
+  <data name="RayscapeDiscovering" xml:space="preserve"><value>正在扫描</value></data>
+  <data name="RayscapePreviousCrash" xml:space="preserve"><value>上次加载此版本时应用意外退出。请检查文件后再重试。</value></data>
+  <data name="SearchRayscapeCommunity" xml:space="preserve"><value>社区场景</value></data>
+  <data name="RayscapeRefreshError" xml:space="preserve"><value>无法刷新社区场景。请检查目录权限后重试。</value></data>
 </root>

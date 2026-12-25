@@ -9,8 +9,8 @@
 | 边界 | 现有入口与接入要求 |
 | --- | --- |
 | 效果注册 | `Effects/IVisualizerEffect.cs` 的 `EffectRegistry` 使用 `RayscapeGpuEffect.EffectId` 和 GPU 工厂。`Canvas/CanvasPanel.xaml.cs` 管理宿主与可用性。沿用原注册、硬件检测、字幕及窗口设置。 |
-| 运行时及存档 | 在 `Model/AppSettings.cs` 的场景白名单接受新值。未知值仍归一到 `auto`。`Model/SaveSetting.cs` 已有同名字符串，默认 `auto`。`Service/DataJsonService.cs` 已双向映射并迁移旧 Folia 的 machi 模式。沿用 `Manager/SettingsJsonContext.cs`，无需新增字段。 |
-| 设置和托盘 | `ViewModel/SettingViewModel.Folia.cs` 与 `ViewModel/SettingViewModel.TrayMenu.cs` 共用 `FoliaMachiScenes`。`View/WindowSettingsPage.xaml` 的 ComboBox 依相同顺序追加选项。在 `Strings/zh-CN/Resources.resw` 与 `Strings/en-us/Resources.resw` 同步加 `MachiSceneCyberpunk.Content` 及独立键 `MachiSceneName_cyberpunk`。托盘用后者。 |
+| 运行时及存档 | `Model/AppSettings.Rayscape.cs` 接受内置 ID 和社区 ID。未知格式归一到 `auto`。`Model/SaveSetting.cs` 已有同名字符串，默认 `auto`。`Service/DataJsonService.cs` 已双向映射并迁移旧 Folia 的 machi 模式。 |
+| 设置和托盘 | `ViewModel/SettingViewModel.Rayscape.cs` 的 `BuiltInRayscapeScenes` 保留五景顺序，`RunnableRayscapeIds` 追加可用社区作品。下拉列表和托盘共用独立资源键 `MachiSceneName_cyberpunk`。 |
 | 选景 | `Effects/Folia/FoliaScenePreparation.cs` 的 `FoliaSceneRequest.ResolveMachiScene` 优先使用空闲场景，再调用 `FoliaMachi.Assets.cs` 的 `ResolveSceneId`。后者须识别新 ID，同时在 `Load` 的便利店兜底前分流。建议仅手选进入，保留曲名、艺人哈希模 4 的原有自动分配，以及 `MainWindow.xaml.cs` 和 `Service/ScenePresets.cs` 的已有默认值。 |
 
 ## 从歌曲到场景

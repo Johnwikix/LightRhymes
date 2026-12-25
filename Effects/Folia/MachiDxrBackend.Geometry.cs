@@ -237,17 +237,20 @@ internal sealed unsafe partial class MachiDxrBackend
             // A moving car or door can carry both glazing and opaque trim.
             // Only ranges with panes or alpha tests need candidate callbacks.
             bool pane = false;
-            if (_hasPaneRange)
+            bool cutout = actor.Kind == 6;
+            // Authored rotating objects can mix opaque and cutout materials.
+            if (_hasPaneRange || actor.Kind == 3)
             {
                 for (uint j = actor.FirstIndex; j < actor.FirstIndex + actor.IndexCount; j += 3)
                 {
-                    if (vertices[(int)indices[(int)j]].PositionMaterial.W is not (1 or 18)) continue;
-                    pane = true;
-                    break;
+                    float material = vertices[(int)indices[(int)j]].PositionMaterial.W;
+                    cutout |= material == 8;
+                    pane |= _hasPaneRange && material is 1 or 18;
+                    if ((pane || !_hasPaneRange) && (cutout || actor.Kind != 3)) break;
                 }
             }
             _instances[i + 1] = CreateMesh(actor.FirstIndex, actor.IndexCount, (uint)vertices.Length, actor.Kind,
-                actor.Kind == 6, tidegateLyrics: tidegateLyrics, pane: pane);
+                cutout, tidegateLyrics: tidegateLyrics, pane: pane);
             nextIndex += actor.IndexCount;
         }
         if (nextIndex != indices.Length) throw new ArgumentException("Machi actor ranges do not cover the index buffer.", nameof(actors));
@@ -269,7 +272,7 @@ internal sealed unsafe partial class MachiDxrBackend
         (_tlas, _tlasScratch) = Acceleration(_tlasInputs);
         InitializeBlasCompaction();
         PrepareFogBounds(vertices, indices, alphaGeometry);
-        InitializeEmitters(vertices, indices, layout.Tags);
+        InitializeEmitters(vertices, indices, layout);
     }
 
     private Mesh CreateMesh(uint firstIndex, uint count, uint vertexCount, uint kind, bool alphaGeometry,
@@ -312,15 +315,16 @@ internal sealed unsafe partial class MachiDxrBackend
     }
 
     private void InitializeEmitters(ReadOnlySpan<FoliaMachi.Vertex> vertices, ReadOnlySpan<uint> indices,
-        ReadOnlySpan<uint> tags)
+        FoliaMachi.VertexLayout layout)
     {
+        ReadOnlySpan<uint> tags = layout.Tags;
         var emitters = new List<Emitter>();
         var weights = new List<float>();
         var cabin = new List<int>();
         bool tidegate = false;
         _cabinInstance = _cabinLightCount = 0;
         _cabinPdfScale = 0;
-        var fogSources = new FogSources();
+        var fogSources = new FogSources(layout.IsCommunity);
         // A positive floating point PDF has a clear sign bit. Non-emissive
         // glass and water use that spare tag so visibility queries need
         // neither the triangle index buffer nor a material fetch.

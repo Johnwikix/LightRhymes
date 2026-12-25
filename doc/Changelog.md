@@ -2,6 +2,15 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-25 光迹万象支持 Blender 社区 DXR 场景
+
+- `Build/RayscapeBlender/`、`doc/RayscapeSceneSamples/`、`doc/RayscapeBlender.md`、`doc/RayscapeSceneGuide.md` 新增导出插件、星轨观测站工程和场景包、制作教程与格式参考。
+- `Service/RayscapeScenes/`、`App.xaml.cs`、`VisualizerWindowManager.cs` 增加目录监听、版本校验、失败隔离和重试。缺包时暂用便利店，保留原选择。
+- `Effects/Folia/`、`Effects/Rayscape/`、`Native/FoliaScript/` 支持独立网格、材质、灯光、媒体屏、天气与音频驱动的刚体动画，沿用五景 ID 和四景自动选择规则。
+- `Rendering/ShaderCatalog.cs` 分别预编译内置与社区场景的追踪管线，保留内置五景原有的追踪着色器字节码。
+- `Model/`、`Manager/SettingsJsonContext.cs`、`Service/DataJsonService.cs`、`Service/ScenePresets.cs` 按窗口和作品保存参数，预设仅带当前作品的设置。
+- `View/`、`ViewModel/`、`Control/NotifyIconControl.xaml.cs`、`Strings/` 接入场景选择、预览、参数、诊断、托盘和快捷键。
+
 ## 2026-12-24 优化托盘/场景菜单惰性构建、资源加载复用与壁纸启动首帧布局
 
 - `Extensions/MenuFlyoutExtensions.cs`、`ViewModel/SettingViewModel.TrayMenu.cs`、`MainWindow.xaml` 新增 `ItemsSourceProvider` 并仅在菜单打开或子菜单加载时构建条目，将主窗口 `SceneSwitcher` 切换为两层惰性构建；目录变更在菜单尚未展开时仅清空缓存而不提前重建。

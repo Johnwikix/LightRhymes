@@ -33,6 +33,9 @@ internal sealed unsafe partial class MachiDxrBackend
         for (int i = 0; i < _staticLights.Length; i++)
         {
             ref readonly var light = ref _staticLights[i];
+            // Blender point and spot lights have no emitting triangle. A zero
+            // count selects the analytic position without reading BeamFaces.
+            if (light.LensFaces is { Length: 0 }) continue;
             ReadOnlySpan<int> faces = light.LensFaces is { } lens
                 ? lens : builder.PanelAt(light.Position, light.Direction);
             _staticApertures[i] = builder.Add(0, 0, light.Position, faces, beams);
