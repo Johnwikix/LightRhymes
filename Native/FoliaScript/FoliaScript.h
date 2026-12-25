@@ -56,6 +56,7 @@ extern "C" {
 #define FOLIA_CAP_LINE_HANDOFF (1u << 6)
 #define FOLIA_CAP_BLOOM (1u << 7)
 #define FOLIA_CAP_RAYSCAPE (1u << 8)
+#define FOLIA_CAP_SONIC (1u << 9)
 
 /* FoliaScriptLine.flags */
 #define FOLIA_LINE_WORD_SYNCED (1u << 0)

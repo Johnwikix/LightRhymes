@@ -95,8 +95,7 @@ internal sealed class RayscapeSceneService : IAsyncDisposable
     {
         try
         {
-            Directory.CreateDirectory(RootDirectory);
-            RayscapePackage.CheckDirectory(RootDirectory);
+            UserDataPaths.EnsurePluginDirectory(RootDirectory);
             Process.Start(new ProcessStartInfo(RootDirectory) { UseShellExecute = true })?.Dispose();
         }
         catch (Exception ex) { AppLog.Caught(ex, "Opening RayscapeScenes directory"); }
@@ -225,8 +224,7 @@ internal sealed class RayscapeSceneService : IAsyncDisposable
         bool retry;
         try
         {
-            Directory.CreateDirectory(RootDirectory);
-            RayscapePackage.CheckDirectory(RootDirectory);
+            UserDataPaths.EnsurePluginDirectory(RootDirectory);
             StartWatcher();
             _scanner.Scan(RootDirectory, changedFiles, _stop.Token);
             retry = _scanner.HasSharingErrors || _watcher is null;

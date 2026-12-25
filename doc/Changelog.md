@@ -2,6 +2,18 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-25 音域回响社区场景和特效
+
+- `Service/SonicModes` 按内容版本授权、监视和隔离 `Plugins/SonicModes` 下的场景与图层。
+- `Effects/Sonic/Community`、`Rendering`、`Native/FoliaScript` 支持自定义 HLSL 网格、全屏和计算通道、历史纹理、可选脚本及重建前后叠加。未选择插件时沿用内置渲染。
+- `Model`、`Service/DataJsonService.cs`、`View`、`ViewModel` 和本地化资源支持按窗口选择、排序、调参、保存与预设，预设不携带授权。
+- `doc/SonicModeGuide.md`、`doc/SonicModeSamples` 提供开发指南、清单 Schema、类型声明、两个主场景和三个特效。
+
+## 2026-12-25 统一社区插件目录
+
+- `Service/UserDataPaths.cs` 将歌词模式和 DXR 场景分别放入 `Plugins/FoliaModes` 和 `Plugins/RayscapeScenes`。本轮未发布，应用不扫描或迁移旧目录。
+- `Service/FoliaPlugins/`、`Service/RayscapeScenes/` 保持分目录监听，校验新增的共享父目录。同步更新中英文 README、开发指南和示例安装说明。
+
 ## 2026-12-25 修复光迹万象社区场景更新与切换
 
 - `Service/RayscapeScenes/`、`App.xaml.cs` 校验文件句柄及父目录，修复更新被无关写入延迟、替换文件误隔离、取消等待与快速重启的探针清理问题。清单参数的四个数值字段均须填写。

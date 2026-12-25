@@ -594,8 +594,9 @@ static JSValue JsFrameFeature(JSContext *ctx, JSValueConst this_val, int argc, J
     uint32_t idx = 0;
     if (argc < 1) return JS_ThrowTypeError(ctx, "frame.feature() requires an index.");
     if (!FoliaStrictUInt32(ctx, argv[0], &idx)) return JS_EXCEPTION;
-    /* Expose only stable general features (0..17). */
-    if ((s->config.capabilityFlags & FOLIA_CAP_AUDIO) == 0 || !s->activeFrame->features || idx >= s->activeFrame->featureCount || idx > 17u)
+    /* Sonic shares the shader feature vector. Keep the existing lyrics/scene ABI at 0..17. */
+    if ((s->config.capabilityFlags & FOLIA_CAP_AUDIO) == 0 || !s->activeFrame->features || idx >= s->activeFrame->featureCount ||
+        (idx > 17u && (s->config.capabilityFlags & FOLIA_CAP_SONIC) == 0))
         return JS_NewFloat64(ctx, 0.0);
     return JS_NewFloat64(ctx, s->activeFrame->features[idx]);
 }
@@ -684,14 +685,18 @@ bool FoliaRegisterFrameObject(FoliaScriptSession *s)
         "width", "height", "scale", "bottomInset", "pixelsPerDip", "energy", "bass", "hdr",
         "renderWidth", "renderHeight", "hasCover", "lightTheme"
     };
-    bool rayscape = (s->config.capabilityFlags & FOLIA_CAP_RAYSCAPE) != 0;
+    bool sonic = (s->config.capabilityFlags & FOLIA_CAP_SONIC) != 0;
+    bool rayscape = (s->config.capabilityFlags & (FOLIA_CAP_RAYSCAPE | FOLIA_CAP_SONIC)) != 0;
     if (rayscape) {
         props[3] = "time";
         props[5] = "delta";
     }
     for (int i = 0; i < 25; ++i) {
-        /* Scene scripts receive position, time, delta and playing only. */
-        if (rayscape && i != 0 && i != 3 && i != 5 && i != 8) continue;
+        if (sonic) {
+            if (i == 1) props[i] = "pulse";
+            if (i == 2) props[i] = "meteor";
+            if (i != 1 && i != 2 && i != 3 && i != 5 && i != 12 && i != 21 && i != 22) continue;
+        } else if (rayscape && i != 0 && i != 3 && i != 5 && i != 8) continue;
         JSAtom atom = JS_NewAtom(ctx, props[i]);
         JSValue getter = JS_NewCFunctionMagic(ctx, (JSCFunctionMagic *)JsFrameGetProp, props[i], 0, JS_CFUNC_getter_magic, i);
         JS_DefinePropertyGetSet(ctx, obj, atom, getter, JS_UNDEFINED, JS_PROP_ENUMERABLE);

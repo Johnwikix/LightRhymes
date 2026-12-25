@@ -131,6 +131,11 @@ namespace WinExSpectrumTest.Model
         public bool HdrEnabled { get; set; } = false;
         public float HdrWhiteNits { get; set; } = 200f;
         public float HdrPeakNits { get; set; } = 1000f;
+        // Empty requests use the original terrain. Trust is local and never travels with a window or preset.
+        public string SonicSceneId { get; set; } = "";
+        public string[] SonicLayers { get; set; } = [];
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public Dictionary<string, Dictionary<string, float>>? SonicParameters { get; set; }
         public string SonicTheme { get; set; } = "nocturnal";
         public float SonicAudioIntensity { get; set; } = 1.0f;
         public float SonicResponseRange { get; set; } = 1.0f;

@@ -215,6 +215,7 @@ public partial class SettingViewModel
         Applied,
         DxrUnavailable,
         RayscapeFallback,
+        SonicFallback,
         PluginMissing,
         PluginQuarantined,
         PluginIncompatible,
@@ -232,6 +233,8 @@ public partial class SettingViewModel
         DataJsonService.ApplyEffectSettings(_settings, scene, scene.VisualEffect, mergePluginParameters: true);
         VisualEffect = scene.VisualEffect;
         ReloadSettings();
+        if (scene.VisualEffect == "sonic-topography" && HasSonicFallback)
+            return SceneApplyResult.SonicFallback;
         if (scene.VisualEffect == "rayscape")
         {
             var selection = _settings.EffectiveRayscapeSelection;

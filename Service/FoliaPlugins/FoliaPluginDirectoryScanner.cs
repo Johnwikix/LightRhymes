@@ -68,9 +68,10 @@ internal sealed class FoliaPluginDirectoryScanner
         string[] topDirs;
         try
         {
-            if (IsReparsePoint(rootDirectory))
+            if (Directory.GetParent(rootDirectory) is not { } parent
+                || (parent.Attributes & FileAttributes.ReparsePoint) != 0 || IsReparsePoint(rootDirectory))
             {
-                globalDiagnostics.Add(new("ReparsePointRoot", rootDirectory, 0, 0, "Plugin root directory cannot be a symlink/junction."));
+                globalDiagnostics.Add(new("ReparsePointRoot", rootDirectory, 0, 0, "Plugin directories cannot be symlinks or junctions."));
                 return new([], globalDiagnostics, DirectoryUnavailable: true, HasRetryableIoErrors: false);
             }
             topDirs = Directory.GetDirectories(rootDirectory);

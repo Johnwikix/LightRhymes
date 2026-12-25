@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LightRhymes Sonic Topography v1",
+  "description": "编辑器结构校验。资源依赖、跨字段范围、阶段顺序、预算和源码由应用检查。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["formatVersion", "id", "name", "author", "version", "kind", "passes"],
+  "properties": {
+    "formatVersion": { "const": 1 },
+    "id": { "type": "string", "maxLength": 96, "pattern": "^community\\.[a-z0-9][a-z0-9-]{0,31}(\\.[a-z0-9][a-z0-9-]{0,31})+$" },
+    "name": { "$ref": "#/$defs/label" },
+    "author": { "$ref": "#/$defs/label" },
+    "version": { "$ref": "#/$defs/label", "maxLength": 64 },
+    "kind": { "enum": ["scene", "layer"] },
+    "description": { "type": "string", "maxLength": 1024, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$" },
+    "temporal": { "type": "boolean", "default": false },
+    "near": { "type": "number", "minimum": 0.001, "exclusiveMaximum": 1000000, "default": 0.1 },
+    "far": { "type": "number", "exclusiveMinimum": 0.001, "maximum": 1000000, "default": 1000 },
+    "fov": { "type": "number", "minimum": 1, "maximum": 179, "default": 45 },
+    "script": { "$ref": "#/$defs/file", "pattern": "\\.js$" },
+    "parameters": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/parameter" } },
+    "textures": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/texture" } },
+    "passes": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "$ref": "#/$defs/pass" } }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "kind": { "const": "scene" } } },
+      "then": {
+        "properties": {
+          "passes": {
+            "contains": { "properties": { "stage": { "const": "scene" }, "kind": { "enum": ["mesh", "fullscreen"] } } }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "temporal": { "const": false },
+          "passes": {
+            "items": { "properties": { "depthWrite": { "const": false } } },
+            "contains": { "properties": { "kind": { "enum": ["mesh", "fullscreen"] } } }
+          }
+        }
+      }
+    },
+    {
+      "if": { "required": ["temporal"], "properties": { "temporal": { "const": true } } },
+      "then": {
+        "properties": {
+          "passes": {
+            "contains": { "$ref": "#/$defs/depthWriter" },
+            "items": {
+              "if": { "$ref": "#/$defs/depthWriter" },
+              "then": { "properties": { "blend": { "const": "replace" } } }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "depthWriter": { "required": ["depthWrite"], "properties": { "depthWrite": { "const": true } } },
+    "label": {
+      "type": "string", "minLength": 1, "maxLength": 128,
+      "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$"
+    },
+    "file": {
+      "type": "string", "maxLength": 96,
+      "pattern": "^(?!.*\\.\\.)[a-zA-Z0-9][a-zA-Z0-9._-]*$"
+    },
+    "id": { "type": "string", "pattern": "^[a-zA-Z_][a-zA-Z0-9_-]{0,47}$" },
+    "scalar": { "type": "number", "minimum": -1000000, "maximum": 1000000 },
+    "parameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "min", "max", "step", "default"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "label": { "$ref": "#/$defs/label" },
+        "min": { "$ref": "#/$defs/scalar" },
+        "max": { "$ref": "#/$defs/scalar" },
+        "step": { "type": "number", "exclusiveMinimum": 0, "maximum": 2000000 },
+        "default": { "$ref": "#/$defs/scalar" }
+      }
+    },
+    "texture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "width", "height"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "width": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "height": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "history": { "type": "boolean", "default": false },
+        "source": { "$ref": "#/$defs/file", "pattern": "\\.(bin|f32|rgba32f)$" }
+      },
+      "if": { "required": ["source"] },
+      "then": { "properties": { "history": { "const": false } } }
+    },
+    "pass": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "file"],
+      "properties": {
+        "kind": { "enum": ["compute", "mesh", "fullscreen"] },
+        "file": { "$ref": "#/$defs/file", "pattern": "\\.hlsl$" },
+        "stage": { "enum": ["scene", "overlay"], "default": "scene" },
+        "reads": {
+          "type": "array", "maxItems": 8,
+          "items": { "type": "string", "pattern": "^(previous\\.)?[a-zA-Z_][a-zA-Z0-9_-]{0,47}$" }
+        },
+        "write": { "$ref": "#/$defs/id" },
+        "color": { "type": "boolean", "default": false },
+        "depth": { "type": "boolean", "default": false },
+        "blend": { "enum": ["replace", "alpha", "add"], "default": "replace" },
+        "depthTest": { "type": "boolean", "default": false },
+        "depthWrite": { "type": "boolean", "default": false },
+        "vertices": { "type": "integer", "minimum": 3, "maximum": 4194304, "multipleOf": 3, "default": 3 },
+        "instances": { "type": "integer", "minimum": 1, "maximum": 65536, "default": 1 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "compute" } } },
+          "then": {
+            "required": ["write"],
+            "properties": {
+              "stage": { "const": "scene" }, "blend": { "const": "replace" }, "color": { "const": false },
+              "depth": { "const": false }, "depthTest": { "const": false }, "depthWrite": { "const": false }
+            }
+          },
+          "else": { "not": { "required": ["write"] } }
+        },
+        {
+          "if": { "properties": { "kind": { "enum": ["fullscreen", "compute"] } } },
+          "then": { "properties": { "vertices": { "const": 3 }, "instances": { "const": 1 }, "depthWrite": { "const": false } } }
+        },
+        {
+          "if": { "required": ["stage"], "properties": { "stage": { "const": "overlay" } } },
+          "then": {
+            "properties": {
+              "depth": { "const": false }, "depthTest": { "const": false }, "depthWrite": { "const": false },
+              "reads": { "items": { "$ref": "#/$defs/id" } }
+            }
+          }
+        },
+        {
+          "if": { "$ref": "#/$defs/depthWriter" },
+          "then": { "required": ["depthTest"], "properties": { "depthTest": { "const": true } } }
+        },
+        {
+          "if": { "required": ["depth"], "properties": { "depth": { "const": true } } },
+          "then": { "properties": { "depthTest": { "const": false }, "depthWrite": { "const": false } } }
+        }
+      ]
+    }
+  }
+}

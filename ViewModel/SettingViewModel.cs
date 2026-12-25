@@ -719,6 +719,8 @@ namespace WinExSpectrumTest.ViewModel
             _settingsSaveTimer.Tick += OnSaveSettingsTick;
             _settings.Changed += OnSettingsChanged;
             AttachRayscapeCatalog();
+            Service.SonicModes.SonicModeService.Shared.CatalogChanged += OnSonicCatalogChanged;
+            UpdateSonicEditor();
             _owner.FoliaPlayback.Changed += OnFoliaStatusChanged;
             _owner.HdrStatus.Changed += OnHdrStatusChanged;
             _owner.Reconstruction.Changed += OnReconstructionChanged;
@@ -760,6 +762,7 @@ namespace WinExSpectrumTest.ViewModel
             _settingsSaveTimer.Tick -= OnSaveSettingsTick;
             DetachFoliaPluginSubscription();
             Service.RayscapeScenes.RayscapeSceneService.Shared.CatalogChanged -= OnRayscapeCatalogChanged;
+            Service.SonicModes.SonicModeService.Shared.CatalogChanged -= OnSonicCatalogChanged;
             _analyzer.SampleRateChanged -= OnSampleRateChanged;
             _settings.Changed -= OnSettingsChanged;
             _owner.FoliaPlayback.Changed -= OnFoliaStatusChanged;
@@ -778,6 +781,11 @@ namespace WinExSpectrumTest.ViewModel
             }
             if (name is nameof(AppSettings.WindowName) or nameof(AppSettings.TargetDisplayId))
                 return;
+            if (name == nameof(AppSettings.EffectiveSonicSelection))
+            {
+                UpdateSonicEditor();
+                return;
+            }
             if (name == nameof(AppSettings.EffectiveRayscapeSelection))
             {
                 // Catalog updates alone should not write the profile.
@@ -790,7 +798,12 @@ namespace WinExSpectrumTest.ViewModel
                 _settingsSaveTimer.Stop();
                 _settingsSaveTimer.Start();
             }
-            if (name == nameof(SaveSetting.RayscapeParameters)) return;
+            if (name is nameof(SaveSetting.RayscapeParameters) or nameof(SaveSetting.SonicParameters)) return;
+            if (name is nameof(AppSettings.SonicSceneId) or nameof(AppSettings.SonicLayers))
+            {
+                UpdateSonicEditor();
+                return;
+            }
             if (!_applyingQuality && name is (nameof(AppSettings.RefreshRate) or nameof(AppSettings.GpuQuality) or
                 nameof(AppSettings.FoliaMachiGpuQualityOverride) or nameof(AppSettings.FoliaMachiGpuQuality) or
                 nameof(AppSettings.FoliaMachiSamplesPerPixel) or nameof(AppSettings.FoliaMachiMaxBounces)))

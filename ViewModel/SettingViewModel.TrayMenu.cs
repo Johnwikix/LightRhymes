@@ -7,6 +7,7 @@ using WinExSpectrumTest.Effects.Rayscape;
 using WinExSpectrumTest.Effects.Sonic;
 using WinExSpectrumTest.Model;
 using WinExSpectrumTest.Service.RayscapeScenes;
+using WinExSpectrumTest.Service.SonicModes;
 
 namespace WinExSpectrumTest.ViewModel;
 
@@ -30,11 +31,13 @@ public partial class SettingViewModel
             string name = EffectRegistry.GetDisplayName(id);
             if (id == FoliaGpuEffect.EffectId) return name + " · " + CurrentFoliaModeName;
             if (id == RayscapeGpuEffect.EffectId) return name + " · " + CurrentMachiSceneName;
+            if (id == SonicTopographyEffect.EffectId) return SonicSceneMenuTitle;
             return name;
         }
     }
     internal string FoliaSceneMenuTitle => EffectRegistry.GetDisplayName(FoliaGpuEffect.EffectId) + " · " + CurrentFoliaModeName;
     internal string RayscapeSceneMenuTitle => EffectRegistry.GetDisplayName(RayscapeGpuEffect.EffectId) + " · " + CurrentMachiSceneName;
+    internal string SonicSceneMenuTitle => EffectRegistry.GetDisplayName(SonicTopographyEffect.EffectId) + " · " + CurrentSonicName;
     private string CurrentFoliaModeName => ResolveEffectiveFoliaModeName(
         _settings.EffectiveFoliaSelection,
         Service.FoliaPlugins.FoliaModePluginService.Shared.Current,
@@ -82,6 +85,11 @@ public partial class SettingViewModel
             {
                 UpdateFoliaMenuChecks(foliaChildren, lyricMode);
             }
+            else if (item.Tag is SonicTopographyEffect.EffectId && item.Children is { } sonicChildren)
+            {
+                string scene = _settings.EffectiveSonicSelection.Scene?.Package.Manifest.Id ?? "";
+                foreach (var child in sonicChildren) child.IsChecked = child.Tag as string == scene;
+            }
             else if (item.Tag is RayscapeGpuEffect.EffectId && item.Children is { } rayscapeChildren)
             {
                 item.IsEnabled = MachiAvailable;
@@ -108,6 +116,7 @@ public partial class SettingViewModel
         OnPropertyChanged(nameof(ActiveSceneName));
         OnPropertyChanged(nameof(FoliaSceneMenuTitle));
         OnPropertyChanged(nameof(RayscapeSceneMenuTitle));
+        OnPropertyChanged(nameof(SonicSceneMenuTitle));
     }
 
     [RelayCommand]
@@ -182,6 +191,57 @@ public partial class SettingViewModel
 
     internal event System.Action? RayscapeMenuRebuilt;
 
+    internal event System.Action? SonicMenuRebuilt;
+
+    private void RebuildSonicMenu()
+    {
+        if (_sceneMenu == null) return;
+        foreach (var item in _sceneMenu)
+        {
+            if (item.Tag is not SonicTopographyEffect.EffectId) continue;
+            item.Children = CreateSonicSceneMenu();
+            break;
+        }
+        OnPropertyChanged(nameof(SceneMenu));
+        SonicMenuRebuilt?.Invoke();
+    }
+
+    private IEnumerable<SonicPackage> RunnableSonicScenes(SonicCatalog catalog)
+    {
+        foreach (var entry in catalog.Entries)
+            if (catalog.TryGetReady(entry.Id, out var package) && package?.Manifest.Kind == "scene"
+                && (entry.Id == _settings.SonicSceneId || !_settings.IsSonicRequested(entry.Id)))
+                yield return package;
+    }
+
+    private List<MenuModel> CreateSonicSceneMenu()
+    {
+        var items = new List<MenuModel>();
+        AddChoice("", _strings.GetString("SonicBuiltIn"), null);
+        foreach (var package in RunnableSonicScenes(SonicModeService.Shared.Current))
+            AddChoice(package.Manifest.Id, package.Manifest.Name, package);
+        return items;
+
+        void AddChoice(string id, string title, SonicPackage? package)
+        {
+            items.Add(new MenuModel
+            {
+                Title = title,
+                Tag = id,
+                GroupName = "QuickSceneSonic",
+                IsChecked = id == (_settings.EffectiveSonicSelection.Scene?.Package.Manifest.Id ?? ""),
+                AutomationId = "SwitchEffect_" + SonicTopographyEffect.EffectId + "_" + (id == "" ? "terrain" : id),
+                Command = new RelayCommand(() =>
+                {
+                    if (!CanEditSonic) return;
+                    var catalog = SonicModeService.Shared.Current;
+                    if (package != null && (!catalog.TryGetReady(id, out var ready) || !ReferenceEquals(package, ready))) return;
+                    if (_settings.SelectSonicScene(id, catalog)) VisualEffect = SonicTopographyEffect.EffectId;
+                })
+            });
+        }
+    }
+
     private List<string> GetRunnableFoliaModes()
     {
         var list = new List<string>(FoliaSettings.LyricModes.Length + 8);
@@ -212,6 +272,17 @@ public partial class SettingViewModel
         if (_disposed) return;
         switch (EffectRegistry.Resolve(_settings.VisualEffect).Id)
         {
+            case SonicTopographyEffect.EffectId:
+            {
+                if (!CanEditSonic) return;
+                var catalog = SonicModeService.Shared.Current;
+                var ids = new List<string> { "" };
+                foreach (var package in RunnableSonicScenes(catalog)) ids.Add(package.Manifest.Id);
+                // A missing request should survive cycling while no alternate scene is installed.
+                if (ids.Count > 1)
+                    _settings.SelectSonicScene(ResolveNextModeId(ids, _settings.SonicSceneId, direction), catalog);
+                break;
+            }
             case FoliaGpuEffect.EffectId:
             {
                 var modes = GetRunnableFoliaModes();
@@ -246,6 +317,17 @@ public partial class SettingViewModel
                     Tag = id,
                     IconGlyph = GetEffectIconGlyph(id),
                     Children = FoliaSceneMenu,
+                    AutomationId = "SwitchEffect_" + id
+                });
+            }
+            else if (id == SonicTopographyEffect.EffectId)
+            {
+                menu.Add(new MenuModel
+                {
+                    Title = name,
+                    Tag = id,
+                    IconGlyph = GetEffectIconGlyph(id),
+                    Children = CreateSonicSceneMenu(),
                     AutomationId = "SwitchEffect_" + id
                 });
             }

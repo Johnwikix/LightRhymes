@@ -3,10 +3,10 @@
 LightRhymes supports hot-reloadable community lyric modes for **Folia (辞曲新境)**. Modes run in a sandboxed **QuickJS-ng v0.19.0** JavaScript runtime backed by a native C painter (`Spectrum.FoliaScript.dll`) and optional **ps_5_0** HLSL background/post shaders.
 
 ## Directory Layout
-Place each plugin inside your local `FoliaModes` directory (accessible via **Settings → Folia → Community lyric modes → Open folder**):
+Open **Settings → Folia → Community lyric modes → Open folder**. This normally opens `LightRhymes\Plugins\FoliaModes` in Documents. Place each mode in its own folder.
 
 ```text
-FoliaModes/
+LightRhymes/Plugins/FoliaModes/
   my-mode/
     manifest.json
     mode.js

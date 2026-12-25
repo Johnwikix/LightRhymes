@@ -270,6 +270,7 @@ namespace WinExSpectrumTest.Service
             }
             else if (effect == "sonic-topography")
             {
+                runtime.ApplySonicSettings(settings, mergePluginParameters);
                 runtime.SonicTheme = settings.SonicTheme ?? "nocturnal";
                 runtime.SonicAudioIntensity = settings.SonicAudioIntensity;
                 runtime.SonicResponseRange = settings.SonicResponseRange;
@@ -456,6 +457,9 @@ namespace WinExSpectrumTest.Service
                 BarCount = runtime.BarCount,
                 VisualEffect = runtime.VisualEffect == "rayscape" && runtime.PendingEffectFallback is { } previous
                     ? previous : runtime.VisualEffect,
+                SonicSceneId = runtime.SonicSceneId,
+                SonicLayers = [.. runtime.SonicLayers],
+                SonicParameters = runtime.GetSavedSonicParameters(),
                 SonicTheme = runtime.SonicTheme,
                 SonicAudioIntensity = runtime.SonicAudioIntensity,
                 SonicResponseRange = runtime.SonicResponseRange,

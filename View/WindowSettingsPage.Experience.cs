@@ -24,6 +24,8 @@ public sealed partial class WindowSettingsPage
     private readonly Dictionary<string, (int Index, string? Name)> _search = new();
     private long _searchCatalogVersion = -1;
     private Service.RayscapeScenes.RayscapeSceneCatalog? _searchRayscapeCatalog;
+    // A cached search should not pin replaced texture and shader data until the next query.
+    private WeakReference<Service.SonicModes.SonicCatalog>? _searchSonicCatalog;
 
     private void OnUnloaded(object sender, RoutedEventArgs args) => StopMonitoring();
 
@@ -100,16 +102,26 @@ public sealed partial class WindowSettingsPage
         if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
         long currentCatalogVersion = Service.FoliaPlugins.FoliaModePluginService.Shared.Current.Version;
         var scenes = Service.RayscapeScenes.RayscapeSceneService.Shared.Current;
-        if (_search.Count == 0 || _searchCatalogVersion != currentCatalogVersion || !ReferenceEquals(_searchRayscapeCatalog, scenes))
+        var sonic = Service.SonicModes.SonicModeService.Shared.Current;
+        if (_search.Count == 0 || _searchCatalogVersion != currentCatalogVersion
+            || !ReferenceEquals(_searchRayscapeCatalog, scenes) || _searchSonicCatalog == null
+            || !_searchSonicCatalog.TryGetTarget(out var cached) || !ReferenceEquals(cached, sonic))
         {
             _search.Clear();
             _searchCatalogVersion = currentCatalogVersion;
             _searchRayscapeCatalog = scenes;
+            _searchSonicCatalog = new(sonic);
             for (int i = 0; i < SectionSelector.Items.Count; i++) _search[SectionSelector.Items[i].Text] = (i, null);
             AddSearchEntries(0, "Presets", "Effects", "Audio", "Subtitle", "Lyrics", "Cache", "Appearance",
                 "Quality", "Hdr", "Advanced", "Tray");
             AddSearchEntries(1, "Spectrum", "Rotation");
             AddSearchEntries(2, "Sonic");
+            _search[_resources.GetString("SearchSonicCommunity")] = (2, "SonicCommunitySettings");
+            foreach (var entry in sonic.Entries)
+            {
+                _search.TryAdd(entry.Name, (2, "SonicCommunitySettings"));
+                if (entry.Id.Length > 0) _search.TryAdd(entry.Id, (2, "SonicCommunitySettings"));
+            }
             AddSearchEntries(3, "FoliaTheme");
             AddSearchEntries(4, "Environment", "Location", "Board", "Camera", "Dxr");
             _search[_resources.GetString("SearchRendering")] = (0, "RenderExpander");
@@ -155,7 +167,18 @@ public sealed partial class WindowSettingsPage
         return await ShowDialogAsync(dialog) == ContentDialogResult.Primary && ViewModel != null ? list.SelectedIndex : -1;
     }
 
-    private async Task<bool> AskAsync(string key, string message, bool confirm = false)
+    private async void ConfirmSonicTrust(object sender, RoutedEventArgs args) => await RunActionAsync(sender, async () =>
+    {
+        if (sender is not Button { DataContext: WinExSpectrumTest.ViewModel.SonicPackageRow row } ||
+            !row.CanTrust || row.Package is not { } package || ViewModel is not { } vm || !_owner.CanEditWindow(Target)) return;
+        // Confirm the exact bytes displayed, even if a watcher updates the list while the dialog is open.
+        string message = $"{_resources.GetString("SonicTrustWarning")}\n\n{package.Manifest.Id}\nSHA-256\n{package.Hash}";
+        if (await AskAsync("SonicTrustTitle", message, true, "SonicAllow")
+            && ReferenceEquals(vm, ViewModel) && _owner.CanEditWindow(Target))
+            await vm.TrustSonicAsync(row);
+    });
+
+    private async Task<bool> AskAsync(string key, string message, bool confirm = false, string confirmKey = "ApplyChoice")
     {
         if (ViewModel == null || _dialog != null || XamlRoot == null) return false;
         var dialog = new ContentDialog
@@ -164,7 +187,7 @@ public sealed partial class WindowSettingsPage
             CloseButtonText = _resources.GetString(confirm ? "ResetSettingsDialogCancel" : "LyricsCachePickerClose"),
             DefaultButton = ContentDialogButton.Close
         };
-        if (confirm) dialog.PrimaryButtonText = _resources.GetString("ApplyChoice");
+        if (confirm) dialog.PrimaryButtonText = _resources.GetString(confirmKey);
         return await ShowDialogAsync(dialog) == ContentDialogResult.Primary && ViewModel != null;
     }
 

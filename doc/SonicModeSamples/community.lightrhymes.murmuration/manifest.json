@@ -1,0 +1,22 @@
+{
+  "formatVersion": 1,
+  "id": "community.lightrhymes.murmuration",
+  "name": "星群 · Murmuration",
+  "author": "LightRhymes",
+  "version": "1.0.0",
+  "description": "八千余颗星粒绕暗星编织三瓣纽结，频谱拨动各自的轨道。无地形或深度。",
+  "kind": "scene",
+  "parameters": [
+    { "id": "orbit", "label": "公转 · Orbit", "min": 0, "max": 2, "step": 0.05, "default": 1 },
+    { "id": "scatter", "label": "离散 · Scatter", "min": 0, "max": 2, "step": 0.05, "default": 0.8 },
+    { "id": "light", "label": "星光 · Light", "min": 0, "max": 2, "step": 0.05, "default": 1 }
+  ],
+  "textures": [
+    { "id": "flock", "width": 128, "height": 64, "history": true }
+  ],
+  "passes": [
+    { "kind": "compute", "file": "flock.hlsl", "reads": ["previous.flock"], "write": "flock" },
+    { "kind": "fullscreen", "file": "eclipse.hlsl" },
+    { "kind": "mesh", "file": "stars.hlsl", "reads": ["flock", "previous.flock"], "vertices": 6, "instances": 8192, "blend": "add" }
+  ]
+}

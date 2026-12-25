@@ -136,7 +136,7 @@ FOLIA_SCRIPT_EXPORT int32_t FOLIA_SCRIPT_CALL FoliaScript_Compile(
     JS_FreeValue(s->ctx, result);
 
     /* Script-defined entry getters share the deadline with top-level evaluation. */
-    bool rayscape = (s->config.capabilityFlags & FOLIA_CAP_RAYSCAPE) != 0;
+    bool rayscape = (s->config.capabilityFlags & (FOLIA_CAP_RAYSCAPE | FOLIA_CAP_SONIC)) != 0;
     JSValue global = JS_GetGlobalObject(s->ctx);
     JSValue prep = rayscape ? JS_UNDEFINED : JS_GetPropertyStr(s->ctx, global, "onPrepare");
     JSValue frame = JS_IsException(prep) ? JS_UNDEFINED : JS_GetPropertyStr(s->ctx, global, "onFrame");
@@ -161,6 +161,7 @@ FOLIA_SCRIPT_EXPORT int32_t FOLIA_SCRIPT_CALL FoliaScript_Compile(
         JS_FreeValue(s->ctx, prep);
         JS_FreeValue(s->ctx, frame);
         FoliaSetError(s, FOLIA_ERR_MISSING_ENTRY, FOLIA_PHASE_COMPILE, 0, 0, s->scriptFileName,
+            (s->config.capabilityFlags & FOLIA_CAP_SONIC) ? "Required function onFrame(frame, output) is missing." :
             rayscape ? "Required function onFrame(frame, scene) is missing." : "Required function onFrame(frame, painter) is missing.");
         return FOLIA_ERR_MISSING_ENTRY;
     }

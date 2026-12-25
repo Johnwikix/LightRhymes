@@ -147,6 +147,8 @@ internal sealed class FoliaPluginQuarantineStore
     {
         lock (_gate)
         {
+            // Initialization can be refused when a plugin folder points outside the data directory.
+            if (!_loaded && _activeProbes.Probes.Count == 0) return;
             _activeProbes.Probes.Clear();
             TryDeleteFile(_probePath);
         }

@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Threading.Tasks;
-using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using WinExSpectrumTest.Model;
 using WinExSpectrumTest.Service;
@@ -22,40 +21,6 @@ public sealed record RayscapeSceneIssue(string Title, string Details, IAsyncRela
     public bool CanRetry => RetryCommand is not null;
 }
 
-public sealed class RayscapeParameterViewModel : ObservableObject
-{
-    private readonly Action<RayscapeParameterViewModel, float> _commit;
-    private double _value;
-
-    internal RayscapeParameterViewModel(RayscapeParameter parameter, float value,
-        Action<RayscapeParameterViewModel, float> commit)
-    {
-        Label = parameter.Label;
-        Minimum = parameter.Min;
-        Maximum = parameter.Max;
-        Step = parameter.Step;
-        _value = value;
-        _commit = commit;
-    }
-
-    public string Label { get; }
-    public double Minimum { get; }
-    public double Maximum { get; }
-    public double Step { get; }
-    public double Value
-    {
-        get => _value;
-        set
-        {
-            if (!double.IsFinite(value)) return;
-            float next = (float)Math.Clamp(value, Minimum, Maximum);
-            if (next != _value) _commit(this, next);
-        }
-    }
-
-    internal void Sync(float value) => SetProperty(ref _value, (double)value, nameof(Value));
-}
-
 public partial class SettingViewModel
 {
     private RayscapeSceneCatalog? _rayscapeCatalog;
@@ -64,7 +29,7 @@ public partial class SettingViewModel
 
     public ObservableCollection<RayscapeSceneOption> RayscapeSceneOptions { get; } = [];
     public ObservableCollection<RayscapeSceneIssue> RayscapeSceneIssues { get; } = [];
-    public ObservableCollection<RayscapeParameterViewModel> RayscapeParameters { get; } = [];
+    public ObservableCollection<CommunityParameterViewModel> RayscapeParameters { get; } = [];
     public bool HasRayscapeParameters => RayscapeParameters.Count > 0;
     public bool HasRayscapeSceneIssues => RayscapeSceneIssues.Count > 0;
     public bool HasRayscapeSceneInfo => RayscapeSceneInfo.Length > 0;
@@ -218,7 +183,8 @@ public partial class SettingViewModel
             for (int i = 0; i < scene.Manifest.Parameters.Length; i++)
             {
                 int index = i;
-                RayscapeParameters.Add(new(scene.Manifest.Parameters[i], selection.Parameters[i], (editor, value) =>
+                var p = scene.Manifest.Parameters[i];
+                RayscapeParameters.Add(new(p.Label, p.Min, p.Max, p.Step, selection.Parameters[i], (editor, value) =>
                 {
                     // A delayed NumberBox commit may outlive a switch away and back to the same definition.
                     if (!_disposed && _isInitialized && index < RayscapeParameters.Count

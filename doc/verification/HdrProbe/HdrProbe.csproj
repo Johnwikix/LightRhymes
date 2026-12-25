@@ -36,6 +36,7 @@
     <Compile Include="../../../Model/AppSettings.cs;../../../Model/AppSettings.FoliaTheme.cs;../../../Model/AppSettings.FoliaTuning.cs;../../../Model/AppSettings.FoliaScenes.cs;../../../Model/FoliaThemeSettings.cs;../../../Model/MainWindowPlacement.cs;../../../Model/WindowSession.cs;../../../Model/SaveSetting.cs;../../../Model/SaveSetting.FoliaTuning.cs;../../../Model/SaveSetting.FoliaScenes.cs;../../../Manager/SettingsJsonContext.cs;../../../Manager/SettingManager.cs" LinkBase="Settings" />
     <!-- Keep the serialization context and the settings it references together. -->
     <Compile Include="../../../Model/AppSettings.Rayscape.cs;../../../Service/RayscapeScenes/*.cs" LinkBase="Rayscape" />
+    <Compile Include="../../../Model/AppSettings.SonicModes.cs;../../../Service/SonicModes/*.cs;../../../Rendering/ShaderCompiler.Plugin.cs;../../../Rendering/ShaderCompiler.Sonic.cs;../../../Rendering/ShaderIncludeSandbox.cs;../../../Effects/Folia/Scripting/FoliaScriptNative.cs;../../../Effects/Folia/Scripting/FoliaScriptSession.cs" LinkBase="Sonic" />
     <Compile Include="../../../Model/ShortcutSettings.cs;../../../Service/ScenePreset.cs" LinkBase="Settings" />
     <Compile Include="../../../Services/Lyrics/LyricsContent.cs" LinkBase="Lyrics" />
     <PackageReference Include="ComputeSharp" Version="3.2.0" />

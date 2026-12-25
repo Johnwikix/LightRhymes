@@ -129,6 +129,9 @@ namespace WinExSpectrumTest
                 "Folia plugin initial scan failed.");
             var initializingScenes = ObserveInitialScanAsync(Service.RayscapeScenes.RayscapeSceneService.Shared.InitializeAsync(),
                 "Rayscape initial scan failed.");
+            // The window manager also resolves the selection when discovery completes.
+            _ = ObserveInitialScanAsync(Service.SonicModes.SonicModeService.Shared.InitializeAsync(),
+                "Sonic initial scan failed.");
             bool preview = FoliaPlaybackService.PreviewEnabled;
             // Media initialization runs on the worker pool. Starting it alongside
             // settings I/O lets the first effect replay the snapshot on activation.
@@ -249,6 +252,7 @@ namespace WinExSpectrumTest
             {
                 profile.ResolveFoliaSelection(pluginCatalog);
                 profile.ResolveRayscapeSelection(Service.RayscapeScenes.RayscapeSceneService.Shared.Current);
+                profile.ResolveSonicSelection(Service.SonicModes.SonicModeService.Shared.Current);
             }
 
             var dispatcher = DispatcherQueue.GetForCurrentThread();
@@ -307,6 +311,8 @@ namespace WinExSpectrumTest
             // Drain the scene worker before handing over the shared probe files to a waiting launch.
             try { await Service.RayscapeScenes.RayscapeSceneService.Shared.DisposeAsync(); }
             catch (Exception error) { AppLog.Caught(error, "Rayscape scene service shutdown failed."); }
+            try { await Service.SonicModes.SonicModeService.Shared.DisposeAsync(); }
+            catch (Exception error) { AppLog.Caught(error, "Sonic mode service shutdown failed."); }
             try { Program.Instance?.Dispose(); }
             catch (Exception error) { AppLog.Caught(error, "Single-instance shutdown"); }
             if (_analyzer is { } analyzer)

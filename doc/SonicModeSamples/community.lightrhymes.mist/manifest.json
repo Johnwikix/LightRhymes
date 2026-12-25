@@ -1,0 +1,16 @@
+{
+  "formatVersion": 1,
+  "id": "community.lightrhymes.mist",
+  "name": "岚影 · Mist",
+  "author": "LightRhymes",
+  "version": "1.0.0",
+  "description": "根据相机深度给远景染上蓝紫色雾气。没有深度的场景会跳过此层。",
+  "kind": "layer",
+  "parameters": [
+    { "id": "reach", "label": "雾距占远平面比例 · Reach", "min": 0.01, "max": 1, "step": 0.01, "default": 0.24 },
+    { "id": "density", "label": "浓度 · Density", "min": 0, "max": 1, "step": 0.01, "default": 0.55 }
+  ],
+  "passes": [
+    { "kind": "fullscreen", "file": "mist.hlsl", "depth": true, "blend": "alpha" }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "formatVersion": 1,
+  "id": "community.lightrhymes.tideglass",
+  "name": "潮汐玻璃 · Tideglass",
+  "author": "LightRhymes",
+  "version": "1.0.0",
+  "description": "频谱沿玻璃峡谷涌向远处的落日。落日下方的金线勾勒每一层波峰。",
+  "kind": "scene",
+  "near": 0.2,
+  "far": 48,
+  "fov": 54,
+  "temporal": true,
+  "script": "tide.js",
+  "parameters": [
+    { "id": "relief", "label": "峰高 · Relief", "min": 0, "max": 2, "step": 0.05, "default": 1 },
+    { "id": "speed", "label": "流速 · Speed", "min": 0, "max": 3, "step": 0.05, "default": 1 },
+    { "id": "gold", "label": "描金 · Gilding", "min": 0, "max": 2, "step": 0.05, "default": 0.8 }
+  ],
+  "textures": [
+    { "id": "ridge", "width": 257, "height": 129, "history": true }
+  ],
+  "passes": [
+    { "kind": "compute", "file": "tide.hlsl", "reads": ["previous.ridge"], "write": "ridge" },
+    { "kind": "fullscreen", "file": "dusk.hlsl" },
+    {
+      "kind": "mesh", "file": "glass.hlsl", "reads": ["ridge", "previous.ridge"],
+      "vertices": 1536, "instances": 128, "depthTest": true, "depthWrite": true, "blend": "replace"
+    }
+  ]
+}

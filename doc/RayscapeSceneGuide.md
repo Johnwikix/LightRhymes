@@ -4,10 +4,10 @@
 
 ## 安装与发布
 
-在「光迹万象 → 社区场景」打开目录。映律通常使用「文档」下的 `LightRhymes\RayscapeScenes`。每个作品放在一个直接子目录中。下面是[可安装的星轨观测站](RayscapeSceneSamples/community.lightrhymes.observatory/)的目录结构。
+在「光迹万象 → 社区场景」打开目录。映律通常使用「文档」下的 `LightRhymes\Plugins\RayscapeScenes`。每个作品放在一个直接子目录中。下面是[可安装的星轨观测站](RayscapeSceneSamples/community.lightrhymes.observatory/)的目录结构。
 
 ```text
-RayscapeScenes/
+LightRhymes/Plugins/RayscapeScenes/
   community.lightrhymes.observatory/
     manifest.json
     scene.machi.gz

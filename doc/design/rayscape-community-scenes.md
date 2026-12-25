@@ -6,7 +6,7 @@
 
 ## 作者与运行时的接口
 
-每个作品位于用户数据目录 RayscapeScenes 的一个子目录。只读取固定文件名 manifest.json、scene.machi.gz、可选的 scene.js 和 preview.png。安装以清单为准，导出时先完成资源再原子替换清单。清单为 UTF-8 JSON，字段采用 camelCase。坐标单位为米，Blender (x,y,z) 转换为 (x,z,-y)。相机使用眼点和目标点，Y 轴向上。
+每个作品位于用户数据目录下 `Plugins/RayscapeScenes` 的一个直接子目录。只读取固定文件名 manifest.json、scene.machi.gz、可选的 scene.js 和 preview.png。安装以清单为准，导出时先完成资源再原子替换清单。清单为 UTF-8 JSON，字段采用 camelCase。坐标单位为米，Blender (x,y,z) 转换为 (x,z,-y)。相机使用眼点和目标点，Y 轴向上。
 
 ```json
 {

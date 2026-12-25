@@ -907,12 +907,39 @@ static JSValue JsSceneTranslate(JSContext *ctx, JSValueConst self, int argc, JSV
     return ScenePose(ctx, argc, argv, false);
 }
 
+/* Sonic exposes a bounded float4 bank through the existing command ABI. */
+static JSValue JsSonicUniform(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
+{
+    (void)self;
+    FoliaScriptSession *s = (FoliaScriptSession *)JS_GetContextOpaque(ctx);
+    if (!CheckPainterActive(ctx, s)) return JS_EXCEPTION;
+    if (argc != 5) return JS_ThrowTypeError(ctx, "uniform(index, x, y, z, w) requires five arguments.");
+    uint32_t index;
+    if (!FoliaStrictUInt32(ctx, argv[0], &index)) return JS_EXCEPTION;
+    if (index >= s->painter.capacities[2]) return JS_ThrowRangeError(ctx, "Invalid uniform index.");
+    if (!CheckMutationBudget(ctx, &s->painter, 1)) return JS_EXCEPTION;
+    double v[4];
+    for (int i = 0; i < 4; ++i) {
+        if (!FoliaStrictDouble(ctx, argv[i + 1], &v[i])) return JS_EXCEPTION;
+        if (fabs(v[i]) > 1000000.0) return JS_ThrowRangeError(ctx, "Uniform out of range.");
+    }
+    FoliaFloat4 value = { (float)v[0], (float)v[1], (float)v[2], (float)v[3] };
+    s->painter.slices[2][index].rect = value;
+    return JS_UNDEFINED;
+}
+
 bool FoliaRegisterPainterObject(FoliaScriptSession *s)
 {
     JSContext *ctx = s->ctx;
     JSValue obj = JS_NewObject(ctx);
     if (JS_IsException(obj)) return false;
 
+    if (s->config.capabilityFlags & FOLIA_CAP_SONIC) {
+        FoliaDefineMethod(ctx, obj, "uniform", JsSonicUniform, 5);
+        JS_PreventExtensions(ctx, obj);
+        s->painterObj = obj;
+        return true;
+    }
     if (s->config.capabilityFlags & FOLIA_CAP_RAYSCAPE) {
         FoliaDefineMethod(ctx, obj, "rotate", JsSceneRotate, 2);
         FoliaDefineMethod(ctx, obj, "translate", JsSceneTranslate, 4);

@@ -93,6 +93,8 @@ internal sealed unsafe partial class GpuGraphics
         var slot = _frames[_nextFrameIndex]!;
         // Bound resource reuse; SDK-specific synchronization below still lets the next scene run.
         WaitForGpu(slot.RetireFenceValue);
+        if (slot.RetireFenceValue != 0 && _effect is Effects.Sonic.SonicGpuEffect sonic)
+            sonic.CommunityFrameCompleted();
         _frameIndex = _nextFrameIndex;
         ((IBufferedGpuEffect)_effect).SelectFrame(_frameIndex);
         var frame = _temporal!.BeginFrame(elapsed);

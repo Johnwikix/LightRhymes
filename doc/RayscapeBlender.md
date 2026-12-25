@@ -8,7 +8,7 @@
 
 ## 先体验星轨观测站
 
-1. 在映律设置的「光迹万象 → 社区场景」中打开目录。通常是 Windows「文档」下的 `LightRhymes\RayscapeScenes`。
+1. 在映律设置的「光迹万象 → 社区场景」中打开目录。通常是 Windows「文档」下的 `LightRhymes\Plugins\RayscapeScenes`。
 2. 复制整个 [community.lightrhymes.observatory](RayscapeSceneSamples/community.lightrhymes.observatory/) 文件夹进去，让 `manifest.json` 位于该文件夹的第一层。不要再套一层目录。
 3. 在场景列表手动选择「星轨观测站」。可以调整「公转速度」与「星核浮动」。自动选景不会选中社区作品。
 

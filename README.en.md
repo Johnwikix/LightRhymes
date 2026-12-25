@@ -46,6 +46,7 @@
 
 - **Aurora Ring (default)** is a Win2D spectrum widget in SDR. Its palette comes from the album cover provided by SMTC. Beats send ripples through the ring, and the cover pulses with the bass.
 - **Sonic Topography** uses a dedicated D3D12 + ComputeSharp render thread for audio-driven terrain, beat ripples and meteor particles. It supports SDR and HDR10.
+- **Sonic community packages** can replace the terrain with a custom surface or a particle scene, or add layers to a scene. Open the folder under **Sonic Topography → Community scenes and layers**, copy one complete [sample folder](doc/SonicModeSamples/) into it and refresh. Check the source and code before choosing **Review access** to approve that version. Then choose **Use scene** or **Add layer**. See the [installation and authoring guide](doc/SonicModeGuide.md) in Chinese.
 - **Folia** is a D3D12 lyric stage with 18 lyric modes, 5 animated backgrounds and 5 cover filters. It offers cover-derived palettes, preset themes, keyword colors and separate controls for stage font, scale and weight. Fume's geometric background and Diorama's progressive lyric color are enabled by default.
 - **Wenflash** is the default lyric mode for new windows. Words appear in time with the vocals, with optional black-and-white inversion and animated letterboxing. Existing windows keep their selected mode.
 - **Overprint** wraps lyrics around a curve, flips them into view or sends them toward the camera. Colored outlines spread from an accented word as the camera moves in, then pulls back to frame the full line.
@@ -200,6 +201,14 @@ These full 1920×1080 frames come from OBS recordings of LightRhymes. HDR footag
 ---
 
 ## Community
+
+Community plugins live under `LightRhymes\Plugins` in Documents. Copy the complete package folder into the matching subfolder. You can open that subfolder directly from the effect's settings.
+
+| Subfolder | Package type | Authoring guides |
+| --- | --- | --- |
+| `FoliaModes` | Folia lyric modes | [Mode API and samples](doc/FoliaModePluginGuide.md) |
+| `SonicModes` | Sonic Topography scenes and layers | [HLSL and scripting guide](doc/SonicModeGuide.md) (Chinese) · [Five standalone samples](doc/SonicModeSamples/) |
+| `RayscapeScenes` | Rayscape DXR scenes | [Blender tutorial](doc/RayscapeBlender.md) · [Scene format](doc/RayscapeSceneGuide.md) (Chinese) |
 
 Project verification defaults to static checks, builds and offscreen probes. Users perform on-device checks for display, interaction, audio devices and wallpaper. [Verification scope](AGENTS.md) · [Verification records](doc/verification/README.md)
 

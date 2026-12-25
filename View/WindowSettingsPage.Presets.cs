@@ -28,6 +28,7 @@ public sealed partial class WindowSettingsPage
         string key = result switch
         {
             WinExSpectrumTest.ViewModel.SettingViewModel.SceneApplyResult.DxrUnavailable => "MachiRequiresDxr",
+            WinExSpectrumTest.ViewModel.SettingViewModel.SceneApplyResult.SonicFallback => "SonicPartial",
             WinExSpectrumTest.ViewModel.SettingViewModel.SceneApplyResult.PluginMissing => "FoliaPluginStatusMissing",
             WinExSpectrumTest.ViewModel.SettingViewModel.SceneApplyResult.PluginQuarantined => "FoliaPluginStatusQuarantined",
             WinExSpectrumTest.ViewModel.SettingViewModel.SceneApplyResult.PluginIncompatible => "FoliaPluginStatusIncompatible",
@@ -102,7 +103,16 @@ public sealed partial class WindowSettingsPage
     {
         if (await PickFileAsync(".json") is not { } path) return;
         var preset = await Task.Run(() => ScenePresets.Read(path));
-        if (await AskAsync("SceneTitle", EffectRegistry.GetDisplayName(preset.Scene.VisualEffect), true))
+        string message = EffectRegistry.GetDisplayName(preset.Scene.VisualEffect);
+        if (preset.Scene.VisualEffect == "sonic-topography")
+        {
+            // Show exact requested IDs before applying a preset that can activate previously approved code.
+            if (!string.IsNullOrEmpty(preset.Scene.SonicSceneId))
+                message += $"\n{_resources.GetString("SonicScene")} · {preset.Scene.SonicSceneId}";
+            foreach (string id in preset.Scene.SonicLayers ?? [])
+                message += $"\n{_resources.GetString("SonicLayer")} · {id}";
+        }
+        if (await AskAsync("SceneTitle", message, true))
             await ApplySceneAsync(Target, preset.Scene);
     });
 

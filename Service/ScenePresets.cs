@@ -86,6 +86,8 @@ internal static class ScenePresets
             saved.FoliaPluginParameters = null;
         saved.RayscapeParameters = current.VisualEffect == "rayscape"
             ? current.GetSavedRayscapeParameters(current.FoliaMachiScene) : null;
+        saved.SonicParameters = current.VisualEffect == "sonic-topography"
+            ? current.GetSavedSonicParameters(requestedOnly: true) : null;
         DataJsonService.ApplyEffectSettings(scene, saved, current.VisualEffect);
         return DataJsonService.CreateSaveSetting(scene);
     }
@@ -100,6 +102,7 @@ internal static class ScenePresets
         var preset = JsonSerializer.Deserialize(file, SettingsJsonContext.Default.ScenePreset);
         if (preset is not { LightRhymesVersion: 1, Scene: { } scene } ||
             scene.VisualEffect is not ("aurora-ring" or "sonic-topography" or "folia" or "rayscape") ||
+            !AppSettings.ValidSonicPreset(scene) ||
             (scene.VisualEffect == "rayscape" && !AppSettings.BuiltInRayscapeScenes.Contains(scene.FoliaMachiScene)
                 && !RayscapeScenes.RayscapeManifestReader.ValidId(scene.FoliaMachiScene)) ||
             scene.FoliaLyricMode is "machi" or "still" ||

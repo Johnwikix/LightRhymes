@@ -997,4 +997,33 @@ CPU 工作 {3:F2} ms | Present {4:F2} ms | GPU 等待 {5:F2} ms
   <data name="RayscapePreviousCrash" xml:space="preserve"><value>上次加载此版本时应用意外退出。请检查文件后再重试。</value></data>
   <data name="SearchRayscapeCommunity" xml:space="preserve"><value>社区场景</value></data>
   <data name="RayscapeRefreshError" xml:space="preserve"><value>无法刷新社区场景。请检查目录权限后重试。</value></data>
+  <data name="SonicCommunitySettings.Header" xml:space="preserve"><value>社区场景与效果层</value></data>
+  <data name="SonicComposition.Header" xml:space="preserve"><value>当前窗口</value></data>
+  <data name="SonicComposition.Description" xml:space="preserve"><value>选择一个主场景，最多叠加四个效果层。每个渲染阶段内按下列顺序执行。</value></data>
+  <data name="SonicUseTerrain.Content" xml:space="preserve"><value>切回内置地形</value></data>
+  <data name="SonicUp.Content" xml:space="preserve"><value>上移</value></data>
+  <data name="SonicDown.Content" xml:space="preserve"><value>下移</value></data>
+  <data name="SonicRemove.Content" xml:space="preserve"><value>移除</value></data>
+  <data name="SonicInstallHint.Text" xml:space="preserve"><value>将每个完整的作品文件夹复制到此目录，再刷新列表。只授权来源可信的代码。</value></data>
+  <data name="SonicSelect.Content" xml:space="preserve"><value>使用场景</value></data>
+  <data name="SonicAdd.Content" xml:space="preserve"><value>添加效果层</value></data>
+  <data name="SonicTrust.Content" xml:space="preserve"><value>查看授权</value></data>
+  <data name="SonicRevoke.Content" xml:space="preserve"><value>撤销授权</value></data>
+  <data name="SonicBuiltIn" xml:space="preserve"><value>内置地形</value></data>
+  <data name="SonicLayers" xml:space="preserve"><value>效果层</value></data>
+  <data name="SonicScene" xml:space="preserve"><value>主场景</value></data>
+  <data name="SonicLayer" xml:space="preserve"><value>效果层</value></data>
+  <data name="SonicPartial" xml:space="preserve"><value>部分选择暂不可用。请在「社区场景与效果层」中查看详情。</value></data>
+  <data name="SonicLayerSkipped" xml:space="preserve"><value>暂不可用，已跳过此层。恢复后会自动启用。</value></data>
+  <data name="SonicTerrainFallback" xml:space="preserve"><value>暂不可用，当前显示内置地形。恢复后会自动切回。</value></data>
+  <data name="SonicNoDepth" xml:space="preserve"><value>主场景未提供深度数据，已跳过此层。</value></data>
+  <data name="SonicPrevious" xml:space="preserve"><value>已授权的旧版</value></data>
+  <data name="SonicTrusted" xml:space="preserve"><value>已授权</value></data>
+  <data name="SonicPending" xml:space="preserve"><value>待授权</value></data>
+  <data name="SonicActionFailed" xml:space="preserve"><value>无法更新社区作品。请检查目录权限后重试。</value></data>
+  <data name="SearchSonicCommunity" xml:space="preserve"><value>音域回响 · 社区场景 · 效果层 · 插件 · 授权</value></data>
+  <data name="SonicTrustTitle" xml:space="preserve"><value>允许运行此版本？</value></data>
+  <data name="SonicTrustWarning" xml:space="preserve"><value>此作品可运行着色器和脚本，可能导致显卡无响应或应用崩溃。请仅授权可信来源。授权只适用于下方哈希对应的版本，对所有窗口生效。已选用该作品的窗口可能立即开始运行。</value></data>
+  <data name="SonicAllow" xml:space="preserve"><value>授权此版本</value></data>
+  <data name="SonicVersionChanged" xml:space="preserve"><value>版本或状态已变更，此次操作未生效。请核对当前版本和哈希后重试。</value></data>
 </root>

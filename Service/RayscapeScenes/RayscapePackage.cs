@@ -80,9 +80,11 @@ internal static partial class RayscapePackage
 
     private static FileStream Open(string directory, string name, int limit)
     {
-        // OPEN_REPARSE_POINT applies only to the last component. Hold the two directories
-        // without delete/write sharing until the data handle is bound to the checked file.
-        using var root = OpenWithoutLinks(Path.GetDirectoryName(directory)!, directory: true);
+        // OPEN_REPARSE_POINT only covers the last component. Pin Plugins, the category
+        // and the package until the data handle is bound to the checked file.
+        string category = Path.GetDirectoryName(directory)!;
+        using var plugins = OpenWithoutLinks(Path.GetDirectoryName(category)!, directory: true);
+        using var root = OpenWithoutLinks(category, directory: true);
         using var package = OpenWithoutLinks(directory, directory: true);
         var handle = OpenWithoutLinks(Path.Combine(directory, name), directory: false);
         try
@@ -99,11 +101,12 @@ internal static partial class RayscapePackage
         }
     }
 
-    private static SafeFileHandle OpenWithoutLinks(string path, bool directory)
+    internal static SafeFileHandle OpenWithoutLinks(string path, bool directory, bool allowChildRename = false)
     {
         const uint GenericRead = 0x80000000, OpenExisting = 3;
         const uint OpenReparsePoint = 0x00200000, BackupSemantics = 0x02000000, SequentialScan = 0x08000000;
-        var handle = CreateFileW(path, GenericRead, directory ? FileShare.Read : FileShare.Read | FileShare.Delete,
+        FileShare share = directory ? (allowChildRename ? FileShare.ReadWrite : FileShare.Read) : FileShare.Read | FileShare.Delete;
+        var handle = CreateFileW(path, GenericRead, share,
             0, OpenExisting, OpenReparsePoint | (directory ? BackupSemantics : SequentialScan), 0);
         try
         {

@@ -18,6 +18,8 @@ namespace WinExSpectrumTest.Manager
     [JsonSerializable(typeof(Services.Lyrics.LyricsCacheEntry))]
     [JsonSerializable(typeof(FoliaPluginManifest))]
     [JsonSerializable(typeof(Service.RayscapeScenes.RayscapeManifest))]
+    [JsonSerializable(typeof(Service.SonicModes.SonicManifest))]
+    [JsonSerializable(typeof(Service.SonicModes.SonicTrustState))]
     [JsonSerializable(typeof(FoliaPluginCapabilities))]
     [JsonSerializable(typeof(FoliaPluginRenderOptions))]
     [JsonSerializable(typeof(FoliaPluginShaderManifest))]

@@ -10,4 +10,4 @@ Official sample template ported 1:1 from LightRhymes' former native `tilt` lyric
 - Host-provided shared background, bottom subtitle, and AnimatePresence-style line handoff
 
 ## Install
-Copy this folder into `%LOCALAPPDATA%\LightRhymes\FoliaModes\tilt` (or the app's configured plugin folder) and refresh the community modes list in Settings.
+Open **Settings → Folia → Community lyric modes → Open folder**. Copy the entire `tilt` folder there and click **Refresh**. The manifest normally ends up at `LightRhymes\Plugins\FoliaModes\tilt\manifest.json` in Documents.

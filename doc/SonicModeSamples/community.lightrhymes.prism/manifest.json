@@ -1,0 +1,15 @@
+{
+  "formatVersion": 1,
+  "id": "community.lightrhymes.prism",
+  "name": "棱镜 · Prism",
+  "author": "LightRhymes",
+  "version": "1.0.0",
+  "description": "从上一层的画面分离红蓝色边，低音增强画面边缘的色散。",
+  "kind": "layer",
+  "parameters": [
+    { "id": "spread", "label": "色散 · Dispersion", "min": 0, "max": 12, "step": 0.25, "default": 3 }
+  ],
+  "passes": [
+    { "kind": "fullscreen", "stage": "overlay", "file": "prism.hlsl", "color": true }
+  ]
+}

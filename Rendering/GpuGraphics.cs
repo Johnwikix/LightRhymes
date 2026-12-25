@@ -8,6 +8,7 @@ using Vortice.Direct3D;
 using Vortice.Direct3D12;
 using Vortice.DXGI;
 using WinExSpectrumTest.Audio;
+using WinExSpectrumTest.Effects.Sonic;
 using WinExSpectrumTest.Model;
 
 namespace WinExSpectrumTest.Rendering;
@@ -407,6 +408,8 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             inactiveMachi.ConfigureMachi(default, ReconstructionMode.Off, options.DlssPreset, inactiveMachi.RequestedMachiDenoising);
         }
         _unsupportedScale = false;
+        if (_activeMode >= ReconstructionMode.XeSS && _effect is SonicGpuEffect { AllowsTemporal: false })
+            _activeMode = ReconstructionMode.Fxaa;
         ConfigureTemporal(options.DlssPreset, in size);
         if (_activeMode >= ReconstructionMode.XeSS && _temporal == null) _activeMode = ReconstructionMode.Fxaa;
 
@@ -445,6 +448,14 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
         if (_effect is ITemporalGpuEffect temporal) temporal.ConfigureTemporal(_temporal != null);
         ConfigurePipeline(options.Detail);
         _effect.Resize(size);
+        if (_effect is SonicGpuEffect { RestoreRequired: true })
+        {
+            // Re-evaluate depth, motion, buffer count and SR for the surviving graph or built-in.
+            // Each failed attempt removes one graph (candidate first, then previous).
+            CreateSceneResources(options, size);
+            return;
+        }
+        if (_effect is SonicGpuEffect sonic) sonic.BindTargets(_primaryScene!, _secondScene, _reconstructed);
         _size = size;
         _device.CreateRenderTargetView(_scene, null, Rtv(2));
         if (_secondScene != null) _device.CreateRenderTargetView(_secondScene, null, Rtv(5));
@@ -567,10 +578,13 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
         LastGpuWaitMilliseconds = 0;
         _effect.SetHdrOutput(_hdr, white, peak);
         bool ownsReconstruction = StageOwnsReconstruction;
-        if (_reconstructionDirty || _stageOwnsReconstruction != ownsReconstruction ||
+        var sonic = _effect as SonicGpuEffect;
+        bool switchSonic = sonic?.PollCommunity() == true;
+        if (switchSonic || _reconstructionDirty || _stageOwnsReconstruction != ownsReconstruction ||
             (ownsReconstruction && _effect is IMachiRenderEffect stage && _machiDenoising != stage.RequestedMachiDenoising))
         {
             WaitForGpu();
+            if (switchSonic) sonic!.BeginCommunitySwitch();
             CreateSceneResources(_options);
             ResetHistory();
         }
@@ -655,6 +669,7 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
     {
         _resetGeneration = true;
         _temporal?.Reset();
+        if (_effect is SonicGpuEffect sonic) sonic.ResetCommunityHistory();
         if (_effect is IMachiRenderEffect machi) machi.ResetMachiHistory();
     }
 
@@ -681,6 +696,7 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
         CommitAntialiasTiming(rendered);
         bool presented = PresentSynchronizedRealFrame();
         WaitForGpu(rendered);
+        if (_effect is SonicGpuEffect sonic) sonic.CommunityFrameCompleted();
         if (presented && _effect is IMachiRenderEffect machi) machi.MachiFramePresented();
         return presented;
     }
@@ -926,7 +942,12 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             $"GPU graphics disposed: total={totalMs:F1}ms, detach={detachMs:F1}ms, drain={drainMs:F1}ms, effect={effectMs:F1}ms, lease={leaseMs:F1}ms."));
     }
 
-    internal void InvalidateDevice() => _deviceLease?.Invalidate();
+    internal void InvalidateDevice(Exception error, ref string? previousSonicFailure)
+    {
+        // Include failures in Present, Signal and draining, even after the startup probe ended.
+        previousSonicFailure = (_effect as SonicGpuEffect)?.CommunityDeviceFailure(error, previousSonicFailure);
+        _deviceLease?.Invalidate();
+    }
 
     internal static void DisposeResource(IDisposable? resource)
     {

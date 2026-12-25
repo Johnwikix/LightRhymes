@@ -1,0 +1,16 @@
+{
+  "formatVersion": 1,
+  "id": "community.lightrhymes.halo",
+  "name": "星晷 · Halo",
+  "author": "LightRhymes",
+  "version": "1.0.0",
+  "description": "沿表盘分布的 128 束刻度，每束读取四个频段。仅叠加发光部分。",
+  "kind": "layer",
+  "parameters": [
+    { "id": "radius", "label": "半径 · Radius", "min": 0.05, "max": 0.45, "step": 0.01, "default": 0.35 },
+    { "id": "glow", "label": "亮度 · Glow", "min": 0, "max": 2, "step": 0.05, "default": 0.6 }
+  ],
+  "passes": [
+    { "kind": "mesh", "stage": "overlay", "file": "halo.hlsl", "vertices": 6, "instances": 128, "blend": "add" }
+  ]
+}

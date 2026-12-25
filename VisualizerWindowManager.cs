@@ -61,6 +61,7 @@ internal sealed partial class VisualizerWindowManager
         StartupTiming.MarkDisplaysStarted();
         Service.FoliaPlugins.FoliaModePluginService.Shared.CatalogChanged += OnFoliaPluginCatalogChanged;
         Service.RayscapeScenes.RayscapeSceneService.Shared.CatalogChanged += OnRayscapeCatalogChanged;
+        Service.SonicModes.SonicModeService.Shared.CatalogChanged += OnSonicCatalogChanged;
         var pluginCatalog = Service.FoliaPlugins.FoliaModePluginService.Shared.Current;
         foreach (AppSettings profile in settings)
             profile.ResolveFoliaSelection(pluginCatalog);
@@ -147,6 +148,7 @@ internal sealed partial class VisualizerWindowManager
     {
         settings.ResolveFoliaSelection(Service.FoliaPlugins.FoliaModePluginService.Shared.Current);
         settings.ResolveRayscapeSelection(Service.RayscapeScenes.RayscapeSceneService.Shared.Current);
+        settings.ResolveSonicSelection(Service.SonicModes.SonicModeService.Shared.Current);
         var window = new MainWindow(settings, this, _analyzer);
         try
         {
@@ -517,6 +519,19 @@ internal sealed partial class VisualizerWindowManager
             window.Settings.ResolveRayscapeSelection(catalog);
     }
 
+    private void OnSonicCatalogChanged(Service.SonicModes.SonicCatalog catalog)
+    {
+        if (App.IsExiting) return;
+        if (!_dispatcher.HasThreadAccess)
+        {
+            _dispatcher.TryEnqueue(() => OnSonicCatalogChanged(catalog));
+            return;
+        }
+        if (!ReferenceEquals(catalog, Service.SonicModes.SonicModeService.Shared.Current)) return;
+        foreach (var window in _windows)
+            window.Settings.ResolveSonicSelection(catalog);
+    }
+
     private void OnDisplaysChanged(object? sender, EventArgs args)
     {
         ReconcileDisplays();
@@ -586,6 +601,7 @@ internal sealed partial class VisualizerWindowManager
             _settingsWindow = null;
             Service.FoliaPlugins.FoliaModePluginService.Shared.CatalogChanged -= OnFoliaPluginCatalogChanged;
             Service.RayscapeScenes.RayscapeSceneService.Shared.CatalogChanged -= OnRayscapeCatalogChanged;
+            Service.SonicModes.SonicModeService.Shared.CatalogChanged -= OnSonicCatalogChanged;
             _displays.Changed -= OnDisplaysChanged;
             RunCleanup(_displays.Dispose, "Display watcher shutdown");
             foreach (MainWindow window in _windows)

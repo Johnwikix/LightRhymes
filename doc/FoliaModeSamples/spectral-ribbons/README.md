@@ -9,4 +9,4 @@ Full-featured reference plugin for LightRhymes **Folia (辞曲新境)** demonstr
 - All 4 typed parameters: `slider`, `toggle`, `choice`, and `color`
 
 ## Install
-Copy this folder into `%LOCALAPPDATA%\LightRhymes\FoliaModes\spectral-ribbons` and click **Refresh** under **Community lyric modes**.
+Open **Settings → Folia → Community lyric modes → Open folder**. Copy the entire `spectral-ribbons` folder there and click **Refresh**. The manifest normally ends up at `LightRhymes\Plugins\FoliaModes\spectral-ribbons\manifest.json` in Documents.

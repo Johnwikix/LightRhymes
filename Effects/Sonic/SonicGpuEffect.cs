@@ -7,6 +7,10 @@ using Vortice.Direct3D12;
 using Vortice.DXGI;
 using WinExSpectrumTest.Rendering;
 using WinExSpectrumTest.Model;
+using WinExSpectrumTest.Audio;
+using WinExSpectrumTest.Effects.Sonic.Community;
+using System.Runtime.InteropServices;
+using System.Numerics;
 
 namespace WinExSpectrumTest.Effects.Sonic;
 
@@ -43,7 +47,42 @@ internal sealed unsafe partial class SonicGpuEffect(AppSettings settings) : IGpu
     private bool _depthReadable { get => _buffer.DepthReadable; set => _buffer.DepthReadable = value; }
     private bool _copyHistory;
     private TemporalFrame _frame;
-    public TemporalCamera Camera => new(NearPlane, FarPlane, SonicTopographyEffect.FieldOfViewY * (MathF.PI / 180));
+    public TemporalCamera Camera => _community?.Active?.Selection.Scene?.Package.Manifest is { } scene
+        ? new(scene.Near, scene.Far, scene.Fov * (MathF.PI / 180))
+        : new(NearPlane, FarPlane, SonicTopographyEffect.FieldOfViewY * (MathF.PI / 180));
+    private SpectrumAnalyzer _analyzer = null!;
+    private SonicRuntime? _community;
+    private ID3D12Resource? _firstTarget, _secondTarget, _overlayTarget;
+    internal bool AllowsTemporal => _community?.Configuring?.SupportsTemporal ?? true;
+    internal bool RestoreRequired => _community?.RestoreRequired == true;
+    public bool CanPresentFrame => _community?.Active?.Faulted != true;
+    internal bool CommunityActive => _community?.Active != null;
+    internal bool PollCommunity()
+    {
+        var selection = settings.EffectiveSonicSelection;
+        if (_community == null && selection.IsBuiltIn) return false;
+        _community ??= new SonicRuntime(_device);
+        return _community.Poll(selection);
+    }
+
+    internal void BeginCommunitySwitch()
+    {
+        _community!.BeginSwitch(settings.EffectiveSonicSelection);
+        _copyHistory = true;
+    }
+
+    internal void BindTargets(ID3D12Resource first, ID3D12Resource? second, ID3D12Resource? overlay)
+    {
+        _firstTarget = first;
+        _secondTarget = second;
+        _overlayTarget = overlay;
+    }
+
+    internal void CommunityFrameCompleted() => _community?.Active?.OnCompleted();
+    internal void ResetCommunityHistory() => _community?.Active?.ResetHistory();
+    internal string? CommunityDeviceFailure(Exception error, string? previous) =>
+        _community?.Active?.DeviceFailure(error, previous);
+    private ID3D12Resource SceneTarget => (_frameIndex == 0 ? _firstTarget : _secondTarget)!;
     public ID3D12Resource Depth => _depth!;
     public ID3D12Resource Motion => _motion!;
     public ID3D12Resource Reactive => _reactive!;
@@ -84,6 +123,8 @@ internal sealed unsafe partial class SonicGpuEffect(AppSettings settings) : IGpu
     public void Initialize(in GpuEffectServices services)
     {
         _device = services.Device;
+        _analyzer = services.Analyzer;
+        if (!settings.EffectiveSonicSelection.IsBuiltIn) PollCommunity();
         // The fixed raster PSOs and ComputeSharp height field are independent.
         // Overlap their cold setup while the host prepares its presentation resources.
         bool prepareHeightField = services.InitialDetail > 0 && !SonicTopographyEffect.IsHeightFieldPipelineReady(services.Compute);
@@ -125,6 +166,7 @@ internal sealed unsafe partial class SonicGpuEffect(AppSettings settings) : IGpu
     {
         FinishRasterPreparation();
         bool inputChanged = _size.Width != size.Width || _size.Height != size.Height;
+        var depthFormat = _community?.Configuring?.ReadsDepth == true ? Format.R32_Typeless : Format.D32_Float;
         for (int i = 0; i < _buffers.Length; i++)
         {
             SelectFrame(i);
@@ -139,12 +181,16 @@ internal sealed unsafe partial class SonicGpuEffect(AppSettings settings) : IGpu
                 _depthReadable = false;
                 continue;
             }
-            if (_depth == null || inputChanged)
+            if (_depth == null || inputChanged || _depth.Description.Format != depthFormat)
             {
                 var replacement = _device.CreateCommittedResource(new HeapProperties(HeapType.Default), HeapFlags.None,
-                    ResourceDescription.Texture2D(Format.D32_Float, (uint)size.Width, (uint)size.Height, 1, 1, 1, 0, ResourceFlags.AllowDepthStencil),
+                    ResourceDescription.Texture2D(depthFormat, (uint)size.Width, (uint)size.Height, 1, 1, 1, 0, ResourceFlags.AllowDepthStencil),
                     ResourceStates.DepthWrite, new ClearValue(Format.D32_Float, 1, 0));
-                _device.CreateDepthStencilView(replacement, null, _dsv.GetCPUDescriptorHandleForHeapStart() + i * _dsvStride);
+                _device.CreateDepthStencilView(replacement, new DepthStencilViewDescription
+                {
+                    Format = Format.D32_Float,
+                    ViewDimension = DepthStencilViewDimension.Texture2D
+                }, _dsv.GetCPUDescriptorHandleForHeapStart() + i * _dsvStride);
                 GpuGraphics.DisposeResource(_depth);
                 _depth = replacement;
                 _depthReadable = false;
@@ -162,6 +208,7 @@ internal sealed unsafe partial class SonicGpuEffect(AppSettings settings) : IGpu
         }
         _size = size;
         SelectFrame(0);
+        _community?.Configure(size, _frameCount, _temporal);
     }
 
     public void ConfigureTemporal(bool enabled)
@@ -248,6 +295,12 @@ internal sealed unsafe partial class SonicGpuEffect(AppSettings settings) : IGpu
 
     public void PrepareFrame(double elapsedSeconds, int detail)
     {
+        var active = _community?.Active;
+        if (active is { HasScene: true })
+        {
+            active.Update(_analyzer, _frameIndex, elapsedSeconds, _frame, Camera, []);
+            return;
+        }
         _simulation.Update(elapsedSeconds);
         _simulation.PrepareHeightField(detail, _frameIndex);
         // .NET 10: persistently mapped storage and stack constants avoid per-frame managed buffers.
@@ -269,24 +322,32 @@ internal sealed unsafe partial class SonicGpuEffect(AppSettings settings) : IGpu
         _constantData[27] = new float4(_size.Width, _size.Height, Math.Min(1, reactive * 2), _temporal ? 1 : 0);
         _constantData[28] = new float4(NearPlane, FarPlane, 0, 0);
         current.CopyTo(_previousData);
+        active?.Update(_analyzer, _frameIndex, elapsedSeconds, _frame, Camera,
+            MemoryMarshal.Cast<float4, Vector4>(current[..4]));
     }
 
     public void RecordScene(ID3D12GraphicsCommandList commands, CpuDescriptorHandle target)
     {
         // Height history is shared safely: every scene list executes in order on the scene queue.
         // SR only consumes the selected slot's depth/motion/reactive textures, never this history.
-        if (_temporal && (_copyHistory || _frame.Reset)) CopyHistory(commands, ResourceStates.UnorderedAccess);
-        commands.ResourceBarrierTransition(_field!, ResourceStates.UnorderedAccess, ResourceStates.NonPixelShaderResource);
+        var active = _community?.Active;
+        bool builtin = active is not { HasScene: true };
+        if (builtin)
+        {
+            if (_temporal && (_copyHistory || _frame.Reset)) CopyHistory(commands, ResourceStates.UnorderedAccess);
+            commands.ResourceBarrierTransition(_field!, ResourceStates.UnorderedAccess, ResourceStates.NonPixelShaderResource);
+        }
         if (_depthReadable) commands.ResourceBarrierTransition(_depth!, ResourceStates.NonPixelShaderResource, ResourceStates.DepthWrite);
         var depth = _dsv.GetCPUDescriptorHandleForHeapStart() + _frameIndex * _dsvStride;
-        var background = _simulation.BackgroundColor;
+        var background = builtin ? _simulation.BackgroundColor : default;
         commands.ClearRenderTargetView(target, new Vortice.Mathematics.Color4(background.X, background.Y, background.Z, 1));
         commands.ClearDepthStencilView(depth, ClearFlags.Depth, 1, 0);
         commands.OMSetRenderTargets(target, depth);
+        CpuDescriptorHandle motion = default, reactive = default;
         if (_temporal)
         {
-            var motion = _temporalRtv.GetCPUDescriptorHandleForHeapStart() + _frameIndex * 2 * _rtvStride;
-            var reactive = motion + _rtvStride;
+            motion = _temporalRtv.GetCPUDescriptorHandleForHeapStart() + _frameIndex * 2 * _rtvStride;
+            reactive = motion + _rtvStride;
             commands.ResourceBarrierTransition(_motion!, ResourceStates.NonPixelShaderResource, ResourceStates.RenderTarget);
             commands.ResourceBarrierTransition(_reactive!, ResourceStates.NonPixelShaderResource, ResourceStates.RenderTarget);
             commands.ClearRenderTargetView(motion, default);
@@ -294,26 +355,30 @@ internal sealed unsafe partial class SonicGpuEffect(AppSettings settings) : IGpu
             ReadOnlySpan<CpuDescriptorHandle> targets = stackalloc CpuDescriptorHandle[3] { target, motion, reactive };
             commands.OMSetRenderTargets(3, targets, false, depth);
         }
-        commands.RSSetViewport(0, 0, _size.Width, _size.Height, 0, 1);
-        commands.RSSetScissorRect(_size.Width, _size.Height);
-        commands.SetDescriptorHeaps(_srv);
-        commands.SetGraphicsRootSignature(_root);
-        commands.SetGraphicsRootConstantBufferView(0, _buffer.Upload!.GPUVirtualAddress);
-        commands.SetGraphicsRootDescriptorTable(1, _srv.GetGPUDescriptorHandleForHeapStart() + _frameIndex * 2 * _srvStride);
-        commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
-        commands.SetPipelineState(_temporal ? _temporalTerrain! : _terrain);
-        uint grid = (uint)_fieldOwner!.Width;
-        commands.DrawInstanced(30, grid * grid, 0, 0);
+        if (builtin)
+        {
+            commands.RSSetViewport(0, 0, _size.Width, _size.Height, 0, 1);
+            commands.RSSetScissorRect(_size.Width, _size.Height);
+            commands.SetDescriptorHeaps(_srv);
+            commands.SetGraphicsRootSignature(_root);
+            commands.SetGraphicsRootConstantBufferView(0, _buffer.Upload!.GPUVirtualAddress);
+            commands.SetGraphicsRootDescriptorTable(1, _srv.GetGPUDescriptorHandleForHeapStart() + _frameIndex * 2 * _srvStride);
+            commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+            commands.SetPipelineState(_temporal ? _temporalTerrain! : _terrain);
+            uint grid = (uint)_fieldOwner!.Width;
+            commands.DrawInstanced(30, grid * grid, 0, 0);
+        }
+        active?.Record(commands, false, _frameIndex, SceneTarget, target, _depth!, depth, motion, reactive);
         if (!_temporal) RecordOverlay(commands, target);
         else
         {
             commands.ResourceBarrierTransition(_depth!, ResourceStates.DepthWrite, ResourceStates.NonPixelShaderResource);
             commands.ResourceBarrierTransition(_motion!, ResourceStates.RenderTarget, ResourceStates.NonPixelShaderResource);
             commands.ResourceBarrierTransition(_reactive!, ResourceStates.RenderTarget, ResourceStates.NonPixelShaderResource);
-            CopyHistory(commands, ResourceStates.NonPixelShaderResource);
+            if (builtin) CopyHistory(commands, ResourceStates.NonPixelShaderResource);
         }
         _depthReadable = _temporal;
-        commands.ResourceBarrierTransition(_field!, ResourceStates.NonPixelShaderResource, ResourceStates.UnorderedAccess);
+        if (builtin) commands.ResourceBarrierTransition(_field!, ResourceStates.NonPixelShaderResource, ResourceStates.UnorderedAccess);
     }
 
     private void CopyHistory(ID3D12GraphicsCommandList commands, ResourceStates fieldState)
@@ -328,7 +393,13 @@ internal sealed unsafe partial class SonicGpuEffect(AppSettings settings) : IGpu
 
     public void RecordOverlay(ID3D12GraphicsCommandList commands, CpuDescriptorHandle target)
     {
-        if (_vertexCount == 0) return;
+        var active = _community?.Active;
+        if (_vertexCount > 0 && active is not { HasScene: true }) RecordParticles(commands, target);
+        active?.Record(commands, true, _frameIndex, _overlayTarget ?? SceneTarget, target, _depth!, default);
+    }
+
+    private void RecordParticles(ID3D12GraphicsCommandList commands, CpuDescriptorHandle target)
+    {
         commands.SetGraphicsRootSignature(_particleRoot);
         commands.RSSetViewport(0, 0, _temporal ? _size.OutputWidth : _size.Width, _temporal ? _size.OutputHeight : _size.Height, 0, 1);
         commands.RSSetScissorRect(_temporal ? _size.OutputWidth : _size.Width, _temporal ? _size.OutputHeight : _size.Height);
@@ -362,6 +433,7 @@ internal sealed unsafe partial class SonicGpuEffect(AppSettings settings) : IGpu
     {
         if (_disposed) return;
         _disposed = true;
+        GpuGraphics.DisposeResource(_community);
         // A constructor failure can reach here before Resize acquires the pipelines.
         // Keep the borrowed D3D12 device and every completed PSO alive until the task exits.
         try { FinishRasterPreparation(); }

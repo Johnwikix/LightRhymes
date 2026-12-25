@@ -157,6 +157,7 @@ internal sealed class GpuRenderer
     private void Run()
     {
         GpuGraphics? graphics = null;
+        string? previousSonicFailure = null;
         GpuFramePacer? pacer = null;
         EffectDescriptor? activeEffect = null;
         long previous = Stopwatch.GetTimestamp();
@@ -200,7 +201,7 @@ internal sealed class GpuRenderer
                     catch (Exception ex)
                     {
                         App.WriteCrashLog("GPU pause recovery", ex.Message, ex);
-                        graphics?.InvalidateDevice();
+                        graphics?.InvalidateDevice(ex, ref previousSonicFailure);
                         try { graphics?.Dispose(); }
                         catch (Exception cleanup) { App.WriteCrashLog("GPU recovery", cleanup.Message, cleanup); }
                         graphics = null;
@@ -227,7 +228,7 @@ internal sealed class GpuRenderer
                     catch (Exception ex)
                     {
                         App.WriteCrashLog("GPU inactive recovery", ex.Message, ex);
-                        graphics?.InvalidateDevice();
+                        graphics?.InvalidateDevice(ex, ref previousSonicFailure);
                         try { graphics?.Dispose(); }
                         catch (Exception cleanup) { App.WriteCrashLog("GPU recovery", cleanup.Message, cleanup); }
                         graphics = null;
@@ -377,7 +378,7 @@ internal sealed class GpuRenderer
                     PublishMachiStatus(MachiFrameStatus.Failed);
                     Publish(HdrOutputMode.Failed);
                     App.WriteCrashLog("GPU renderer", ex.Message, ex);
-                    graphics?.InvalidateDevice();
+                    graphics?.InvalidateDevice(ex, ref previousSonicFailure);
                     try { graphics?.Dispose(); }
                     catch (Exception cleanup) { App.WriteCrashLog("GPU recovery", cleanup.Message, cleanup); }
                     graphics = null;

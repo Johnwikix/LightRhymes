@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
 using System.Threading;
-using Windows.Storage;
+using ApplicationData = Windows.Storage.ApplicationData;
 
 namespace WinExSpectrumTest.Service;
 
@@ -29,9 +29,27 @@ internal static class UserDataPaths
     internal static string SettingsDirectory => Path.Combine(RootDirectory, "Settings");
     internal static string PresetsDirectory => Path.Combine(RootDirectory, "Presets");
     internal static string MyLyricsDirectory => Path.Combine(RootDirectory, "MyLyrics");
-    internal static string FoliaModesDirectory => Path.Combine(RootDirectory, "FoliaModes");
-    internal static string RayscapeScenesDirectory => Path.Combine(RootDirectory, "RayscapeScenes");
+    internal static string PluginsDirectory => Path.Combine(RootDirectory, "Plugins");
+    internal static string FoliaModesDirectory => Path.Combine(PluginsDirectory, "FoliaModes");
+    internal static string RayscapeScenesDirectory => Path.Combine(PluginsDirectory, "RayscapeScenes");
+    internal static string SonicModesDirectory => Path.Combine(PluginsDirectory, "SonicModes");
     internal static string LogsDirectory => Path.Combine(RootDirectory, "Logs");
+
+    internal static void EnsurePluginDirectory(string directory)
+    {
+        // Check the shared parent before creating anything through a possible junction.
+        string parent = Directory.GetParent(directory)?.FullName
+            ?? throw new IOException("Expected a plugin category under Plugins.");
+        EnsurePlainDirectory(parent);
+        EnsurePlainDirectory(directory);
+
+        static void EnsurePlainDirectory(string path)
+        {
+            var info = Directory.CreateDirectory(path);
+            if ((info.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != FileAttributes.Directory)
+                throw new IOException($"Expected a plugin directory without links or junctions at {path}.");
+        }
+    }
 
     internal static string UnpackagedFallbackLogsDirectory
     {

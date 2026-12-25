@@ -12,6 +12,7 @@ using Microsoft.Windows.ApplicationModel.Resources;
 using WinExSpectrumTest.Converters;
 using WinExSpectrumTest.Effects.Folia;
 using WinExSpectrumTest.Effects.Rayscape;
+using WinExSpectrumTest.Effects.Sonic;
 using WinExSpectrumTest.Extensions;
 using WinExSpectrumTest.Model;
 using WinExSpectrumTest.Service;
@@ -214,6 +215,7 @@ public sealed partial class NotifyIconControl : UserControl
         private bool _refreshQueued;
         private bool _foliaSubmenuRebuildPending;
         private bool _rayscapeSubmenuRebuildPending;
+        private bool _sonicSubmenuRebuildPending;
         private readonly string _groupPrefix;
 
         internal WindowMenu(VisualizerWindowManager windows, MainWindow window, DispatcherQueue dispatcher, ResourceLoader resources, Func<bool> isMenuOpen)
@@ -258,6 +260,7 @@ public sealed partial class NotifyIconControl : UserControl
             window.ViewModel.PropertyChanged += OnViewModelChanged;
             window.ViewModel.FoliaSceneMenuRebuilt += OnFoliaSceneMenuRebuilt;
             window.ViewModel.RayscapeMenuRebuilt += OnRayscapeMenuRebuilt;
+            window.ViewModel.SonicMenuRebuilt += OnSonicMenuRebuilt;
         }
 
         internal MainWindow? Window { get; private set; }
@@ -313,6 +316,7 @@ public sealed partial class NotifyIconControl : UserControl
         private void OnViewModelChanged(object? sender, PropertyChangedEventArgs args)
         {
             if (args.PropertyName is nameof(SettingViewModel.MachiAvailable)
+                or nameof(SettingViewModel.SonicSceneMenuTitle)
                 or nameof(SettingViewModel.RayscapeSceneMenuTitle)) QueueRefresh();
         }
 
@@ -325,6 +329,12 @@ public sealed partial class NotifyIconControl : UserControl
         private void OnRayscapeMenuRebuilt()
         {
             _rayscapeSubmenuRebuildPending = true;
+            QueueRefresh();
+        }
+
+        private void OnSonicMenuRebuilt()
+        {
+            _sonicSubmenuRebuildPending = true;
             QueueRefresh();
         }
 
@@ -361,11 +371,13 @@ public sealed partial class NotifyIconControl : UserControl
                 {
                     FoliaGpuEffect.EffectId => _foliaSubmenuRebuildPending,
                     RayscapeGpuEffect.EffectId => _rayscapeSubmenuRebuildPending,
+                    SonicTopographyEffect.EffectId => _sonicSubmenuRebuildPending,
                     _ => false
                 };
                 if (rebuild && item is MenuFlyoutSubItem submenu && !_isMenuOpen())
                 {
                     if (model.Tag is FoliaGpuEffect.EffectId) _foliaSubmenuRebuildPending = false;
+                    else if (model.Tag is SonicTopographyEffect.EffectId) _sonicSubmenuRebuildPending = false;
                     else _rayscapeSubmenuRebuildPending = false;
                     submenu.Items.Clear();
                     if (model.Children is { } updatedChildren)
@@ -381,6 +393,7 @@ public sealed partial class NotifyIconControl : UserControl
                 {
                     FoliaGpuEffect.EffectId => viewModel.FoliaSceneMenuTitle,
                     RayscapeGpuEffect.EffectId => viewModel.RayscapeSceneMenuTitle,
+                    SonicTopographyEffect.EffectId => viewModel.SonicSceneMenuTitle,
                     _ => null
                 };
                 RefreshSceneItem(item, model, title);
@@ -474,6 +487,7 @@ public sealed partial class NotifyIconControl : UserControl
             window.ViewModel.PropertyChanged -= OnViewModelChanged;
             window.ViewModel.FoliaSceneMenuRebuilt -= OnFoliaSceneMenuRebuilt;
             window.ViewModel.RayscapeMenuRebuilt -= OnRayscapeMenuRebuilt;
+            window.ViewModel.SonicMenuRebuilt -= OnSonicMenuRebuilt;
             Item.Loaded -= OnLoaded;
             Item.IsEnabled = false;
             Item.Items.Clear();

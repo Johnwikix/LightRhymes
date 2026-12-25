@@ -37,6 +37,7 @@ internal sealed class FoliaModePluginService : IAsyncDisposable
     private FoliaPluginCatalog _catalog = FoliaPluginCatalog.Empty;
     private long _catalogVersion;
     private bool _started;
+    private bool _quarantineLoaded;
     private int _disposed;
     private int _retryAttempt;
 
@@ -137,11 +138,11 @@ internal sealed class FoliaModePluginService : IAsyncDisposable
     {
         try
         {
-            EnsureDirectory();
+            UserDataPaths.EnsurePluginDirectory(_rootDirectory);
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_rootDirectory)
             {
                 UseShellExecute = true
-            });
+            })?.Dispose();
         }
         catch (Exception ex)
         {
@@ -155,12 +156,22 @@ internal sealed class FoliaModePluginService : IAsyncDisposable
             _signals.Writer.TryWrite(true);
     }
 
-    private void EnsureDirectory()
+    // Worker only. A refresh can be the first safe access after the user fixes a directory.
+    private void PrepareDirectory()
     {
-        try { Directory.CreateDirectory(_rootDirectory); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        try
         {
-            AppLog.Caught(ex, "Creating FoliaModes directory");
+            UserDataPaths.EnsurePluginDirectory(_rootDirectory);
+            if (!_quarantineLoaded)
+            {
+                StartupQuarantinedEntries = _quarantine.LoadAndCheckPreviousCrash();
+                _quarantineLoaded = true;
+            }
+            EnsureWatcher();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Caught(ex, "Preparing FoliaModes directory");
         }
     }
 
@@ -273,20 +284,8 @@ internal sealed class FoliaModePluginService : IAsyncDisposable
         try
         {
             // Bootstrap runs off the UI thread before any scan or new probe write.
-            try
-            {
-                EnsureDirectory();
-                StartupQuarantinedEntries = _quarantine.LoadAndCheckPreviousCrash();
-                EnsureWatcher();
-            }
-            catch (Exception ex)
-            {
-                AppLog.Caught(ex, "FoliaModePluginService bootstrap");
-            }
-            finally
-            {
-                _bootstrapCompleted.TrySetResult();
-            }
+            PrepareDirectory();
+            _bootstrapCompleted.TrySetResult();
 
             bool first = true;
             while (await _signals.Reader.WaitToReadAsync(token).ConfigureAwait(false))
@@ -302,11 +301,7 @@ internal sealed class FoliaModePluginService : IAsyncDisposable
                 if (TakePendingRefreshes() is { } late) batch.AddRange(late);
 
                 bool explicitRefresh = batch.Count > 0;
-                if (explicitRefresh)
-                {
-                    EnsureDirectory();
-                    EnsureWatcher();
-                }
+                if (explicitRefresh) PrepareDirectory();
 
                 bool retryNeeded;
                 try
