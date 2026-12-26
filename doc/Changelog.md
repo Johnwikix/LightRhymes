@@ -2,6 +2,11 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-26 重绘加油站与九龙的街道前景
+
+- `Build/FoliaMachi/forecourts.py`、`neighborhood.py` 在加油站对面加入斜列车位、轮挡、绿化岛和警示锥，在九龙补上排水沟、果筐和夜宵桌。低矮陈设分布在两侧，保留中央视线。
+- `station.machi.br`、`kowloon.machi.br` 更新内置场景，两处前场和停车位改用可积水的室外铺地材质，雨天可见倒影和涟漪。
+
 ## 2026-12-26 重制光迹万象社区样例「星轨观测站」
 
 - `Build/RayscapeBlender/observatory.py` 重建黄道仪、开缝穹顶和折射望远镜，加入分层雪山、山谷灯火与镶嵌罗盘的观测平台。

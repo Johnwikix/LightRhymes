@@ -8,6 +8,7 @@ the path tracer.
 from math import cos, pi, sin, sqrt
 from random import Random
 
+import forecourts
 import set_dressing
 from wide_streets import build_streets, paving, surface as _surface
 
@@ -708,7 +709,9 @@ def _kowloon(kit, curb, paint):
                m, garnet, amber, lavender)
     _parking_pocket(kit, "Kowloon/Small loading court", 7.34, 11.53, 1.83, 5.10, .029, 3,
                     m["stain"], curb, paint)
-    _surface(kit, "Kowloon/Shopfront concrete apron", -6.38, 17.65, 9.64, 16.38, .041, m["slab"])
+    apron = kit.mat("Kowloon/Market court paving", "#575358", .82, kind=9)
+    paving(kit, "Kowloon/Shopfront concrete apron", -6.38, 17.65, 9.64, 16.38, .041, apron)
+    forecourts.market(kit, .041)
     for label, x, z, width, depth, wall, pane in [
         ("Market storage and deliveries", 14.64, 11.46, 4.79, 4.19, "salt", m["window"]),
     ]:
@@ -893,11 +896,13 @@ def _station(kit, curb, paint):
         _motel_wing(Facade(kit, f"Station/{name}", x, .021, z, facing), width, depth, rooms, floors, m)
     # Both driveways start below the curb and meet the supported forecourt.
     # The stalls sit nearly flush with the surrounding grade.
-    paving(kit, "Station/Supported opposite forecourt", -16.55, 18.35, 7.65, 17.54, .039, m["walk"])
+    concrete = kit.mat("Station/Motor court paving", "#626877", .77, kind=9)
+    paving(kit, "Station/Supported opposite forecourt", -16.55, 18.35, 7.65, 17.54, .039, concrete)
+    forecourts.motor_court(kit, .039)
     _parking_pocket(kit, "Station/West roadside parking pocket", -13.73, -9.42, 7.65, 10.34, .043, 2,
-                    m["walk"], curb, paint)
+                    concrete, curb, paint)
     _parking_pocket(kit, "Station/East lay-by", 8.67, 14.51, 7.65, 10.17, .043, 3,
-                    m["walk"], curb, paint)
+                    concrete, curb, paint)
     for name, x, z, width, depth, roof, pane in [
         ("Highway delivery depot", 14.86, 12.51, 5.20, 4.27, "hip", m["window"]),
         ("Service turn caretaker", -20.03, 10.95, 4.12, 3.15, "hip", m["coolWindow"]),

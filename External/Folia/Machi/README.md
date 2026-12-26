@@ -24,8 +24,8 @@ Closed panes use 16 mm thickness for the former web glass planes. The RainyCorne
 | Scene | Indexed vertices | Triangles | Sign atlas | Analytic lights | Actors | Brotli bytes |
 | --- | ---: | ---: | --- | ---: | ---: | ---: |
 | Convenience store | 2,546,724 | 2,166,591 | 2048 × 772 | 10 | 12 | 20,147,861 |
-| Gas station | 1,572,197 | 1,712,907 | 2048 × 1368 | 7 | 6 | 14,892,463 |
-| Kowloon | 1,561,379 | 1,387,466 | 2048 × 764 | 6 | 1 | 10,806,761 |
+| Gas station | 1,577,602 | 1,715,472 | 2048 × 1368 | 7 | 6 | 14,927,797 |
+| Kowloon | 1,578,031 | 1,399,228 | 2048 × 764 | 6 | 1 | 10,904,413 |
 | Ocean cruise | 2,883,289 | 4,041,895 | 2048 × 252 | 0 | 5 | 27,342,445 |
 | Night Shift | 1,466,826 | 1,260,315 | 1 × 1 | 20 | 3 | 10,362,935 |
 
@@ -62,6 +62,8 @@ Selected neighboring shops carry those colors beyond the main facades. The conve
 Each of the four outer rows has occupied rooms on both street-facing facades. Partially drawn curtains limit the emitting area of their warm and cool windows. Service windows and loading-bay lamps also light the opposite side of the near streets.
 
 The Kowloon handcart keeps the original wooden body and handles. Its through axle connects both hubs to hangers beneath the bed. The exporter seats both tires and the rear parking foot on the finished alley pavement.
+
+`forecourts.py` adds angled parking bays and a planted island across from the motel, and a produce pallet, drain and folding table in the market lane. The foreground props stay below 0.68 m to keep the displays visible from the street cameras. The two courts and the motel parking pockets use outdoor concrete (material 9). The painted guides use material 39. Both materials receive the rain film, puddles and ripples.
 
 Printed textures supply diffuse color with zero emission. The motel arrow bulbs use material 12. Its first UV slot at vertex byte offset 18 stores the integer phase 0–3, and the sRGB color bytes store the upstream street-light palette. Both ray hits and sampled lights use the same scene time to switch between the upstream levels 0.18 and 1.9. The emitter distribution uses their time average of 1.04.
 
@@ -131,8 +133,8 @@ Each scene embeds one full-resolution `*.machi.br` asset. These triangle counts 
 | Scene | Triangles |
 | --- | ---: |
 | Konbini | 2,166,591 |
-| Station | 1,712,907 |
-| Kowloon | 1,387,466 |
+| Station | 1,715,472 |
+| Kowloon | 1,399,228 |
 | Cruise | 4,041,895 |
 | Night Shift | 1,260,315 |
 
