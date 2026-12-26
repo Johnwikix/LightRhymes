@@ -40,7 +40,7 @@ namespace WinExSpectrumTest.ViewModel
         public string HdrWhiteLabel => $"{_settings.HdrWhiteNits:0} nit";
         public string HdrPeakLabel => $"{_settings.HdrPeakNits:0} nit";
         public string HdrStatusText => _strings.GetString(
-            VideoActive ? "VideoHdrStatus" : _owner.HdrStatus.Mode switch
+            VideoActive && !Effects.EffectRegistry.IsWallpaperScene(_settings) ? "VideoHdrStatus" : _owner.HdrStatus.Mode switch
             {
                 WinExSpectrumTest.Rendering.HdrOutputMode.Unsupported => "HdrStatusUnsupported",
                 WinExSpectrumTest.Rendering.HdrOutputMode.Starting => "HdrStatusStarting",
@@ -533,8 +533,8 @@ namespace WinExSpectrumTest.ViewModel
         {
             get
             {
-                if (VideoActive) return _strings.GetString("VideoGpuStatus");
-                if (Effects.EffectRegistry.Resolve(_settings.VisualEffect).Host != Effects.EffectHost.Gpu)
+                if (VideoActive && !Effects.EffectRegistry.IsWallpaperScene(_settings)) return _strings.GetString("VideoGpuStatus");
+                if (!VideoActive && Effects.EffectRegistry.Resolve(_settings.VisualEffect).Host != Effects.EffectHost.Gpu)
                     return _strings.GetString("GpuReconstructionWin2D");
                 var status = _owner.Reconstruction.Status;
                 if (_settings.VisualEffect == Effects.Rayscape.RayscapeGpuEffect.EffectId)
@@ -786,10 +786,13 @@ namespace WinExSpectrumTest.ViewModel
             }
             if (name is nameof(AppSettings.WindowName) or nameof(AppSettings.TargetDisplayId))
                 return;
-            if (name == nameof(AppSettings.VideoError))
+            if (name == nameof(AppSettings.VideoResult))
             {
-                OnPropertyChanged(nameof(VideoError));
-                OnPropertyChanged(nameof(HasVideoError));
+                UpdateSceneLabel();
+                OnPropertyChanged(nameof(HdrStatusText));
+                OnPropertyChanged(nameof(GpuReconstructionStatus));
+                OnPropertyChanged(nameof(VideoNotice));
+                OnPropertyChanged(nameof(HasVideoNotice));
                 return;
             }
             if (name == nameof(AppSettings.EffectiveSonicSelection))
@@ -813,6 +816,8 @@ namespace WinExSpectrumTest.ViewModel
             if (name == nameof(AppSettings.VideoPath))
             {
                 OnPropertyChanged(nameof(VideoSourceLabel));
+                OnPropertyChanged(nameof(HdrStatusText));
+                OnPropertyChanged(nameof(GpuReconstructionStatus));
                 OnPropertyChanged(nameof(ActiveSceneName));
                 return;
             }

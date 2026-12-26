@@ -1,0 +1,502 @@
+using System;
+using System.Buffers.Binary;
+using System.IO;
+using System.Numerics;
+using System.Threading;
+
+namespace WinExSpectrumTest.Service;
+
+// Encoded 保留 PNG/JPEG，交由宿主核对解码尺寸。其余数据是去掉行尾填充的预乘 BGRA8。
+internal sealed record WallpaperPixels(int Width, int Height, byte[] Data, bool Encoded)
+{
+    internal WallpaperAtlas? Atlas { get; init; }
+    internal WallpaperStreamPlan? Stream { get; init; }
+}
+
+internal sealed class WallpaperAtlas(int width, int height, WallpaperAtlas.Frame[] frames)
+{
+    internal readonly record struct Frame(double End, Vector4 Uv);
+    internal int Width => width;
+    internal int Height => height;
+    internal int FrameCount => frames.Length;
+    internal double Duration => frames[^1].End;
+
+    // 粒子图集按生命进度读取相邻两帧。最后一帧保持到消亡，不能回绕到第一帧。
+    internal void FramePairAt(double fraction, out Vector4 current, out Vector4 next, out float blend)
+    {
+        double position = Math.Clamp(fraction, 0, 1) * frames.Length;
+        int index = Math.Min((int)position, frames.Length - 1);
+        current = frames[index].Uv;
+        next = frames[Math.Min(index + 1, frames.Length - 1)].Uv;
+        blend = (float)(position - index);
+    }
+
+    // 每帧只查一次累计时长，变速图集也不必重传纹理或逐帧累加计时误差。
+    internal Vector4 FrameAt(double seconds)
+    {
+        // 粒子系统可提供全零时长的索引表。这种表没有自主播放的时钟。
+        if (Duration == 0) return frames[0].Uv;
+        double time = seconds % Duration;
+        int lo = 0, hi = frames.Length - 1;
+        while (lo < hi)
+        {
+            int mid = (lo + hi) / 2;
+            if (time < frames[mid].End) hi = mid;
+            else lo = mid + 1;
+        }
+        return frames[lo].Uv;
+    }
+}
+
+internal static partial class WallpaperTexture
+{
+    private const int MaxDimension = 16384;
+    private const int MaxStoragePixels = 64 * 1024 * 1024;
+    private const int MaxEncodedBytes = 64 * 1024 * 1024;
+    private const int SpriteSheet = 4;
+    internal const int Rgba = 0, Dxt3 = 6;
+    private const int Dxt5 = 4, Dxt1 = 7, Rg88 = 8, R8 = 9;
+    private const int Raw = -1, Jpeg = 2, Png = 13;
+
+    // 仅由已确认唯一全画幅图层的场景入口调用。普通纹理解码不能将任意 TEX 当作视频播放。
+    internal static bool TryGetVideo(ReadOnlySpan<byte> data, int width, int height, out byte[]? video)
+    {
+        video = null;
+        const int header = 87;
+        if (width is < 1 or > MaxDimension || height is < 1 or > MaxDimension ||
+            width * height > MaxStoragePixels || data.Length < header + 16 || data.Length > header + MaxEncodedBytes ||
+            !data.StartsWith("TEXV0005\0TEXI0001\0"u8) || !data[46..55].SequenceEqual("TEXB0003\0"u8)) return false;
+        var fields = data[18..46];
+        if (ReadInt(ref fields) != Rgba || ReadInt(ref fields) != 34 ||
+            ReadInt(ref fields) != width || ReadInt(ref fields) != height ||
+            ReadInt(ref fields) != width || ReadInt(ref fields) != height) return false;
+        var mip = data[55..header];
+        if (ReadInt(ref mip) != 1 || ReadInt(ref mip) != Raw || ReadInt(ref mip) != 1 ||
+            ReadInt(ref mip) != width || ReadInt(ref mip) != height || ReadInt(ref mip) != 0 ||
+            ReadInt(ref mip) != 0 || ReadInt(ref mip) != data.Length - header) return false;
+        var payload = data[header..];
+        int size = BinaryPrimitives.ReadInt32BigEndian(payload);
+        if (size < 16 || size > payload.Length || !payload[4..8].SequenceEqual("ftyp"u8)) return false;
+        video = payload.ToArray();
+        return true;
+    }
+
+    internal static WallpaperPixels Decode(ReadOnlySpan<byte> data, int maxPixels, CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        if (data.Length >= 2 && (data[0] == 137 || (data[0] == 0xff && data[1] == 0xd8)))
+        {
+            if (data.Length > MaxEncodedBytes)
+                throw new InvalidDataException("Encoded image exceeds the byte budget.");
+            var (w, h) = data[0] == 137 ? ReadPngSize(data) : ReadJpegSize(data, cancellation);
+            ValidateSize(w, h, Math.Min(maxPixels, MaxStoragePixels));
+            return new(w, h, data.ToArray(), true);
+        }
+
+        if (data.Length < 55 || !data.StartsWith("TEXV0005\0TEXI0001\0"u8))
+            throw new InvalidDataException("Invalid TEX header.");
+
+        int format = BinaryPrimitives.ReadInt32LittleEndian(data[18..]);
+        int flags = BinaryPrimitives.ReadInt32LittleEndian(data[22..]);
+        int storageWidth = BinaryPrimitives.ReadInt32LittleEndian(data[26..]);
+        int storageHeight = BinaryPrimitives.ReadInt32LittleEndian(data[30..]);
+        int width = BinaryPrimitives.ReadInt32LittleEndian(data[34..]);
+        int height = BinaryPrimitives.ReadInt32LittleEndian(data[38..]);
+        ValidateSize(storageWidth, storageHeight, MaxStoragePixels);
+        ValidateSize(width, height, maxPixels);
+        if (width > storageWidth || height > storageHeight)
+            throw new InvalidDataException("Image exceeds its TEX storage.");
+
+        // 仅使用静态图层的最高分辨率 mip。TEXB0003 新增图片格式，TEXB0004 另有视频标志。
+        if (!data[46..53].SequenceEqual("TEXB000"u8) || data[54] != 0)
+            throw new InvalidDataException("Invalid TEX container.");
+        int version = data[53] - '0';
+        if (version is < 2 or > 4)
+            throw new NotSupportedException("Unsupported TEX container.");
+        data = data[55..];
+        int pages = ReadInt(ref data);
+        int codec = version >= 3 ? ReadInt(ref data) : Raw;
+        if (version >= 4 && ReadInt(ref data) != 0)
+            throw new NotSupportedException("Video textures are unsupported.");
+        if ((flags & SpriteSheet) != 0 && codec == Raw)
+            return DecodeAtlas(data, pages, format, maxPixels, cancellation);
+        if (pages != 1) throw new NotSupportedException("Unsupported TEX page count.");
+        int mipCount = ReadInt(ref data);
+        if (mipCount is < 1 or > 32)
+            throw new InvalidDataException("Invalid TEX mip count.");
+
+        int mipWidth = ReadInt(ref data);
+        int mipHeight = ReadInt(ref data);
+        int compression = ReadInt(ref data);
+        int unpackedSize = ReadInt(ref data);
+        int packedSize = ReadInt(ref data);
+        if (compression is not (0 or 1) || packedSize <= 0 || packedSize > data.Length ||
+            (compression == 0 && unpackedSize != 0 && unpackedSize != packedSize))
+            throw new InvalidDataException("Invalid TEX payload.");
+        int size = compression == 1 ? unpackedSize : packedSize;
+        var atlas = (flags & SpriteSheet) == 0 ? null :
+            ReadAtlas(SkipMips(data[packedSize..], mipCount - 1), [new(width, height, 0, 0, 0)]);
+        data = data[..packedSize];
+
+        // 嵌入文件的 mip 已经去掉 padding，原始数据则按存储尺寸逐行排列。
+        if (codec != Raw)
+        {
+            if (codec is not (Png or Jpeg))
+                throw new NotSupportedException("Unsupported embedded image.");
+            if (mipWidth != width || mipHeight != height || size is <= 0 or > MaxEncodedBytes)
+                throw new InvalidDataException("Invalid embedded image size.");
+            // 嵌入文件也可能再次用 LZ4 压缩。限制每张小图可膨胀的附加元数据，防止绕过整包像素预算。
+            if (compression == 1 && size > 4L * width * height + 64 * 1024)
+                throw new InvalidDataException("Oversized compressed image metadata.");
+            byte[] encoded = compression == 1 ? Unpack(data, size, cancellation) : data.ToArray();
+            var dimensions = codec == Png ? ReadPngSize(encoded) : ReadJpegSize(encoded, cancellation);
+            if (dimensions != (width, height))
+                throw new InvalidDataException("Embedded image disagrees with TEX dimensions.");
+            return new(width, height, encoded, true) { Atlas = atlas };
+        }
+
+        if (mipWidth != storageWidth || mipHeight != storageHeight)
+            throw new InvalidDataException("Inconsistent TEX mip dimensions.");
+        if (compression == 0 && unpackedSize == 0 && data.Length >= 8 && data[4..8].SequenceEqual("ftyp"u8))
+            throw new NotSupportedException("Embedded video textures are unsupported.");
+        if (storageWidth > Math.Max(8, width * 2) || storageHeight > Math.Max(8, height * 2))
+            throw new InvalidDataException("Excessive TEX padding.");
+        return DecodePixels(data, format, storageWidth, storageHeight, width, height, compression == 1, size, cancellation);
+    }
+
+    private static WallpaperPixels DecodePixels(ReadOnlySpan<byte> data, int format, int storageWidth, int storageHeight,
+        int width, int height, bool compressed, int size, CancellationToken cancellation)
+    {
+        int blocks = ((storageWidth + 3) / 4) * ((storageHeight + 3) / 4);
+        int expected = format switch
+        {
+            Rgba => storageWidth * storageHeight * 4,
+            Rg88 => storageWidth * storageHeight * 2,
+            R8 => storageWidth * storageHeight,
+            Dxt1 => blocks * 8,
+            Dxt3 or Dxt5 => blocks * 16,
+            _ => throw new NotSupportedException("Unsupported TEX pixel format.")
+        };
+        if (size != expected)
+            throw new InvalidDataException("Incorrect TEX pixel count.");
+
+        byte[]? unpacked = null;
+        if (compressed)
+        {
+            unpacked = Unpack(data, expected, cancellation);
+            data = unpacked;
+        }
+
+        // RGBA 无填充时可在解压缓冲区原地换序，避免同时保留两份全分辨率图像。
+        byte[] pixels = format == Rgba && unpacked?.Length == width * height * 4
+            ? unpacked : GC.AllocateUninitializedArray<byte>(width * height * 4);
+        if (format == Rgba)
+            ConvertRgba(data, pixels, storageWidth, width, height, cancellation);
+        else if (format is R8 or Rg88)
+            ConvertMask(data, pixels, format == R8 ? 1 : 2, storageWidth, width, height, cancellation);
+        else
+            ConvertDxt(data, pixels, format, storageWidth, width, height, cancellation);
+        return new(width, height, pixels, false);
+    }
+
+    private static ReadOnlySpan<byte> SkipMips(ReadOnlySpan<byte> data, int lowerMips)
+    {
+        // 定位到最后一个 mip 后的帧表，不能在压缩内容里搜索字符串。
+        for (int i = 0; i < lowerMips; i++)
+        {
+            if (data.Length < 20) throw new InvalidDataException("Truncated TEX mip.");
+            int size = BinaryPrimitives.ReadInt32LittleEndian(data[16..]);
+            if (size <= 0 || size > data.Length - 20) throw new InvalidDataException("Invalid TEX mip length.");
+            data = data[(20 + size)..];
+        }
+        return data;
+    }
+
+    private static WallpaperAtlas ReadAtlas(ReadOnlySpan<byte> data, ReadOnlySpan<AtlasPage> pages)
+    {
+        bool legacy = data.StartsWith("TEXS0002\0"u8);
+        if (!legacy && !data.StartsWith("TEXS0003\0"u8)) throw new NotSupportedException("Unsupported TEX frame table.");
+        data = data[9..];
+        int count = ReadInt(ref data);
+        if (legacy && data.Length < 32) throw new InvalidDataException("Missing legacy TEX frame.");
+        int w = legacy ? (int)BinaryPrimitives.ReadSingleLittleEndian(data[16..]) : ReadInt(ref data);
+        int h = legacy ? (int)BinaryPrimitives.ReadSingleLittleEndian(data[28..]) : ReadInt(ref data);
+        int width = 0, height = 0;
+        foreach (var p in pages)
+        {
+            width = Math.Max(width, p.Width);
+            height += p.Height;
+        }
+        if (count is < 1 or > 4096 || data.Length != count * 32 || w < 1 || h < 1 || w > width || h > height)
+            throw new InvalidDataException("Invalid TEX frame table.");
+
+        var frames = new WallpaperAtlas.Frame[count];
+        double end = 0;
+        for (int i = 0; i < count; i++)
+        {
+            int page = ReadInt(ref data);
+            float interval = ReadFloat(ref data);
+            float x = ReadFloat(ref data);
+            float y = ReadFloat(ref data);
+            // 帧表包含两个像素方向向量。仅支持未旋转且与声明画布一致的完整帧。
+            if ((uint)page >= pages.Length || ReadFloat(ref data) != w || ReadFloat(ref data) != 0 ||
+                ReadFloat(ref data) != 0 || ReadFloat(ref data) != h)
+                throw new NotSupportedException("Unsupported TEX frame transform.");
+            if (!(interval >= 0 && interval <= 3600 && x >= 0 && x <= pages[page].Width - w &&
+                y >= 0 && y <= pages[page].Height - h &&
+                x == MathF.Truncate(x) && y == MathF.Truncate(y)))
+                throw new InvalidDataException("Invalid TEX frame bounds or duration.");
+            for (int j = 0; j < page; j++) y += pages[j].Height;
+            end += interval;
+            frames[i] = new(end, new(x / width, y / height, (float)w / width, (float)h / height));
+        }
+        return new(w, h, frames);
+    }
+
+    private static float ReadFloat(ref ReadOnlySpan<byte> data) => BitConverter.Int32BitsToSingle(ReadInt(ref data));
+
+    private static int ReadInt(ref ReadOnlySpan<byte> data)
+    {
+        if (!BinaryPrimitives.TryReadInt32LittleEndian(data, out int value))
+            throw new InvalidDataException("Truncated TEX header.");
+        data = data[4..];
+        return value;
+    }
+
+    private static void ValidateSize(int width, int height, int limit)
+    {
+        if (width is <= 0 or > MaxDimension || height is <= 0 or > MaxDimension || width * height > limit)
+            throw new InvalidDataException("Texture dimensions exceed the pixel budget.");
+    }
+
+    private static (int, int) ReadPngSize(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length < 33 || bytes[0] != 137 || !bytes[1..].StartsWith("PNG\r\n\u001a\n"u8) ||
+            BinaryPrimitives.ReadInt32BigEndian(bytes[8..]) != 13 || !bytes[12..16].SequenceEqual("IHDR"u8))
+            throw new InvalidDataException("Invalid PNG header.");
+        return (BinaryPrimitives.ReadInt32BigEndian(bytes[16..]), BinaryPrimitives.ReadInt32BigEndian(bytes[20..]));
+    }
+
+    private static (int, int) ReadJpegSize(ReadOnlySpan<byte> bytes, CancellationToken cancellation)
+    {
+        if (bytes.Length < 2 || bytes[0] != 0xff || bytes[1] != 0xd8)
+            throw new InvalidDataException("Invalid JPEG header.");
+        int offset = 2;
+        while (offset < bytes.Length && bytes[offset] == 0xff)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            while (offset < bytes.Length && bytes[offset] == 0xff)
+                offset++;
+            if (offset > bytes.Length - 3)
+                break;
+            int marker = bytes[offset++];
+            int length = BinaryPrimitives.ReadUInt16BigEndian(bytes[offset..]);
+            if (marker is 0 or 0xda or 0xd9 || length < 2 || length > bytes.Length - offset)
+                break;
+            // SOF0/1/2 包含基线、扩展顺序与渐进 JPEG 的尺寸，忽略 APP 内的缩略图。
+            if (marker is 0xc0 or 0xc1 or 0xc2 && length >= 8)
+                return (BinaryPrimitives.ReadUInt16BigEndian(bytes[(offset + 5)..]),
+                        BinaryPrimitives.ReadUInt16BigEndian(bytes[(offset + 3)..]));
+            offset += length;
+        }
+        throw new InvalidDataException("Missing JPEG frame dimensions.");
+    }
+
+    private static byte[] Unpack(ReadOnlySpan<byte> input, int expected, CancellationToken cancellation)
+    {
+        // LZ4 block 无自描述长度。先以像素格式或嵌入文件上限约束分配，再逐段检查长度与回溯距离。
+        if (expected > input.Length * 255L)
+            throw new InvalidDataException("Impossible LZ4 size.");
+        byte[] output = GC.AllocateUninitializedArray<byte>(expected);
+        var cursor = new Lz4Cursor();
+        cursor.Expand(input, output, 0, expected, cancellation);
+        return output;
+    }
+
+    // 同一解码器既能整块解压，也能停在任意一行。断点只保留未完成的段和此前最多 65535 字节。
+    internal struct Lz4Cursor
+    {
+        private int _token, _literals, _distance, _match;
+
+        internal int Expand(ReadOnlySpan<byte> input, Span<byte> buffer, int prefix, int remaining,
+            CancellationToken cancellation)
+        {
+            int packed = input.Length;
+            int position = prefix;
+            int end = prefix + remaining;
+            while (position < buffer.Length)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                if (_match == 0)
+                {
+                    if (_literals == 0)
+                    {
+                        if (input.IsEmpty) throw new InvalidDataException("Truncated LZ4 output.");
+                        _token = input[0];
+                        input = input[1..];
+                        _literals = ReadLength(ref input, _token >> 4, end - position);
+                    }
+
+                    int size = Math.Min(_literals, buffer.Length - position);
+                    if (size > input.Length) throw new InvalidDataException("Truncated LZ4 literals.");
+                    input[..size].CopyTo(buffer[position..]);
+                    input = input[size..];
+                    _literals -= size;
+                    position += size;
+                    if (_literals != 0 || position == end) break;
+                    if (!BinaryPrimitives.TryReadUInt16LittleEndian(input, out ushort distance) ||
+                        distance == 0 || distance > position)
+                        throw new InvalidDataException("Invalid LZ4 match distance.");
+                    input = input[2..];
+                    _distance = distance;
+                    _match = ReadLength(ref input, _token & 15, end - position - 4) + 4;
+                }
+
+                // 重叠匹配重复已生成的前缀，不能用一次 memmove 复制未写入区域。
+                int start = position - _distance;
+                int finish = Math.Min(position + _match, buffer.Length);
+                _match -= finish - position;
+                while (position < finish)
+                {
+                    int count = Math.Min(position - start, finish - position);
+                    buffer.Slice(start, count).CopyTo(buffer[position..]);
+                    position += count;
+                    if (count >= 1024 * 1024) cancellation.ThrowIfCancellationRequested();
+                }
+            }
+            if (position == end && !input.IsEmpty)
+                throw new InvalidDataException("Unexpected data after LZ4 block.");
+            return packed - input.Length;
+        }
+    }
+
+    private static int ReadLength(ref ReadOnlySpan<byte> input, int length, int limit)
+    {
+        if (length == 15)
+        {
+            int extra;
+            do
+            {
+                if (input.IsEmpty || length > limit)
+                    throw new InvalidDataException("Invalid LZ4 run.");
+                extra = input[0];
+                input = input[1..];
+                length += extra;
+            } while (extra == 255);
+        }
+        if (length > limit)
+            throw new InvalidDataException("LZ4 run exceeds its buffer.");
+        return length;
+    }
+
+    private static void ConvertMask(ReadOnlySpan<byte> source, Span<byte> output, int channels, int stride,
+        int width, int height, CancellationToken cancellation)
+    {
+        for (int y = 0; y < height; y++)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            for (int x = 0; x < width; x++)
+            {
+                int offset = (y * stride + x) * channels;
+                byte r = source[offset];
+                int target = (y * width + x) * 4;
+                output[target] = channels == 1 ? r : (byte)0;
+                output[target + 1] = channels == 1 ? r : source[offset + 1];
+                output[target + 2] = r;
+                output[target + 3] = 255;
+            }
+        }
+    }
+
+    internal static void ConvertRgba(ReadOnlySpan<byte> source, Span<byte> output, int stride,
+        int width, int height, CancellationToken cancellation)
+    {
+        for (int y = 0; y < height; y++)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var row = source.Slice(y * stride * 4, width * 4);
+            var dest = output.Slice(y * width * 4, width * 4);
+            for (int i = 0; i < row.Length; i += 4)
+                Store(dest[i..], new(row[i], row[i + 1], row[i + 2]), row[i + 3]);
+        }
+    }
+
+    private readonly record struct Rgb(int R, int G, int B)
+    {
+        internal static Rgb From565(int value)
+        {
+            int r = value >> 11, g = (value >> 5) & 63, b = value & 31;
+            return new((r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2));
+        }
+
+        internal static Rgb Mix(Rgb a, Rgb b, int weight) =>
+            new((a.R * weight + b.R) / (weight + 1),
+                (a.G * weight + b.G) / (weight + 1),
+                (a.B * weight + b.B) / (weight + 1));
+    }
+
+    private static void Store(Span<byte> pixel, Rgb color, int alpha)
+    {
+        pixel[0] = (byte)((color.B * alpha + 127) / 255);
+        pixel[1] = (byte)((color.G * alpha + 127) / 255);
+        pixel[2] = (byte)((color.R * alpha + 127) / 255);
+        pixel[3] = (byte)alpha;
+    }
+
+    internal static void ConvertDxt(ReadOnlySpan<byte> source, Span<byte> output, int format,
+        int stride, int width, int height, CancellationToken cancellation)
+    {
+        int blockSize = format == Dxt1 ? 8 : 16;
+        int blockStride = (stride + 3) / 4;
+        Span<Rgb> colors = stackalloc Rgb[4];
+        Span<int> alpha = stackalloc int[8];
+        for (int y = 0; y < height; y += 4)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            for (int x = 0; x < width; x += 4)
+            {
+                int blockIndex = y / 4 * blockStride + x / 4;
+                var block = source.Slice(blockIndex * blockSize, blockSize);
+                var rgb = block[^8..];
+                int a = BinaryPrimitives.ReadUInt16LittleEndian(rgb);
+                int b = BinaryPrimitives.ReadUInt16LittleEndian(rgb[2..]);
+                uint indices = BinaryPrimitives.ReadUInt32LittleEndian(rgb[4..]);
+                colors[0] = Rgb.From565(a);
+                colors[1] = Rgb.From565(b);
+                bool cutout = format == Dxt1 && a <= b;
+                colors[2] = Rgb.Mix(colors[0], colors[1], cutout ? 1 : 2);
+                colors[3] = cutout ? default : Rgb.Mix(colors[1], colors[0], 2);
+
+                ulong bits = BinaryPrimitives.ReadUInt64LittleEndian(block);
+                if (format == Dxt5)
+                {
+                    alpha[0] = block[0];
+                    alpha[1] = block[1];
+                    alpha[6] = 0;
+                    alpha[7] = 255;
+                    int steps = alpha[0] > alpha[1] ? 7 : 5;
+                    for (int i = 1; i < steps; i++)
+                        alpha[i + 1] = ((steps - i) * alpha[0] + i * alpha[1]) / steps;
+                    bits >>= 16;
+                }
+
+                for (int dy = 0; dy < 4 && y + dy < height; dy++)
+                {
+                    for (int dx = 0; dx < 4 && x + dx < width; dx++)
+                    {
+                        int i = 4 * dy + dx;
+                        int index = (int)((indices >> (2 * i)) & 3);
+                        int opacity = format switch
+                        {
+                            Dxt3 => (int)((bits >> (4 * i)) & 15) * 17,
+                            Dxt5 => alpha[(int)((bits >> (3 * i)) & 7)],
+                            _ => cutout && index == 3 ? 0 : 255
+                        };
+                        int offset = ((y + dy) * width + x + dx) * 4;
+                        Store(output[offset..], colors[index], opacity);
+                    }
+                }
+            }
+        }
+    }
+}

@@ -158,7 +158,7 @@ namespace WinExSpectrumTest
             foreach (var profile in settings)
             {
                 var descriptor = Effects.EffectRegistry.Resolve(profile.VisualEffect);
-                if (descriptor.Host == Effects.EffectHost.Gpu)
+                if (descriptor.Host == Effects.EffectHost.Gpu || Effects.EffectRegistry.IsWallpaperScene(profile))
                 {
                     hasGpuProfile = true;
                     if (descriptor.Id == Effects.Folia.FoliaGpuEffect.EffectId)

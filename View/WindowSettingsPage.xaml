@@ -2622,7 +2622,10 @@
                 </ScrollView>
             </Grid>
             <Grid x:Name="VideoSection" x:Load="False" Visibility="Collapsed">
-                <ScrollView>
+                <!-- GridView's template uses ScrollViewer. Keep both levels on the same
+                     scrolling implementation so the gallery can chain at either edge. -->
+                <ScrollViewer VerticalScrollMode="Enabled" VerticalScrollBarVisibility="Auto"
+                    HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="{StaticResource SettingsPageContentMargin}" Spacing="4">
                         <controls:SettingsCard x:Uid="AppliedEffect" Description="{x:Bind ViewModel.ActiveSceneName, Mode=OneWay}">
                             <Grid>
@@ -2634,8 +2637,8 @@
                         </controls:SettingsCard>
                         <TextBlock x:Uid="VideoIntroduction" Margin="0,8,0,12" TextWrapping="Wrap"
                             Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <InfoBar IsClosable="False" Severity="Warning" IsOpen="{x:Bind ViewModel.HasVideoError, Mode=OneWay}"
-                            Message="{x:Bind ViewModel.VideoError, Mode=OneWay}" />
+                        <InfoBar IsClosable="False" Severity="Warning" IsOpen="{x:Bind ViewModel.HasVideoNotice, Mode=OneWay}"
+                            Message="{x:Bind ViewModel.VideoNotice, Mode=OneWay}" />
                         <controls:SettingsCard x:Uid="VideoSource">
                             <controls:SettingsCard.Description>
                                 <TextBlock Text="{x:Bind ViewModel.VideoSourceLabel, Mode=OneWay}" TextTrimming="CharacterEllipsis"
@@ -2659,14 +2662,22 @@
                                         <ComboBox Grid.Column="1" SelectedIndex="{x:Bind ViewModel.WallpaperFilter, Mode=TwoWay}">
                                             <ComboBoxItem x:Uid="VideoAll" />
                                             <ComboBoxItem x:Uid="VideoOnly" />
-                                            <ComboBoxItem x:Uid="VideoPreviews" />
+                                            <ComboBoxItem x:Uid="VideoScenes" />
                                             <ComboBoxItem x:Uid="VideoUnsupported" />
                                         </ComboBox>
                                     </Grid>
                                     <TextBlock x:Uid="VideoNoMatches" Visibility="{x:Bind ViewModel.NoWallpaperMatches, Mode=OneWay}" />
                                     <GridView ItemsSource="{x:Bind ViewModel.VisibleWallpapers, Mode=OneWay}"
-                                        MaxHeight="410" SelectionMode="None" IsItemClickEnabled="True" ItemClick="OnWallpaperClicked"
+                                        MaxHeight="410" Padding="0" SelectionMode="None" IsItemClickEnabled="True" ItemClick="OnWallpaperClicked"
+                                        ScrollViewer.VerticalScrollMode="Enabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                        ScrollViewer.IsVerticalScrollChainingEnabled="True"
                                         ContainerContentChanging="OnWallpaperContainerChanged">
+                                        <GridView.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <ItemsWrapGrid Orientation="Horizontal" Background="Transparent"
+                                                    PointerWheelChanged="OnGalleryWheel" />
+                                            </ItemsPanelTemplate>
+                                        </GridView.ItemsPanel>
                                         <GridView.ItemTemplate>
                                             <DataTemplate x:DataType="vm:WallpaperItem">
                                                 <StackPanel Width="160" Margin="4,4,4,8" Spacing="3" ToolTipService.ToolTip="{x:Bind Location}">
@@ -2676,8 +2687,9 @@
                                                             DataContextChanged="OnThumbnailChanged" />
                                                     </Grid>
                                                     <TextBlock Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" />
-                                                    <TextBlock Text="{x:Bind Detail}" Style="{ThemeResource CaptionTextBlockStyle}"
-                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Text="{x:Bind Detail, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}"
+                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"
+                                                        ToolTipService.ToolTip="{x:Bind Detail, Mode=OneWay}" />
                                                 </StackPanel>
                                             </DataTemplate>
                                         </GridView.ItemTemplate>
@@ -2696,7 +2708,7 @@
                             </controls:SettingsExpander.Items>
                         </controls:SettingsExpander>
                     </StackPanel>
-                </ScrollView>
+                </ScrollViewer>
             </Grid>
             <!--  光迹万象（独立 DXR 硬件路径追踪场景页）  -->
             <Grid x:Name="RayscapeSection" x:Load="False" Visibility="Collapsed">

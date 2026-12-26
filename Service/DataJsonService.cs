@@ -258,7 +258,7 @@ namespace WinExSpectrumTest.Service
             else if (effect == Effects.EffectRegistry.VideoEffectId)
             {
                 runtime.VideoFit = settings.VideoFit;
-                runtime.SelectVideo(settings.VideoPath ?? "");
+                runtime.SelectVideo(WallpaperLibrary.IsSourcePath(settings.VideoPath) ? settings.VideoPath : "");
             }
             else if (effect == "aurora-ring")
             {

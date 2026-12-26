@@ -102,8 +102,6 @@ internal static class ScenePresets
         var preset = JsonSerializer.Deserialize(file, SettingsJsonContext.Default.ScenePreset);
         if (preset is not { LightRhymesVersion: 1, Scene: { } scene } ||
             scene.VisualEffect is not ("aurora-ring" or "sonic-topography" or "folia" or "rayscape" or Effects.EffectRegistry.VideoEffectId) ||
-            (scene.VisualEffect == Effects.EffectRegistry.VideoEffectId && !string.IsNullOrEmpty(scene.VideoPath)
-                && !WallpaperLibrary.IsLocalPath(scene.VideoPath)) ||
             !AppSettings.ValidSonicPreset(scene) ||
             (scene.VisualEffect == "rayscape" && !AppSettings.BuiltInRayscapeScenes.Contains(scene.FoliaMachiScene)
                 && !RayscapeScenes.RayscapeManifestReader.ValidId(scene.FoliaMachiScene)) ||
@@ -111,6 +109,13 @@ internal static class ScenePresets
             (!FoliaSettings.IsBuiltIn(scene.FoliaLyricMode) && !FoliaSettings.IsValidCommunityId(scene.FoliaLyricMode)) ||
             scene.FoliaFontFamily?.Length > 256 || scene.RayscapeBoardFontFamily?.Length > 256)
             throw new InvalidDataException();
+        if (scene.VisualEffect == Effects.EffectRegistry.VideoEffectId && !string.IsNullOrEmpty(scene.VideoPath))
+        {
+            if (!WallpaperLibrary.IsSourcePath(scene.VideoPath)) throw new InvalidDataException();
+            if (WallpaperLibrary.IsProjectPath(scene.VideoPath))
+                scene.VideoPath = WallpaperLibrary.ReadProject(Path.GetDirectoryName(scene.VideoPath)!)?.MediaPath
+                    ?? throw new InvalidDataException();
+        }
         if (scene.FoliaPluginParameters is { } pluginParams)
         {
             if (pluginParams.Count > FoliaPluginSavedParameters.MaxGroupsPerWindow)

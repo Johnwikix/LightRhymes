@@ -6,6 +6,8 @@ using WinExSpectrumTest.Backdrop;
 using WinExSpectrumTest.Effects.Folia;
 using WinExSpectrumTest.Effects.Rayscape;
 using WinExSpectrumTest.Effects.Sonic;
+using WinExSpectrumTest.Effects.Wallpapers;
+using WinExSpectrumTest.Service;
 using WinExSpectrumTest.Services;
 using WinExSpectrumTest.Model;
 using WinExSpectrumTest.Rendering;
@@ -85,6 +87,31 @@ namespace WinExSpectrumTest.Effects
         }
 
         internal static EffectDescriptor Resolve(string? id) => Find(id).Descriptor;
+
+        internal static bool IsWallpaperScene(AppSettings settings) =>
+            settings.VisualEffect == VideoEffectId && WallpaperLibrary.IsProjectPath(settings.VideoPath)
+            && settings.VideoResult is not { EmbeddedVideo: true };
+
+        // A new binding identifies a new project even when the persistent effect id is unchanged.
+        internal static EffectDescriptor BindWallpaperScene(WallpaperScene scene, string path,
+            System.Threading.CancellationToken token, WallpaperPointer pointer)
+        {
+            WallpaperScene? prepared = scene;
+            return Resolve(VideoEffectId) with
+            {
+                Host = EffectHost.Gpu,
+                GetDetail = static settings => settings.VideoFit ? 1 : 0,
+                CreateGpu = () =>
+                {
+                    // The renderer owns this factory. Don't retain CPU copies after upload.
+                    // A shader or device rebuild can request another instance on its worker.
+                    var current = prepared ?? WallpaperBitmapDecoder.LoadAsync(path, token).GetAwaiter().GetResult();
+                    prepared = null;
+                    if (current.EmbeddedVideo != null) throw new NotSupportedException("Scene changed to video. Reload the wallpaper.");
+                    return new WallpaperSceneGpuEffect(current, pointer);
+                }
+            };
+        }
 
         internal static EffectDescriptor BindGpu(string id, AppSettings settings, FoliaPlaybackState playback)
         {

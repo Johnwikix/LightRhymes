@@ -4,7 +4,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Vanara.PInvoke;
 using Windows.Storage;
 using WinExSpectrumTest.Service;
 using WinExSpectrumTest.ViewModel;
@@ -15,20 +18,16 @@ public sealed partial class WindowSettingsPage
 {
     private async void ChooseVideo(object sender, RoutedEventArgs args) => await RunActionAsync(sender, async () =>
     {
-        if (await PickFileAsync("*") is not { } path || ViewModel == null) return;
-        if (Path.GetFileName(path).Equals("project.json", StringComparison.OrdinalIgnoreCase))
+        if (await PickFileAsync(WallpaperLibrary.PickerExtensions) is not { } path || ViewModel == null) return;
+        string? source = WallpaperLibrary.IsSourcePath(path) ? path : null;
+        if (source != null && WallpaperLibrary.IsProjectPath(path))
         {
             var project = await Task.Run(() => WallpaperLibrary.ReadProject(Path.GetDirectoryName(path)!));
-            if (project?.MediaPath == null)
-            {
-                await AskAsync("VideoEffectName", _resources.GetString("VideoInvalidProject"));
-                return;
-            }
-            if (project.Kind != WallpaperKind.Video &&
-                !await AskAsync("VideoEffectName", _resources.GetString("VideoConfirmPreview"), true)) return;
-            path = project.MediaPath;
+            source = project?.MediaPath;
         }
-        if (_owner.CanEditWindow(Target)) ViewModel?.SelectVideo(path);
+        if (ViewModel == null || !_owner.CanEditWindow(Target)) return;
+        if (source == null) await AskAsync("VideoEffectName", _resources.GetString("VideoInvalidProject"));
+        else ViewModel.SelectVideo(source);
     });
 
     private void OnWallpaperClicked(object sender, ItemClickEventArgs args)
@@ -41,6 +40,30 @@ public sealed partial class WindowSettingsPage
     {
         if (!args.InRecycleQueue && args.Item is WallpaperItem item)
             args.ItemContainer.IsEnabled = item.Available;
+    }
+
+    // The items panel receives the bubbling wheel before either ScrollViewer can consume it.
+    // At a boundary, walk to the page viewer. The header and input controls lie outside this route.
+    private unsafe void OnGalleryWheel(object sender, PointerRoutedEventArgs args)
+    {
+        if (args.Handled || args.KeyModifiers != Windows.System.VirtualKeyModifiers.None ||
+            args.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Mouse) return;
+        var properties = args.GetCurrentPoint((UIElement)sender).Properties;
+        int delta = properties.MouseWheelDelta;
+        if (properties.IsHorizontalMouseWheel || delta == 0) return;
+
+        uint lines = 0;
+        if (!User32.SystemParametersInfo(User32.SPI.SPI_GETWHEELSCROLLLINES, 0, (nint)(&lines), 0) || lines == 0) return;
+        for (var node = (DependencyObject)sender; node != null && node != this; node = VisualTreeHelper.GetParent(node))
+        {
+            if (node is not ScrollViewer viewer || viewer.ScrollableHeight <= 0) continue;
+            // The Windows "one screen at a time" setting returns UINT_MAX.
+            double step = Math.Min(viewer.ViewportHeight, lines * 16d);
+            double target = Math.Clamp(viewer.VerticalOffset - delta / 120d * step, 0, viewer.ScrollableHeight);
+            if (target == viewer.VerticalOffset) continue;
+            args.Handled = viewer.ChangeView(null, target, null, disableAnimation: true);
+            return;
+        }
     }
 
     // GridView recycles containers. Never assign the previous item's bitmap after a filter or scroll.

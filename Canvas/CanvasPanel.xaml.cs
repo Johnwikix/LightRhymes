@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.Windows.ApplicationModel.Resources;
 using System;
 using System.Diagnostics;
+using System.Threading;
 using System.Threading.Tasks;
 using WinExSpectrumTest.Audio;
 using WinExSpectrumTest.Backdrop;
@@ -36,6 +37,9 @@ public sealed partial class CanvasPanel : UserControl
     private AuroraRingEffect? _aurora;
     private GpuPanel? _gpu;
     private VideoWallpaperHost? _video;
+    private CancellationTokenSource? _sceneLifetime;
+    private bool _reloadWallpaper;
+    private bool _deferredScene;
     private EffectDescriptor? _activeGpuEffect;
     private MachiFrameStatus _machiFrameStatus;
     private DispatcherQueueTimer? _machiLoadingTimer;
@@ -63,7 +67,8 @@ public sealed partial class CanvasPanel : UserControl
     private bool _switching;
     private bool _startupPlacementPending;
     private ResourceLoader? _resources;
-    private bool CanRender => !_disposed && !_suspended && !_switching && !_startupPlacementPending && (_root?.IsHostVisible ?? true);
+    private bool CanShowOutput => !_disposed && !_suspended && !_startupPlacementPending && (_root?.IsHostVisible ?? true);
+    private bool CanRender => CanShowOutput && !_switching;
 
     public CanvasPanel()
     {
@@ -119,10 +124,14 @@ public sealed partial class CanvasPanel : UserControl
         RequestEffect(requested);
     }
 
+    private bool NeedsSwitch => _activeId != _requestedId || (_requestedId == EffectRegistry.VideoEffectId && _reloadWallpaper);
+
     private void RequestEffect(string id)
     {
         _requestedId = EffectRegistry.Resolve(id).Id;
-        if (!_loaded || _disposed || _activeId == _requestedId || _switchTask is { IsCompleted: false }) return;
+        if (!_loaded || _disposed || !NeedsSwitch) return;
+        if (_requestedId != EffectRegistry.VideoEffectId || _reloadWallpaper) _sceneLifetime?.Cancel();
+        if (_switchTask is { IsCompleted: false }) return;
 
         // The first activation can run synchronously. Publish the task before
         // XAML or settings callbacks can reenter and request another switch.
@@ -152,7 +161,7 @@ public sealed partial class CanvasPanel : UserControl
         string attempted = _requestedId;
         try
         {
-            while (!_disposed && _activeId != _requestedId)
+            while (!_disposed && NeedsSwitch)
             {
                 attempted = _requestedId;
                 _switching = true;
@@ -163,6 +172,10 @@ public sealed partial class CanvasPanel : UserControl
                 {
                     _activeId = null;
                     ReleaseVideoHost();
+                    // A wallpaper binding owns its decoded resources and cancellation token.
+                    // Retire that binding before loading even the same project again.
+                    if (_gpu != null) await ReleaseGpuHostAsync();
+                    if (_disposed) return;
                 }
                 _media?.SetActive(false);
                 _sonicLyrics?.SetActive(false);
@@ -199,11 +212,17 @@ public sealed partial class CanvasPanel : UserControl
                     if (descriptor.Host == EffectHost.Video)
                     {
                         ReleaseAuroraHost();
-                        OpenVideo();
+                        UpdateCaptureActivity();
+                        _reloadWallpaper = false;
+                        if (WallpaperLibrary.IsProjectPath(_settings.VideoPath))
+                        {
+                            if (!await OpenWallpaperSceneAsync(_settings.VideoPath)) continue;
+                        }
+                        else OpenVideo();
                     }
                     else EnsureAuroraHost();
                     _activeId = id;
-                    _hdrStatus.Set(HdrOutputMode.Unsupported);
+                    _hdrStatus.Set(_gpu?.LastOutputMode ?? HdrOutputMode.Unsupported);
                 }
                 _switching = false;
                 ApplyActivity();
@@ -213,6 +232,15 @@ public sealed partial class CanvasPanel : UserControl
         {
             _activeId = null;
             ReleaseVideoHost();
+            if (!_disposed && attempted == EffectRegistry.VideoEffectId)
+            {
+                await ReleaseGpuHostAsync();
+                if (!_disposed && _requestedId == attempted && !_reloadWallpaper)
+                {
+                    _activeId = attempted;
+                    _settings.VideoResult = new VideoLoadResult(_settings.VideoPath, "VideoSceneFailed");
+                }
+            }
             if (!EffectNeedsAudioCapture) UpdateCaptureActivity();
             App.WriteCrashLog("Effect switch", ex.Message, ex);
             _hdrStatus.Set(HdrOutputMode.Failed);
@@ -221,37 +249,94 @@ public sealed partial class CanvasPanel : UserControl
         {
             _switching = false;
             completed.SetResult();
-            if (!_disposed && attempted != _requestedId) RequestEffect(_requestedId);
+            if (!_disposed && (attempted != _requestedId || (_requestedId == EffectRegistry.VideoEffectId && _reloadWallpaper)))
+                RequestEffect(_requestedId);
+            else if (!_disposed) UpdateHostStatus();
         }
     }
 
-    private void OpenVideo()
+    private async Task<bool> OpenWallpaperSceneAsync(string path)
     {
-        if (_settings.VideoPath.Length == 0) return;
+        // A suspended panel has no GPU worker to consume the decoded scene. Wait for
+        // visibility before reserving CPU memory, including during wallpaper placement.
+        if (!CanShowOutput)
+        {
+            _deferredScene = true;
+            return true;
+        }
+        var lifetime = new CancellationTokenSource();
+        _sceneLifetime = lifetime;
+        ShowHostStatus("VideoSceneLoading", loading: true);
         try
         {
-            _video = new VideoWallpaperHost(key => _settings.VideoError = key);
+            var scene = await WallpaperBitmapDecoder.LoadAsync(path, lifetime.Token);
+            if (lifetime.IsCancellationRequested || _settings.VideoPath != path) return false;
+            bool limited = scene.Limitations != WallpaperSceneLimitations.None;
+            if (scene.EmbeddedVideo is { } video)
+            {
+                _settings.VideoResult = new VideoLoadResult(path, Limited: limited, EmbeddedVideo: true);
+                OpenVideo(video);
+                return true;
+            }
+            EnsureGpuHost();
+            _activeGpuEffect = EffectRegistry.BindWallpaperScene(scene, path, lifetime.Token,
+                new WallpaperPointerSource(_hwnd, lifetime.Token).Sample);
+            _settings.VideoResult = new VideoLoadResult(path, Limited: limited);
+            return true;
+        }
+        catch (Exception error)
+        {
+            if (lifetime.IsCancellationRequested || _settings.VideoPath != path) return false;
+            AppLog.Caught(error, "Opening wallpaper scene");
+            _settings.VideoResult = new VideoLoadResult(path, error switch
+            {
+                System.IO.FileNotFoundException or System.IO.DirectoryNotFoundException or UnauthorizedAccessException => "VideoMissing",
+                NotSupportedException => "VideoSceneUnsupported",
+                _ => "VideoSceneFailed"
+            });
+            return true;
+        }
+        finally
+        {
+            if (_activeGpuEffect == null)
+            {
+                _sceneLifetime = null;
+                lifetime.Dispose();
+            }
+        }
+    }
+
+    private void OpenVideo(byte[]? embedded = null)
+    {
+        string path = _settings.VideoPath;
+        if (path.Length == 0) return;
+        bool inScene = embedded != null;
+        try
+        {
+            _video = new VideoWallpaperHost(key =>
+                _settings.VideoResult = new VideoLoadResult(path, key, EmbeddedVideo: inScene));
             _video.SetFit(_settings.VideoFit);
             RenderHost.Children.Insert(0, _video.Root);
-            _ = _video.OpenAsync(_settings.VideoPath);
+            _ = _video.OpenAsync(path, embedded);
         }
         catch (Exception error)
         {
             ReleaseVideoHost();
-            _settings.VideoError = "VideoFailed";
+            _settings.VideoResult = new VideoLoadResult(path, "VideoFailed", EmbeddedVideo: inScene);
             AppLog.Caught(error, "Creating video host");
         }
     }
 
     private void ReleaseVideoHost()
     {
+        _deferredScene = false;
         if (_video != null)
         {
             _video.Dispose();
             RemoveHostElement(_video.Root);
             _video = null;
         }
-        _settings.VideoError = null;
+        _settings.VideoResult = null;
     }
 
     private void EnsureAuroraHost()
@@ -370,6 +455,9 @@ public sealed partial class CanvasPanel : UserControl
 
     private async Task ReleaseGpuHostAsync()
     {
+        var lifetime = _sceneLifetime;
+        _sceneLifetime = null;
+        lifetime?.Cancel();
         var gpu = _gpu;
         var media = _media;
         var card = _card;
@@ -394,6 +482,7 @@ public sealed partial class CanvasPanel : UserControl
             catch (Exception ex) { App.WriteCrashLog("GPU host shutdown", ex.Message, ex); }
             finally { RemoveHostElement(gpu); }
         }
+        lifetime?.Dispose();
         if (media != null)
         {
             try { await media.StopAsync(); }
@@ -416,7 +505,14 @@ public sealed partial class CanvasPanel : UserControl
 
     private void OnGpuOutputChanged(HdrOutputMode mode)
     {
-        if (!_disposed && EffectRegistry.Resolve(_activeId).Host == EffectHost.Gpu) _hdrStatus.Set(mode);
+        if (_disposed || _activeGpuEffect == null) return;
+        _hdrStatus.Set(mode);
+        if (_activeGpuEffect.Id == EffectRegistry.VideoEffectId && mode == HdrOutputMode.Failed &&
+            _settings.VideoResult is { } current && current.Path == _settings.VideoPath)
+        {
+            _settings.VideoResult = current with { Error = "VideoSceneFailed" };
+            ConfigureGpu(); // Stop device retries until the user selects a new binding.
+        }
     }
 
     private bool CanShowMachiStatus => _loaded && CanRender && _activeId == RayscapeGpuEffect.EffectId;
@@ -447,7 +543,7 @@ public sealed partial class CanvasPanel : UserControl
         _machiLoadingTimer?.Stop();
         if (_activeId == EffectRegistry.VideoEffectId && CanRender)
         {
-            ShowHostStatus(_settings.VideoPath.Length == 0 ? "VideoChooseHint" : _settings.VideoError);
+            ShowHostStatus(_settings.VideoPath.Length == 0 ? "VideoChooseHint" : _settings.VideoResult?.Error);
             return;
         }
         string? message = CanShowMachiStatus ? _machiFrameStatus switch
@@ -504,7 +600,7 @@ public sealed partial class CanvasPanel : UserControl
         int width = (int)Math.Clamp(Math.Ceiling(RenderHost.ActualWidth * dpi), 0, 16384);
         int height = (int)Math.Clamp(Math.Ceiling(RenderHost.ActualHeight * dpi), 0, 16384);
         _gpu.Configure(_analyzer, _hwnd, new GpuRenderSettings(width, height,
-            effect.Host == EffectHost.Gpu && CanRender,
+            CanRender && (effect.Id != EffectRegistry.VideoEffectId || _settings.VideoResult?.Error == null),
             _settings.HdrEnabled, _settings.HdrWhiteNits, _settings.HdrPeakNits, EffectiveRate,
             effect, effect.GetSceneOptions(_settings, (float)dpi, _wallpaperBottomInsetPixels), _settings.VerticalSyncEnabled,
             effect.Id == Effects.Rayscape.RayscapeGpuEffect.EffectId && _settings.MachiDlssFrameGeneration,
@@ -514,8 +610,19 @@ public sealed partial class CanvasPanel : UserControl
     private void ApplyActivity()
     {
         UpdateCaptureActivity();
-        if (!_loaded || _switching || _disposed) return;
+        if (!_loaded || _disposed) return;
+        if (_switching)
+        {
+            if (!CanShowOutput && _activeGpuEffect == null) _sceneLifetime?.Cancel();
+            return;
+        }
         bool render = CanRender;
+        if (_deferredScene && render)
+        {
+            _reloadWallpaper = true;
+            RequestEffect(_requestedId);
+            return;
+        }
         _video?.SetActive(render);
         bool aurora = _activeId == AuroraRingEffect.EffectId && render;
         if (_auroraCanvas != null && _drawAurora != aurora)
@@ -565,7 +672,8 @@ public sealed partial class CanvasPanel : UserControl
     }
 
     private void UpdateDebugOverlay() => DebugOverlay.SetActive(_loaded && CanRender
-        && _activeId is not (null or EffectRegistry.VideoEffectId) && _settings.ShowDebugOverlay);
+        && _activeId != null && (_activeId != EffectRegistry.VideoEffectId || _activeGpuEffect != null)
+        && _settings.ShowDebugOverlay);
 
     public void SetRenderingSuspended(bool suspended)
     {
@@ -623,15 +731,19 @@ public sealed partial class CanvasPanel : UserControl
             return;
         }
         if (name == nameof(AppSettings.VisualEffect)) { RequestEffect(_settings.VisualEffect); return; }
-        if (name == nameof(AppSettings.VideoError)) { UpdateHostStatus(); return; }
-        if (name == nameof(AppSettings.VideoFit)) { _video?.SetFit(_settings.VideoFit); return; }
+        if (name == nameof(AppSettings.VideoResult)) { UpdateHostStatus(); return; }
+        if (name == nameof(AppSettings.VideoFit))
+        {
+            _video?.SetFit(_settings.VideoFit);
+            if (_activeGpuEffect?.Id == EffectRegistry.VideoEffectId) ConfigureGpu();
+            return;
+        }
         if (name == nameof(AppSettings.VideoPath))
         {
-            if (!_switching && _activeId == EffectRegistry.VideoEffectId)
+            if (_requestedId == EffectRegistry.VideoEffectId)
             {
-                ReleaseVideoHost();
-                OpenVideo();
-                ApplyActivity();
+                _reloadWallpaper = true;
+                RequestEffect(_requestedId);
             }
             return;
         }
@@ -718,6 +830,7 @@ public sealed partial class CanvasPanel : UserControl
     private async Task StopCoreAsync()
     {
         _disposed = true;
+        _sceneLifetime?.Cancel();
         UpdateHostStatus();
         if (_machiLoadingTimer != null) _machiLoadingTimer.Tick -= OnMachiLoadingDelay;
         UpdateCaptureActivity();

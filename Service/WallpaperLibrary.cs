@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Security;
 using System.Text.Json;
 using System.Threading;
@@ -8,7 +9,7 @@ using Microsoft.Win32;
 
 namespace WinExSpectrumTest.Service;
 
-internal enum WallpaperKind { Video, Scene, Web, Preset, Application, Unknown }
+internal enum WallpaperKind { Video, Scene }
 
 internal sealed record WallpaperProject(string Title, string Directory, WallpaperKind Kind,
     string? MediaPath, string? PreviewPath);
@@ -20,15 +21,30 @@ internal static class WallpaperLibrary
 {
     private const int MaxManifestBytes = 4 * 1024 * 1024;
 
-    internal static WallpaperCatalog Scan(CancellationToken cancellation) => Scan(
-        [
-            RegistryPath(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath"),
-            RegistryPath(@"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
-            RegistryPath(@"HKEY_LOCAL_MACHINE\SOFTWARE\Valve\Steam", "InstallPath"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Steam")
-        ],
-        RegistryPath(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 431960", "InstallLocation"),
-        cancellation);
+    private static string?[] SteamLocations() =>
+    [
+        RegistryPath(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath"),
+        RegistryPath(@"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
+        RegistryPath(@"HKEY_LOCAL_MACHINE\SOFTWARE\Valve\Steam", "InstallPath"),
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Steam")
+    ];
+
+    private static string? InstalledPath() =>
+        RegistryPath(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 431960", "InstallLocation");
+
+    internal static WallpaperCatalog Scan(CancellationToken cancellation) =>
+        Scan(SteamLocations(), InstalledPath(), cancellation);
+
+    internal static IEnumerable<string> InstallationDirectories(CancellationToken cancellation)
+    {
+        if (LocalDirectory(InstalledPath()) is { } installed) yield return installed;
+        foreach (string library in SteamLibraries(SteamLocations(), cancellation, out _))
+        {
+            string apps = Path.Combine(library, "steamapps");
+            if (File.Exists(Path.Combine(apps, "appmanifest_431960.acf")))
+                yield return Path.Combine(apps, "common", "wallpaper_engine");
+        }
+    }
 
     private static string? RegistryPath(string key, string name)
     {
@@ -36,14 +52,12 @@ internal static class WallpaperLibrary
         catch (Exception ex) when (IsFileError(ex)) { return null; }
     }
 
-    internal static WallpaperCatalog Scan(string?[] steamLocations, string? installation,
-        CancellationToken cancellation)
+    private static HashSet<string> SteamLibraries(string?[] steamLocations, CancellationToken cancellation,
+        out int unreadable)
     {
         var steam = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var libraries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var items = new List<WallpaperProject>();
-        int unreadable = 0;
+        unreadable = 0;
         cancellation.ThrowIfCancellationRequested();
         foreach (string? location in steamLocations)
             if (LocalDirectory(location) is { } directory) steam.Add(directory);
@@ -71,6 +85,15 @@ internal static class WallpaperLibrary
             }
         }
 
+        return libraries;
+    }
+
+    internal static WallpaperCatalog Scan(string?[] steamLocations, string? installation,
+        CancellationToken cancellation)
+    {
+        var libraries = SteamLibraries(steamLocations, cancellation, out int unreadable);
+        var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var items = new List<WallpaperProject>();
         foreach (string library in libraries)
         {
             string apps = Path.Combine(library, "steamapps");
@@ -87,8 +110,12 @@ internal static class WallpaperLibrary
                 foreach (string folder in Directory.EnumerateDirectories(root))
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    if (ReadProject(folder) is { } project) items.Add(project);
-                    else unreadable++;
+                    try
+                    {
+                        // A well-formed project of another type is deliberately excluded.
+                        if (ReadProjectCore(folder) is { } project) items.Add(project);
+                    }
+                    catch (Exception ex) when (IsProjectError(ex)) { unreadable++; }
                 }
             }
             catch (Exception ex) when (IsFileError(ex)) { unreadable++; }
@@ -123,63 +150,83 @@ internal static class WallpaperLibrary
         path is { Length: >= 3 and < 32768 } && char.IsAsciiLetter(path[0]) && path[1] == ':'
         && path[2] is '\\' or '/' && path.AsSpan(2).IndexOfAny(':', '\0') < 0;
 
-    internal static bool IsImage(string path) => Path.GetExtension(path).ToLowerInvariant()
+    private static bool IsImage(string path) => Path.GetExtension(path).ToLowerInvariant()
         is ".jpg" or ".jpeg" or ".png" or ".gif" or ".bmp" or ".webp";
 
-    private static bool IsVideo(string path) => Path.GetExtension(path).ToLowerInvariant()
-        is ".mp4" or ".m4v" or ".webm" or ".mkv" or ".mov" or ".avi" or ".wmv" or ".asf"
-        or ".mpeg" or ".mpg" or ".ts" or ".m2ts" or ".mts" or ".3gp" or ".3g2" or ".ogv" or ".flv";
+    private static readonly string[] VideoExtensions =
+    [
+        ".mp4", ".m4v", ".webm", ".mkv", ".mov", ".avi", ".wmv", ".asf", ".mpeg", ".mpg", ".ts",
+        ".m2ts", ".mts", ".3gp", ".3g2", ".ogv", ".flv", ".m2v", ".mpv", ".mp4v", ".3gpp", ".3gpp2",
+        ".m2t", ".mpe", ".vob", ".divx", ".wtv", ".dvr-ms", ".f4v", ".mxf", ".hevc", ".h264", ".h265"
+    ];
+
+    internal static string[] PickerExtensions => [.. VideoExtensions, ".json"];
+
+    private static bool IsVideo(string path) =>
+        VideoExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+
+    internal static bool IsProjectPath(string path) =>
+        Path.GetFileName(path).Equals("project.json", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsSourcePath(string? path) =>
+        IsLocalPath(path) && (IsProjectPath(path!) || IsVideo(path!));
+
+    internal static JsonDocument ReadManifest(string folder)
+    {
+        if (!IsLocalPath(folder) || IsLink(folder)) throw new InvalidDataException();
+        string manifest = Path.Combine(folder, "project.json");
+        if (IsLink(manifest)) throw new InvalidDataException();
+        using var file = File.OpenRead(manifest);
+        if (file.Length is 0 or > MaxManifestBytes) throw new InvalidDataException();
+        return JsonDocument.Parse(file, new JsonDocumentOptions
+        {
+            AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip
+        });
+    }
+
+    private static string Field(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString()! : "";
+
+    internal static WallpaperKind? ReadKind(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object) throw new InvalidDataException();
+        if (root.TryGetProperty("preset", out _)) return null;
+        if (root.TryGetProperty("type", out var type) && type.ValueKind != JsonValueKind.String) return null;
+        string entry = Field(root, "file");
+        return Field(root, "type").Trim().ToLowerInvariant() switch
+        {
+            "video" => WallpaperKind.Video,
+            "scene" => WallpaperKind.Scene,
+            // Older built-in scenes omit their type.
+            "" when IsVideo(entry) => WallpaperKind.Video,
+            "" when entry.EndsWith(".json", StringComparison.OrdinalIgnoreCase) => WallpaperKind.Scene,
+            _ => null
+        };
+    }
 
     internal static WallpaperProject? ReadProject(string folder)
     {
-        try
-        {
-            if (!IsLocalPath(folder) || IsLink(folder)) return null;
-            string manifest = Path.Combine(folder, "project.json");
-            if (!File.Exists(manifest) || IsLink(manifest)) return null;
-            using var file = File.OpenRead(manifest);
-            if (file.Length is 0 or > MaxManifestBytes) return null;
-            // Only inspect top-level fields. Workshop authors may use arbitrary shapes for properties.
-            using var document = JsonDocument.Parse(file, new JsonDocumentOptions
-            {
-                AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip
-            });
-            if (document.RootElement.ValueKind != JsonValueKind.Object) return null;
-            string Field(string name) => document.RootElement.TryGetProperty(name, out var value)
-                && value.ValueKind == JsonValueKind.String ? value.GetString()! : "";
-
-            string title = Field("title").Trim().ReplaceLineEndings(" ");
-            if (title.Length == 0) title = Path.GetFileName(folder);
-            if (title.Length > 256) title = title[..256];
-            string entry = Field("file");
-            WallpaperKind kind = Field("type").Trim().ToLowerInvariant() switch
-            {
-                "video" => WallpaperKind.Video,
-                "scene" => WallpaperKind.Scene,
-                "web" => WallpaperKind.Web,
-                "preset" => WallpaperKind.Preset,
-                "application" => WallpaperKind.Application,
-                // Older built-in scenes name their entry after the scene and omit the type.
-                "" when document.RootElement.TryGetProperty("preset", out _) => WallpaperKind.Preset,
-                "" when IsVideo(entry) => WallpaperKind.Video,
-                "" when entry.EndsWith(".json", StringComparison.OrdinalIgnoreCase) => WallpaperKind.Scene,
-                "" when entry.EndsWith(".html", StringComparison.OrdinalIgnoreCase) => WallpaperKind.Web,
-                _ => WallpaperKind.Unknown
-            };
-            string preview = Field("preview");
-            string? image = IsImage(preview) ? ResolveAsset(folder, preview) : null;
-            string? media = kind switch
-            {
-                WallpaperKind.Video when IsVideo(entry) => ResolveAsset(folder, entry),
-                WallpaperKind.Scene or WallpaperKind.Web or WallpaperKind.Preset => image,
-                _ => null
-            };
-            return new(title, folder, kind, media, image);
-        }
-        catch (Exception ex) when (IsFileError(ex) || ex is JsonException or InvalidOperationException) { return null; }
+        try { return ReadProjectCore(folder); }
+        catch (Exception ex) when (IsProjectError(ex)) { return null; }
     }
 
-    private static string? ResolveAsset(string folder, string relative)
+    private static WallpaperProject? ReadProjectCore(string folder)
+    {
+        using var document = ReadManifest(folder);
+        JsonElement root = document.RootElement;
+        if (ReadKind(root) is not { } kind) return null;
+        string title = Field(root, "title").Trim().ReplaceLineEndings(" ");
+        if (title.Length == 0) title = Path.GetFileName(folder);
+        if (title.Length > 256) title = title[..256];
+        string entry = Field(root, "file");
+        string? media = kind == WallpaperKind.Scene ? Path.Combine(folder, "project.json")
+            : IsVideo(entry) ? ResolveAsset(folder, entry) : null;
+        string preview = Field(root, "preview");
+        string? image = IsImage(preview) ? ResolveAsset(folder, preview) : null;
+        return new(title, folder, kind, media, image);
+    }
+
+    internal static string? ResolveAsset(string folder, string relative)
     {
         // A project must not direct even the thumbnail loader outside its own directory.
         if (relative.Length is 0 or >= 32768 || Path.IsPathRooted(relative) || relative.Contains(':')) return null;
@@ -195,6 +242,9 @@ internal static class WallpaperLibrary
     }
 
     private static bool IsLink(string path) => (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+
+    private static bool IsProjectError(Exception ex) => IsFileError(ex)
+        || ex is JsonException or InvalidOperationException or InvalidDataException;
 
     private static bool IsFileError(Exception ex) => ex is IOException or UnauthorizedAccessException
         or SecurityException or ArgumentException or NotSupportedException;

@@ -1,6 +1,7 @@
 using System;
 using WinExSpectrumTest.Effects.Folia;
 using WinExSpectrumTest.Effects.Sonic;
+using WinExSpectrumTest.Effects.Wallpapers;
 namespace WinExSpectrumTest.Rendering;
 
 /// <summary>All built-in HLSL entry points; used by both formal precompilation and manual cache rebuilds.</summary>
@@ -16,6 +17,7 @@ internal static class ShaderCatalog
         Pair(ColorOutputShaderSource.Source, "VS", "Encode", "PrepareAA", "EncodePrepared", "CompositeGenerationOverlay");
         compile(ColorOutputShaderSource.Fxaa(), "EncodeAA", "ps_5_0");
         Pair(SmaaShaderSource.Load(), "VS", "Edges", "Weights", "Blend");
+        Pair(WallpaperShaderSource.Code, "LayerVS", "LayerPS", "EffectPS", "RayPS", "FogPS");
         Pair(SonicTerrainSource.Code, "TerrainVS", "TerrainPS", "TerrainTemporalPS");
         Pair(SonicTerrainSource.Code, "ParticleVS", "ParticlePS");
         Pair(FoliaShaderLibrary.Background("Stage"), "Fullscreen", "PS", "CopyPS", "TemporalPS", "VignettePS", "LatentCompositePS", "BackgroundSnapshotPS", "BackgroundBlendPS");

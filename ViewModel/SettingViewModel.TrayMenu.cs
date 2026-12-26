@@ -33,7 +33,8 @@ public partial class SettingViewModel
             if (id == RayscapeGpuEffect.EffectId) return name + " · " + CurrentMachiSceneName;
             if (id == SonicTopographyEffect.EffectId) return SonicSceneMenuTitle;
             if (id == EffectRegistry.VideoEffectId && _settings.VideoPath.Length > 0)
-                return name + " · " + System.IO.Path.GetFileName(_settings.VideoPath);
+                return name + " · " + System.IO.Path.GetFileName(Service.WallpaperLibrary.IsProjectPath(_settings.VideoPath)
+                    ? System.IO.Path.GetDirectoryName(_settings.VideoPath) : _settings.VideoPath);
             return name;
         }
     }

@@ -2,6 +2,25 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-26 扩展 Scene 的视差、图层特效和动画资源支持
+
+- `WallpaperPropertyBindings.cs`、`WallpaperParallax.cs`、`WallpaperPointerSource.cs` 解析部分项目属性默认值，并按正交相机参数、指针和图层深度计算视差。
+- `WallpaperScene*.cs`、`WallpaperSceneGpuEffect*.cs`、`WallpaperShaderSource.cs` 和 `ShaderCatalog.cs` 增加透明度、着色、水流、涟漪、虹膜、旋转、树叶摆动和光束等效果的部分配置。
+- `WallpaperLibrary.cs`、`WallpaperBuiltinTextures.cs` 按需从本机安装目录读取噪声、云纹和雾贴图，未找到时跳过依赖的效果。
+- `WallpaperFog.cs`、`WallpaperSceneGpuEffect.Fog.cs` 支持 fog1、fog2 雾粒子预设的部分配置，按生命周期混合相邻帧。
+- `WallpaperTexture*.cs` 和 GPU 宿主扩展图集解码与多页动画播放。
+- `CanvasPanel.xaml.cs`、`VideoWallpaperHost.cs`、`VideoLoopPlayer.cs` 让符合条件的单图层全画幅内嵌 MP4 使用静音循环，保留原场景路径和兼容性提示。
+- 八份 `Resources.resw` 和中英文 README 更新支持范围，脚本、其他粒子和复杂相机仍有限制。
+
+## 2026-12-26 动态壁纸原生渲染部分 Scene 项目，改善视频循环和图库滚动
+
+- `WallpaperScene*.cs`、`WallpaperTexture.cs`、`WallpaperBitmapDecoder.cs` 和 `WallpaperSceneGpuEffect.cs` 读取项目原始资源，用 D3D12 绘制二维图层、部分关键帧动画、单页图集和部分水波、抖动、脉冲效果。脚本、交互及部分特效尚未支持。
+- `SettingViewModel.Video.cs`、`AppSettings.cs` 和八份 `Resources.resw` 在选择项目后显示实际加载结果，遇到兼容性限制时标为“部分加载”，支持点击原项目重试。
+- `WallpaperLibrary.cs`、`ScenePresets.cs`、`DataJsonService.cs` 仅接受本机视频及 Video、Scene 项目，Scene 沿用 `VideoPath` 保存 `project.json`，预览图仅用于缩略图。
+- `CanvasPanel.xaml.cs`、`IVisualizerEffect.cs` 在窗口切换时取消旧场景加载并等待渲染线程退出。场景与视频沿用同一个效果 ID。
+- `VideoLoopPlayer.cs`、`VideoWallpaperHost.cs` 通过播放列表预取下一轮视频，并校正部分 MP4 文件的起始延迟。
+- `WindowSettingsPage.xaml`、`WindowSettingsPage.Video.cs` 让鼠标滚轮优先滚动图库，到达边界时滚动设置页。
+
 ## 2026-12-26 视频壁纸与 Wallpaper Engine 本地资源库
 
 - `CanvasPanel.xaml.cs`、`VideoWallpaperHost.cs` 新增静音循环的视频场景，跟随窗口暂停与恢复，切换时释放播放器及本窗口的音频采集租约。

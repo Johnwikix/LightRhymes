@@ -969,20 +969,20 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="SonicTerrainFallback" xml:space="preserve"><value>Rhythm Ridge s’affiche jusqu’au retour de cette scène.</value></data>
   <data name="SonicNoDepth" xml:space="preserve"><value>Calque ignoré car la scène ne fournit pas de données de profondeur.</value></data>
   <data name="SonicActionFailed" xml:space="preserve"><value>Échec de la mise à jour des paquets. Vérifiez les autorisations du dossier et réessayez.</value></data>
-  <data name="VideoEffectName" xml:space="preserve"><value>Fond vidéo</value></data>
-  <data name="VideoEffectOption.Content" xml:space="preserve"><value>Fond vidéo</value></data>
-  <data name="SettingsSectionVideo.Text" xml:space="preserve"><value>Fond vidéo</value></data>
+  <data name="VideoEffectName" xml:space="preserve"><value>Fond animé</value></data>
+  <data name="VideoEffectOption.Content" xml:space="preserve"><value>Fond animé</value></data>
+  <data name="SettingsSectionVideo.Text" xml:space="preserve"><value>Fond animé</value></data>
   <data name="SearchVideoLibrary" xml:space="preserve"><value>Wallpaper Engine · Steam Workshop</value></data>
-  <data name="VideoIntroduction.Text" xml:space="preserve"><value>Choisissez une vidéo locale ou un fichier project.json de Wallpaper Engine pour une lecture en boucle sans son. Passez en mode fond d’écran pour la voir derrière les icônes du bureau.</value></data>
+  <data name="VideoIntroduction.Text" xml:space="preserve"><value>Choisissez une vidéo locale ou un fichier project.json de Wallpaper Engine. Les vidéos tournent en boucle sans son. Passez en mode fond d’écran pour les voir derrière les icônes du bureau.</value></data>
   <data name="VideoSource.Header" xml:space="preserve"><value>Fichier local</value></data>
   <data name="VideoBrowse.Content" xml:space="preserve"><value>Choisir un fichier</value></data>
   <data name="VideoLibrary.Header" xml:space="preserve"><value>Workshop de Wallpaper Engine</value></data>
   <data name="VideoRescan.Content" xml:space="preserve"><value>Relancer la recherche</value></data>
-  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Sélectionnez une vidéo pour lire le fichier original. Les scènes, les pages web et les préréglages du Workshop affichent uniquement l’image ou le GIF d’aperçu de l’auteur, sans effets ni interaction. Les applications sont indisponibles.</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Seuls les projets Video et Scene sont affichés. La prise en charge expérimentale de Scene inclut certains calques 2D, des animations et des particules de brouillard. La parallaxe peut suivre le pointeur. Les scripts, les autres particules et certains effets restent indisponibles. Le rendu peut différer de l’original.</value></data>
   <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>Rechercher un titre ou un ID Workshop</value></data>
   <data name="VideoAll.Content" xml:space="preserve"><value>Tous les types</value></data>
   <data name="VideoOnly.Content" xml:space="preserve"><value>Vidéos</value></data>
-  <data name="VideoPreviews.Content" xml:space="preserve"><value>Aperçus</value></data>
+  <data name="VideoScenes.Content" xml:space="preserve"><value>Scènes</value></data>
   <data name="VideoUnsupported.Content" xml:space="preserve"><value>Indisponibles</value></data>
   <data name="VideoPlayback.Header" xml:space="preserve"><value>Image</value></data>
   <data name="VideoFit.Header" xml:space="preserve"><value>Afficher l’image entière</value></data>
@@ -990,21 +990,24 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoScanning" xml:space="preserve"><value>Recherche des bibliothèques Steam et des fonds locaux…</value></data>
   <data name="VideoNoSteam" xml:space="preserve"><value>Aucune bibliothèque trouvée. Choisissez une vidéo ou un fichier project.json.</value></data>
   <data name="VideoScanFailed" xml:space="preserve"><value>Échec de la recherche. Vérifiez l’accès aux bibliothèques Steam et réessayez.</value></data>
-  <data name="VideoScanSummary" xml:space="preserve"><value>{0} vidéos · {1} aperçus · {2} indisponibles · {3} illisibles</value></data>
+  <data name="VideoScanSummary" xml:space="preserve"><value>{0} vidéos · {1} scènes · {2} indisponibles · {3} illisibles</value></data>
   <data name="VideoOriginal" xml:space="preserve"><value>Vidéo</value></data>
-  <data name="VideoWebPreview" xml:space="preserve"><value>Aperçu web</value></data>
-  <data name="VideoScenePreview" xml:space="preserve"><value>Aperçu de scène</value></data>
-  <data name="VideoAppUnsupported" xml:space="preserve"><value>Appli non prise en charge</value></data>
-  <data name="VideoUnknown" xml:space="preserve"><value>Type inconnu</value></data>
+  <data name="VideoScene" xml:space="preserve"><value>Scène · Expérimental</value></data>
+  <data name="VideoScenePartialLabel" xml:space="preserve"><value>Scène · Chargement partiel</value></data>
+  <data name="VideoSceneLoadedLabel" xml:space="preserve"><value>Scène · Chargée</value></data>
+  <data name="VideoSceneUnsupportedLabel" xml:space="preserve"><value>Scène · Non prise en charge</value></data>
+  <data name="VideoSceneFailedLabel" xml:space="preserve"><value>Scène · Échec du chargement</value></data>
+  <data name="VideoSceneUnsupported" xml:space="preserve"><value>Cette scène n’est pas encore prise en charge. Choisissez une autre scène ou réessayez après une mise à jour du projet.</value></data>
+  <data name="VideoSceneLimited" xml:space="preserve"><value>Cette scène contient des éléments non pris en charge. Certains calques, animations ou effets peuvent manquer ou différer de l’original.</value></data>
+  <data name="VideoSceneFailed" xml:space="preserve"><value>Impossible d’afficher cette scène. Vérifiez que tous les fichiers du projet sont présents ou choisissez une autre scène.</value></data>
   <data name="VideoUnavailable" xml:space="preserve"><value>Absent ou incompatible</value></data>
-  <data name="VideoChooseHint" xml:space="preserve"><value>Choisissez un fichier ou un élément du Workshop dans Paramètres → Fond vidéo.</value></data>
-  <data name="VideoInvalidProject" xml:space="preserve"><value>Le projet ne contient aucune vidéo ou image utilisable, ou son type est incompatible.</value></data>
-  <data name="VideoConfirmPreview" xml:space="preserve"><value>Seul l’aperçu de ce projet est disponible. Utiliser l’image ou le GIF en fond d’écran ?</value></data>
+  <data name="VideoChooseHint" xml:space="preserve"><value>Choisissez un fichier ou un élément du Workshop dans Paramètres → Fond animé.</value></data>
+  <data name="VideoInvalidProject" xml:space="preserve"><value>Choisissez une vidéo locale ou le fichier project.json d’un projet Video ou Scene.</value></data>
+  <data name="VideoSceneLoading" xml:space="preserve"><value>Chargement de la scène…</value></data>
   <data name="VideoMissing" xml:space="preserve"><value>Fichier introuvable ou inaccessible. Vérifiez son emplacement et sélectionnez-le à nouveau.</value></data>
   <data name="VideoFailed" xml:space="preserve"><value>Lecture impossible. Vérifiez le fichier et les codecs Windows ou choisissez un autre fichier.</value></data>
   <data name="VideoExportPath" xml:space="preserve"><value>Le préréglage contiendra le chemin local ci-dessous, sans le fichier multimédia. Continuer l’exportation ?</value></data>
   <data name="VideoNoMatches.Text" xml:space="preserve"><value>Aucun résultat.</value></data>
   <data name="VideoHdrStatus" xml:space="preserve"><value>Windows gère la sortie vidéo.</value></data>
   <data name="VideoGpuStatus" xml:space="preserve"><value>La vidéo conserve sa cadence d’origine et ignore la reconstruction de scène.</value></data>
-  <data name="VideoPresetPreview" xml:space="preserve"><value>Aperçu du préréglage</value></data>
 </root>

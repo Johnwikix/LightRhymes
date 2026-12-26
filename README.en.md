@@ -11,7 +11,7 @@
 
   <p>
     A Windows audio visualizer built with WinUI 3 / Win2D / D3D12 / ComputeSharp<br>
-    WASAPI loopback · Four visualizers · Video wallpaper · HDR10 · Multi-monitor wallpaper
+    WASAPI loopback · Four visualizers · Live wallpaper · HDR10 · Multi-monitor wallpaper
   </p>
 
   <p>
@@ -53,13 +53,16 @@
 - Folia shows settings for the selected lyric mode. Each window has its own audio response preset and camera motion setting for Tempera, Sonnet and Overprint. New windows enable Sonnet's film and lens post-processing and Diorama's active word drift by default.
 - **Rayscape** is a dedicated hardware path-tracing effect. The convenience store, gas station, Kowloon bar, ocean cruise and Night Shift display synced lyrics in a widget or as wallpaper on the selected monitor.
 
-### Video wallpaper and the Wallpaper Engine Workshop
+### Live wallpaper and the Wallpaper Engine Workshop
 
-Open **Settings → Video wallpaper** and choose a local video, or expand **Wallpaper Engine Workshop** to search downloaded items by title or Workshop ID. Your selection plays on a muted loop in the current window. Switch to wallpaper to place it behind the desktop icons. To keep the entire image visible, turn on **Picture → Fit entire picture**.
+Open **Settings → Live wallpaper** and choose a local video, or expand **Wallpaper Engine Workshop** to search downloaded items by title or Workshop ID. Switch to wallpaper to place the result behind the desktop icons. To keep the entire image visible, turn on **Picture → Fit entire picture**.
 
 - Opening the page scans your Steam libraries for `steamapps/workshop/content/431960` and Wallpaper Engine’s `projects/myprojects`, `backup` and `defaultprojects` folders. Rescan after adding subscriptions or choose a `project.json` from another location.
-- Videos use the codecs installed in Windows. Scene and Web projects and Workshop presets display the author’s preview image or GIF only. LightRhymes does not run scenes, web scripts or applications. Wallpaper Engine can stay closed.
-- Each window remembers its own file path. Presets omit the media itself. Choose another file if you move the original or unsubscribe.
+- **Video** plays the original file on a muted loop using Windows codecs. The playlist preloads the next pass to reduce pauses at the loop point. The transition also depends on the source frames, encoding and decoder.
+- **Scene (experimental)** reads project assets and selected property defaults in C# and renders 2D layers with D3D12. It supports some keyframes, single-page and multipage sprite sheets, and common settings for water, foliage, light rays, shake, pulse, spin, tint and opacity effects. Two fog particle presets are supported with selected settings. If a project omits a required noise, cloud or fog texture, the app checks your local Wallpaper Engine installation. Compatible scenes with a single full-frame embedded MP4 play on a muted loop.
+- Some orthographic scenes with parallax move layers in response to the pointer inside the window. Pointer coordinates are processed locally and never saved or uploaded. Scripts, other particles, complex cameras and some effects remain unsupported, so the result may differ from the original.
+- Gallery scans read project metadata. After selection, the card shows the loading result. “Partial” indicates detected limitations. “Loaded” only confirms that the project was read successfully. Select the card again to retry after updating the project.
+- The gallery lists only Video and Scene projects. Preview images are used only as thumbnails. Wallpaper Engine can stay closed. Each window remembers a video or `project.json` path. Exporting a preset prompts you before including that local path. Keep the media separately and choose a new path if you move the files or unsubscribe.
 
 ### Hardware path tracing in Rayscape
 

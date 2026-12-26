@@ -1,0 +1,145 @@
+using System;
+using System.Buffers;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Numerics;
+using System.Text.Json;
+using System.Threading;
+
+namespace WinExSpectrumTest.Service;
+
+/// <summary>Resolve declarative project defaults without evaluating expressions or executing SceneScript.</summary>
+internal static class WallpaperPropertyBindings
+{
+    private readonly record struct Definition(string Type, JsonElement Value);
+
+    internal static JsonDocument? Resolve(JsonElement scene, JsonElement project, CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        var properties = Field(Field(project, "general"), "properties");
+        if (properties.ValueKind != JsonValueKind.Object) return null;
+        var definitions = new Dictionary<string, Definition>(StringComparer.Ordinal);
+        foreach (var property in properties.EnumerateObject())
+        {
+            if (definitions.Count == 4096) return null;
+            if (property.Name is not { Length: > 0 and <= 256 } name) continue;
+            var value = Field(property.Value, "value");
+            string? type = Text(Field(property.Value, "type"));
+            if (type is not ("bool" or "combo" or "slider" or "color")) continue;
+            if (value.ValueKind == JsonValueKind.String && value.GetString()!.Length > 256) continue;
+            definitions[name] = new(type, value);
+        }
+        // Most projects either have no bindings or already store the same values in the scene.
+        // Only create a second document when a value changes, preserving the other fields.
+        if (definitions.Count == 0 || !Visit(scene, null)) return null;
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            Visit(scene, writer);
+            writer.Flush();
+        }
+        return JsonDocument.Parse(buffer.WrittenMemory);
+
+        bool Visit(JsonElement element, Utf8JsonWriter? writer, bool isAlpha = false)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (writer != null && writer.BytesCommitted + writer.BytesPending > 32 * 1024 * 1024)
+                throw new JsonException("Scene properties exceed budget.");
+            if (element.ValueKind == JsonValueKind.Array)
+            {
+                writer?.WriteStartArray();
+                foreach (var child in element.EnumerateArray())
+                    if (Visit(child, writer) && writer == null) return true;
+                writer?.WriteEndArray();
+                return false;
+            }
+            if (element.ValueKind != JsonValueKind.Object)
+            {
+                if (writer != null) element.WriteTo(writer);
+                return false;
+            }
+
+            var updated = ResolveValue(element, definitions, isAlpha);
+            if (updated.ValueKind != JsonValueKind.Undefined && writer == null) return true;
+            writer?.WriteStartObject();
+            foreach (var item in element.EnumerateObject())
+            {
+                if (item.NameEquals("scriptproperties") || item.NameEquals("animation"))
+                {
+                    if (writer != null) item.WriteTo(writer);
+                    continue;
+                }
+                writer?.WritePropertyName(item.Name);
+                if (updated.ValueKind != JsonValueKind.Undefined && item.NameEquals("value"))
+                {
+                    if (updated.ValueKind == JsonValueKind.Number) writer!.WriteNumberValue(updated.GetDouble());
+                    else updated.WriteTo(writer!);
+                }
+                else if (Visit(item.Value, writer, item.NameEquals("alpha")) && writer == null) return true;
+            }
+            writer?.WriteEndObject();
+            return false;
+        }
+    }
+
+    private static JsonElement Field(JsonElement root, string key) =>
+        root.ValueKind == JsonValueKind.Object && root.TryGetProperty(key, out var value) ? value : default;
+
+    private static string? Text(JsonElement element) =>
+        element.ValueKind == JsonValueKind.String ? element.GetString() : null;
+
+    private static readonly JsonElement True = JsonElement.Parse("true");
+    private static readonly JsonElement False = JsonElement.Parse("false");
+    private static readonly JsonElement One = JsonElement.Parse("1");
+    private static readonly JsonElement Zero = JsonElement.Parse("0");
+
+    private static JsonElement ResolveValue(JsonElement element, Dictionary<string, Definition> definitions, bool isAlpha)
+    {
+        if (!element.TryGetProperty("user", out var binding) || !element.TryGetProperty("value", out var fallback)
+            || element.TryGetProperty("script", out _) || element.TryGetProperty("animation", out _)) return default;
+        string? name = Text(binding) ?? Text(Field(binding, "name"));
+        if (name == null || !definitions.TryGetValue(name, out var property)) return default;
+        var (type, value) = property;
+        // A definition's own "condition" controls the settings editor. Only the binding's
+        // condition compares a combo's selected value with an option.
+        if (binding.ValueKind == JsonValueKind.Object)
+        {
+            if (type != "combo" || fallback.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+                Text(Field(binding, "condition")) is not { } expected || Text(value) is not { } selected)
+                return default;
+            value = expected == selected ? True : False;
+            type = "bool";
+        }
+
+        if (type == "bool" && value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            if (fallback.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                return fallback.ValueKind == value.ValueKind ? default : value;
+            if (isAlpha && fallback.ValueKind == JsonValueKind.Number && fallback.TryGetDouble(out double alpha)
+                && alpha is 0 or 1 && (alpha == 1) != value.GetBoolean())
+                return value.GetBoolean() ? One : Zero;
+        }
+        if (type == "slider" && value.ValueKind == JsonValueKind.Number && fallback.ValueKind == JsonValueKind.Number
+            && value.TryGetDouble(out double number) && Math.Abs(number) <= 1_000_000
+            && fallback.TryGetDouble(out double old) && (float)number != (float)old)
+            return value;
+        if (type == "color" && Text(value) is { Length: <= 128 } color && Text(fallback) is { } original
+            && color != original && TryRgb(color, out var next) && TryRgb(original, out var prior) && next != prior)
+            return value;
+        return default;
+    }
+
+    private static bool TryRgb(ReadOnlySpan<char> color, out Vector3 rgb)
+    {
+        rgb = default;
+        int channels = 0;
+        foreach (var range in color.Split(' '))
+        {
+            if (color[range].IsEmpty) continue;
+            if (channels >= 3 || !float.TryParse(color[range], NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
+                || !(value >= 0 && value <= 1)) return false;
+            rgb[channels++] = value;
+        }
+        return channels == 3;
+    }
+}

@@ -5,6 +5,10 @@ using System.Runtime.CompilerServices;
 
 namespace WinExSpectrumTest.Model
 {
+    // A manifest scan alone does not establish whether a scene can be rendered.
+    internal readonly record struct VideoLoadResult(string Path, string? Error = null, bool Limited = false,
+        bool EmbeddedVideo = false);
+
     public partial class AppSettings
     {
         public AppSettings() : this(Guid.NewGuid())
@@ -317,8 +321,8 @@ namespace WinExSpectrumTest.Model
             else VideoPath = path;
         }
 
-        private string? _videoError;
-        internal string? VideoError { get => _videoError; set => Set(ref _videoError, value); }
+        private VideoLoadResult? _videoResult;
+        internal VideoLoadResult? VideoResult { get => _videoResult; set => Set(ref _videoResult, value); }
 
         public const int HdrMaximumNits = 4000;
 

@@ -20,6 +20,7 @@
     <Compile Include="../../../Rendering/RenderCacheFile.cs;../../../Rendering/GpuPipelineCache.cs;../../../Rendering/ColorOutputShaderSource.cs;../../../Rendering/SmaaShaderSource.cs;../../../Rendering/ShaderCatalog.cs;../../../Rendering/ShaderCacheMaintenance.cs" LinkBase="Rendering" />
     <Compile Include="../../../Effects/Folia/FoliaShaderLibrary.cs;../../../Effects/Folia/FoliaInstance.cs;../../../Effects/Folia/Scripting/FoliaScriptAbi.cs;../../../Model/FoliaSettings.cs;../../../Model/FoliaModeId.cs;../../../Model/FoliaModeDefinition.cs;../../../Model/FoliaPluginManifest.cs;../../../Model/FoliaPluginParameters.cs;../../../Model/SaveSetting.FoliaPlugins.cs;../../../Model/AppSettings.FoliaPlugins.cs;../../../Service/UserDataPaths.cs;../../../Service/FoliaPlugins/*.cs" LinkBase="Folia" />
     <EmbeddedResource Include="../../../Effects/Folia/Shaders/*.hlsl" LogicalName="Spectrum.Folia.%(Filename).hlsl" />
+    <Compile Include="../../../Effects/Wallpapers/WallpaperShaderSource.cs" LinkBase="Wallpapers" />
     <Compile Include="../../../Audio/SpectrumAnalyzer.cs;../../../Audio/LoopbackWaveFormat.cs" LinkBase="Audio" />
     <Compile Include="../../../Effects/Sonic/**/*.cs" LinkBase="Sonic" />
     <Compile Include="../../../Rendering/GpuGraphics.FrameGeneration.cs;../../../Rendering/GpuGraphics.cs;../../../Rendering/ColorOutputPipelines.cs;../../../Rendering/ParticleVertex.cs;../../../Rendering/IGpuVisualizerEffect.cs;../../../Rendering/ShaderCompiler.cs" LinkBase="Rendering" />
