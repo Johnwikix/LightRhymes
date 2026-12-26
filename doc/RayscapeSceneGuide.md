@@ -60,7 +60,7 @@ LightRhymes/Plugins/RayscapeScenes/
 
 基础运动绕活动组原点和轴旋转，角度为场景时间乘以 `speed`。沿轴的位移为 `amplitude` 乘以驱动值。未绑定频段时取该角度的正弦，绑定时取相应频段并限制到 0–1。角速度为零时仍能用频段驱动位移。
 
-要附加动画，在 Blender 文本编辑器中编写同步全局函数，指定为场景的脚本文本。以下写法使用[观测站](RayscapeSceneSamples/community.lightrhymes.observatory/scene.js)的两个活动组和两个参数。需要编辑器类型提示时，在工作目录放入 [scene.d.ts](../Build/RayscapeBlender/scene.d.ts)。
+要附加动画，在 Blender 文本编辑器中编写同步全局函数，指定为场景的脚本文本。以下写法控制[星轨观测站](RayscapeSceneSamples/community.lightrhymes.observatory/scene.js)的前两个活动组，分别使用 `orbitalSpeed` 调节轨道公转，用 `drift` 调节星核浮动。第三组时钟指针仅使用清单中的基础转速。需要编辑器类型提示时，在工作目录放入 [scene.d.ts](../Build/RayscapeBlender/scene.d.ts)。
 
 ```js
 let angle = 0

@@ -2,6 +2,12 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-26 重制光迹万象社区样例「星轨观测站」
+
+- `Build/RayscapeBlender/observatory.py` 重建黄道仪、开缝穹顶和折射望远镜，加入分层雪山、山谷灯火与镶嵌罗盘的观测平台。
+- `doc/RayscapeSceneSamples` 更新 2.0.0 场景包、预览和可编辑工程，把歌词、译文、封面、曲名、歌手和频谱整合到三联控制台。保留场景 ID、公转速度和星核浮动参数。
+- `doc/RayscapeBlender.md`、`doc/RayscapeSceneGuide.md` 补充旧版替换方法、工程对象和动画脚本索引说明。
+
 ## 2026-12-26 重绘星群与潮汐玻璃
 
 - `doc/SonicModeSamples/community.lightrhymes.murmuration` 用白金恒星替换日蚀，两条旋臂随窗口长宽比转向，竖屏星流延伸到上下边缘。
