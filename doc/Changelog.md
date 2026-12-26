@@ -2,6 +2,17 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-26 重绘星群与潮汐玻璃
+
+- `doc/SonicModeSamples/community.lightrhymes.murmuration` 用白金恒星替换日蚀，两条旋臂随窗口长宽比转向，竖屏星流延伸到上下边缘。
+- `doc/SonicModeSamples/community.lightrhymes.tideglass` 将彩晶琴管重绘为月下三层玻璃浪，按频段抬升浪峰，水面映出随浪形变化的倒影。
+- `doc/SonicModeGuide.md` 更新频谱、历史纹理和时域重建示例。两个场景的 ID 和参数保持兼容。
+
+## 2026-12-26 社区场景与远景雾效
+
+- doc/SonicModeSamples、doc/SonicModeGuide.md：星群按 19 段频谱驱动四臂星系，潮汐玻璃按频率驱动 128 根彩晶琴管及倒影。
+- mist/mist.hlsl：律动山脊远处与背景共用雾量，消除网格边缘的硬切。
+
 ## 2026-12-26 修复音域回响热重载、暂停与多窗口重试问题
 
 - `Service/SonicModes` 按故障实例处理重试，接收旧版迟到的健康确认，隔离文件暂时被占用时自动重试读取。

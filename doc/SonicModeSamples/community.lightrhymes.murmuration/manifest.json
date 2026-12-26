@@ -3,8 +3,8 @@
   "id": "community.lightrhymes.murmuration",
   "name": "星群 · Murmuration",
   "author": "LightRhymes",
-  "version": "1.0.0",
-  "description": "八千余颗星粒绕暗星编织三瓣纽结，频谱拨动各自的轨道。无地形或深度。",
+  "version": "2.0.0",
+  "description": "白金恒星照亮两道星河，星云与星尘沿屏幕长轴舒展。低音催动日冕，19 段频谱由内向外拨动两条旋臂。",
   "kind": "scene",
   "parameters": [
     { "id": "orbit", "label": "公转 · Orbit", "min": 0, "max": 2, "step": 0.05, "default": 1 },
@@ -12,11 +12,15 @@
     { "id": "light", "label": "星光 · Light", "min": 0, "max": 2, "step": 0.05, "default": 1 }
   ],
   "textures": [
-    { "id": "flock", "width": 128, "height": 64, "history": true }
+    { "id": "noise", "width": 128, "height": 128 },
+    { "id": "spiral", "width": 256, "height": 1, "history": true },
+    { "id": "flock", "width": 256, "height": 96, "history": true }
   ],
   "passes": [
-    { "kind": "compute", "file": "flock.hlsl", "reads": ["previous.flock"], "write": "flock" },
-    { "kind": "fullscreen", "file": "eclipse.hlsl" },
-    { "kind": "mesh", "file": "stars.hlsl", "reads": ["flock", "previous.flock"], "vertices": 6, "instances": 8192, "blend": "add" }
+    { "kind": "compute", "file": "noise.hlsl", "write": "noise" },
+    { "kind": "compute", "file": "spiral.hlsl", "reads": ["previous.spiral"], "write": "spiral" },
+    { "kind": "compute", "file": "flock.hlsl", "reads": ["previous.flock", "spiral", "noise"], "write": "flock" },
+    { "kind": "fullscreen", "file": "sun.hlsl", "reads": ["spiral", "noise"] },
+    { "kind": "mesh", "file": "stars.hlsl", "reads": ["flock", "previous.flock"], "vertices": 6, "instances": 24576, "blend": "add" }
   ]
 }

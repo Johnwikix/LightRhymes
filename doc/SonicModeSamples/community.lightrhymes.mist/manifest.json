@@ -3,7 +3,7 @@
   "id": "community.lightrhymes.mist",
   "name": "岚影 · Mist",
   "author": "LightRhymes",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "根据相机深度给远景染上蓝紫色雾气。没有深度的场景会跳过此层。",
   "kind": "layer",
   "parameters": [

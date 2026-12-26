@@ -1,19 +1,23 @@
 float4 update(uint2 id, uint2 size) {
     float4 last = input0.Load(int3(id, 0));
-    float seed = id.y * size.x + id.x;
-    float3 random = frac((seed + 0.5) * float3(0.618034, 0.754878, 0.569840));
-    float volume = saturate(3 * band(id.x + 128 * (id.y % 4)));
-    float dt = clockData.y;
-    bool reset = clockData.w > 0.5;
+    float4 rnd = input2.Load(int3(id.x % 128, (id.y + 31 * (id.x / 128)) % 128, 0));
+    float u = (id.x + rnd.x) / size.x;
+    float4 spiral = input1.SampleLevel(linearClamp, float2(u, 0.5), 0);
+    float phase = spiral.w;
+    float arm = (id.y & 1) ? 1 : -1;
 
-    // The fourth component is a persistent phase in turns. Louder particles overtake neighbours.
-    float turns = reset ? random.x : frac(last.w + dt * param(0) * (0.022 + 0.012 * random.z + 0.036 * volume));
-    float a = turns * 6.2831853;
-    float angle = 2 * a + 0.09 * clockData.x;
-    float scatter = param(1) * (0.012 + 0.078 * random.y * random.y + 0.033 * volume);
-    float twist = random.z * 6.2831853 + 7 * a + clockData.x;
-    float radius = 0.267 + 0.106 * cos(3 * a) + scatter * cos(twist);
-    float3 target = float3(radius * cos(angle), radius * sin(angle), 0.135 * sin(3 * a) + scatter * sin(twist));
-    float follow = 1 - exp(-dt * (5 + 11 * random.z));
-    return float4(reset ? target : lerp(last.xyz, target, follow), turns);
+    // Braid a few coherent streamlines into each arm. Looser particles drift above them.
+    float stream = 2.399963 * (id.y / 2);
+    float curl = sin(16 * u + stream - 3 * phase);
+    float scatter = rnd.y * rnd.y * (0.6 + 0.8 * u) * param(1);
+    float eddy = 6.2831853 * rnd.z + phase * (1 + (id.y % 4));
+    float offset = (0.042 + 0.085 * u) * curl + 0.48 * scatter * sin(eddy);
+    float angle = offset + 0.07 * sin(8 * u + arm * 1.8 + phase);
+    float radius = 0.046 + 0.515 * u + 0.021 * sin(stream - 7 * u + phase);
+    radius += 0.07 * scatter * cos(eddy) + 0.019 * spiral.y;
+    float2 orbit = radius * arm * (spiral.xz * cos(angle) + float2(-spiral.z, spiral.x) * sin(angle));
+    float depth = cos(eddy) * (0.21 + 0.79 * rnd.y);
+    float3 target = float3(orbit, depth);
+    float3 p = clockData.w > 0.5 ? target : lerp(last.xyz, target, 1 - exp(-clockData.y * 20));
+    return float4(p, spiral.y);
 }

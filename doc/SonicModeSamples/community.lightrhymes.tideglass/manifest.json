@@ -3,8 +3,8 @@
   "id": "community.lightrhymes.tideglass",
   "name": "潮汐玻璃 · Tideglass",
   "author": "LightRhymes",
-  "version": "1.0.0",
-  "description": "频谱沿玻璃峡谷涌向远处的落日。落日下方的金线勾勒每一层波峰。",
+  "version": "3.0.0",
+  "description": "弯月下，三层青玉玻璃浪映着暮色。低音推起中央的浪峰，高音传向两翼。金色飞沫随乐声溅起，近岸水纹揉碎倒影。",
   "kind": "scene",
   "near": 0.2,
   "far": 48,
@@ -17,14 +17,26 @@
     { "id": "gold", "label": "描金 · Gilding", "min": 0, "max": 2, "step": 0.05, "default": 0.8 }
   ],
   "textures": [
-    { "id": "ridge", "width": 257, "height": 129, "history": true }
+    { "id": "grain", "width": 128, "height": 128 },
+    { "id": "spectrum", "width": 128, "height": 1, "history": true },
+    { "id": "ridge", "width": 193, "height": 3, "history": true }
   ],
   "passes": [
-    { "kind": "compute", "file": "tide.hlsl", "reads": ["previous.ridge"], "write": "ridge" },
-    { "kind": "fullscreen", "file": "dusk.hlsl" },
+    { "kind": "compute", "file": "grain.hlsl", "write": "grain" },
+    { "kind": "compute", "file": "tide.hlsl", "reads": ["previous.spectrum"], "write": "spectrum" },
+    { "kind": "compute", "file": "wave.hlsl", "reads": ["spectrum"], "write": "ridge" },
+    { "kind": "fullscreen", "file": "dusk.hlsl", "reads": ["grain"] },
     {
-      "kind": "mesh", "file": "glass.hlsl", "reads": ["ridge", "previous.ridge"],
-      "vertices": 1536, "instances": 128, "depthTest": true, "depthWrite": true, "blend": "replace"
+      "kind": "mesh", "file": "glass.hlsl", "reads": ["ridge", "previous.ridge", "grain"],
+      "vertices": 72, "instances": 576, "depthTest": true, "depthWrite": true, "blend": "replace"
+    },
+    {
+      "kind": "mesh", "file": "water.hlsl", "reads": ["grain"], "color": true,
+      "vertices": 6, "depthTest": true, "depthWrite": true, "blend": "replace"
+    },
+    {
+      "kind": "mesh", "stage": "overlay", "file": "spray.hlsl", "reads": ["ridge", "grain"],
+      "vertices": 6, "instances": 3456, "blend": "add"
     }
   ]
 }

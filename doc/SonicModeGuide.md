@@ -15,8 +15,8 @@
 
 | 独立示例 | 入口与建议实验 |
 | --- | --- |
-| [潮汐玻璃 · Tideglass](SonicModeSamples/community.lightrhymes.tideglass/) | 主场景。调低「峰高」观察河道，再修改 `tide.hlsl` 的 `x` 和 `height` 来改变峡谷的横向弯曲与波形。 |
-| [星群 · Murmuration](SonicModeSamples/community.lightrhymes.murmuration/) | 无地形主场景。全屏日蚀背景上有 8192 个沿三瓣纽结运动的粒子。调节「离散」改变粒子束的宽度。 |
+| [潮汐玻璃 · Tideglass](SonicModeSamples/community.lightrhymes.tideglass/) | 主场景。月下三层玻璃浪，低音抬升中央，高音点亮两翼。调节「峰高」观察浪形与水中倒影，调节「描金」改变浪尖的亮度。 |
+| [星群 · Murmuration](SonicModeSamples/community.lightrhymes.murmuration/) | 主场景。白金恒星照亮两条沿窗口长轴延伸的星河。低音扩张日冕，19 段频谱从内向外点亮星流。「离散」控制星尘散开的幅度。 |
 | [星晷 · Halo](SonicModeSamples/community.lightrhymes.halo/) | 通用叠加层。128 个实例各读取四个频段，用加法混合画发光刻度。 |
 | [棱镜 · Prism](SonicModeSamples/community.lightrhymes.prism/) | 通用颜色处理层。先加星晷，再加棱镜并调高「色散」，刻度也会分色。交换两层顺序后刻度保持原色。 |
 | [岚影 · Mist](SonicModeSamples/community.lightrhymes.mist/) | 深度层。按相机空间距离染雾，适用于「律动山脊」和「潮汐玻璃」。切到星群时该层跳过，其他层继续。 |
@@ -113,7 +113,8 @@ float4 image(float2 uv) {
 - 动态纹理不写 `source`，每帧由且仅由一个 `compute` 步骤写满。`history: true` 开放上一帧。首次运行和重置帧的历史读数为零。不要假设首帧已有有效位置。
 - 静态纹理的 `source` 引用 `.bin`、`.f32` 或 `.rgba32f`。文件无头、无行填充，从第一行起逐行排列，每像素四个小端有限 float32，共 `width × height × 16` 字节。可存查找表、坐标或自定义索引数据。静态纹理只读，无历史。
 - `reads` 按列表顺序绑定到 `input0` 至 `input7`。同帧动态输入必须已在前面写完，禁止同一步读写同一帧纹理。`"previous.ridge"` 表示上一帧的 `ridge`，只在 `scene` 阶段可用。`overlay` 可以读本帧计算结果。
-- 例如潮汐玻璃先用 `"reads": ["previous.ridge"], "write": "ridge"` 传播能量，再用 `"reads": ["ridge", "previous.ridge"]` 同时取两帧位置。第二步的 `input0` 指当前帧，`input1` 指上一帧。
+- 星群的 [spiral.hlsl](SonicModeSamples/community.lightrhymes.murmuration/spiral.hlsl) 把 19 段频谱平滑到 256 个采样点，保存旋臂方向和能量。星云和 24,576 颗星粒共用这张纹理，因此同一频段会同时点亮对应的云带和星尘。
+- 潮汐玻璃用 [tide.hlsl](SonicModeSamples/community.lightrhymes.tideglass/tide.hlsl) 将 512 个线性频段映射成 128 个对数频段，读取 `previous.spectrum` 平滑能量。[wave.hlsl](SonicModeSamples/community.lightrhymes.tideglass/wave.hlsl) 再根据 `spectrum` 计算三层浪峰的位置，写入 `ridge`。
 
 ## HLSL 接口
 
@@ -140,7 +141,11 @@ float4 image(float2 uv) {
 
 ### 写一个支持时域重建的曲面
 
-[潮汐玻璃](SonicModeSamples/community.lightrhymes.tideglass/)采用 257 × 129 个网格点。每格两个三角形，每排 256 × 6 个顶点，共 128 个实例。每个网格点保留完整 XYZ 和音频能量，允许横向漂移。将 [tide.hlsl](SonicModeSamples/community.lightrhymes.tideglass/tide.hlsl) 中的位置函数改成环面或带悬挑的参数曲面也可以继续复用这些三角形。若改变网格密度，记得同步纹理尺寸和绘制计数。
+[潮汐玻璃](SonicModeSamples/community.lightrhymes.tideglass/) 的 `ridge` 纹理有 193 × 3 个采样点，每行对应一层浪。相邻两点之间的曲面用一个实例绘制，从浪底到浪尖分成 12 格，每格两个三角形。清单中共 576 个实例，每个实例 72 个顶点。`glass.hlsl` 从 `ridge` 和 `previous.ridge` 读取相邻两帧的浪峰位置。
+
+场景阶段的 [water.hlsl](SonicModeSamples/community.lightrhymes.tideglass/water.hlsl) 用两个三角形画近岸水面。此步骤声明 `"color": true`，用水纹偏移后的坐标采样已画好的天空和浪面。水面几何位置固定，倒影随光照和浪形变化，因此水面使用较高的反应遮罩。
+
+叠加阶段的 [spray.hlsl](SonicModeSamples/community.lightrhymes.tideglass/spray.hlsl) 读取本帧的 `ridge`，在能量集中的浪峰上方绘制金色飞沫。用 `viewport.zw` 计算输出像素大小，避免短暂的亮点进入时域重建历史。
 
 1. 主场景声明 `"temporal": true`，设置与投影一致的 `near`、`far`、`fov`，用 `mesh` 测试并写入常规 0–1 深度，近处为 0。`temporal` 表示具备能力，运行时以 `lens.w` 为准。
 2. 在 [glass.hlsl](SonicModeSamples/community.lightrhymes.tideglass/glass.hlsl) 中，`clip` 是当前帧齐次裁剪位置，`previous` 是同一物质点在上一帧的齐次裁剪位置。两者均不带 jitter，保留原始 w。镜头若移动，上一帧位置要使用上一帧相机和投影。重置时宿主将上一帧位置替换为当前值。
