@@ -69,16 +69,47 @@ internal sealed record SonicPackage(SonicManifest Manifest, string Hash, IReadOn
 }
 
 internal sealed record SonicEntry(string Id, string Name, string DirectoryPath, SonicPackage? Package,
-    bool Trusted, bool Quarantined, string Diagnostic)
+    bool Quarantined, string Diagnostic)
 {
     internal SonicPackage? Fallback { get; init; }
-    internal bool Ready => Package != null && Trusted && !Quarantined;
+    internal bool Ready => Package != null && !Quarantined;
 }
 
 internal sealed record SonicPart(SonicPackage Package, float[] Values);
 
-internal sealed record SonicSelection(SonicPart? Scene, SonicPart[] Layers)
+internal sealed class SonicSelection
 {
     internal static readonly SonicSelection BuiltIn = new(null, []);
+    internal SonicPart? Scene { get; }
+    internal SonicPart[] Layers { get; }
+    internal SonicPart[] RenderLayers { get; }
     internal bool IsBuiltIn => Scene is null && Layers.Length == 0;
+
+    internal SonicSelection(SonicPart? scene, SonicPart[] layers)
+    {
+        Scene = scene;
+        Layers = layers;
+        // Keep skipped layers editable, but do not rebuild the active graph on edits to them.
+        RenderLayers = scene != null && !Array.Exists(scene.Package.Manifest.Passes, static p => p.DepthWrite)
+            && Array.Exists(layers, RequiresDepth)
+            ? Array.FindAll(layers, static layer => !RequiresDepth(layer)) : layers;
+    }
+
+    internal bool SkipsLayer(SonicPart layer) => !ReferenceEquals(RenderLayers, Layers) && RequiresDepth(layer);
+
+    internal bool SameRenderVersions(SonicSelection? other)
+    {
+        if (ReferenceEquals(other, this)) return true;
+        if (other == null || !ReferenceEquals(other.Scene?.Package, Scene?.Package)
+            || other.RenderLayers.Length != RenderLayers.Length) return false;
+        for (int i = 0; i < RenderLayers.Length; i++)
+            if (!ReferenceEquals(other.RenderLayers[i].Package, RenderLayers[i].Package)) return false;
+        return true;
+    }
+
+    internal SonicSelection RenderedOnly() =>
+        ReferenceEquals(RenderLayers, Layers) ? this : new SonicSelection(Scene, RenderLayers);
+
+    private static bool RequiresDepth(SonicPart layer) =>
+        Array.Exists(layer.Package.Manifest.Passes, static p => p.Depth || p.DepthTest);
 }

@@ -93,8 +93,8 @@ internal sealed unsafe partial class GpuGraphics
         var slot = _frames[_nextFrameIndex]!;
         // Bound resource reuse; SDK-specific synchronization below still lets the next scene run.
         WaitForGpu(slot.RetireFenceValue);
-        if (slot.RetireFenceValue != 0 && _effect is Effects.Sonic.SonicGpuEffect sonic)
-            sonic.CommunityFrameCompleted();
+        if (_effect is Effects.Sonic.SonicGpuEffect sonic)
+            CompleteSonicSlot(sonic, _nextFrameIndex);
         _frameIndex = _nextFrameIndex;
         ((IBufferedGpuEffect)_effect).SelectFrame(_frameIndex);
         var frame = _temporal!.BeginFrame(elapsed);
@@ -142,6 +142,14 @@ internal sealed unsafe partial class GpuGraphics
         CommitAntialiasTiming(slot.RetireFenceValue);
         _nextFrameIndex = (_frameIndex + 1) % PipelineDepth;
         return PresentFrame();
+    }
+
+    // A full drain can retire a slot before reuse or discard it during reconfiguration.
+    private void CompleteSonicSlot(Effects.Sonic.SonicGpuEffect sonic, int index)
+    {
+        if (_frames[index] is not { RetireFenceValue: not 0 } slot) return;
+        slot.RetireFenceValue = 0;
+        sonic.CommunityFrameCompleted(index);
     }
 
     private ulong SubmitScene(ID3D12GraphicsCommandList commands)

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using WinExSpectrumTest.Service;
 using WinExSpectrumTest.Service.SonicModes;
 
 namespace WinExSpectrumTest.Model;
@@ -13,6 +14,22 @@ public partial class AppSettings
     private readonly Dictionary<string, Dictionary<string, float>> _sonicValues = new(StringComparer.Ordinal);
     private string[] _sonicLayers = [];
     private SonicSelection _sonicSelection = SonicSelection.BuiltIn;
+    private sealed record SonicFailure(SonicSelection Selection, string Message);
+    private SonicFailure? _sonicFailure;
+
+    // One render worker per window publishes size/device failures independently of the shared catalog.
+    internal event Action? SonicRuntimeMessageChanged;
+    internal string SonicRuntimeMessage => Volatile.Read(ref _sonicFailure) is { } failure
+        && EffectiveSonicSelection.SameRenderVersions(failure.Selection) ? failure.Message : "";
+
+    internal void SetSonicRuntimeMessage(SonicSelection? selection, string message)
+    {
+        if (message.Length > 1024) message = message[..1024];
+        var next = selection == null ? null : new SonicFailure(selection, message);
+        if (Interlocked.Exchange(ref _sonicFailure, next) == next) return;
+        try { SonicRuntimeMessageChanged?.Invoke(); }
+        catch (Exception ex) { AppLog.Caught(ex, "Publishing Sonic runtime error"); }
+    }
 
     // Only the UI edits requests after startup. Renderers read a single immutable snapshot.
     internal string SonicSceneId { get; private set; } = "";

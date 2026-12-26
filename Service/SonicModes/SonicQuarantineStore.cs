@@ -8,22 +8,23 @@ using static WinExSpectrumTest.Service.RayscapeScenes.RayscapePackage;
 
 namespace WinExSpectrumTest.Service.SonicModes;
 
-internal sealed record SonicTrustState(int Version, SonicPermission[] Entries);
-internal sealed record SonicPermission(string Id, string Hash, bool Trusted, bool Activating, string Failure);
+internal sealed record SonicQuarantineFile(int Version, SonicQuarantineEntry[] Entries);
+internal sealed record SonicQuarantineEntry(string Id, string Hash, bool Activating, string Failure);
 
-/// <summary>Worker-owned. A single replacement commits trust, crash probes and quarantine together.</summary>
-internal sealed class SonicTrustStore(string directory)
+/// <summary>Only unfinished activations and failed content versions have a record.</summary>
+internal sealed class SonicQuarantineStore(string directory)
 {
     private const int MaxEntries = 512;
     private const int MaxBytes = 4 * 1024 * 1024;
-    private readonly string _path = Path.Combine(directory, "permissions.json");
-    private readonly Dictionary<string, SonicPermission> _entries = new(StringComparer.Ordinal);
+    private readonly string _path = Path.Combine(directory, "quarantine.json");
+    private readonly Dictionary<string, SonicQuarantineEntry> _entries = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HashSet<long>> _activations = new(StringComparer.Ordinal);
     private long _nextActivation;
     private bool _dirty;
     private bool _loaded;
     private bool _exists;
     internal string? ReadError { get; private set; }
+    internal bool RetryRead { get; private set; }
 
     internal void Load()
     {
@@ -36,17 +37,18 @@ internal sealed class SonicTrustStore(string directory)
             using var root = OpenWithoutLinks(directory, directory: true);
             using var file = OpenWithoutLinks(_path, directory: false);
             _exists = true;
-            if (RandomAccess.GetLength(file) is 0 or > MaxBytes) throw new InvalidDataException("Invalid Sonic permissions size.");
+            if (RandomAccess.GetLength(file) is 0 or > MaxBytes) throw new InvalidDataException("Invalid Sonic quarantine size.");
             using var stream = new FileStream(file, FileAccess.Read);
-            var state = JsonSerializer.Deserialize(stream, SonicManifestReader.Json.SonicTrustState);
+            var state = JsonSerializer.Deserialize(stream, SonicManifestReader.Json.SonicQuarantineFile);
             if (state is not { Version: 1, Entries.Length: <= MaxEntries })
-                throw new InvalidDataException("Unsupported or invalid Sonic permissions.");
+                throw new InvalidDataException("Unsupported or invalid Sonic quarantine file.");
             foreach (var entry in state.Entries)
             {
                 if (entry == null || !SonicManifestReader.ValidId(entry.Id) || entry.Hash is not { Length: 64 }
                     || entry.Hash.Any(c => !char.IsAsciiHexDigitUpper(c)) || entry.Failure is not { Length: <= 1024 }
+                    || entry.Activating != (entry.Failure.Length == 0)
                     || !_entries.TryAdd(entry.Hash, entry))
-                    throw new InvalidDataException("Invalid Sonic permission.");
+                    throw new InvalidDataException("Invalid Sonic quarantine entry.");
             }
         }
         catch (IOException ex) when (ex.InnerException is Win32Exception { NativeErrorCode: 2 or 3 })
@@ -56,13 +58,15 @@ internal sealed class SonicTrustStore(string directory)
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
-            // Never infer trust from a preset, a package field or a partially read store.
+            // A refresh can recover from a transient read error without overwriting earlier failures.
             _entries.Clear();
-            ReadError = $"Cannot read permissions.json. {ex.Message}";
-            AppLog.Caught(ex, "Reading Sonic permissions");
+            RetryRead = ex is IOException;
+            ReadError = $"Cannot read quarantine.json. {ex.Message}";
+            AppLog.Caught(ex, "Reading Sonic quarantine");
             return;
         }
 
+        RetryRead = false;
         ReadError = null;
         _loaded = true;
         bool recovered = false;
@@ -75,57 +79,65 @@ internal sealed class SonicTrustStore(string directory)
         if (recovered) TrySave();
     }
 
-    internal SonicPermission Get(SonicPackage package) =>
+    internal string Failure(SonicPackage package) =>
         _entries.TryGetValue(package.Hash, out var entry) && entry.Id == package.Manifest.Id
-            ? entry : new(package.Manifest.Id, package.Hash, false, false, "");
+            ? entry.Failure : "";
 
-    internal void Authorize(SonicPackage package, SonicCatalog catalog)
+    private SonicQuarantineEntry? EvictObsolete(SonicCatalog catalog)
     {
-        // Prune only absent content. Forgotten versions must be explicitly authorized again.
-        SonicPermission? evicted = null;
-        if (_entries.Count >= MaxEntries && !_entries.ContainsKey(package.Hash))
+        if (_entries.Count < MaxEntries) return null;
+        var evicted = _entries.Values.FirstOrDefault(item => !item.Activating && !catalog.RetainsHash(item.Hash)
+            && (!catalog.TryGet(item.Id, out var entry)
+                || (entry.Package?.Hash != item.Hash && entry.Fallback?.Hash != item.Hash)));
+        if (evicted != null) _entries.Remove(evicted.Hash);
+        return evicted;
+    }
+
+    private void MarkActivating(SonicPackage package, SonicCatalog catalog)
+    {
+        if (_entries.ContainsKey(package.Hash)) throw new IOException("Sonic version is quarantined.");
+        var evicted = EvictObsolete(catalog);
+        if (_entries.Count >= MaxEntries) throw new IOException("Sonic quarantine limit reached.");
+        try
         {
-            evicted = _entries.Values.FirstOrDefault(item => !item.Activating && !catalog.RetainsHash(item.Hash)
-                && (!catalog.TryGet(item.Id, out var entry)
-                    || (entry.Package?.Hash != item.Hash && entry.Fallback?.Hash != item.Hash)));
-            if (evicted is null) throw new IOException("Sonic permissions limit reached.");
-            _entries.Remove(evicted.Hash);
+            _entries.Add(package.Hash, new(package.Manifest.Id, package.Hash, true, ""));
+            Save();
         }
-        try { Commit(Get(package) with { Trusted = true }); }
         catch
         {
+            _entries.Remove(package.Hash);
             if (evicted is not null) _entries.Add(evicted.Hash, evicted);
             throw;
         }
     }
 
-    internal bool Revoke(string id, string hash)
+    internal void Retry(SonicPackage package)
     {
-        if (!_entries.TryGetValue(hash, out var entry) || entry.Id != id || !entry.Trusted) return false;
-        Commit(entry with { Trusted = false });
-        return true;
+        if (!_entries.Remove(package.Hash, out var old)) return;
+        try { Save(); }
+        catch
+        {
+            _entries.Add(package.Hash, old);
+            throw;
+        }
     }
 
-    internal void Retry(SonicPackage package) =>
-        Commit(Get(package) with { Failure = "" });
-
-    internal void Fail(SonicPackage package, string message)
+    internal void Fail(SonicPackage package, string message, SonicCatalog catalog)
     {
-        _entries[package.Hash] = Get(package) with
-        {
-            Failure = string.IsNullOrWhiteSpace(message) ? "Activation failed." : message.Length > 1024 ? message[..1024] : message,
-            Activating = false
-        };
+        // A runtime failure may arrive after the activation marker has been cleared.
+        if (!_entries.ContainsKey(package.Hash)) EvictObsolete(catalog);
+        string reason = string.IsNullOrWhiteSpace(message) ? "Activation failed." : message.Length > 1024 ? message[..1024] : message;
+        _entries[package.Hash] = new(package.Manifest.Id, package.Hash, false, reason);
         _activations.Remove(package.Hash);
         TrySave();
     }
 
-    internal long Begin(SonicPackage package)
+    internal long Begin(SonicPackage package, SonicCatalog catalog)
     {
         // Multiple windows share the durable marker until the last activation ends.
         if (!_activations.TryGetValue(package.Hash, out var active))
         {
-            Commit(Get(package) with { Activating = true });
+            MarkActivating(package, catalog);
             _activations.Add(package.Hash, active = []);
         }
         long id = ++_nextActivation;
@@ -137,33 +149,16 @@ internal sealed class SonicTrustStore(string directory)
     {
         if (!_activations.TryGetValue(hash, out var active) || !active.Remove(id) || active.Count != 0) return;
         _activations.Remove(hash);
-        _entries[hash] = _entries[hash] with { Activating = false };
+        _entries.Remove(hash);
         TrySave();
     }
 
     internal void Close()
     {
         if (_activations.Count == 0 && !_dirty) return;
-        foreach (string hash in _activations.Keys)
-            _entries[hash] = _entries[hash] with { Activating = false };
+        foreach (string hash in _activations.Keys) _entries.Remove(hash);
         _activations.Clear();
         TrySave();
-    }
-
-    private void Commit(SonicPermission next)
-    {
-        var old = _entries.GetValueOrDefault(next.Hash);
-        if (old == next) return;
-        if (!next.Trusted && !next.Activating && next.Failure.Length == 0)
-            _entries.Remove(next.Hash);
-        else _entries[next.Hash] = next;
-        try { Save(); }
-        catch
-        {
-            if (old == null) _entries.Remove(next.Hash);
-            else _entries[next.Hash] = old;
-            throw;
-        }
     }
 
     private void TrySave()
@@ -178,7 +173,8 @@ internal sealed class SonicTrustStore(string directory)
 
     private void Save()
     {
-        if (!_loaded) throw new IOException(ReadError ?? "Sonic permissions are unavailable.");
+        if (!_loaded) throw new IOException(ReadError ?? "Sonic quarantine is unavailable.");
+        if (_entries.Count > MaxEntries) throw new IOException("Sonic quarantine limit reached.");
         using var app = SonicDirectoryScanner.PinAppRoot(directory);
         string parent = Path.GetDirectoryName(directory)!;
         Directory.CreateDirectory(parent);
@@ -186,9 +182,9 @@ internal sealed class SonicTrustStore(string directory)
         Directory.CreateDirectory(directory);
         // Windows needs write sharing on the containing directory for the atomic rename.
         using var root = OpenWithoutLinks(directory, directory: true, allowChildRename: true);
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new SonicTrustState(1, [.. _entries.Values]),
-            SonicManifestReader.Json.SonicTrustState);
-        if (bytes.Length > MaxBytes) throw new IOException("Sonic permissions file is too large.");
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new SonicQuarantineFile(1, [.. _entries.Values]),
+            SonicManifestReader.Json.SonicQuarantineFile);
+        if (bytes.Length > MaxBytes) throw new IOException("Sonic quarantine file is too large.");
         string temp = $"{_path}.{Guid.NewGuid():N}.tmp";
         try
         {
@@ -204,7 +200,7 @@ internal sealed class SonicTrustStore(string directory)
         catch
         {
             try { File.Delete(temp); }
-            catch (Exception ex) { AppLog.Caught(ex, "Removing temporary Sonic permissions"); }
+            catch (Exception ex) { AppLog.Caught(ex, "Removing temporary Sonic quarantine file"); }
             throw;
         }
     }

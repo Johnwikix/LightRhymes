@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Vortice.Direct3D12;
+using WinExSpectrumTest.Model;
 using WinExSpectrumTest.Rendering;
 using WinExSpectrumTest.Service;
 using WinExSpectrumTest.Service.SonicModes;
@@ -9,7 +10,7 @@ using WinExSpectrumTest.Service.SonicModes;
 namespace WinExSpectrumTest.Effects.Sonic.Community;
 
 /// <summary>Render worker state. One in-flight compiler per window, newest selection wins.</summary>
-internal sealed class SonicRuntime(ID3D12Device device) : IDisposable
+internal sealed class SonicRuntime(ID3D12Device device, AppSettings settings) : IDisposable
 {
     private Task<SonicComposition>? _job;
     private CancellationTokenSource? _cancel;
@@ -20,26 +21,15 @@ internal sealed class SonicRuntime(ID3D12Device device) : IDisposable
     private GpuRenderSize _size;
     private int _frames;
     private bool _temporal;
-    private readonly object _diagnosticOwner = new();
     internal SonicComposition? Active { get; private set; }
     internal SonicComposition? Configuring => _ready ?? Active;
     internal bool RestoreRequired { get; private set; }
 
-    private static bool SameVersions(SonicSelection? left, SonicSelection right)
+    private static bool VersionsCurrent(SonicCatalog catalog, SonicSelection selection)
     {
-        if (ReferenceEquals(left, right)) return true;
-        if (left == null || !ReferenceEquals(left.Scene?.Package, right.Scene?.Package)
-            || left.Layers.Length != right.Layers.Length) return false;
-        for (int i = 0; i < left.Layers.Length; i++)
-            if (!ReferenceEquals(left.Layers[i].Package, right.Layers[i].Package)) return false;
-        return true;
-    }
-
-    private static bool Authorized(SonicCatalog catalog, SonicSelection selection)
-    {
-        if (selection.Scene is { } scene && !catalog.IsAuthorized(scene.Package)) return false;
-        foreach (var layer in selection.Layers)
-            if (!catalog.IsAuthorized(layer.Package)) return false;
+        if (selection.Scene is { } scene && !catalog.IsCurrent(scene.Package)) return false;
+        foreach (var layer in selection.RenderLayers)
+            if (!catalog.IsCurrent(layer.Package)) return false;
         return true;
     }
 
@@ -82,17 +72,17 @@ internal sealed class SonicRuntime(ID3D12Device device) : IDisposable
         {
             if (Active.Faulted) _failed = Active.Selection;
             retire = !Active.CanContinue(next) ||
-                (!ReferenceEquals(_checkedCatalog, catalog) && !Active.CheckAuthorization(catalog));
+                (!ReferenceEquals(_checkedCatalog, catalog) && !Active.CheckLiveVersions(catalog));
             _checkedCatalog = catalog;
         }
         if (_job != null)
         {
-            if (!SameVersions(_requested, next) || !Authorized(catalog, next)) _cancel!.Cancel();
+            if (!next.SameRenderVersions(_requested) || !VersionsCurrent(catalog, next)) _cancel!.Cancel();
             if (!_job.IsCompleted) return retire;
             var prepared = Finish();
             if (prepared != null)
             {
-                if (SameVersions(prepared.Selection, next) && Authorized(catalog, next))
+                if (next.SameRenderVersions(prepared.Selection) && VersionsCurrent(catalog, next))
                 {
                     prepared.Selection = next;
                     _ready = prepared;
@@ -101,17 +91,14 @@ internal sealed class SonicRuntime(ID3D12Device device) : IDisposable
                 prepared.Dispose();
             }
         }
-        if (_failed != null && !SameVersions(_failed, next)) ClearFailure();
-        if (!retire && Active != null && SameVersions(Active.Selection, next))
+        if (_failed != null && !next.SameRenderVersions(_failed)) ClearFailure();
+        if (!retire && Active != null && next.SameRenderVersions(Active.Selection))
         {
             Active.Selection = next;
             return false;
         }
-        if (!SameVersions(_failed, next))
-        {
-            _failed = null;
-            if (!next.IsBuiltIn && Authorized(catalog, next)) Start(next);
-        }
+        if (_failed != null) return retire || Active is { HasMutedLayers: true };
+        if (!next.IsBuiltIn && VersionsCurrent(catalog, next)) Start(next);
         return retire;
     }
 
@@ -120,12 +107,13 @@ internal sealed class SonicRuntime(ID3D12Device device) : IDisposable
     internal void BeginSwitch(SonicSelection next)
     {
         var catalog = SonicModeService.Shared.Current;
-        if (_ready != null && (!SameVersions(_ready.Selection, next) || !Authorized(catalog, next)))
+        if (_ready != null && (!next.SameRenderVersions(_ready.Selection) || !VersionsCurrent(catalog, next)))
         {
             GpuGraphics.DisposeResource(_ready);
             _ready = null;
         }
-        if (Active != null && (!Active.CanContinue(next) || !Active.CheckAuthorization(catalog)))
+        if (Active != null && (!Active.CanContinue(next) || !Active.CheckLiveVersions(catalog)
+            || (Active.HasMutedLayers && next.SameRenderVersions(_failed))))
         {
             GpuGraphics.DisposeResource(Active);
             Active = null;
@@ -148,7 +136,7 @@ internal sealed class SonicRuntime(ID3D12Device device) : IDisposable
         {
             candidate.Configure(size, frames, temporal);
             if (_ready == null) return;
-            if (!Authorized(SonicModeService.Shared.Current, candidate.Selection))
+            if (!VersionsCurrent(SonicModeService.Shared.Current, candidate.Selection))
                 throw new OperationCanceledException();
             var previous = Active;
             Active = candidate;
@@ -163,7 +151,11 @@ internal sealed class SonicRuntime(ID3D12Device device) : IDisposable
                 AppLog.Caught(error, "Creating Sonic resources");
                 Report(candidate.Selection, error.Message);
             }
-            if (ReferenceEquals(candidate, Active)) Active = null;
+            if (ReferenceEquals(candidate, Active))
+            {
+                Active = null;
+                _checkedCatalog = null;
+            }
             _ready = null;
             GpuGraphics.DisposeResource(candidate);
             RestoreRequired = true;
@@ -172,19 +164,21 @@ internal sealed class SonicRuntime(ID3D12Device device) : IDisposable
 
     private void Report(SonicSelection selection, string message)
     {
-        _failed = selection;
-        SonicModeService.Shared.ReportDiagnostic(_diagnosticOwner, selection, message);
+        _failed = selection.RenderedOnly();
+        settings.SetSonicRuntimeMessage(_failed, message);
     }
 
     private void ClearFailure()
     {
         if (_failed == null) return;
         _failed = null;
-        SonicModeService.Shared.ClearDiagnostic(_diagnosticOwner);
+        settings.SetSonicRuntimeMessage(null, "");
     }
 
-    public void Dispose()
+    // Runs on the rendering worker. While paused there is no Poll to observe and release a result.
+    internal bool Suspend()
     {
+        _checkedCatalog = null;
         if (_job != null)
         {
             _cancel!.Cancel();
@@ -192,8 +186,20 @@ internal sealed class SonicRuntime(ID3D12Device device) : IDisposable
             GpuGraphics.DisposeResource(Finish());
         }
         GpuGraphics.DisposeResource(_ready);
+        _ready = null;
+        // Both queues are drained. A partially activated graph cannot earn more completed
+        // frames while paused, and must not leave a crash marker until the window resumes.
+        if (Active == null || (!Active.Probing && !Active.HasMutedLayers)) return false;
+        GpuGraphics.DisposeResource(Active);
+        Active = null;
+        return true;
+    }
+
+    public void Dispose()
+    {
+        Suspend();
         GpuGraphics.DisposeResource(Active);
         ClearFailure();
-        Active = _ready = null;
+        Active = null;
     }
 }

@@ -61,7 +61,7 @@ internal sealed unsafe partial class SonicGpuEffect(AppSettings settings) : IGpu
     {
         var selection = settings.EffectiveSonicSelection;
         if (_community == null && selection.IsBuiltIn) return false;
-        _community ??= new SonicRuntime(_device);
+        _community ??= new SonicRuntime(_device, settings);
         return _community.Poll(selection);
     }
 
@@ -78,7 +78,8 @@ internal sealed unsafe partial class SonicGpuEffect(AppSettings settings) : IGpu
         _overlayTarget = overlay;
     }
 
-    internal void CommunityFrameCompleted() => _community?.Active?.OnCompleted();
+    internal void CommunityFrameCompleted(int slot) => _community?.Active?.OnCompleted(slot);
+    internal bool SuspendCommunity() => _community?.Suspend() == true;
     internal void ResetCommunityHistory() => _community?.Active?.ResetHistory();
     internal string? CommunityDeviceFailure(Exception error, string? previous) =>
         _community?.Active?.DeviceFailure(error, previous);

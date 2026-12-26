@@ -213,7 +213,6 @@
   <data name="AuroraRotationSection.Text" xml:space="preserve"><value>回転とカバー</value></data>
   <data name="AuroraSpectrumSection.Text" xml:space="preserve"><value>スペクトル</value></data>
   <data name="AuroraTextSection.Text" xml:space="preserve"><value>テキスト</value></data>
-  <data name="SonicTerrainSection.Text" xml:space="preserve"><value>テーマと地形</value></data>
   <data name="FoliaStageSection.Text" xml:space="preserve"><value>ステージ</value></data>
   <data name="FoliaLyricModeSection.Text" xml:space="preserve"><value>歌詞モードの設定</value></data>
   <data name="FoliaAdvancedModeSettings.Header" xml:space="preserve"><value>微調整</value></data>
@@ -890,7 +889,9 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="SearchTray" xml:space="preserve"><value>背景 · トレイ · ウィンドウを閉じる</value></data>
   <data name="SearchSpectrum" xml:space="preserve"><value>Aurora Ring · 線形と円形のスペクトラム</value></data>
   <data name="SearchRotation" xml:space="preserve"><value>Aurora Ring · 回転 · ジャケットの脈動</value></data>
-  <data name="SearchSonic" xml:space="preserve"><value>Sonic · テーマ · グリッド · 波紋 · 流星</value></data>
+  <data name="SearchSonic" xml:space="preserve"><value>Sonic · テーマ · グリッド · 応答範囲</value></data>
+  <data name="SearchSonicParameters" xml:space="preserve"><value>Sonic Topography · シーン設定</value></data>
+  <data name="SearchSonicFx" xml:space="preserve"><value>Sonic · 効果オプション · 波紋 · 流星 · 自動回転</value></data>
   <data name="SearchFoliaTheme" xml:space="preserve"><value>Folia · カラー · テーマ</value></data>
   <data name="SearchEnvironment" xml:space="preserve"><value>Rayscape · シーン · 時間帯 · 天気</value></data>
   <data name="SearchBoard" xml:space="preserve"><value>Rayscape · シーンの歌詞 · フォント</value></data>
@@ -938,33 +939,28 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="RayscapePreviousCrash" xml:space="preserve"><value>前回このバージョンの読み込み中にアプリが予期せず終了しました。ファイルを確認してから再試行してください。</value></data>
   <data name="SearchRayscapeCommunity" xml:space="preserve"><value>コミュニティシーン</value></data>
   <data name="RayscapeRefreshError" xml:space="preserve"><value>コミュニティシーンを更新できません。フォルダーのアクセス許可を確認して再試行してください。</value></data>
-  <data name="SonicCommunitySettings.Header" xml:space="preserve"><value>コミュニティのシーンとレイヤー</value></data>
-  <data name="SonicComposition.Header" xml:space="preserve"><value>このウィンドウ</value></data>
-  <data name="SonicComposition.Description" xml:space="preserve"><value>メインシーンを 1 つ、レイヤーを最大 4 つ選べます。各描画段階で上から順に処理されます。</value></data>
-  <data name="SonicUseTerrain.Content" xml:space="preserve"><value>「リズムの稜線」に戻す</value></data>
+  <data name="SonicSceneSettings.Header" xml:space="preserve"><value>シーン設定</value></data>
+  <data name="SonicAddLayer" xml:space="preserve"><value>レイヤーを追加</value></data>
+  <data name="SonicNoLayers" xml:space="preserve"><value>追加できるレイヤーがありません</value></data>
+  <data name="SonicLayerLimit" xml:space="preserve"><value>4 層を追加済み</value></data>
+  <data name="SonicCommunitySettings.Header" xml:space="preserve"><value>コミュニティプラグイン</value></data>
+  <data name="SonicCommunitySettings.Description" xml:space="preserve"><value>信頼できるプラグインのフォルダーをここにコピーしてください。使用中のものは自動で再読み込みされます。</value></data>
+  <data name="SearchSonicScene" xml:space="preserve"><value>Sonic Topography · メインシーン</value></data>
+  <data name="SearchSonicLayers" xml:space="preserve"><value>Sonic Topography · レイヤー</value></data>
+  <data name="SearchSonicCommunity" xml:space="preserve"><value>Sonic Topography · コミュニティプラグイン</value></data>
+  <data name="SonicVersionChanged" xml:space="preserve"><value>プラグインが変更されました。一覧を更新してから再試行してください。</value></data>
+  <data name="SonicFallbackAvailable" xml:space="preserve"><value>このセッションでは、前回正常に読み込めたバージョンを引き続き使用できます。</value></data>
+  <data name="SonicPartial" xml:space="preserve"><value>一部のシーンまたはレイヤーが利用できません。Sonic Topography で詳細を確認してください。</value></data>
+  <data name="SonicScenePicker.Header" xml:space="preserve"><value>メインシーン</value></data>
+  <data name="SonicLayersPicker.Header" xml:space="preserve"><value>レイヤー</value></data>
   <data name="SonicUp.Content" xml:space="preserve"><value>上へ</value></data>
   <data name="SonicDown.Content" xml:space="preserve"><value>下へ</value></data>
   <data name="SonicRemove.Content" xml:space="preserve"><value>削除</value></data>
-  <data name="SonicInstallHint.Text" xml:space="preserve"><value>パッケージのフォルダーを丸ごとここにコピーして更新します。信頼できる提供元のコードのみ許可してください。</value></data>
-  <data name="SonicSelect.Content" xml:space="preserve"><value>シーンを使用</value></data>
-  <data name="SonicAdd.Content" xml:space="preserve"><value>レイヤーを追加</value></data>
-  <data name="SonicTrust.Content" xml:space="preserve"><value>許可を確認</value></data>
-  <data name="SonicRevoke.Content" xml:space="preserve"><value>許可を取り消す</value></data>
   <data name="SonicBuiltIn" xml:space="preserve"><value>リズムの稜線</value></data>
-  <data name="SonicLayers" xml:space="preserve"><value>レイヤー</value></data>
   <data name="SonicScene" xml:space="preserve"><value>メインシーン</value></data>
   <data name="SonicLayer" xml:space="preserve"><value>レイヤー</value></data>
-  <data name="SonicPartial" xml:space="preserve"><value>選択した項目の一部が利用できません。「コミュニティのシーンとレイヤー」で詳細を確認してください。</value></data>
   <data name="SonicLayerSkipped" xml:space="preserve"><value>利用できるようになるまでこのレイヤーをスキップします。</value></data>
   <data name="SonicTerrainFallback" xml:space="preserve"><value>このシーンが再び利用可能になるまで「リズムの稜線」を表示します。</value></data>
   <data name="SonicNoDepth" xml:space="preserve"><value>シーンに深度データがないため、このレイヤーをスキップしました。</value></data>
-  <data name="SonicPrevious" xml:space="preserve"><value>許可済みの旧版</value></data>
-  <data name="SonicTrusted" xml:space="preserve"><value>許可済み</value></data>
-  <data name="SonicPending" xml:space="preserve"><value>許可待ち</value></data>
   <data name="SonicActionFailed" xml:space="preserve"><value>パッケージを更新できません。フォルダーのアクセス権を確認して再試行してください。</value></data>
-  <data name="SearchSonicCommunity" xml:space="preserve"><value>音域 · コミュニティシーン · レイヤー · プラグイン · 許可</value></data>
-  <data name="SonicTrustTitle" xml:space="preserve"><value>このバージョンの実行を許可しますか？</value></data>
-  <data name="SonicTrustWarning" xml:space="preserve"><value>シェーダーやスクリプトの実行により GPU が応答しなくなったり、アプリが異常終了したりする可能性があります。信頼できる提供元のコードのみ許可してください。許可は下記のバージョンに限り全ウィンドウで有効です。選択済みの場合はすぐに実行されることがあります。</value></data>
-  <data name="SonicAllow" xml:space="preserve"><value>この版を許可</value></data>
-  <data name="SonicVersionChanged" xml:space="preserve"><value>バージョンまたは状態が変わったため、操作は反映されませんでした。現在のバージョンとハッシュを確認してから再試行してください。</value></data>
 </root>

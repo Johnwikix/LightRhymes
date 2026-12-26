@@ -272,7 +272,6 @@
   <data name="AuroraRotationSection.Text" xml:space="preserve"><value>Rotation and cover</value></data>
   <data name="AuroraSpectrumSection.Text" xml:space="preserve"><value>Spectrum</value></data>
   <data name="AuroraTextSection.Text" xml:space="preserve"><value>Text</value></data>
-  <data name="SonicTerrainSection.Text" xml:space="preserve"><value>Theme and terrain</value></data>
   <data name="FoliaStageSection.Text" xml:space="preserve"><value>Stage</value></data>
   <data name="FoliaLyricModeSection.Text" xml:space="preserve"><value>Lyric mode settings</value></data>
   <data name="FoliaAdvancedModeSettings.Header" xml:space="preserve"><value>Fine tuning</value></data>
@@ -962,7 +961,9 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="SearchTray" xml:space="preserve"><value>Background · Tray · Close window</value></data>
   <data name="SearchSpectrum" xml:space="preserve"><value>Aurora Ring · Linear and circular spectrum</value></data>
   <data name="SearchRotation" xml:space="preserve"><value>Aurora Ring · Rotation · Cover pulse</value></data>
-  <data name="SearchSonic" xml:space="preserve"><value>Sonic · Theme · Grid · Ripples · Meteors</value></data>
+  <data name="SearchSonic" xml:space="preserve"><value>Sonic · Theme · Grid · Response Range</value></data>
+  <data name="SearchSonicParameters" xml:space="preserve"><value>Sonic Topography · Scene settings</value></data>
+  <data name="SearchSonicFx" xml:space="preserve"><value>Sonic · Effect Options · Ripples · Meteors · Auto Rotate</value></data>
   <data name="SearchFoliaTheme" xml:space="preserve"><value>Folia · Colors · Theme</value></data>
   <data name="SearchEnvironment" xml:space="preserve"><value>Rayscape · Scene · Time of day · Weather</value></data>
   <data name="SearchBoard" xml:space="preserve"><value>Rayscape · Scene lyrics · Font</value></data>
@@ -997,33 +998,28 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="RayscapePreviousCrash" xml:space="preserve"><value>The app closed unexpectedly while loading this version. Check the files before retrying.</value></data>
   <data name="SearchRayscapeCommunity" xml:space="preserve"><value>Community scenes</value></data>
   <data name="RayscapeRefreshError" xml:space="preserve"><value>Could not refresh community scenes. Check folder permissions and try again.</value></data>
-  <data name="SonicCommunitySettings.Header" xml:space="preserve"><value>Community scenes and layers</value></data>
-  <data name="SonicComposition.Header" xml:space="preserve"><value>This window</value></data>
-  <data name="SonicComposition.Description" xml:space="preserve"><value>Choose one scene and up to four layers. Layers run in the order shown within each render stage.</value></data>
-  <data name="SonicUseTerrain.Content" xml:space="preserve"><value>Switch to Rhythm Ridge</value></data>
+  <data name="SonicSceneSettings.Header" xml:space="preserve"><value>Scene settings</value></data>
+  <data name="SonicAddLayer" xml:space="preserve"><value>Add a layer</value></data>
+  <data name="SonicNoLayers" xml:space="preserve"><value>No layers available to add</value></data>
+  <data name="SonicLayerLimit" xml:space="preserve"><value>4 layers added</value></data>
+  <data name="SonicCommunitySettings.Header" xml:space="preserve"><value>Community plugins</value></data>
+  <data name="SonicCommunitySettings.Description" xml:space="preserve"><value>Copy trusted plugin folders here. Selected plugins reload automatically.</value></data>
+  <data name="SearchSonicScene" xml:space="preserve"><value>Sonic Topography · Scene</value></data>
+  <data name="SearchSonicLayers" xml:space="preserve"><value>Sonic Topography · Layers</value></data>
+  <data name="SearchSonicCommunity" xml:space="preserve"><value>Sonic Topography · Community plugins</value></data>
+  <data name="SonicVersionChanged" xml:space="preserve"><value>The plugin changed. Refresh and try again.</value></data>
+  <data name="SonicFallbackAvailable" xml:space="preserve"><value>The last working version is still available for this session.</value></data>
+  <data name="SonicPartial" xml:space="preserve"><value>Some scenes or layers are unavailable. See Sonic Topography for details.</value></data>
+  <data name="SonicScenePicker.Header" xml:space="preserve"><value>Scene</value></data>
+  <data name="SonicLayersPicker.Header" xml:space="preserve"><value>Layers</value></data>
   <data name="SonicUp.Content" xml:space="preserve"><value>Move up</value></data>
   <data name="SonicDown.Content" xml:space="preserve"><value>Move down</value></data>
   <data name="SonicRemove.Content" xml:space="preserve"><value>Remove</value></data>
-  <data name="SonicInstallHint.Text" xml:space="preserve"><value>Copy each complete package folder here and refresh. Only allow code from sources you trust.</value></data>
-  <data name="SonicSelect.Content" xml:space="preserve"><value>Use scene</value></data>
-  <data name="SonicAdd.Content" xml:space="preserve"><value>Add layer</value></data>
-  <data name="SonicTrust.Content" xml:space="preserve"><value>Review access</value></data>
-  <data name="SonicRevoke.Content" xml:space="preserve"><value>Revoke access</value></data>
   <data name="SonicBuiltIn" xml:space="preserve"><value>Rhythm Ridge</value></data>
-  <data name="SonicLayers" xml:space="preserve"><value>Layers</value></data>
   <data name="SonicScene" xml:space="preserve"><value>Scene</value></data>
   <data name="SonicLayer" xml:space="preserve"><value>Layer</value></data>
-  <data name="SonicPartial" xml:space="preserve"><value>Some selections are unavailable. See Community scenes and layers for details.</value></data>
   <data name="SonicLayerSkipped" xml:space="preserve"><value>Unavailable. This layer is skipped until it is ready.</value></data>
   <data name="SonicTerrainFallback" xml:space="preserve"><value>Rhythm Ridge is active until this scene is available again.</value></data>
   <data name="SonicNoDepth" xml:space="preserve"><value>Skipped because the scene provides no depth data.</value></data>
-  <data name="SonicPrevious" xml:space="preserve"><value>Previously approved version</value></data>
-  <data name="SonicTrusted" xml:space="preserve"><value>Approved</value></data>
-  <data name="SonicPending" xml:space="preserve"><value>Awaiting approval</value></data>
   <data name="SonicActionFailed" xml:space="preserve"><value>Could not update community packages. Check folder permissions and try again.</value></data>
-  <data name="SearchSonicCommunity" xml:space="preserve"><value>Sonic · Community scenes · Layers · Plugins · Permissions</value></data>
-  <data name="SonicTrustTitle" xml:space="preserve"><value>Allow this version to run?</value></data>
-  <data name="SonicTrustWarning" xml:space="preserve"><value>This package can run shaders and scripts that may freeze the GPU or crash the app. Only allow code from a trusted source. Approval applies to this exact version in every window. Windows that already request it may start it immediately.</value></data>
-  <data name="SonicAllow" xml:space="preserve"><value>Allow this version</value></data>
-  <data name="SonicVersionChanged" xml:space="preserve"><value>The version or status changed. Nothing was applied. Check the current version and hash, then try again.</value></data>
 </root>

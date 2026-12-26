@@ -14,7 +14,7 @@ internal static partial class ShaderCompiler
     internal static byte[] CompileSonic(SonicPackage package, SonicPass pass, string profile, bool temporal, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (!SonicModeService.Shared.Current.IsAuthorized(package)) throw new OperationCanceledException();
+        if (!SonicModeService.Shared.Current.IsCurrent(package)) throw new OperationCanceledException();
         string entry = profile switch { "cs_5_0" => "SonicCS", "vs_5_0" => "SonicVS", _ => "SonicPS" };
         string footer = pass.Kind switch
         {

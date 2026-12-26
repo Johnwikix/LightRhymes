@@ -19,7 +19,7 @@ namespace WinExSpectrumTest.Manager
     [JsonSerializable(typeof(FoliaPluginManifest))]
     [JsonSerializable(typeof(Service.RayscapeScenes.RayscapeManifest))]
     [JsonSerializable(typeof(Service.SonicModes.SonicManifest))]
-    [JsonSerializable(typeof(Service.SonicModes.SonicTrustState))]
+    [JsonSerializable(typeof(Service.SonicModes.SonicQuarantineFile))]
     [JsonSerializable(typeof(FoliaPluginCapabilities))]
     [JsonSerializable(typeof(FoliaPluginRenderOptions))]
     [JsonSerializable(typeof(FoliaPluginShaderManifest))]

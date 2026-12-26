@@ -25,7 +25,10 @@ internal sealed class SonicComposition : IDisposable
     private GpuRenderSize _size;
     private int _frames;
     private bool _temporal;
-    private int _completed;
+    private bool _probing = true;
+    private SonicSelection? _lastRequest;
+    internal bool HasMutedLayers { get; private set; }
+    internal bool Probing => _probing;
     private uint _index;
     private double _time;
     private int _pulse, _meteor;
@@ -54,13 +57,11 @@ internal sealed class SonicComposition : IDisposable
         var programs = new List<SonicProgram>();
         try
         {
-            bool depth = selection.Scene == null || Array.Exists(selection.Scene.Package.Manifest.Passes, static p => p.DepthWrite);
             if (selection.Scene != null)
                 programs.Add(await SonicProgram.CreateAsync(device, selection.Scene.Package, -1, token).ConfigureAwait(false));
-            for (int i = 0; i < selection.Layers.Length; ++i)
+            for (int i = 0; i < selection.RenderLayers.Length; ++i)
             {
-                SonicPackage package = selection.Layers[i].Package;
-                if (!depth && Array.Exists(package.Manifest.Passes, static p => p.Depth || p.DepthTest)) continue;
+                SonicPackage package = selection.RenderLayers[i].Package;
                 programs.Add(await SonicProgram.CreateAsync(device, package, i, token).ConfigureAwait(false));
             }
             var result = new SonicComposition(device, selection, programs.ToArray());
@@ -159,10 +160,11 @@ internal sealed class SonicComposition : IDisposable
         {
             var program = _programs[i];
             if (program.Muted || program.Failed) continue;
-            var part = program.Index < 0 ? Selection.Scene! : Selection.Layers[program.Index];
+            var values = program.FallbackValues ??
+                (program.Index < 0 ? Selection.Scene! : Selection.RenderLayers[program.Index]).Values;
             constants[4..24].Clear();
-            part.Values.AsSpan().CopyTo(MemoryMarshal.Cast<Vector4, float>(constants[4..8]));
-            program.Animate(bands, features, part.Values, constants);
+            values.AsSpan().CopyTo(MemoryMarshal.Cast<Vector4, float>(constants[4..8]));
+            program.Animate(bands, features, values, constants);
             if (program.Failed && program.Index < 0) Faulted = true;
             if (program.Index < 0) constants[8..24].CopyTo(constants[28..]);
             constants.CopyTo(new Span<Vector4>(destination + AudioBytes + i * UniformBytes, 44));
@@ -175,42 +177,61 @@ internal sealed class SonicComposition : IDisposable
     {
         for (int i = 0; i < _graphs.Length; ++i)
         {
-            if (_programs[i].Failed || _programs[i].Muted) continue;
+            var program = _programs[i];
+            if (program.Failed || program.Muted) continue;
             _graphs[i].Record(commands, overlay, slot, _baseAddress + AudioBytes + (ulong)(i * UniformBytes),
                 _baseAddress, target, rtv, depth, dsv, motion, reactive, _frameReset);
+            // Both scene-only and overlay-only programs reach this final recording stage.
+            if (_probing && overlay) program.RecordActivationFrame(slot);
         }
     }
 
-    internal void OnCompleted()
+    internal void OnCompleted(int slot)
     {
-        if (_completed >= 10 || ++_completed != 10) return;
+        if (!_probing) return;
+        _probing = false;
         foreach (var program in _programs)
-            if (!program.Muted) program.Healthy();
+        {
+            program.OnFrameCompleted(slot);
+            _probing |= program.ActivationPending;
+        }
     }
 
     // Keep a known-good version during an edit, never run an explicitly removed effect.
     internal bool CanContinue(SonicSelection next)
     {
         if (next.IsBuiltIn || Faulted) return false;
-        if (ReferenceEquals(Selection, next)) return true;
+        if (ReferenceEquals(_lastRequest, next)) return true;
         if (Selection.Scene?.Package.Manifest.Id != next.Scene?.Package.Manifest.Id) return false;
+        _lastRequest = next;
+        HasMutedLayers = false;
         foreach (var program in _programs)
         {
-            if (program.Index < 0) continue;
-            bool requested = false;
-            foreach (var part in next.Layers)
-                if (part.Package.Manifest.Id == program.Package.Manifest.Id) { requested = true; break; }
-            program.Muted = !requested;
+            SonicPart? requested = program.Index < 0 ? next.Scene : null;
+            // The old scene can still provide depth while its replacement is being prepared.
+            if (program.Index >= 0)
+            {
+                foreach (var part in next.Layers)
+                {
+                    if (part.Package.Manifest.Id != program.Package.Manifest.Id) continue;
+                    requested = part;
+                    break;
+                }
+            }
+            program.Muted = requested == null;
+            HasMutedLayers |= program.Muted;
+            // Only a matching package has the same parameter layout and bounds.
+            program.FallbackValues = ReferenceEquals(requested?.Package, program.Package) ? requested.Values : null;
         }
         return true;
     }
 
-    // Disable revoked layers immediately, even while the replacement is being prepared.
-    internal bool CheckAuthorization(SonicCatalog catalog)
+    // Disable removed or quarantined layers immediately, even while the replacement is being prepared.
+    internal bool CheckLiveVersions(SonicCatalog catalog)
     {
         foreach (var program in _programs)
         {
-            if (catalog.IsAuthorized(program.Package)) continue;
+            if (catalog.IsLive(program.Package)) continue;
             if (program.Index < 0) return false;
             program.Disable();
         }
@@ -219,9 +240,10 @@ internal sealed class SonicComposition : IDisposable
 
     internal string DeviceFailure(Exception error, string? previous)
     {
-        string key = string.Join("/", Array.ConvertAll(_programs, static p => p.Package.Hash));
+        var running = Array.FindAll(_programs, static p => !p.Muted && !p.Failed);
+        string key = string.Join("/", Array.ConvertAll(running, static p => p.Package.Hash));
         if (previous == key)
-            foreach (var program in _programs) program.Fail($"Repeated GPU failure in this combination. {error.Message}");
+            foreach (var program in running) program.Fail($"Repeated GPU failure in this combination. {error.Message}");
         return key;
     }
 

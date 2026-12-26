@@ -11,11 +11,13 @@ using WinExSpectrumTest.Service.SonicModes;
 
 namespace WinExSpectrumTest.Effects.Sonic.Community;
 
-/// <summary>One window's pipelines, script VM and activation probe for a single authorized content version.</summary>
+/// <summary>One window's pipelines, script VM and activation probe for a single content version.</summary>
 internal sealed class SonicProgram : IDisposable
 {
+    private const int ActivationFrames = 10;
     private IDisposable? _activation;
-    private bool _healthy;
+    private int _completedFrames;
+    private int _pendingSlots;
     private FoliaScriptSession? _script;
     private readonly FoliaInstance[] _commands;
     private readonly FoliaFloat4[] _parameters;
@@ -24,6 +26,7 @@ internal sealed class SonicProgram : IDisposable
     internal int Index { get; }
     internal bool Failed { get; private set; }
     internal bool Muted { get; set; }
+    internal float[]? FallbackValues { get; set; }
 
     private SonicProgram(SonicPackage package, int index)
     {
@@ -47,7 +50,7 @@ internal sealed class SonicProgram : IDisposable
                     0, out var error, memoryLimitBytes: 8 * 1024 * 1024, frameHardTimeoutMs: 5)
                     ?? throw new InvalidOperationException(error?.Message ?? "Cannot create Sonic script runtime.");
                 token.ThrowIfCancellationRequested();
-                if (!SonicModeService.Shared.Current.IsAuthorized(package)) throw new OperationCanceledException();
+                if (!SonicModeService.Shared.Current.IsCurrent(package)) throw new OperationCanceledException();
                 int code = program._script.Compile(bytes, package.Manifest.Script!, token);
                 token.ThrowIfCancellationRequested();
                 if (code != FoliaScriptConstants.Ok) throw new InvalidDataException(program.ScriptError(code));
@@ -119,10 +122,23 @@ internal sealed class SonicProgram : IDisposable
         SonicModeService.Shared.ReportFailure(Package, reason);
     }
 
-    internal void Healthy()
+    // A layer can be muted or restored between submission and the matching post fence.
+    internal void RecordActivationFrame(int slot)
     {
-        if (Failed || _healthy || _activation == null) return;
-        _healthy = true;
+        if (ActivationPending) _pendingSlots |= 1 << slot;
+    }
+
+    internal bool ActivationPending => !Failed && _completedFrames < ActivationFrames && _activation != null;
+
+    internal void OnFrameCompleted(int slot)
+    {
+        int bit = 1 << slot;
+        if ((_pendingSlots & bit) == 0) return;
+        _pendingSlots &= ~bit;
+        if (!ActivationPending) return;
+        _completedFrames++;
+        if (_completedFrames != ActivationFrames) return;
+        _pendingSlots = 0;
         SonicModeService.Shared.MarkHealthy(Package, _activation);
     }
 

@@ -9,38 +9,42 @@ using WinExSpectrumTest.Service.SonicModes;
 
 namespace WinExSpectrumTest.ViewModel;
 
+public sealed class SonicOption
+{
+    public required string Name { get; init; }
+    internal string Id { get; init; } = "";
+    internal SonicPackage? Package { get; init; }
+    public string ToolTip
+    {
+        get
+        {
+            if (Package?.Manifest is not { } manifest) return Name;
+            string info = $"{Name} · {manifest.Author} · v{manifest.Version}\n{Id}";
+            return manifest.Description.Length == 0 ? info : $"{info}\n{manifest.Description}";
+        }
+    }
+    public override string ToString() => Name;
+}
+
+public sealed record SonicIssue(string Title, string Details, IAsyncRelayCommand? Retry)
+{
+    public bool CanRetry => Retry != null;
+}
+
 public sealed class SonicPartEditor
 {
     public required string Title { get; init; }
     public required string Status { get; init; }
+    public required string Details { get; init; }
     public bool HasStatus => Status.Length != 0;
     public IRelayCommand? Up { get; init; }
     public IRelayCommand? Down { get; init; }
     public IRelayCommand? Remove { get; init; }
     public IRelayCommand? Reset { get; init; }
-    public bool IsLayer => Remove != null;
     public bool CanMoveUp => Up != null;
     public bool CanMoveDown => Down != null;
     public bool HasParameters => Parameters.Count != 0;
     public ObservableCollection<CommunityParameterViewModel> Parameters { get; } = [];
-    internal SonicPackage? Package { get; init; }
-}
-
-public sealed class SonicPackageRow
-{
-    public required string Title { get; init; }
-    public required string Details { get; init; }
-    public required string Diagnostic { get; init; }
-    public bool HasDiagnostic => Diagnostic.Length > 0;
-    public bool CanTrust { get; init; }
-    public IAsyncRelayCommand? Revoke { get; init; }
-    public IAsyncRelayCommand? Retry { get; init; }
-    public IRelayCommand? SelectScene { get; init; }
-    public IRelayCommand? AddLayer { get; init; }
-    public bool CanRevoke => Revoke != null;
-    public bool CanRetry => Retry != null;
-    public bool CanSelect => SelectScene != null;
-    public bool CanAdd => AddLayer != null;
     internal SonicPackage? Package { get; init; }
 }
 
@@ -50,8 +54,10 @@ public partial class SettingViewModel
     private string? _sonicScene;
     private IReadOnlyList<string>? _sonicLayers;
     private SonicSelection? _sonicSelection;
-    private ObservableCollection<SonicPartEditor>? _sonicParts;
-    private ObservableCollection<SonicPackageRow>? _sonicPackages;
+    private bool _updatingSonicChoices;
+    private int _sonicEditorRevision;
+    private SonicPartEditor? _sonicSceneEditor;
+    private ObservableCollection<SonicPartEditor>? _sonicLayerEditors;
     private bool CanEditSonic => _isInitialized && !_disposed && _owner.WindowsManager.IsOpen(_owner);
     private string _sonicNotice = "";
     public string SonicNotice => _sonicNotice;
@@ -67,36 +73,40 @@ public partial class SettingViewModel
             OnPropertyChanged(nameof(HasSonicNotice));
     }
 
-    public ObservableCollection<SonicPartEditor> SonicParts => _sonicParts ??= BuildSonicParts();
-    public ObservableCollection<SonicPackageRow> SonicPackages => _sonicPackages ??= BuildSonicPackages();
-    public bool CanUseBuiltIn => _settings.SonicSceneId.Length != 0;
+    public ObservableCollection<SonicOption> SonicSceneOptions { get; private set; } = [];
+    public ObservableCollection<SonicOption> SonicLayerOptions { get; private set; } = [];
+    public ObservableCollection<SonicIssue> SonicIssues { get; private set; } = [];
+    public SonicOption? SelectedSonicScene { get; private set; }
+    public SonicPartEditor SonicSceneEditor => _sonicSceneEditor ??= BuildSonicEditor(_settings.SonicSceneId,
+        _settings.EffectiveSonicSelection.Scene, -1);
+    public ObservableCollection<SonicPartEditor> SonicLayerEditors => _sonicLayerEditors ??= BuildSonicLayers();
     public bool UsesSonicTerrain => _settings.EffectiveSonicSelection.Scene == null;
+    public bool CanAddSonicLayer => SonicLayerOptions.Count > 0 && _settings.SonicLayers.Count < AppSettings.MaxSonicLayers;
+    public string SonicLayerPlaceholder => _strings.GetString(_settings.SonicLayers.Count >= AppSettings.MaxSonicLayers
+        ? "SonicLayerLimit" : CanAddSonicLayer ? "SonicAddLayer" : "SonicNoLayers");
+    public string SonicLayerCount => $"{_settings.SonicLayers.Count} / {AppSettings.MaxSonicLayers}";
+    public string SonicSceneInfo => SonicSceneEditor.HasStatus ? SonicSceneEditor.Status : SonicSceneEditor.Details;
+    public string SonicRuntimeMessage => _settings.SonicRuntimeMessage;
+    public bool HasSonicRuntimeMessage => SonicRuntimeMessage.Length > 0;
+
+    private void OnSonicRuntimeMessageChanged() => _dispatcher.TryEnqueue(() =>
+    {
+        if (!CanEditSonic) return;
+        OnPropertyChanged(nameof(SonicRuntimeMessage));
+        OnPropertyChanged(nameof(HasSonicRuntimeMessage));
+    });
+
     private string CurrentSonicName => _settings.EffectiveSonicSelection.Scene?.Package.Manifest.Name
         ?? _strings.GetString("SonicBuiltIn");
-
-    public string SonicModeSummary
-    {
-        get
-        {
-            string summary = $"{CurrentSonicName} · {_strings.GetString("SonicLayers")} {_settings.SonicLayers.Count}/{AppSettings.MaxSonicLayers}";
-            return HasSonicFallback ? summary + "\n" + _strings.GetString("SonicPartial") : summary;
-        }
-    }
-
-    private static bool LacksDepth(SonicSelection selection, SonicPart layer) =>
-        selection.Scene is { } scene && !Array.Exists(scene.Package.Manifest.Passes, p => p.DepthWrite)
-        && Array.Exists(layer.Package.Manifest.Passes, p => p.Depth || p.DepthTest);
 
     private bool HasSonicFallback
     {
         get
         {
             var selection = _settings.EffectiveSonicSelection;
-            if ((CanUseBuiltIn && selection.Scene == null) || _settings.SonicLayers.Count != selection.Layers.Length)
+            if ((_settings.SonicSceneId.Length != 0 && selection.Scene == null) || _settings.SonicLayers.Count != selection.Layers.Length)
                 return true;
-            foreach (var layer in selection.Layers)
-                if (LacksDepth(selection, layer)) return true;
-            return false;
+            return selection.RenderLayers.Length != selection.Layers.Length;
         }
     }
 
@@ -124,29 +134,35 @@ public partial class SettingViewModel
 
         if (catalogChanged || requestedChanged)
         {
-            _sonicPackages = null;
-            OnPropertyChanged(nameof(SonicPackages));
+            UpdateSonicChoices(catalog);
             RebuildSonicMenu();
         }
         if (rebuild)
         {
-            _sonicParts = null;
-            OnPropertyChanged(nameof(SonicParts));
-            OnPropertyChanged(nameof(CanUseBuiltIn));
+            _sonicEditorRevision++;
+            _sonicSceneEditor = null;
+            _sonicLayerEditors = null;
+            OnPropertyChanged(nameof(SonicSceneEditor));
+            OnPropertyChanged(nameof(SonicSceneInfo));
+            OnPropertyChanged(nameof(SonicLayerEditors));
             OnPropertyChanged(nameof(UsesSonicTerrain));
-            OnPropertyChanged(nameof(SonicModeSummary));
+            OnPropertyChanged(nameof(SonicRuntimeMessage));
+            OnPropertyChanged(nameof(HasSonicRuntimeMessage));
             NotifySceneSelection();
         }
-        else if (changed && _sonicParts != null)
+        else if (changed)
         {
             // Updating a bound value must not replace the focused NumberBox or the dragged slider.
-            foreach (var editor in _sonicParts)
-            {
-                if (editor.Package == null) continue;
-                var part = editor.IsLayer ? FindSonicLayer(selection, editor.Package.Manifest.Id) : selection.Scene;
-                if (part == null) continue;
-                for (int i = 0; i < part.Values.Length; i++) editor.Parameters[i].Sync(part.Values[i]);
-            }
+            if (_sonicSceneEditor != null && selection.Scene != null) SyncValues(_sonicSceneEditor, selection.Scene);
+            if (_sonicLayerEditors == null) return;
+            foreach (var editor in _sonicLayerEditors)
+                if (editor.Package != null && FindSonicLayer(selection, editor.Package.Manifest.Id) is { } part)
+                    SyncValues(editor, part);
+        }
+
+        static void SyncValues(SonicPartEditor editor, SonicPart part)
+        {
+            for (int i = 0; i < part.Values.Length; i++) editor.Parameters[i].Sync(part.Values[i]);
         }
     }
 
@@ -166,125 +182,154 @@ public partial class SettingViewModel
         return null;
     }
 
-    private ObservableCollection<SonicPartEditor> BuildSonicParts()
+    private void UpdateSonicChoices(SonicCatalog catalog)
+    {
+        var scenes = new ObservableCollection<SonicOption> { new() { Name = _strings.GetString("SonicBuiltIn") } };
+        var layers = new ObservableCollection<SonicOption>();
+        var issues = new ObservableCollection<SonicIssue>();
+        string requested = _settings.SonicSceneId;
+        SonicOption? selected = requested.Length == 0 ? scenes[0] : null;
+        foreach (var entry in catalog.Entries)
+        {
+            if (entry.Diagnostic.Length != 0)
+            {
+                var retry = entry.Quarantined && entry.Package is { } failed
+                    ? new AsyncRelayCommand(() => RunSonicActionAsync(s => s.RetryAsync(failed), failed.Manifest.Id))
+                    : null;
+                // A display name alone cannot distinguish which installed plugin a retry would run.
+                string details = entry.Package is { } invalid
+                    ? $"{entry.Id} · v{invalid.Manifest.Version}\n{entry.Diagnostic}"
+                    : entry.Diagnostic;
+                if (!entry.Ready && entry.Fallback != null)
+                    details = $"{_strings.GetString("SonicFallbackAvailable")}\n{details}";
+                issues.Add(new(entry.Name, details, retry));
+            }
+            if (!catalog.TryGetReady(entry.Id, out var package)) continue;
+            var option = new SonicOption { Name = package.Manifest.Name, Id = entry.Id, Package = package };
+            if (package.Manifest.Kind == "scene")
+            {
+                if (requested == entry.Id) selected = option;
+                else if (_settings.IsSonicRequested(entry.Id)) continue;
+                scenes.Add(option);
+            }
+            else if (!_settings.IsSonicRequested(entry.Id)) layers.Add(option);
+        }
+        // A missing requested scene must stay distinct from a deliberate choice of the default.
+        if (selected == null)
+        {
+            selected = new() { Id = requested, Name = catalog.TryGet(requested, out var entry) ? entry.Name : requested };
+            scenes.Add(selected);
+        }
+
+        _updatingSonicChoices = true;
+        try
+        {
+            // Do not reset an open picker when a different plugin or only a diagnostic changes.
+            bool scenesChanged = !SameOptions(SonicSceneOptions, scenes);
+            bool layersChanged = !SameOptions(SonicLayerOptions, layers);
+            if (scenesChanged) SonicSceneOptions = scenes;
+            else selected = SonicSceneOptions[scenes.IndexOf(selected)];
+            if (layersChanged) SonicLayerOptions = layers;
+            bool selectionChanged = !ReferenceEquals(SelectedSonicScene, selected);
+            SelectedSonicScene = selected;
+            SonicIssues = issues;
+            if (scenesChanged) OnPropertyChanged(nameof(SonicSceneOptions));
+            if (selectionChanged) OnPropertyChanged(nameof(SelectedSonicScene));
+            if (layersChanged) OnPropertyChanged(nameof(SonicLayerOptions));
+            OnPropertyChanged(nameof(SonicLayerPlaceholder));
+            OnPropertyChanged(nameof(CanAddSonicLayer));
+            OnPropertyChanged(nameof(SonicLayerCount));
+            OnPropertyChanged(nameof(SonicIssues));
+        }
+        finally { _updatingSonicChoices = false; }
+
+        static bool SameOptions(ObservableCollection<SonicOption> old, ObservableCollection<SonicOption> next)
+        {
+            if (old.Count != next.Count) return false;
+            for (int i = 0; i < old.Count; i++)
+                if (old[i].Id != next[i].Id || old[i].Name != next[i].Name
+                    || !ReferenceEquals(old[i].Package, next[i].Package)) return false;
+            return true;
+        }
+    }
+
+    internal void SelectSonicOption(SonicOption option)
+    {
+        if (!CanEditSonic || _updatingSonicChoices || option.Id == _settings.SonicSceneId) return;
+        var catalog = SonicModeService.Shared.Current;
+        if ((option.Id.Length != 0 && (option.Package == null || !catalog.IsCurrent(option.Package)))
+            || !_settings.SelectSonicScene(option.Id, catalog))
+        {
+            OnPropertyChanged(nameof(SelectedSonicScene));
+            SetSonicNotice(_strings.GetString("SonicVersionChanged"));
+        }
+        else SetSonicNotice("");
+    }
+
+    internal void AddSonicOption(SonicOption option)
+    {
+        if (!CanEditSonic || _updatingSonicChoices || option.Package is not { } package
+            || _settings.IsSonicRequested(option.Id)) return;
+        if (_settings.SonicLayers.Count >= AppSettings.MaxSonicLayers)
+        {
+            SetSonicNotice(SonicLayerPlaceholder);
+            return;
+        }
+        _settings.AddSonicLayer(package);
+        SetSonicNotice(_settings.IsSonicRequested(option.Id) ? "" : _strings.GetString("SonicVersionChanged"));
+    }
+
+    private ObservableCollection<SonicPartEditor> BuildSonicLayers()
     {
         var selection = _settings.EffectiveSonicSelection;
-        var parts = new ObservableCollection<SonicPartEditor>();
-        AddPart(_settings.SonicSceneId, selection.Scene, -1);
+        var editors = new ObservableCollection<SonicPartEditor>();
         for (int i = 0; i < _settings.SonicLayers.Count; i++)
         {
             string id = _settings.SonicLayers[i];
-            AddPart(id, FindSonicLayer(selection, id), i);
+            editors.Add(BuildSonicEditor(id, FindSonicLayer(selection, id), i));
         }
-        return parts;
-
-        void AddPart(string id, SonicPart? part, int index)
-        {
-            bool layer = index >= 0;
-            string label = layer ? $"{_strings.GetString("SonicLayer")} {index + 1}" : _strings.GetString("SonicScene");
-            string name = part?.Package.Manifest.Name ?? (id.Length == 0 ? CurrentSonicName : id);
-            string status = part == null && id.Length != 0
-                ? _strings.GetString(layer ? "SonicLayerSkipped" : "SonicTerrainFallback")
-                : layer && part != null && LacksDepth(selection, part) ? _strings.GetString("SonicNoDepth") : "";
-            bool IsCurrent() => CanEditSonic && ReferenceEquals(_sonicParts, parts);
-            IRelayCommand Move(int direction) => new RelayCommand(() =>
-            {
-                if (IsCurrent()) _settings.EditSonicLayer(id, index, direction);
-            });
-            var editor = new SonicPartEditor
-            {
-                Package = part?.Package,
-                Title = $"{label} · {name}",
-                Status = status,
-                Up = index > 0 ? Move(-1) : null,
-                Down = layer && index + 1 < _settings.SonicLayers.Count ? Move(1) : null,
-                Remove = layer ? Move(0) : null,
-                Reset = part == null ? null : new RelayCommand(() =>
-                {
-                    if (IsCurrent()) _settings.ResetSonicParameters(part.Package);
-                })
-            };
-            parts.Add(editor);
-            if (part == null) return;
-            for (int i = 0; i < part.Values.Length; i++)
-            {
-                int slot = i;
-                var p = part.Package.Manifest.Parameters[i];
-                editor.Parameters.Add(new(p.Label, p.Min, p.Max, p.Step, part.Values[i], (_, value) =>
-                {
-                    if (IsCurrent()) _settings.SetSonicParameter(part.Package, slot, value);
-                }));
-            }
-        }
+        return editors;
     }
 
-    private ObservableCollection<SonicPackageRow> BuildSonicPackages()
+    private SonicPartEditor BuildSonicEditor(string id, SonicPart? part, int index)
     {
-        var rows = new ObservableCollection<SonicPackageRow>();
-        var catalog = SonicModeService.Shared.Current;
-        var shown = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var entry in catalog.Entries)
+        bool layer = index >= 0;
+        var manifest = part?.Package.Manifest;
+        string name = manifest?.Name ?? id;
+        string status = part == null && id.Length != 0
+            ? _strings.GetString(layer ? "SonicLayerSkipped" : "SonicTerrainFallback")
+            : layer && part != null && _settings.EffectiveSonicSelection.SkipsLayer(part) ? _strings.GetString("SonicNoDepth") : "";
+        int revision = _sonicEditorRevision;
+        bool IsCurrent() => CanEditSonic && revision == _sonicEditorRevision;
+        IRelayCommand Move(int direction) => new RelayCommand(() =>
         {
-            AddRow(entry, entry.Package, false);
-            if (entry.Fallback is { } fallback) AddRow(entry, fallback, true);
-        }
-        foreach (var previous in catalog.RetainedVersions)
-            if (!shown.Contains(previous.Hash) && catalog.TryGet(previous.Manifest.Id, out var entry))
-                AddRow(entry, previous, true, retained: true);
-        return rows;
-
-        void AddRow(SonicEntry entry, SonicPackage? package, bool fallback, bool retained = false)
+            if (IsCurrent()) _settings.EditSonicLayer(id, index, direction);
+        });
+        var editor = new SonicPartEditor
         {
-            if (package != null) shown.Add(package.Hash);
-            bool trusted = fallback || entry.Trusted;
-            bool available = !retained && (fallback ? !entry.Ready : entry.Ready);
-            bool selected = _settings.IsSonicRequested(entry.Id);
-            string status = _strings.GetString(fallback ? "SonicPrevious" : package == null ? "FoliaPluginBadgeInvalid"
-                : entry.Quarantined ? "FoliaPluginBadgeQuarantined" : trusted ? "SonicTrusted" : "SonicPending");
-            string title = entry.Name;
-            string details = entry.DirectoryPath;
-            if (package is { Manifest: var m })
+            Package = part?.Package,
+            Title = layer ? $"{index + 1} · {name}" : name,
+            Details = manifest == null ? id : $"{manifest.Author} · v{manifest.Version}",
+            Status = status,
+            Up = index > 0 ? Move(-1) : null,
+            Down = layer && index + 1 < _settings.SonicLayers.Count ? Move(1) : null,
+            Remove = layer ? Move(0) : null,
+            Reset = part == null ? null : new RelayCommand(() =>
             {
-                title = $"{_strings.GetString(m.Kind == "scene" ? "SonicScene" : "SonicLayer")} · {m.Name} · {m.Author} · v{m.Version}";
-                details = $"{entry.Id}\nSHA-256  {package.Hash}";
-                if (m.Description.Length != 0) details += "\n" + m.Description;
-            }
-            rows.Add(new()
+                if (IsCurrent()) _settings.ResetSonicParameters(part.Package);
+            })
+        };
+        if (part == null) return editor;
+        for (int i = 0; i < part.Values.Length; i++)
+        {
+            int slot = i;
+            var p = part.Package.Manifest.Parameters[i];
+            editor.Parameters.Add(new(p.Label, p.Min, p.Max, p.Step, part.Values[i], (_, value) =>
             {
-                Package = package,
-                Title = $"{title} · {status}",
-                Details = details,
-                Diagnostic = fallback ? "" : entry.Diagnostic,
-                CanTrust = package != null && !trusted,
-                Revoke = package == null || !trusted ? null : new AsyncRelayCommand(() =>
-                    RunSonicActionAsync(service => service.TrustAsync(entry.Id, package.Hash, false), entry.Id)),
-                Retry = package == null || fallback || !entry.Quarantined || !trusted ? null : new AsyncRelayCommand(() =>
-                    RunSonicActionAsync(service => service.RetryAsync(entry.Id, package.Hash), entry.Id)),
-                SelectScene = available && !selected && package?.Manifest.Kind == "scene" ? new RelayCommand(() =>
-                {
-                    var current = SonicModeService.Shared.Current;
-                    if (CanEditSonic && current.TryGetReady(entry.Id, out var candidate) && ReferenceEquals(candidate, package))
-                        _settings.SelectSonicScene(entry.Id, current);
-                }) : null,
-                AddLayer = available && !selected && package?.Manifest.Kind == "layer"
-                    && _settings.SonicLayers.Count < AppSettings.MaxSonicLayers ? new RelayCommand(() =>
-                {
-                    if (CanEditSonic) _settings.AddSonicLayer(package);
-                }) : null
-            });
+                if (IsCurrent()) _settings.SetSonicParameter(part.Package, slot, value);
+            }));
         }
-    }
-
-    internal Task TrustSonicAsync(SonicPackageRow row)
-    {
-        if (!row.CanTrust || row.Package is not { } package) return Task.CompletedTask;
-        return RunSonicActionAsync(service => service.TrustAsync(package.Manifest.Id, package.Hash, true), package.Manifest.Id);
-    }
-
-    [RelayCommand]
-    private void UseSonicTerrain()
-    {
-        if (CanEditSonic) _settings.SelectSonicScene("", SonicModeService.Shared.Current);
+        return editor;
     }
 
     [RelayCommand]

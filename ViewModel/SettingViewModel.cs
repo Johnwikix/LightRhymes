@@ -720,6 +720,7 @@ namespace WinExSpectrumTest.ViewModel
             _settings.Changed += OnSettingsChanged;
             AttachRayscapeCatalog();
             Service.SonicModes.SonicModeService.Shared.CatalogChanged += OnSonicCatalogChanged;
+            _settings.SonicRuntimeMessageChanged += OnSonicRuntimeMessageChanged;
             UpdateSonicEditor();
             _owner.FoliaPlayback.Changed += OnFoliaStatusChanged;
             _owner.HdrStatus.Changed += OnHdrStatusChanged;
@@ -763,6 +764,7 @@ namespace WinExSpectrumTest.ViewModel
             DetachFoliaPluginSubscription();
             Service.RayscapeScenes.RayscapeSceneService.Shared.CatalogChanged -= OnRayscapeCatalogChanged;
             Service.SonicModes.SonicModeService.Shared.CatalogChanged -= OnSonicCatalogChanged;
+            _settings.SonicRuntimeMessageChanged -= OnSonicRuntimeMessageChanged;
             _analyzer.SampleRateChanged -= OnSampleRateChanged;
             _settings.Changed -= OnSettingsChanged;
             _owner.FoliaPlayback.Changed -= OnFoliaStatusChanged;

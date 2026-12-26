@@ -106,7 +106,7 @@ public sealed partial class WindowSettingsPage
         string message = EffectRegistry.GetDisplayName(preset.Scene.VisualEffect);
         if (preset.Scene.VisualEffect == "sonic-topography")
         {
-            // Show exact requested IDs before applying a preset that can activate previously approved code.
+            // A preset can select installed plugins, including ones that are temporarily missing.
             if (!string.IsNullOrEmpty(preset.Scene.SonicSceneId))
                 message += $"\n{_resources.GetString("SonicScene")} · {preset.Scene.SonicSceneId}";
             foreach (string id in preset.Scene.SonicLayers ?? [])

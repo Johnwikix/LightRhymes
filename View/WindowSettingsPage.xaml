@@ -19,6 +19,9 @@
                 <Setter Property="SnapsTo" Value="StepValues" />
                 <Setter Property="ThumbToolTipValueConverter" Value="{StaticResource FoliaSliderValueTextConverter}" />
             </Style>
+            <DataTemplate x:Key="SonicOptionTemplate" x:DataType="vm:SonicOption">
+                <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind ToolTip}" />
+            </DataTemplate>
             <DataTemplate x:Key="CommunityParameterTemplate" x:DataType="vm:CommunityParameterViewModel">
                 <controls:SettingsCard Header="{x:Bind Label}">
                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -766,7 +769,7 @@
                     IsOpen="{x:Bind ViewModel.HasSonicNotice, Mode=TwoWay}"
                     Message="{x:Bind ViewModel.SonicNotice, Mode=OneWay}" />
                 <ScrollView Grid.Row="1">
-                    <StackPanel Margin="{StaticResource SettingsPageContentMargin}">
+                    <StackPanel Margin="{StaticResource SettingsPageContentMargin}" Spacing="4">
                         <controls:SettingsCard x:Uid="AppliedEffect" Description="{x:Bind ViewModel.ActiveSceneName, Mode=OneWay}">
                             <Grid>
                                 <Button x:Uid="ApplyEffect" Style="{StaticResource AccentButtonStyle}"
@@ -775,145 +778,158 @@
                                 <TextBlock x:Uid="UsingEffect" Visibility="{x:Bind ViewModel.SonicActive, Mode=OneWay}" />
                             </Grid>
                         </controls:SettingsCard>
-                        <controls:SettingsExpander x:Uid="SonicCommunitySettings" x:Name="SonicCommunitySettings"
-                            Description="{x:Bind ViewModel.SonicModeSummary, Mode=OneWay}" IsExpanded="False">
+                        <controls:SettingsCard x:Name="SonicAnchor" x:Uid="SonicScenePicker"
+                            Description="{x:Bind ViewModel.SonicSceneInfo, Mode=OneWay}">
+                            <ComboBox Width="240" AutomationProperties.LabeledBy="{x:Bind SonicAnchor}"
+                                ItemsSource="{x:Bind ViewModel.SonicSceneOptions, Mode=OneWay}"
+                                SelectedItem="{x:Bind ViewModel.SelectedSonicScene, Mode=OneWay}"
+                                SelectionChanged="OnSonicSceneChanged"
+                                ItemTemplate="{StaticResource SonicOptionTemplate}" />
+                        </controls:SettingsCard>
+                        <controls:SettingsExpander x:Name="SonicTerrainSettings" x:Uid="SonicSceneSettings"
+                            Visibility="{x:Bind ViewModel.UsesSonicTerrain, Mode=OneWay}" IsExpanded="False">
+                            <controls:SettingsExpander.Items>
+                                <controls:SettingsCard x:Uid="SonicTheme">
+                                    <ComboBox
+                                        Width="220"
+                                        SelectedIndex="{x:Bind ViewModel.SonicThemeIndex, Mode=TwoWay}">
+                                        <ComboBoxItem x:Uid="CustomNocturnal" />
+                                        <ComboBoxItem x:Uid="CustomOcean" />
+                                        <ComboBoxItem x:Uid="CustomArctic" />
+                                        <ComboBoxItem x:Uid="CustomForest" />
+                                        <ComboBoxItem x:Uid="CustomGolden" />
+                                        <ComboBoxItem x:Uid="CustomEmber" />
+                                        <ComboBoxItem x:Uid="CustomCrimson" />
+                                        <ComboBoxItem x:Uid="CustomCoral" />
+                                        <ComboBoxItem x:Uid="CustomNeon" />
+                                        <ComboBoxItem x:Uid="CustomMono" />
+                                        <ComboBoxItem x:Uid="CustomTeal" />
+                                        <ComboBoxItem x:Uid="CustomLavender" />
+                                        <ComboBoxItem x:Uid="CustomCherry" />
+                                        <ComboBoxItem x:Uid="CustomCopper" />
+                                        <ComboBoxItem x:Uid="CustomMint" />
+                                    </ComboBox>
+                                </controls:SettingsCard>
+                                <controls:SettingsCard x:Uid="SonicAudioIntensity">
+                                    <Slider
+                                        Maximum="400"
+                                        Minimum="30"
+                                        Value="{x:Bind ViewModel.SonicAudioIntensity, Mode=TwoWay}" />
+                                </controls:SettingsCard>
+                                <controls:SettingsCard x:Uid="SonicResponseRange">
+                                    <Slider
+                                        Maximum="200"
+                                        Minimum="30"
+                                        Value="{x:Bind ViewModel.SonicResponseRange, Mode=TwoWay}" />
+                                </controls:SettingsCard>
+                                <controls:SettingsCard x:Uid="SonicGridSize">
+                                    <ComboBox
+                                        Width="220"
+                                        SelectedIndex="{x:Bind ViewModel.SonicGridSizeIndex, Mode=TwoWay}">
+                                        <ComboBoxItem Content="80 × 80" />
+                                        <ComboBoxItem Content="120 × 120" />
+                                        <ComboBoxItem Content="160 × 160" />
+                                    </ComboBox>
+                                </controls:SettingsCard>
+                            </controls:SettingsExpander.Items>
+                            <controls:SettingsExpander.ItemsFooter>
+                                <controls:SettingsExpander x:Name="SonicFxSettings" x:Uid="SonicFx" IsExpanded="False">
+                                    <controls:SettingsExpander.Items>
+                                        <controls:SettingsCard x:Uid="SonicIdleWave">
+                                            <ToggleSwitch IsOn="{x:Bind ViewModel.SonicIdleWaveEnabled, Mode=TwoWay}" />
+                                        </controls:SettingsCard>
+                                        <controls:SettingsCard x:Uid="SonicRipple">
+                                            <ToggleSwitch IsOn="{x:Bind ViewModel.SonicRippleEnabled, Mode=TwoWay}" />
+                                        </controls:SettingsCard>
+                                        <controls:SettingsCard x:Uid="SonicMeteor">
+                                            <ToggleSwitch IsOn="{x:Bind ViewModel.SonicMeteorEnabled, Mode=TwoWay}" />
+                                        </controls:SettingsCard>
+                                        <controls:SettingsCard x:Uid="SonicPeakColor">
+                                            <ToggleSwitch IsOn="{x:Bind ViewModel.SonicPeakColorEnabled, Mode=TwoWay}" />
+                                        </controls:SettingsCard>
+                                        <controls:SettingsCard x:Uid="SonicPeakIntensity">
+                                            <Slider
+                                                Maximum="200"
+                                                Minimum="0"
+                                                Value="{x:Bind ViewModel.SonicPeakIntensity, Mode=TwoWay}" />
+                                        </controls:SettingsCard>
+                                        <controls:SettingsCard x:Uid="SonicAutoRotate">
+                                            <ToggleSwitch IsOn="{x:Bind ViewModel.SonicAutoRotate, Mode=TwoWay}" />
+                                        </controls:SettingsCard>
+                                        <controls:SettingsCard x:Uid="SonicRotateSpeed">
+                                            <Slider
+                                                Maximum="60"
+                                                Minimum="1"
+                                                Value="{x:Bind ViewModel.SonicRotateSpeed, Mode=TwoWay}" />
+                                        </controls:SettingsCard>
+                                    </controls:SettingsExpander.Items>
+                                </controls:SettingsExpander>
+                            </controls:SettingsExpander.ItemsFooter>
+                        </controls:SettingsExpander>
+                        <!-- Use ItemsControl in both footers so range initialization precedes two-way edits.
+                             The expander's ItemsRepeater enables writeback while applying slider bounds. -->
+                        <controls:SettingsExpander x:Name="SonicPluginSettings" x:Uid="SonicSceneSettings" IsExpanded="False"
+                            Visibility="{x:Bind ViewModel.SonicSceneEditor.HasParameters, Mode=OneWay}">
+                            <Button x:Uid="FoliaPluginResetParams" Command="{x:Bind ViewModel.SonicSceneEditor.Reset, Mode=OneWay}" />
+                            <controls:SettingsExpander.ItemsFooter>
+                                <ItemsControl ItemsSource="{x:Bind ViewModel.SonicSceneEditor.Parameters, Mode=OneWay}"
+                                    ItemTemplate="{StaticResource CommunityParameterTemplate}" />
+                            </controls:SettingsExpander.ItemsFooter>
+                        </controls:SettingsExpander>
+                        <controls:SettingsCard x:Name="SonicLayersCard" x:Uid="SonicLayersPicker"
+                            Description="{x:Bind ViewModel.SonicLayerCount, Mode=OneWay}">
+                            <ComboBox Width="240" AutomationProperties.LabeledBy="{x:Bind SonicLayersCard}"
+                                ItemsSource="{x:Bind ViewModel.SonicLayerOptions, Mode=OneWay}"
+                                PlaceholderText="{x:Bind ViewModel.SonicLayerPlaceholder, Mode=OneWay}"
+                                IsEnabled="{x:Bind ViewModel.CanAddSonicLayer, Mode=OneWay}"
+                                SelectionChanged="OnSonicLayerAdded"
+                                ItemTemplate="{StaticResource SonicOptionTemplate}" />
+                        </controls:SettingsCard>
+                        <ItemsControl ItemsSource="{x:Bind ViewModel.SonicLayerEditors, Mode=OneWay}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:SonicPartEditor">
+                                    <controls:SettingsExpander Header="{x:Bind Title}" Description="{x:Bind Status}" IsExpanded="False">
+                                        <StackPanel Spacing="6" Orientation="Horizontal">
+                                            <Button x:Uid="SonicUp" Command="{x:Bind Up}" IsEnabled="{x:Bind CanMoveUp}" />
+                                            <Button x:Uid="SonicDown" Command="{x:Bind Down}" IsEnabled="{x:Bind CanMoveDown}" />
+                                            <Button x:Uid="SonicRemove" Command="{x:Bind Remove}" />
+                                        </StackPanel>
+                                        <controls:SettingsExpander.ItemsFooter>
+                                            <StackPanel>
+                                                <ItemsControl ItemsSource="{x:Bind Parameters}" ItemTemplate="{StaticResource CommunityParameterTemplate}" />
+                                                <Grid Margin="16,8" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                                    <TextBlock Text="{x:Bind Details}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                    <Button Grid.Column="1" x:Uid="FoliaPluginResetParams"
+                                                        Visibility="{x:Bind HasParameters}" Command="{x:Bind Reset}" />
+                                                </Grid>
+                                            </StackPanel>
+                                        </controls:SettingsExpander.ItemsFooter>
+                                    </controls:SettingsExpander>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <controls:SettingsCard x:Uid="SonicCommunitySettings" x:Name="SonicCommunitySettings">
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <Button x:Uid="FoliaPluginOpenFolder" Command="{x:Bind ViewModel.OpenSonicDirectoryCommand}" />
                                 <Button x:Uid="FoliaPluginRefresh" Command="{x:Bind ViewModel.RefreshSonicModesCommand}" />
                             </StackPanel>
-                            <controls:SettingsExpander.Items>
-                                <controls:SettingsCard x:Uid="SonicComposition">
-                                    <Button x:Uid="SonicUseTerrain" Command="{x:Bind ViewModel.UseSonicTerrainCommand}"
-                                        Visibility="{x:Bind ViewModel.CanUseBuiltIn, Mode=OneWay}" />
-                                </controls:SettingsCard>
-                            </controls:SettingsExpander.Items>
-                            <!-- The expander styles each direct item as a SettingsCard. Keep mixed content in the footer. -->
-                            <controls:SettingsExpander.ItemsFooter>
-                                <StackPanel>
-                                    <ItemsControl ItemsSource="{x:Bind ViewModel.SonicParts, Mode=OneWay}">
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate x:DataType="vm:SonicPartEditor">
-                                                <StackPanel Spacing="4">
-                                                    <controls:SettingsCard Header="{x:Bind Title}">
-                                                        <StackPanel Spacing="6" Orientation="Horizontal">
-                                                            <Button x:Uid="SonicUp" Command="{x:Bind Up}" IsEnabled="{x:Bind CanMoveUp}"
-                                                                Visibility="{x:Bind IsLayer}" />
-                                                            <Button x:Uid="SonicDown" Command="{x:Bind Down}" IsEnabled="{x:Bind CanMoveDown}"
-                                                                Visibility="{x:Bind IsLayer}" />
-                                                            <Button x:Uid="SonicRemove" Command="{x:Bind Remove}" Visibility="{x:Bind IsLayer}" />
-                                                        </StackPanel>
-                                                    </controls:SettingsCard>
-                                                    <TextBlock Margin="16,0,16,4" TextWrapping="Wrap" Text="{x:Bind Status}"
-                                                        Visibility="{x:Bind HasStatus}" />
-                                                    <ItemsControl ItemsSource="{x:Bind Parameters}" Visibility="{x:Bind HasParameters}"
-                                                        ItemTemplate="{StaticResource CommunityParameterTemplate}" />
-                                                    <Button x:Uid="FoliaPluginResetParams" Margin="16,0,16,8" HorizontalAlignment="Right"
-                                                        Visibility="{x:Bind HasParameters}" Command="{x:Bind Reset}" />
-                                                </StackPanel>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                    <TextBlock x:Uid="SonicInstallHint" Margin="16,12,16,4" TextWrapping="Wrap" />
-                                    <ItemsControl ItemsSource="{x:Bind ViewModel.SonicPackages, Mode=OneWay}">
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate x:DataType="vm:SonicPackageRow">
-                                                <StackPanel Margin="16,10,16,14" Spacing="6">
-                                                    <TextBlock Text="{x:Bind Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                                    <TextBlock Text="{x:Bind Details}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                                                        Style="{ThemeResource CaptionTextBlockStyle}" />
-                                                    <TextBlock Text="{x:Bind Diagnostic}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                                                        Visibility="{x:Bind HasDiagnostic}" />
-                                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                                        <Button x:Uid="SonicSelect" Command="{x:Bind SelectScene}" Visibility="{x:Bind CanSelect}" />
-                                                        <Button x:Uid="SonicAdd" Command="{x:Bind AddLayer}" Visibility="{x:Bind CanAdd}" />
-                                                        <Button x:Uid="SonicTrust" Click="ConfirmSonicTrust" Visibility="{x:Bind CanTrust}" />
-                                                        <Button x:Uid="FoliaPluginRetry" Command="{x:Bind Retry}" Visibility="{x:Bind CanRetry}" />
-                                                        <Button x:Uid="SonicRevoke" Command="{x:Bind Revoke}" Visibility="{x:Bind CanRevoke}" />
-                                                    </StackPanel>
-                                                </StackPanel>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                </StackPanel>
-                            </controls:SettingsExpander.ItemsFooter>
-                        </controls:SettingsExpander>
-                        <TextBlock
-                            x:Uid="SonicTerrainSection"
-                            Margin="0,10,0,10"
-                            FontSize="16" />
-                        <controls:SettingsCard x:Uid="SonicTheme" x:Name="SonicAnchor" IsEnabled="{x:Bind ViewModel.UsesSonicTerrain, Mode=OneWay}">
-                            <ComboBox
-                                Width="220"
-                                SelectedIndex="{x:Bind ViewModel.SonicThemeIndex, Mode=TwoWay}">
-                                <ComboBoxItem x:Uid="CustomNocturnal" />
-                                <ComboBoxItem x:Uid="CustomOcean" />
-                                <ComboBoxItem x:Uid="CustomArctic" />
-                                <ComboBoxItem x:Uid="CustomForest" />
-                                <ComboBoxItem x:Uid="CustomGolden" />
-                                <ComboBoxItem x:Uid="CustomEmber" />
-                                <ComboBoxItem x:Uid="CustomCrimson" />
-                                <ComboBoxItem x:Uid="CustomCoral" />
-                                <ComboBoxItem x:Uid="CustomNeon" />
-                                <ComboBoxItem x:Uid="CustomMono" />
-                                <ComboBoxItem x:Uid="CustomTeal" />
-                                <ComboBoxItem x:Uid="CustomLavender" />
-                                <ComboBoxItem x:Uid="CustomCherry" />
-                                <ComboBoxItem x:Uid="CustomCopper" />
-                                <ComboBoxItem x:Uid="CustomMint" />
-                            </ComboBox>
                         </controls:SettingsCard>
-                        <controls:SettingsCard x:Uid="SonicAudioIntensity" IsEnabled="{x:Bind ViewModel.UsesSonicTerrain, Mode=OneWay}">
-                            <Slider
-                                Maximum="400"
-                                Minimum="30"
-                                Value="{x:Bind ViewModel.SonicAudioIntensity, Mode=TwoWay}" />
-                        </controls:SettingsCard>
-                        <controls:SettingsCard x:Uid="SonicResponseRange" IsEnabled="{x:Bind ViewModel.UsesSonicTerrain, Mode=OneWay}">
-                            <Slider
-                                Maximum="200"
-                                Minimum="30"
-                                Value="{x:Bind ViewModel.SonicResponseRange, Mode=TwoWay}" />
-                        </controls:SettingsCard>
-                        <controls:SettingsCard x:Uid="SonicGridSize" IsEnabled="{x:Bind ViewModel.UsesSonicTerrain, Mode=OneWay}">
-                            <ComboBox
-                                Width="220"
-                                SelectedIndex="{x:Bind ViewModel.SonicGridSizeIndex, Mode=TwoWay}">
-                                <ComboBoxItem Content="80 × 80" />
-                                <ComboBoxItem Content="120 × 120" />
-                                <ComboBoxItem Content="160 × 160" />
-                            </ComboBox>
-                        </controls:SettingsCard>
-                        <controls:SettingsExpander x:Uid="SonicFx" IsEnabled="{x:Bind ViewModel.UsesSonicTerrain, Mode=OneWay}">
-                            <controls:SettingsExpander.Items>
-                                <controls:SettingsCard x:Uid="SonicIdleWave">
-                                    <ToggleSwitch IsOn="{x:Bind ViewModel.SonicIdleWaveEnabled, Mode=TwoWay}" />
-                                </controls:SettingsCard>
-                                <controls:SettingsCard x:Uid="SonicRipple">
-                                    <ToggleSwitch IsOn="{x:Bind ViewModel.SonicRippleEnabled, Mode=TwoWay}" />
-                                </controls:SettingsCard>
-                                <controls:SettingsCard x:Uid="SonicMeteor">
-                                    <ToggleSwitch IsOn="{x:Bind ViewModel.SonicMeteorEnabled, Mode=TwoWay}" />
-                                </controls:SettingsCard>
-                                <controls:SettingsCard x:Uid="SonicPeakColor">
-                                    <ToggleSwitch IsOn="{x:Bind ViewModel.SonicPeakColorEnabled, Mode=TwoWay}" />
-                                </controls:SettingsCard>
-                                <controls:SettingsCard x:Uid="SonicPeakIntensity">
-                                    <Slider
-                                        Maximum="200"
-                                        Minimum="0"
-                                        Value="{x:Bind ViewModel.SonicPeakIntensity, Mode=TwoWay}" />
-                                </controls:SettingsCard>
-                                <controls:SettingsCard x:Uid="SonicAutoRotate">
-                                    <ToggleSwitch IsOn="{x:Bind ViewModel.SonicAutoRotate, Mode=TwoWay}" />
-                                </controls:SettingsCard>
-                                <controls:SettingsCard x:Uid="SonicRotateSpeed">
-                                    <Slider
-                                        Maximum="60"
-                                        Minimum="1"
-                                        Value="{x:Bind ViewModel.SonicRotateSpeed, Mode=TwoWay}" />
-                                </controls:SettingsCard>
-                            </controls:SettingsExpander.Items>
-                        </controls:SettingsExpander>
+                        <InfoBar IsClosable="False" Severity="Warning"
+                            IsOpen="{x:Bind ViewModel.HasSonicRuntimeMessage, Mode=OneWay}"
+                            Message="{x:Bind ViewModel.SonicRuntimeMessage, Mode=OneWay}" />
+                        <ItemsControl ItemsSource="{x:Bind ViewModel.SonicIssues, Mode=OneWay}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:SonicIssue">
+                                    <InfoBar IsClosable="False" IsOpen="True" Severity="Warning"
+                                        Title="{x:Bind Title}" Message="{x:Bind Details}">
+                                        <InfoBar.ActionButton>
+                                            <Button x:Uid="FoliaPluginRetry" Command="{x:Bind Retry}" Visibility="{x:Bind CanRetry}" />
+                                        </InfoBar.ActionButton>
+                                    </InfoBar>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
                     </StackPanel>
                 </ScrollView>
             </Grid>

@@ -632,6 +632,11 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
         return presented;
     }
 
+    internal void SuspendSonic()
+    {
+        if (_effect is SonicGpuEffect sonic && sonic.SuspendCommunity()) _reconstructionDirty = true;
+    }
+
     private bool _pendingObserverNotice;
 
     private bool RecordReconstruction(in TemporalFrame frame, double elapsed)
@@ -696,7 +701,7 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
         CommitAntialiasTiming(rendered);
         bool presented = PresentSynchronizedRealFrame();
         WaitForGpu(rendered);
-        if (_effect is SonicGpuEffect sonic) sonic.CommunityFrameCompleted();
+        if (_effect is SonicGpuEffect sonic) sonic.CommunityFrameCompleted(0);
         if (presented && _effect is IMachiRenderEffect machi) machi.MachiFramePresented();
         return presented;
     }
@@ -819,6 +824,9 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             WaitForFence(_sceneFence, scene);
         }
         WaitForGpu(post);
+        if (_effect is SonicGpuEffect sonic && _sceneFence != null)
+            for (int i = 0; i < PipelineDepth; ++i)
+                CompleteSonicSlot(sonic, i);
     }
     private void WaitForGpu(ulong value)
         => WaitForFence(_fence, value);

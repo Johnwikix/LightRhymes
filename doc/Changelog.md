@@ -2,6 +2,20 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-26 修复音域回响热重载、暂停与多窗口重试问题
+
+- `Service/SonicModes` 按故障实例处理重试，接收旧版迟到的健康确认，隔离文件暂时被占用时自动重试读取。
+- `Effects/Sonic/Community`、`Rendering/GpuGraphics*`、`Rendering/GpuRenderer.cs` 按程序和帧槽确认激活，暂停时清理未完成的准备任务和探测，回退时同步仍在运行的参数。
+- `Model/AppSettings.SonicModes.cs`、`ViewModel/SettingViewModel.SonicModes.cs` 将资源诊断限定在出错窗口和组合，保留仍有效的选择，标明重试目标与旧版回退状态。
+- `View/WindowSettingsPage*`、`Strings` 调整参数绑定容器，降低展开时误写数值的风险，修正场景参数、嵌套效果和热重载后的搜索定位。
+
+## 2026-12-26 简化音域回响的场景选择与效果层管理
+
+- `Service/SonicModes`、`Effects/Sonic/Community` 移除逐版本授权，已选作品自动重载，保留故障隔离、重试和可用旧版回退。
+- `View/WindowSettingsPage.xaml`、`ViewModel/SettingViewModel.SonicModes.cs` 分开主场景和效果层选择，按当前作品展示参数，社区插件区仅保留目录操作与异常提示。
+- `View/WindowSettingsPage.Experience.cs` 将搜索结果分别定位到主场景、效果层和插件诊断。
+- `Strings`、`README*.md`、`doc/SonicModeGuide.md` 同步八种语言的界面文案、安装步骤和自动重载说明。
+
 ## 2026-12-26 修复社区设置展开闪退，命名默认场景「律动山脊」
 
 - `View/WindowSettingsPage.xaml` 将音域回响、辞曲新境和光迹万象的社区列表、提示和预览移至展开区页脚，避免将设置卡片样式应用到其他控件。

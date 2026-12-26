@@ -8,14 +8,14 @@ using System.Threading.Tasks;
 
 namespace WinExSpectrumTest.Service.SonicModes;
 
-/// <summary>One worker owns the directory snapshot, permissions, activation probes and healthy versions for all windows.</summary>
+/// <summary>One worker owns the directory snapshot, activation probes and healthy versions for all windows.</summary>
 internal sealed class SonicModeService : IAsyncDisposable
 {
     internal static SonicModeService Shared { get; } = new(UserDataPaths.SonicModesDirectory,
         Path.Combine(UserDataPaths.SettingsDirectory, "SonicModes"));
 
     private readonly string _root;
-    private readonly SonicTrustStore _store;
+    private readonly SonicQuarantineStore _store;
     private readonly CancellationTokenSource _stop = new();
     private readonly TaskCompletionSource _initialized = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Channel<Action> _commands = Channel.CreateUnbounded<Action>(
@@ -31,7 +31,6 @@ internal sealed class SonicModeService : IAsyncDisposable
 
     private readonly Dictionary<string, SonicPackage> _healthy = new(StringComparer.Ordinal);
     private readonly Dictionary<SonicPackage, int> _leases = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<object, RuntimeDiagnostic> _diagnostics = new(ReferenceEqualityComparer.Instance);
     private SonicEntry[] _candidates = [];
     private SonicCatalog _catalog = SonicCatalog.Empty;
     internal SonicCatalog Current => Volatile.Read(ref _catalog);
@@ -62,39 +61,18 @@ internal sealed class SonicModeService : IAsyncDisposable
 
     internal void OpenDirectory()
     {
-        try
-        {
-            using var app = SonicDirectoryScanner.PinAppRoot(_root);
-            UserDataPaths.EnsurePluginDirectory(_root);
-            Process.Start(new ProcessStartInfo(_root) { UseShellExecute = true })?.Dispose();
-        }
-        catch (Exception ex) { AppLog.Caught(ex, "Opening SonicModes directory"); }
+        using var app = SonicDirectoryScanner.PinAppRoot(_root);
+        UserDataPaths.EnsurePluginDirectory(_root);
+        Process.Start(new ProcessStartInfo(_root) { UseShellExecute = true })?.Dispose();
     }
 
-    internal Task<bool> TrustAsync(string id, string hash, bool trusted) => ExecuteAsync(() =>
+    internal Task<bool> RetryAsync(SonicPackage failed) => ExecuteAsync(() =>
     {
-        Current.TryGet(id, out var entry);
-        if (trusted)
-        {
-            if (entry?.Package?.Hash != hash) return false;
-            _store.Authorize(entry.Package, Current);
-        }
-        else
-        {
-            // A hot edit may race a click. Always revoke the exact version shown to the user.
-            if (!_store.Revoke(id, hash)) return false;
-            if (_healthy.GetValueOrDefault(id)?.Hash == hash) _healthy.Remove(id);
-            if (entry?.Package?.Hash == hash) Retire(entry.Package);
-        }
-        Publish();
-        return true;
-    });
-
-    internal Task<bool> RetryAsync(string id, string hash) => ExecuteAsync(() =>
-    {
-        if (!Current.TryGet(id, out var entry) || !entry.Trusted || !entry.Quarantined || entry.Package?.Hash != hash) return false;
-        _store.Retry(entry.Package);
-        Retire(entry.Package);
+        // Another window may have retried and failed again with identical bytes.
+        if (!Current.TryGet(failed.Manifest.Id, out var entry) || !entry.Quarantined
+            || !ReferenceEquals(entry.Package, failed)) return false;
+        _store.Retry(failed);
+        Retire(failed);
         Publish();
         return true;
     });
@@ -112,10 +90,9 @@ internal sealed class SonicModeService : IAsyncDisposable
     internal Task<IDisposable> BeginActivationAsync(SonicPackage package, CancellationToken token) =>
         ExecuteAsync<IDisposable>(() =>
         {
-            if (!Current.TryGetReady(package.Manifest.Id, out var selected) || !ReferenceEquals(selected, package))
-                throw new OperationCanceledException("Sonic version no longer authorized.");
+            if (!Current.IsCurrent(package)) throw new OperationCanceledException("Sonic package changed.");
             long id;
-            try { id = _store.Begin(package); }
+            try { id = _store.Begin(package, Current); }
             catch (Exception ex)
             {
                 Fail(package, $"Cannot persist Sonic activation probe. {ex.Message}");
@@ -164,42 +141,25 @@ internal sealed class SonicModeService : IAsyncDisposable
     {
         if (activation is Activation lease) lease.Confirm();
         string id = package.Manifest.Id;
-        if (!Current.TryGet(id, out var entry) || !entry.Ready || !ReferenceEquals(entry.Package, package)) return;
-        _healthy[id] = package;
-        if (entry.Fallback is not null) Publish();
+        var catalog = Current;
+        if (!catalog.TryGet(id, out var entry) || !catalog.IsLive(package)) return;
+        if (ReferenceEquals(entry.Package, package))
+        {
+            _healthy[id] = package;
+            if (entry.Fallback is not null) Publish();
+        }
+        // The old graph can complete its tenth frame while the next version compiles.
+        // It may fill a missing fallback, but never replace a newer healthy version.
+        else if (_leases.ContainsKey(package) && _healthy.TryAdd(id, package)) Publish();
     });
 
     internal void ReportFailure(SonicPackage package, string diagnostic) =>
         _commands.Writer.TryWrite(() => Fail(package, diagnostic));
 
-    // Resource pressure belongs to one window and must not revoke a package in other windows.
-    private sealed record RuntimeDiagnostic(SonicSelection Selection, string Message)
-    {
-        internal bool Affects(SonicPackage package)
-        {
-            if (ReferenceEquals(Selection.Scene?.Package, package)) return true;
-            foreach (var layer in Selection.Layers)
-                if (ReferenceEquals(layer.Package, package)) return true;
-            return false;
-        }
-    }
-
-    internal void ReportDiagnostic(object owner, SonicSelection selection, string message) =>
-        _commands.Writer.TryWrite(() =>
-        {
-            _diagnostics[owner] = new(selection, message.Length > 1024 ? message[..1024] : message);
-            Publish();
-        });
-
-    internal void ClearDiagnostic(object owner) => _commands.Writer.TryWrite(() =>
-    {
-        if (_diagnostics.Remove(owner)) Publish();
-    });
-
     private void Fail(SonicPackage package, string diagnostic)
     {
-        if (!Current.IsAuthorized(package)) return;
-        _store.Fail(package, diagnostic);
+        if (!Current.IsLive(package)) return;
+        _store.Fail(package, diagnostic, Current);
         if (_healthy.GetValueOrDefault(package.Manifest.Id)?.Hash == package.Hash)
             _healthy.Remove(package.Manifest.Id);
         Publish();
@@ -255,7 +215,6 @@ internal sealed class SonicModeService : IAsyncDisposable
             _store.Close();
             _healthy.Clear();
             _leases.Clear();
-            _diagnostics.Clear();
             _candidates = [];
             Volatile.Write(ref _catalog, SonicCatalog.Empty);
         }
@@ -273,11 +232,11 @@ internal sealed class SonicModeService : IAsyncDisposable
             if (_watcher is null) changed = null;
             if (changed is null) StartWatcher();
             _candidates = SonicDirectoryScanner.Scan(_root, Current, changed, _stop.Token, out retry);
-            retry |= _watcher is null;
+            retry |= _watcher is null || _store.RetryRead;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _candidates = [new("", Path.GetFileName(_root), _root, null, false, false, ex.Message)];
+            _candidates = [new("", Path.GetFileName(_root), _root, null, false, ex.Message)];
             retry = ex is IOException or UnauthorizedAccessException;
         }
         Publish();
@@ -301,15 +260,16 @@ internal sealed class SonicModeService : IAsyncDisposable
             var entry = _candidates[i];
             if (entry.Package is { } candidate)
             {
-                var permission = _store.Get(candidate);
-                entry = entry with { Trusted = permission.Trusted, Quarantined = permission.Failure.Length != 0,
-                    Diagnostic = _store.ReadError ?? permission.Failure };
+                string failure = _store.Failure(candidate);
+                entry = _store.ReadError is { } error
+                    ? entry with { Package = null, Diagnostic = error }
+                    : entry with { Quarantined = failure.Length != 0, Diagnostic = failure };
             }
 
             if (_healthy.TryGetValue(entry.Id, out var healthy) && !ReferenceEquals(healthy, entry.Package))
             {
                 // Keep at most one bounded, previously successful version for the same installation.
-                if (_store.Get(healthy) is { Trusted: true, Failure.Length: 0 }
+                if (_store.Failure(healthy).Length == 0
                     && prior.TryGet(entry.Id, out var old) && old.DirectoryPath == entry.DirectoryPath
                     && (entry.Package is null || entry.Package.Manifest.Kind == healthy.Manifest.Kind)
                     && fallbackBytes + healthy.InputBytes <= 128 * 1024 * 1024)
@@ -318,18 +278,6 @@ internal sealed class SonicModeService : IAsyncDisposable
                     fallbackBytes += healthy.InputBytes;
                 }
                 else _healthy.Remove(entry.Id);
-            }
-
-            if ((entry.Ready ? entry.Package : entry.Fallback) is { } selected)
-            {
-                foreach (var diagnostic in _diagnostics.Values)
-                {
-                    if (!diagnostic.Affects(selected)) continue;
-                    string message = entry.Diagnostic.Length == 0 ? diagnostic.Message
-                        : $"{entry.Diagnostic}\n{diagnostic.Message}";
-                    entry = entry with { Diagnostic = message };
-                    break;
-                }
             }
 
             if (i < prior.Entries.Count && prior.Entries[i] == entry)
@@ -344,12 +292,12 @@ internal sealed class SonicModeService : IAsyncDisposable
         foreach (var package in _leases.Keys)
         {
             string id = package.Manifest.Id;
-            if (!prior.TryGet(id, out var old) || _store.Get(package) is not { Trusted: true, Failure.Length: 0 }
+            if (!prior.TryGet(id, out var old) || _store.Failure(package).Length != 0
                 || Array.Find(entries, e => e.Id == id) is not { } current
                 || old.DirectoryPath != current.DirectoryPath
                 || (current.Package is not null && current.Package.Manifest.Kind != package.Manifest.Kind))
             {
-                // Removal, quarantine and explicit revocation override every window's lease.
+                // Removal and quarantine override every window's lease.
                 _leases.Remove(package);
                 continue;
             }

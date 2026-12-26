@@ -217,6 +217,7 @@ internal sealed class GpuRenderer
                     try
                     {
                         if (pauseRequest == null) graphics?.Drain();
+                        graphics?.SuspendSonic();
                         graphics?.SuspendGeneration();
                         if (graphics != null && settings.DlssGeneration && _lastReconstruction != graphics.Reconstruction)
                         {

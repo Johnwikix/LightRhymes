@@ -20,7 +20,6 @@ internal sealed class SonicCatalog
     internal IReadOnlyList<SonicEntry> Entries { get; }
 
     private readonly HashSet<SonicPackage> _retained;
-    internal IEnumerable<SonicPackage> RetainedVersions => _retained;
 
     internal SonicCatalog(SonicEntry[] entries, HashSet<SonicPackage>? retained = null)
     {
@@ -30,8 +29,7 @@ internal sealed class SonicCatalog
             if (entry.Id.Length > 0) _entries.TryAdd(entry.Id, entry);
     }
 
-    // Editors see the candidate on disk. Renderers can keep using an explicitly trusted
-    // in-memory snapshot if the candidate is incomplete, awaiting consent or quarantined.
+    // A failed edit can fall back to the last version that rendered successfully.
     internal bool TryGet(string? id, [NotNullWhen(true)] out SonicEntry? entry) =>
         _entries.TryGetValue(id ?? "", out entry);
 
@@ -46,8 +44,11 @@ internal sealed class SonicCatalog
 
     internal bool SameRetained(HashSet<SonicPackage> retained) => _retained.SetEquals(retained);
 
+    internal bool IsCurrent(SonicPackage package) =>
+        TryGetReady(package.Manifest.Id, out var current) && ReferenceEquals(current, package);
+
     // A leased previous version may finish on another window, but cannot be selected again.
-    internal bool IsAuthorized(SonicPackage package) =>
+    internal bool IsLive(SonicPackage package) =>
         TryGet(package.Manifest.Id, out var entry)
         && ((entry.Ready && ReferenceEquals(entry.Package, package)) || ReferenceEquals(entry.Fallback, package)
             || _retained.Contains(package));
@@ -108,14 +109,14 @@ internal static class SonicDirectoryScanner
                     if (package.Hash == old?.Package?.Hash) package = old.Package;
                     else if (package.Hash == old?.Fallback?.Hash) package = old.Fallback;
                 }
-                entries[i] = new(id, package.Manifest.Name, path, package, false, false, "");
+                entries[i] = new(id, package.Manifest.Name, path, package, false, "");
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
                 or JsonException or ArgumentException)
             {
                 retry |= ex is IOException;
                 string error = ex is JsonException ? $"manifest.json — {ex.Message}" : ex.Message;
-                entries[i] = new(id, Path.GetFileName(path), path, null, false, false, error);
+                entries[i] = new(id, Path.GetFileName(path), path, null, false, error);
             }
             if (id.Length > 0 && !ids.Add(id)) duplicates.Add(id);
         }

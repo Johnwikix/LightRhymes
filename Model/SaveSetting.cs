@@ -131,7 +131,7 @@ namespace WinExSpectrumTest.Model
         public bool HdrEnabled { get; set; } = false;
         public float HdrWhiteNits { get; set; } = 200f;
         public float HdrPeakNits { get; set; } = 1000f;
-        // Empty requests use the original terrain. Trust is local and never travels with a window or preset.
+        // An empty scene ID selects the original terrain and keeps the requested layers.
         public string SonicSceneId { get; set; } = "";
         public string[] SonicLayers { get; set; } = [];
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

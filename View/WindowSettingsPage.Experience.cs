@@ -26,6 +26,14 @@ public sealed partial class WindowSettingsPage
     private Service.RayscapeScenes.RayscapeSceneCatalog? _searchRayscapeCatalog;
     // A cached search should not pin replaced texture and shader data until the next query.
     private WeakReference<Service.SonicModes.SonicCatalog>? _searchSonicCatalog;
+    private string? _searchSonicSettings;
+
+    private string? SonicSettingsAnchor => ViewModel switch
+    {
+        { UsesSonicTerrain: true } => nameof(SonicTerrainSettings),
+        { SonicSceneEditor.HasParameters: true } => nameof(SonicPluginSettings),
+        _ => null
+    };
 
     private void OnUnloaded(object sender, RoutedEventArgs args) => StopMonitoring();
 
@@ -87,11 +95,42 @@ public sealed partial class WindowSettingsPage
         if (name is null) return;
         DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
-            if (ViewModel == null || SectionSelector.SelectedItem != SectionSelector.Items[index] ||
-                FindName(name) is not FrameworkElement anchor) return;
+            if (ViewModel == null || SectionSelector.SelectedItem != SectionSelector.Items[index]) return;
+            // Resolve plugin suggestions at navigation time, after any intervening hot reload.
+            if (index == 2 && Service.SonicModes.SonicManifestReader.ValidId(name))
+            {
+                var catalog = Service.SonicModes.SonicModeService.Shared.Current;
+                name = catalog.TryGet(name, out var entry) && entry.Ready
+                    ? entry.Package!.Manifest.Kind == "scene" ? nameof(SonicAnchor) : nameof(SonicLayersCard)
+                    : nameof(SonicCommunitySettings);
+            }
+            else if (name == nameof(SonicFxSettings))
+            {
+                if (ViewModel.UsesSonicTerrain && SonicTerrainSettings != null) SonicTerrainSettings.IsExpanded = true;
+                else name = nameof(SonicAnchor);
+            }
+            else if (name is nameof(SonicTerrainSettings) or nameof(SonicPluginSettings) && name != SonicSettingsAnchor)
+                name = nameof(SonicAnchor);
+
+            if (FindName(name) is not FrameworkElement anchor) return;
             if (anchor is CommunityToolkit.WinUI.Controls.SettingsExpander group) group.IsExpanded = true;
+            if (name == nameof(SonicFxSettings) && !anchor.IsLoaded)
+            {
+                // The outer expander may not have attached its footer to the visual tree yet.
+                anchor.Loaded -= OnSonicFxSearchLoaded;
+                anchor.Loaded += OnSonicFxSearchLoaded;
+                return;
+            }
             anchor.StartBringIntoView();
         });
+    }
+
+    private void OnSonicFxSearchLoaded(object sender, RoutedEventArgs args)
+    {
+        if (sender is not FrameworkElement anchor) return;
+        anchor.Loaded -= OnSonicFxSearchLoaded;
+        if (Section == "Sonic" && ViewModel?.UsesSonicTerrain == true && SonicTerrainSettings?.IsExpanded == true)
+            anchor.StartBringIntoView();
     }
 
     private void TuneQuality(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs args) =>
@@ -103,25 +142,37 @@ public sealed partial class WindowSettingsPage
         long currentCatalogVersion = Service.FoliaPlugins.FoliaModePluginService.Shared.Current.Version;
         var scenes = Service.RayscapeScenes.RayscapeSceneService.Shared.Current;
         var sonic = Service.SonicModes.SonicModeService.Shared.Current;
+        string? sonicSettings = SonicSettingsAnchor;
         if (_search.Count == 0 || _searchCatalogVersion != currentCatalogVersion
             || !ReferenceEquals(_searchRayscapeCatalog, scenes) || _searchSonicCatalog == null
-            || !_searchSonicCatalog.TryGetTarget(out var cached) || !ReferenceEquals(cached, sonic))
+            || !_searchSonicCatalog.TryGetTarget(out var cached) || !ReferenceEquals(cached, sonic)
+            || _searchSonicSettings != sonicSettings)
         {
             _search.Clear();
             _searchCatalogVersion = currentCatalogVersion;
             _searchRayscapeCatalog = scenes;
             _searchSonicCatalog = new(sonic);
+            _searchSonicSettings = sonicSettings;
             for (int i = 0; i < SectionSelector.Items.Count; i++) _search[SectionSelector.Items[i].Text] = (i, null);
             AddSearchEntries(0, "Presets", "Effects", "Audio", "Subtitle", "Lyrics", "Cache", "Appearance",
                 "Quality", "Hdr", "Advanced", "Tray");
             AddSearchEntries(1, "Spectrum", "Rotation");
-            AddSearchEntries(2, "Sonic");
+            _search[_resources.GetString("SearchSonicScene")] = (2, "SonicAnchor");
+            if (sonicSettings != null)
+                _search[_resources.GetString("SearchSonicParameters")] = (2, sonicSettings);
+            if (sonicSettings == nameof(SonicTerrainSettings))
+            {
+                _search[_resources.GetString("SearchSonic")] = (2, sonicSettings);
+                _search[_resources.GetString("SearchSonicFx")] = (2, nameof(SonicFxSettings));
+            }
+            _search[_resources.GetString("SearchSonicLayers")] = (2, "SonicLayersCard");
             _search[_resources.GetString("SearchSonicCommunity")] = (2, "SonicCommunitySettings");
-            _search[_resources.GetString("SonicBuiltIn")] = (2, "SonicCommunitySettings");
+            _search[_resources.GetString("SonicBuiltIn")] = (2, "SonicAnchor");
             foreach (var entry in sonic.Entries)
             {
-                _search.TryAdd(entry.Name, (2, "SonicCommunitySettings"));
-                if (entry.Id.Length > 0) _search.TryAdd(entry.Id, (2, "SonicCommunitySettings"));
+                string target = entry.Id.Length > 0 ? entry.Id : nameof(SonicCommunitySettings);
+                _search.TryAdd(entry.Name, (2, target));
+                if (entry.Id.Length > 0) _search.TryAdd(entry.Id, (2, target));
             }
             AddSearchEntries(3, "FoliaTheme");
             AddSearchEntries(4, "Environment", "Location", "Board", "Camera", "Dxr");
@@ -168,18 +219,21 @@ public sealed partial class WindowSettingsPage
         return await ShowDialogAsync(dialog) == ContentDialogResult.Primary && ViewModel != null ? list.SelectedIndex : -1;
     }
 
-    private async void ConfirmSonicTrust(object sender, RoutedEventArgs args) => await RunActionAsync(sender, async () =>
+    private void OnSonicSceneChanged(object sender, SelectionChangedEventArgs args)
     {
-        if (sender is not Button { DataContext: WinExSpectrumTest.ViewModel.SonicPackageRow row } ||
-            !row.CanTrust || row.Package is not { } package || ViewModel is not { } vm || !_owner.CanEditWindow(Target)) return;
-        // Confirm the exact bytes displayed, even if a watcher updates the list while the dialog is open.
-        string message = $"{_resources.GetString("SonicTrustWarning")}\n\n{package.Manifest.Id}\nSHA-256\n{package.Hash}";
-        if (await AskAsync("SonicTrustTitle", message, true, "SonicAllow")
-            && ReferenceEquals(vm, ViewModel) && _owner.CanEditWindow(Target))
-            await vm.TrustSonicAsync(row);
-    });
+        if (sender is ComboBox { SelectedItem: WinExSpectrumTest.ViewModel.SonicOption option })
+            ViewModel?.SelectSonicOption(option);
+    }
 
-    private async Task<bool> AskAsync(string key, string message, bool confirm = false, string confirmKey = "ApplyChoice")
+    private void OnSonicLayerAdded(object sender, SelectionChangedEventArgs args)
+    {
+        if (sender is not ComboBox { SelectedItem: WinExSpectrumTest.ViewModel.SonicOption option } picker) return;
+        // The picker is an add action. Clearing it also allows removing and adding the same layer.
+        picker.SelectedIndex = -1;
+        ViewModel?.AddSonicOption(option);
+    }
+
+    private async Task<bool> AskAsync(string key, string message, bool confirm = false)
     {
         if (ViewModel == null || _dialog != null || XamlRoot == null) return false;
         var dialog = new ContentDialog
@@ -188,7 +242,7 @@ public sealed partial class WindowSettingsPage
             CloseButtonText = _resources.GetString(confirm ? "ResetSettingsDialogCancel" : "LyricsCachePickerClose"),
             DefaultButton = ContentDialogButton.Close
         };
-        if (confirm) dialog.PrimaryButtonText = _resources.GetString(confirmKey);
+        if (confirm) dialog.PrimaryButtonText = _resources.GetString("ApplyChoice");
         return await ShowDialogAsync(dialog) == ContentDialogResult.Primary && ViewModel != null;
     }
 
