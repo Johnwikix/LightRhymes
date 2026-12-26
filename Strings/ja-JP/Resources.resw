@@ -935,7 +935,10 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="RayscapeRetry.Content" xml:space="preserve"><value>隔離を解除して再試行</value></data>
   <data name="RayscapeInstallHint" xml:space="preserve"><value>シーンごとにフォルダーを丸ごとここにコピーし、上の一覧から選択してください。</value></data>
   <data name="RayscapeFallback" xml:space="preserve"><value>{0} は利用できません。再び利用できるようになるまで「{1}」を表示します。</value></data>
-  <data name="RayscapeDiscovering" xml:space="preserve"><value>検索中</value></data>
+  <data name="CommunityScanning" xml:space="preserve"><value>検索中</value></data>
+  <data name="CommunityIssuesHint" xml:space="preserve"><value>一部のコンテンツを読み込めませんでした。展開すると詳細を確認できます。</value></data>
+  <data name="RayscapeCommunityEmpty" xml:space="preserve"><value>コミュニティシーンが見つかりません。シーンのフォルダーを追加してから「更新」を選択してください。</value></data>
+  <data name="SonicCommunityEmpty" xml:space="preserve"><value>コミュニティプラグインが見つかりません。プラグインのフォルダーを追加してから「更新」を選択してください。</value></data>
   <data name="RayscapePreviousCrash" xml:space="preserve"><value>前回このバージョンの読み込み中にアプリが予期せず終了しました。ファイルを確認してから再試行してください。</value></data>
   <data name="SearchRayscapeCommunity" xml:space="preserve"><value>コミュニティシーン</value></data>
   <data name="RayscapeRefreshError" xml:space="preserve"><value>コミュニティシーンを更新できません。フォルダーのアクセス許可を確認して再試行してください。</value></data>

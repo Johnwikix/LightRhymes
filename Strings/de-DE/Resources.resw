@@ -935,7 +935,10 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="RayscapeRetry.Content" xml:space="preserve"><value>Erneut versuchen</value></data>
   <data name="RayscapeInstallHint" xml:space="preserve"><value>Kopiere jeden vollständigen Szenenordner hierher und wähle die Szene oben aus.</value></data>
   <data name="RayscapeFallback" xml:space="preserve"><value>{0} ist nicht verfügbar. Bis die Szene wieder verfügbar ist, wird {1} angezeigt.</value></data>
-  <data name="RayscapeDiscovering" xml:space="preserve"><value>Suche läuft</value></data>
+  <data name="CommunityScanning" xml:space="preserve"><value>Suche läuft</value></data>
+  <data name="CommunityIssuesHint" xml:space="preserve"><value>Einige Community-Inhalte konnten nicht geladen werden. Für Details aufklappen.</value></data>
+  <data name="RayscapeCommunityEmpty" xml:space="preserve"><value>Keine Community-Szenen gefunden. Füge einen Szenenordner hinzu und wähle „Aktualisieren“.</value></data>
+  <data name="SonicCommunityEmpty" xml:space="preserve"><value>Keine Community-Plug-ins gefunden. Füge einen Plug-in-Ordner hinzu und wähle „Aktualisieren“.</value></data>
   <data name="RayscapePreviousCrash" xml:space="preserve"><value>Die App wurde beim Laden dieser Version unerwartet beendet. Prüfe die Dateien vor dem nächsten Versuch.</value></data>
   <data name="SearchRayscapeCommunity" xml:space="preserve"><value>Community-Szenen</value></data>
   <data name="RayscapeRefreshError" xml:space="preserve"><value>Community-Szenen konnten nicht aktualisiert werden. Prüfe die Ordnerberechtigungen und versuche es erneut.</value></data>

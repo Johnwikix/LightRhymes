@@ -29,6 +29,10 @@ public partial class SettingViewModel
 
     public ObservableCollection<RayscapeSceneOption> RayscapeSceneOptions { get; } = [];
     public ObservableCollection<RayscapeSceneIssue> RayscapeSceneIssues { get; } = [];
+    public ObservableCollection<CommunityPackageInfo> OtherRayscapeScenes { get; private set; } = [];
+    public bool IsRayscapeCatalogEmpty => _rayscapeCatalog?.Entries.Count == 0;
+    public string RayscapeCatalogStatus => _strings.GetString(
+        _rayscapeCatalog == RayscapeSceneCatalog.Empty ? "CommunityScanning" : "RayscapeCommunityEmpty");
     public ObservableCollection<CommunityParameterViewModel> RayscapeParameters { get; } = [];
     public bool HasRayscapeParameters => RayscapeParameters.Count > 0;
     public bool HasRayscapeSceneIssues => RayscapeSceneIssues.Count > 0;
@@ -94,8 +98,8 @@ public partial class SettingViewModel
         var selection = _settings.EffectiveRayscapeSelection;
         var previous = _rayscapeEditor;
         bool catalogChanged = !ReferenceEquals(_rayscapeCatalog, catalog);
-        bool sceneChanged = previous?.RequestedId != selection.RequestedId
-            || !ReferenceEquals(previous?.Definition, selection.Definition);
+        bool definitionChanged = !ReferenceEquals(previous?.Definition, selection.Definition);
+        bool sceneChanged = definitionChanged || previous?.RequestedId != selection.RequestedId;
         _rayscapeCatalog = catalog;
         _rayscapeEditor = selection;
         if (sceneChanged) BuildRayscapeParameters(selection);
@@ -107,7 +111,20 @@ public partial class SettingViewModel
         if (catalogChanged)
         {
             BuildRayscapeIssues(catalog);
+            OnPropertyChanged(nameof(IsRayscapeCatalogEmpty));
+            OnPropertyChanged(nameof(RayscapeCatalogStatus));
             RebuildRayscapeMenu();
+        }
+
+        if (catalogChanged || definitionChanged)
+        {
+            // The selected community scene already has its own preview and parameter editor.
+            var others = new ObservableCollection<CommunityPackageInfo>();
+            foreach (var entry in catalog.Entries)
+                if (entry.IsReady && entry.Id != selection.Definition?.Id)
+                    others.Add(new(entry.Name, $"{entry.Manifest.Author} · v{entry.Manifest.Version} · {entry.Id}"));
+            OtherRayscapeScenes = others;
+            OnPropertyChanged(nameof(OtherRayscapeScenes));
         }
 
         _updatingRayscapePicker = true;
@@ -153,7 +170,7 @@ public partial class SettingViewModel
         if (selection.RequestedId == selection.EffectiveId) return;
         string requested = selection.RequestedId;
         catalog.TryGet(requested, out var unavailable);
-        string status = catalog == RayscapeSceneCatalog.Empty ? "RayscapeDiscovering"
+        string status = catalog == RayscapeSceneCatalog.Empty ? "CommunityScanning"
             : unavailable is null ? "FoliaPluginBadgeMissing"
             : unavailable.IsQuarantined ? "FoliaPluginBadgeQuarantined" : "FoliaPluginBadgeInvalid";
         RayscapeSceneOptions.Add(new(requested, unavailable?.Name ?? requested, _strings.GetString(status)));

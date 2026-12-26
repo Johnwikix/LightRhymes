@@ -22,6 +22,13 @@
             <DataTemplate x:Key="SonicOptionTemplate" x:DataType="vm:SonicOption">
                 <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind ToolTip}" />
             </DataTemplate>
+            <DataTemplate x:Key="CommunityPackageTemplate" x:DataType="vm:CommunityPackageInfo">
+                <StackPanel Margin="16,8" Spacing="2">
+                    <TextBlock Text="{x:Bind Name}" TextWrapping="Wrap" />
+                    <TextBlock Text="{x:Bind Details}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                        Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+            </DataTemplate>
             <DataTemplate x:Key="CommunityParameterTemplate" x:DataType="vm:CommunityParameterViewModel">
                 <controls:SettingsCard Header="{x:Bind Label}">
                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -885,7 +892,13 @@
                                 SelectionChanged="OnSonicLayerAdded"
                                 ItemTemplate="{StaticResource SonicOptionTemplate}" />
                         </controls:SettingsCard>
-                        <ItemsControl ItemsSource="{x:Bind ViewModel.SonicLayerEditors, Mode=OneWay}">
+                        <ItemsControl ItemsSource="{x:Bind ViewModel.SonicLayerEditors, Mode=OneWay}"
+                            Visibility="{x:Bind ViewModel.HasSonicLayers, Mode=OneWay}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Spacing="4" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate x:DataType="vm:SonicPartEditor">
                                     <controls:SettingsExpander Header="{x:Bind Title}" Description="{x:Bind Status}" IsExpanded="False">
@@ -909,27 +922,43 @@
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
-                        <controls:SettingsCard x:Uid="SonicCommunitySettings" x:Name="SonicCommunitySettings">
+                        <InfoBar IsClosable="False" Severity="Warning"
+                            Visibility="{x:Bind ViewModel.HasSonicRuntimeMessage, Mode=OneWay}"
+                            IsOpen="{x:Bind ViewModel.HasSonicRuntimeMessage, Mode=OneWay}"
+                            Message="{x:Bind ViewModel.SonicRuntimeMessage, Mode=OneWay}" />
+                        <controls:SettingsExpander x:Uid="SonicCommunitySettings" x:Name="SonicCommunitySettings" IsExpanded="False">
                             <StackPanel Orientation="Horizontal" Spacing="8">
+                                <FontIcon Glyph="&#xE7BA;" VerticalAlignment="Center"
+                                    Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                                    AutomationProperties.Name="{x:Bind ViewModel.CommunityIssuesHint}"
+                                    ToolTipService.ToolTip="{x:Bind ViewModel.CommunityIssuesHint}"
+                                    Visibility="{x:Bind ViewModel.HasSonicIssues, Mode=OneWay}" />
                                 <Button x:Uid="FoliaPluginOpenFolder" Command="{x:Bind ViewModel.OpenSonicDirectoryCommand}" />
                                 <Button x:Uid="FoliaPluginRefresh" Command="{x:Bind ViewModel.RefreshSonicModesCommand}" />
                             </StackPanel>
-                        </controls:SettingsCard>
-                        <InfoBar IsClosable="False" Severity="Warning"
-                            IsOpen="{x:Bind ViewModel.HasSonicRuntimeMessage, Mode=OneWay}"
-                            Message="{x:Bind ViewModel.SonicRuntimeMessage, Mode=OneWay}" />
-                        <ItemsControl ItemsSource="{x:Bind ViewModel.SonicIssues, Mode=OneWay}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate x:DataType="vm:SonicIssue">
-                                    <InfoBar IsClosable="False" IsOpen="True" Severity="Warning"
-                                        Title="{x:Bind Title}" Message="{x:Bind Details}">
-                                        <InfoBar.ActionButton>
-                                            <Button x:Uid="FoliaPluginRetry" Command="{x:Bind Retry}" Visibility="{x:Bind CanRetry}" />
-                                        </InfoBar.ActionButton>
-                                    </InfoBar>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
+                            <controls:SettingsExpander.ItemsFooter>
+                                <StackPanel>
+                                    <TextBlock Margin="16,8" TextWrapping="Wrap"
+                                        Text="{x:Bind ViewModel.SonicCatalogStatus, Mode=OneWay}"
+                                        Visibility="{x:Bind ViewModel.IsSonicCatalogEmpty, Mode=OneWay}" />
+                                    <ItemsControl ItemsSource="{x:Bind ViewModel.SonicIssues, Mode=OneWay}"
+                                        Visibility="{x:Bind ViewModel.HasSonicIssues, Mode=OneWay}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="vm:SonicIssue">
+                                                <InfoBar Margin="16,4" IsClosable="False" IsOpen="True" Severity="Warning"
+                                                    Title="{x:Bind Title}" Message="{x:Bind Details}">
+                                                    <InfoBar.ActionButton>
+                                                        <Button x:Uid="FoliaPluginRetry" Command="{x:Bind Retry}" Visibility="{x:Bind CanRetry}" />
+                                                    </InfoBar.ActionButton>
+                                                </InfoBar>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <ItemsControl ItemsSource="{x:Bind ViewModel.SonicCommunityPlugins, Mode=OneWay}"
+                                        ItemTemplate="{StaticResource CommunityPackageTemplate}" />
+                                </StackPanel>
+                            </controls:SettingsExpander.ItemsFooter>
+                        </controls:SettingsExpander>
                     </StackPanel>
                 </ScrollView>
             </Grid>
@@ -2620,6 +2649,11 @@
                             Loaded="OnRayscapeExpanderLoaded"
                             Unloaded="OnRayscapeExpanderUnloaded">
                             <StackPanel Orientation="Horizontal" Spacing="8">
+                                <FontIcon Glyph="&#xE7BA;" VerticalAlignment="Center"
+                                    Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                                    AutomationProperties.Name="{x:Bind ViewModel.CommunityIssuesHint}"
+                                    ToolTipService.ToolTip="{x:Bind ViewModel.CommunityIssuesHint}"
+                                    Visibility="{x:Bind ViewModel.HasRayscapeSceneIssues, Mode=OneWay}" />
                                 <Button x:Uid="FoliaPluginOpenFolder" Command="{x:Bind ViewModel.OpenRayscapeDirectoryCommand}" />
                                 <Button x:Uid="FoliaPluginRefresh" Command="{x:Bind ViewModel.RefreshRayscapeScenesCommand}" />
                             </StackPanel>
@@ -2635,6 +2669,9 @@
                             </controls:SettingsExpander.Items>
                             <controls:SettingsExpander.ItemsFooter>
                                 <StackPanel>
+                                    <TextBlock Margin="16,8" TextWrapping="Wrap"
+                                        Text="{x:Bind ViewModel.RayscapeCatalogStatus, Mode=OneWay}"
+                                        Visibility="{x:Bind ViewModel.IsRayscapeCatalogEmpty, Mode=OneWay}" />
                                     <Image
                                         x:Name="RayscapePreviewImage"
                                         MaxHeight="220" Margin="16,4,16,8"
@@ -2657,6 +2694,8 @@
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
+                                    <ItemsControl ItemsSource="{x:Bind ViewModel.OtherRayscapeScenes, Mode=OneWay}"
+                                        ItemTemplate="{StaticResource CommunityPackageTemplate}" />
                                 </StackPanel>
                             </controls:SettingsExpander.ItemsFooter>
                         </controls:SettingsExpander>

@@ -18,6 +18,7 @@ public partial class SettingViewModel
     private string _playerName = "";
     private string? _captureStatusKey, _displayedDevice, _displayedPlayer;
 
+    public string CommunityIssuesHint => _strings.GetString("CommunityIssuesHint");
     public bool OnlineLyricsEnabled { get => _settings.OnlineLyricsEnabled; set => _settings.OnlineLyricsEnabled = value; }
     public bool ShowLyricsTranslation { get => _settings.ShowLyricsTranslation; set => _settings.ShowLyricsTranslation = value; }
     public bool AutoSeparateLyricTranslation { get => _settings.AutoSeparateLyricTranslation; set => _settings.AutoSeparateLyricTranslation = value; }

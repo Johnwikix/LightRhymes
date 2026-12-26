@@ -253,7 +253,8 @@ internal sealed class SonicModeService : IAsyncDisposable
         if (_stop.IsCancellationRequested) return;
         var prior = Current;
         var entries = new SonicEntry[_candidates.Length];
-        bool changed = entries.Length != prior.Entries.Count;
+        // Publish the first scan even for an empty folder so the UI can leave the scanning state.
+        bool changed = prior == SonicCatalog.Empty || entries.Length != prior.Entries.Count;
         int fallbackBytes = 0;
         for (int i = 0; i < entries.Length; ++i)
         {

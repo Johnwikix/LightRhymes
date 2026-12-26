@@ -75,11 +75,17 @@ public partial class SettingViewModel
 
     public ObservableCollection<SonicOption> SonicSceneOptions { get; private set; } = [];
     public ObservableCollection<SonicOption> SonicLayerOptions { get; private set; } = [];
+    public ObservableCollection<CommunityPackageInfo> SonicCommunityPlugins { get; private set; } = [];
     public ObservableCollection<SonicIssue> SonicIssues { get; private set; } = [];
+    public bool HasSonicIssues => SonicIssues.Count > 0;
+    public bool IsSonicCatalogEmpty => _sonicCatalog?.Entries.Count == 0;
+    public string SonicCatalogStatus => _strings.GetString(
+        _sonicCatalog == SonicCatalog.Empty ? "CommunityScanning" : "SonicCommunityEmpty");
     public SonicOption? SelectedSonicScene { get; private set; }
     public SonicPartEditor SonicSceneEditor => _sonicSceneEditor ??= BuildSonicEditor(_settings.SonicSceneId,
         _settings.EffectiveSonicSelection.Scene, -1);
     public ObservableCollection<SonicPartEditor> SonicLayerEditors => _sonicLayerEditors ??= BuildSonicLayers();
+    public bool HasSonicLayers => _settings.SonicLayers.Count != 0;
     public bool UsesSonicTerrain => _settings.EffectiveSonicSelection.Scene == null;
     public bool CanAddSonicLayer => SonicLayerOptions.Count > 0 && _settings.SonicLayers.Count < AppSettings.MaxSonicLayers;
     public string SonicLayerPlaceholder => _strings.GetString(_settings.SonicLayers.Count >= AppSettings.MaxSonicLayers
@@ -132,6 +138,7 @@ public partial class SettingViewModel
         _sonicScene = _settings.SonicSceneId;
         _sonicLayers = _settings.SonicLayers;
 
+        if (catalogChanged) UpdateSonicCommunity(catalog);
         if (catalogChanged || requestedChanged)
         {
             UpdateSonicChoices(catalog);
@@ -145,6 +152,7 @@ public partial class SettingViewModel
             OnPropertyChanged(nameof(SonicSceneEditor));
             OnPropertyChanged(nameof(SonicSceneInfo));
             OnPropertyChanged(nameof(SonicLayerEditors));
+            OnPropertyChanged(nameof(HasSonicLayers));
             OnPropertyChanged(nameof(UsesSonicTerrain));
             OnPropertyChanged(nameof(SonicRuntimeMessage));
             OnPropertyChanged(nameof(HasSonicRuntimeMessage));
@@ -182,15 +190,19 @@ public partial class SettingViewModel
         return null;
     }
 
-    private void UpdateSonicChoices(SonicCatalog catalog)
+    private void UpdateSonicCommunity(SonicCatalog catalog)
     {
-        var scenes = new ObservableCollection<SonicOption> { new() { Name = _strings.GetString("SonicBuiltIn") } };
-        var layers = new ObservableCollection<SonicOption>();
+        var plugins = new ObservableCollection<CommunityPackageInfo>();
         var issues = new ObservableCollection<SonicIssue>();
-        string requested = _settings.SonicSceneId;
-        SonicOption? selected = requested.Length == 0 ? scenes[0] : null;
         foreach (var entry in catalog.Entries)
         {
+            // Only the pickers can offer a previous working version when the installed one fails.
+            if (entry.Ready && entry.Package is { } installed)
+            {
+                var manifest = installed.Manifest;
+                string kind = _strings.GetString(manifest.Kind == "scene" ? "SonicScene" : "SonicLayer");
+                plugins.Add(new(manifest.Name, $"{kind} · {manifest.Author} · v{manifest.Version} · {entry.Id}"));
+            }
             if (entry.Diagnostic.Length != 0)
             {
                 var retry = entry.Quarantined && entry.Package is { } failed
@@ -204,6 +216,24 @@ public partial class SettingViewModel
                     details = $"{_strings.GetString("SonicFallbackAvailable")}\n{details}";
                 issues.Add(new(entry.Name, details, retry));
             }
+        }
+        SonicCommunityPlugins = plugins;
+        SonicIssues = issues;
+        OnPropertyChanged(nameof(SonicCommunityPlugins));
+        OnPropertyChanged(nameof(SonicIssues));
+        OnPropertyChanged(nameof(HasSonicIssues));
+        OnPropertyChanged(nameof(IsSonicCatalogEmpty));
+        OnPropertyChanged(nameof(SonicCatalogStatus));
+    }
+
+    private void UpdateSonicChoices(SonicCatalog catalog)
+    {
+        var scenes = new ObservableCollection<SonicOption> { new() { Name = _strings.GetString("SonicBuiltIn") } };
+        var layers = new ObservableCollection<SonicOption>();
+        string requested = _settings.SonicSceneId;
+        SonicOption? selected = requested.Length == 0 ? scenes[0] : null;
+        foreach (var entry in catalog.Entries)
+        {
             if (!catalog.TryGetReady(entry.Id, out var package)) continue;
             var option = new SonicOption { Name = package.Manifest.Name, Id = entry.Id, Package = package };
             if (package.Manifest.Kind == "scene")
@@ -232,14 +262,12 @@ public partial class SettingViewModel
             if (layersChanged) SonicLayerOptions = layers;
             bool selectionChanged = !ReferenceEquals(SelectedSonicScene, selected);
             SelectedSonicScene = selected;
-            SonicIssues = issues;
             if (scenesChanged) OnPropertyChanged(nameof(SonicSceneOptions));
             if (selectionChanged) OnPropertyChanged(nameof(SelectedSonicScene));
             if (layersChanged) OnPropertyChanged(nameof(SonicLayerOptions));
             OnPropertyChanged(nameof(SonicLayerPlaceholder));
             OnPropertyChanged(nameof(CanAddSonicLayer));
             OnPropertyChanged(nameof(SonicLayerCount));
-            OnPropertyChanged(nameof(SonicIssues));
         }
         finally { _updatingSonicChoices = false; }
 

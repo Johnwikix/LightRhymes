@@ -2,6 +2,12 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-26 修复光迹万象和音域回响的社区设置展开内容与间距
+
+- `View/WindowSettingsPage.xaml` 将社区插件恢复为折叠组，两页展开后列出社区作品，折叠时提示加载异常。隐藏空效果层列表，统一卡片间距。
+- `ViewModel/SettingViewModel*.cs`、`CommunityPackageInfo.cs` 按目录更新作品信息，保留所选场景的预览、参数和插件故障重试入口。
+- `Service/SonicModes/SonicModeService.cs`、`Strings/*/Resources.resw` 区分首次扫描和空目录，补齐八种语言的状态提示。
+
 ## 2026-12-26 补齐夜班街口、海上邮轮和社区场景的动态云层反射
 
 - `MachiDxrBackend*.cs`、`RayscapeGpuEffect.cs`、`MachiDxrCamera.hlsl`、`ShaderCatalog.cs` 按场景材质启用共享云图，移除街景名称限制，仅海面构建额外的过滤层级。
