@@ -130,14 +130,11 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             return new(sprite.Position, size, new(color, (float)alpha));
         }
 
-        private int WriteRope(ParticleInstance* buffer, in Layer layer, double seconds, double clipX,
-            double clipY, double x, double y, double sin, double cos, double opacity, ref double budget)
+        private int WriteRope(ParticleInstance* buffer, double seconds, double clipX,
+            double clipY, double opacity, ref double budget)
         {
             var rope = _config.Rope!;
-            var matrix = new Matrix3x2(
-                (float)(cos * layer.Width * clipX), (float)(sin * layer.Width * clipY),
-                (float)(sin * layer.Height * clipX), (float)(-cos * layer.Height * clipY),
-                (float)(x * clipX), (float)(y * clipY));
+            var scaleToClip = new Vector2((float)clipX, (float)-clipY);
             var knots = _knots!;
             int written = 0;
             if (!rope.Trail)
@@ -163,7 +160,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                             length = (float)(nominal - 2);
                         }
                     }
-                    written += WriteStrip(buffer + First + written, knots.AsSpan(start, count), matrix, offset, length, ref budget);
+                    written += WriteStrip(buffer + First + written, knots.AsSpan(start, count), scaleToClip, offset, length, ref budget);
                     start = i + 1;
                 }
                 return written;
@@ -181,7 +178,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     knots[j + 1] = head with { Position = _history![index] };
                 }
                 float length = count - 1 + (count < rope.Segments ? phase : 0);
-                written += WriteStrip(buffer + First + written, knots.AsSpan(0, count + 1), matrix, phase, length, ref budget);
+                written += WriteStrip(buffer + First + written, knots.AsSpan(0, count + 1), scaleToClip, phase, length, ref budget);
             }
             return written;
         }
@@ -193,7 +190,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             return axis * (radius / Math.Max(axis.Length(), 1e-6f));
         }
 
-        private int WriteStrip(ParticleInstance* output, ReadOnlySpan<Knot> knots, Matrix3x2 matrix,
+        private int WriteStrip(ParticleInstance* output, ReadOnlySpan<Knot> knots, Vector2 scaleToClip,
             float phase, float length, ref double budget)
         {
             int count = knots.Length - 1;
@@ -217,7 +214,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 Vector3 b = a + .15f * first, c = d - .15f * last;
                 float v0 = rope.Trail ? (i == 0 ? 0 : i - 1 + phase) / length : 1 - (i + phase) / length;
                 float v1 = rope.Trail ? (i + phase) / length : 1 - (i + 1 + phase) / length;
-                var previous = Edge(a, left, matrix);
+                var previous = Edge(a, left, scaleToClip);
                 var color = start.Color;
                 float v = v0;
                 for (int j = 1; j <= steps; j++)
@@ -225,7 +222,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     float s = (float)j / steps;
                     float t = s * s * (3 - 2 * s), u = 1 - t;
                     var position = a * (u * u * u) + b * (3 * u * u * t) + c * (3 * u * t * t) + d * (t * t * t);
-                    var next = Edge(position, Vector2.Lerp(left, right, t), matrix);
+                    var next = Edge(position, Vector2.Lerp(left, right, t), scaleToClip);
                     var nextColor = Vector4.Lerp(start.Color, end.Color, t);
                     float nextV = u * v0 + t * v1;
                     if (ReserveQuad(previous, next, ref budget))
@@ -244,12 +241,18 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             return written;
         }
 
-        private Vector4 Edge(Vector3 point, Vector2 width, Matrix3x2 transform)
+        private Vector4 Edge(Vector3 point, Vector2 width, Vector2 scaleToClip)
         {
+            if (!WorldSpace)
+            {
+                point = Vector3.Transform(point, _model);
+                var normal = Vector3.TransformNormal(new Vector3(width, 0), _model);
+                width = new(normal.X, normal.Y);
+            }
             float scale = (float)Project(point.Z);
             if (scale <= 0) return new(float.NaN);
-            var center = Vector2.Transform(new(point.X, point.Y), transform);
-            var offset = Vector2.TransformNormal(width, transform);
+            var center = (new Vector2(point.X, point.Y) + _cameraShift) * scaleToClip;
+            var offset = width * scaleToClip;
             return new Vector4(center, offset.X, offset.Y) * scale;
         }
 

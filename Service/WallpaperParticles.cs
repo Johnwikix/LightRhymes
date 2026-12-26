@@ -58,7 +58,7 @@ internal sealed partial record WallpaperScene
                 "sequence" => WallpaperParticleAnimation.Sequence,
                 _ => throw new NotSupportedException()
             };
-            // An omitted renderer is a sprite. Fixed 3D orientations need a different pass.
+            // An omitted renderer is a screen-aligned sprite.
             var renderers = Field(root, "renderer");
             JsonElement renderer = default;
             if (!Empty(renderers))
@@ -71,8 +71,19 @@ internal sealed partial record WallpaperScene
             bool rope = kind is "rope" or "ropetrail";
             float emitterFlags = Scalar(source, "flags", 0);
             if (emitterFlags != 0 && !(rope && emitterFlags == 2)) throw new NotSupportedException();
-            if (kind is not ("" or "sprite" or "spritetrail" or "rope" or "ropetrail") || Scalar(renderer, "flags", 0) != 0 ||
-                Text(renderer, "orientation") is not ("" or "screen")) throw new NotSupportedException();
+            float renderFlags = Scalar(renderer, "flags", 0);
+            if (kind is not ("" or "sprite" or "spritetrail" or "rope" or "ropetrail") ||
+                renderFlags is not (0 or 1)) throw new NotSupportedException();
+            ParticleOrientation orientation = Text(renderer, "orientation") switch
+            {
+                "" or "screen" => ParticleOrientation.Screen,
+                "upright" => ParticleOrientation.Upright,
+                "fixed" => ParticleOrientation.Fixed,
+                _ => throw new NotSupportedException()
+            };
+            var axis = orientation == ParticleOrientation.Screen ? Vector3.UnitY :
+                ParticleVector(renderer, "axis", Vector3.UnitY);
+            if (axis.LengthSquared() < 1e-10f) throw new InvalidDataException();
 
             float count = Scalar(root, "maxcount", float.NaN, 0, 1_000_000) * Multiplier(overrides, "count");
             float rate = Scalar(source, "rate", 10, 0, 100_000) * (dynamicRate ? 1 : Multiplier(overrides, "rate"));
@@ -86,12 +97,23 @@ internal sealed partial record WallpaperScene
             if (Scalar(source, "audioprocessingmode", 0) != 0)
                 _limitations |= WallpaperSceneLimitations.UnsupportedObject;
             var material = ReadParticleMaterial(Text(root, "material"));
-            if (rope && material.Pixels.Atlas != null) throw new NotSupportedException();
+            if (rope && (material.Pixels.Atlas != null || material.Refract || material.DepthTest || material.DepthWrite ||
+                renderFlags != 0 || orientation != ParticleOrientation.Screen)) throw new NotSupportedException();
             var particle = new WallpaperParticle(material.Pixels, (int)count, rate,
                 Scalar(root, "starttime", 0, 0, 120), default, default, default, Vector2.One, Vector3.One, 0, 1)
             {
                 Map = material.Map,
                 Additive = material.Additive,
+                Refract = material.Refract,
+                RefractAmount = material.Amount,
+                Normal = material.Normal,
+                NormalFormat = material.NormalFormat,
+                DepthTest = material.DepthTest,
+                DepthWrite = material.DepthWrite,
+                CullBack = material.CullBack,
+                Orientation = orientation,
+                LockOrientation = renderFlags == 1,
+                Axis = Vector3.Normalize(axis),
                 Flags = (int)flags,
                 Burst = (int)instantaneous,
                 Duration = duration,

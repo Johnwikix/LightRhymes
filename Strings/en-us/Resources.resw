@@ -1037,7 +1037,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoBrowse.Content" xml:space="preserve"><value>Choose file</value></data>
   <data name="VideoLibrary.Header" xml:space="preserve"><value>Wallpaper Engine Workshop</value></data>
   <data name="VideoRescan.Content" xml:space="preserve"><value>Rescan</value></data>
-  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Only Video and Scene projects are listed. Experimental Scene support includes selected 2D layers, animation, ropes, child emitters, parallax, hover events and SceneScript properties. Complex scripts, clicks, 3D content and some effects may be missing or look different.</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Only Video and Scene projects are listed. Experimental Scene support includes selected 2D layers, animations, particle refraction and occlusion, parallax and SceneScript interactions. Some clocks and dates use a system font. Complex scripts, clicks, 3D models and some effects may be missing or differ from the original.</value></data>
   <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>Search by title or Workshop ID</value></data>
   <data name="VideoAll.Content" xml:space="preserve"><value>All types</value></data>
   <data name="VideoOnly.Content" xml:space="preserve"><value>Videos</value></data>

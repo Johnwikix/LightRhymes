@@ -13,6 +13,9 @@ internal sealed partial record WallpaperScene
         // One or two same-size intermediate targets are reused across all matching image layers.
         private readonly HashSet<(int Width, int Height, int Slot)> _scratch = [];
         private int _scratchPixels = 20 * 1024 * 1024;
+        // The final effect is fused with the ordinary layer draw. Intermediate effects
+        // run at full source resolution and have an independent render-work budget.
+        private int _compositePixels = 192 * 1024 * 1024;
         private int _passPixels = 64 * 1024 * 1024;
         private int _remainingPasses = 128;
         private int _raySamples = 64 * 1024 * 1024;
@@ -78,7 +81,8 @@ internal sealed partial record WallpaperScene
                     var key = (width, height, (passes.Count - 1) & 1);
                     bool needsTarget = passes.Count > 0 && !_scratch.Contains(key);
                     int scratch = needsTarget ? pixelCount : 0;
-                    int draws = 1, work = pixelCount;
+                    int composite = passes.Count == 0 ? pixelCount : 0;
+                    int draws = 1, work = pixelCount - composite;
                     long samples = 0;
                     int halfWidth = Math.Max(1, width / 2), halfHeight = Math.Max(1, height / 2);
                     if (pass is WallpaperGodRays rays)
@@ -89,7 +93,7 @@ internal sealed partial record WallpaperScene
                         work += 4 * halfPixels;
                         samples = (long)rays.Samples * halfPixels;
                     }
-                    if (passes.Count >= 12 || _remainingPasses < draws || _passPixels < work ||
+                    if (passes.Count >= 12 || _remainingPasses < draws || _passPixels < work || _compositePixels < composite ||
                         _scratchPixels < scratch || _raySamples < samples)
                     {
                         _limitations |= WallpaperSceneLimitations.Budget;
@@ -114,6 +118,7 @@ internal sealed partial record WallpaperScene
                     _scratchPixels -= scratch;
                     _remainingPasses -= draws;
                     _passPixels -= work;
+                    _compositePixels -= composite;
                     _raySamples -= (int)samples;
                     passes.Add(pass);
                 }

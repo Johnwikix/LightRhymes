@@ -12,7 +12,7 @@ internal static class WallpaperShaderSource
             float4 motion;
             float4 low;
             float4 high;
-            float4 frame; // normalized atlas xy offset and zw extent (zero for standalone textures)
+            float4 frame; // Atlas: normalized offset and extent. Source: pixel origin, -width, height.
         };
         Texture2D<float4> image : register(t0);
         Texture2D<float4> mask : register(t1);
@@ -44,6 +44,17 @@ internal static class WallpaperShaderSource
                 image.GetDimensions(width, height);
                 float2 margin = 0.5 / float2(width, height);
                 uv = frame.xy + clamp(uv * frame.zw, margin, frame.zw - margin);
+            }
+            else if (frame.z < 0)
+            {
+                // The crop keeps one transparent guard texel at every cut edge. Clamping
+                // those edges reconstructs the removed transparent area for bilinear reads.
+                uint width, height;
+                image.GetDimensions(width, height);
+                // Match the D3D subtexel grid before changing coordinate systems. Otherwise
+                // the same point in a cropped and a full texture can round to opposite taps.
+                precise float2 logical = uv * float2(-frame.z, frame.w);
+                uv = (round(logical * 256) / 256 - frame.xy) / float2(width, height);
             }
             return image.Sample(linearClamp, uv);
         }
@@ -309,6 +320,8 @@ internal static class WallpaperShaderSource
             float4 x, y; // affine rows xyz, opacity and atlas blend in w
             float4 color; // tint rgb and texture encoding
             float4 first, second;
+            float4 projection; // local UV to world Z, focal length (zero for orthographic)
+            float4 tangents; // screen projections of normalized particle right/up
         };
         StructuredBuffer<ParticleInstance> particles : register(t4);
 
@@ -320,6 +333,7 @@ internal static class WallpaperShaderSource
             nointerpolation float4 first : TEXCOORD2;
             nointerpolation float4 second : TEXCOORD3;
             nointerpolation float2 weights : TEXCOORD4;
+            nointerpolation float4 tangents : TEXCOORD5;
         };
 
         ParticleVertex ParticleVS(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
@@ -328,7 +342,20 @@ internal static class WallpaperShaderSource
             ParticleVertex output;
             output.uv = float2(vertexId & 1, vertexId >> 1);
             float3 local = float3(output.uv - 0.5, 1);
-            output.position = float4(dot(sprite.x.xyz, local), dot(sprite.y.xyz, local), 0, 1);
+            float z = dot(sprite.projection.xyz, local);
+            float focal = sprite.projection.w;
+            float2 xy = float2(dot(sprite.x.xyz, local), dot(sprite.y.xyz, local));
+            if (focal > 0)
+            {
+                // Perspective division is performed by the rasterizer, including interpolation
+                // of UVs and clipping at the near plane for tilted quads.
+                float w = 1 - z / focal;
+                float farPlane = max(15000, focal + 1000);
+                float depth = (w - 5 / focal) * farPlane / (farPlane - 5);
+                output.position = float4(xy, depth, w);
+            }
+            else output.position = float4(xy, saturate(0.5 - z / 20000), 1);
+            output.tangents = sprite.tangents;
             output.color = sprite.color;
             output.first = sprite.first;
             output.second = sprite.second;
@@ -345,7 +372,7 @@ internal static class WallpaperShaderSource
             return float4(texel.rgb / max(1e-6, texel.a), texel.a);
         }
 
-        float4 ParticlePS(ParticleVertex input) : SV_Target
+        float4 ParticleColor(ParticleVertex input, bool refractScene)
         {
             uint width, height;
             image.GetDimensions(width, height);
@@ -354,9 +381,30 @@ internal static class WallpaperShaderSource
             if (input.weights.y > 0)
                 value = lerp(value, ReadParticle(input.uv, input.second, margin, input.color.a), input.weights.y);
             float alpha = saturate(value.a * input.weights.x);
+            if (refractScene)
+            {
+                // t1 holds the unassociated normal and t3 holds the previous scene in linear FP16.
+                float2 offset = 0;
+                if (rowX.w >= 0)
+                {
+                    float2 st = input.first.xy + input.uv * input.first.zw;
+                    float4 texel = mask.Sample(linearClamp, st);
+                    float2 n = rowX.w == 8 ? texel.rg : texel.ag;
+                    float coverage = rowX.w == 8 ? 1 : texel.r;
+                    float bias = rowX.w >= 3 && rowX.w <= 7 ? 0.965 : 1;
+                    n = n * 2 - float2(bias, 1);
+                    offset = (n.x * input.tangents.xy + n.y * input.tangents.zw)
+                        * (coverage * input.weights.x * rowX.z);
+                }
+                float3 under = max(opacityMap.Sample(linearClamp, input.position.xy * rowX.xy + offset).rgb, 0);
+                value.rgb *= lerp(under * 12.92, 1.055 * pow(under, 1.0 / 2.4) - 0.055, step(0.0031308, under));
+            }
             float3 light = SrgbToLinear(value.rgb * saturate(input.color.rgb)) * max(input.color.rgb, 1);
             return float4(light * alpha, alpha);
         }
+
+        float4 ParticlePS(ParticleVertex input) : SV_Target { return ParticleColor(input, false); }
+        float4 RefractPS(ParticleVertex input) : SV_Target { return ParticleColor(input, true); }
 
         struct RopeVertex
         {
@@ -392,7 +440,7 @@ internal static class WallpaperShaderSource
         float4 LayerPS(Vertex input) : SV_Target
         {
             // Source pixels are premultiplied in sRGB. Tint straight color before linear premultiplication.
-            float4 texel = tint.w == 1 ? image.Load(int3(input.position.xy + motion.xy, 0)) : SampleLayer(input.uv);
+            float4 texel = tint.w == 1 ? image.Load(int3(int2(input.position.xy) + int2(motion.xy), 0)) : SampleLayer(input.uv);
             if (rowY.w != 0) texel *= opacityMap.Sample(linearClamp, input.uv).r;
             float3 srgb = saturate(texel.rgb * tint.rgb / max(texel.a, 1e-6));
             float3 linearColor = SrgbToLinear(srgb);

@@ -9,7 +9,7 @@ internal static partial class WallpaperTexture
     private readonly record struct AtlasPage(int Width, int Height, int Offset, int Length, int Unpacked);
 
     private static WallpaperPixels DecodeAtlas(ReadOnlySpan<byte> source, int count, int format,
-        int maxPixels, CancellationToken cancellation)
+        int maxPixels, CancellationToken cancellation, bool straightAlpha, bool blockCompressed)
     {
         // 旧版 TEXI 写的是单帧尺寸。新版也可能在图集末列使用超出逻辑宽度的填充像素。
         // 以各页最高分辨率 mip 的实际宽高校验坐标及预算，多页沿 Y 方向合并。
@@ -38,6 +38,16 @@ internal static partial class WallpaperTexture
         }
 
         var atlas = ReadAtlas(data, pages);
+        if (blockCompressed && (width & 3) == 0 && (height & 3) == 0)
+        {
+            var page = pages[0];
+            int expected = checked(width * height / 2);
+            if ((page.Unpacked == 0 ? page.Length : page.Unpacked) != expected)
+                throw new InvalidDataException("Incorrect DXT1 atlas block count.");
+            var blocks = source.Slice(page.Offset, page.Length);
+            var payload = page.Unpacked == 0 ? blocks.ToArray() : Unpack(blocks, expected, cancellation);
+            return new(width, height, payload, false) { Atlas = atlas, BlockCompressed = true };
+        }
         byte[]? combined = count == 1 ? null : new byte[width * height * 4];
         int y = 0;
         foreach (var page in pages)
@@ -45,7 +55,8 @@ internal static partial class WallpaperTexture
             cancellation.ThrowIfCancellationRequested();
             bool compressed = page.Unpacked > 0;
             var pixels = DecodePixels(source.Slice(page.Offset, page.Length), format, page.Width, page.Height,
-                page.Width, page.Height, compressed, compressed ? page.Unpacked : page.Length, cancellation);
+                page.Width, page.Height, compressed, compressed ? page.Unpacked : page.Length, cancellation,
+                straightAlpha: straightAlpha);
             if (combined == null) return pixels with { Atlas = atlas };
             for (int row = 0; row < page.Height; row++)
                 pixels.Data.AsSpan(row * page.Width * 4, page.Width * 4).CopyTo(combined.AsSpan((y + row) * width * 4));

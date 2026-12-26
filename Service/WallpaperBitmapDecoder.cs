@@ -18,7 +18,12 @@ internal static class WallpaperBitmapDecoder
         await Readers.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            var scene = await Task.Run(() => WallpaperScene.Load(projectPath, token), token).ConfigureAwait(false);
+            // The parser needs the exact retained byte count before admitting the next
+            // image. Bridge asynchronous WinRT on one dedicated loader thread only.
+            var scene = await Task.Factory.StartNew(
+                () => WallpaperScene.Load(projectPath, token,
+                    static (source, ct) => DecodeAsync(source, ct).GetAwaiter().GetResult()),
+                token, TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false);
             var textures = new Dictionary<WallpaperPixels, WallpaperPixels>(ReferenceEqualityComparer.Instance);
             for (int i = 0; i < scene.Layers.Length; i++)
             {
@@ -40,7 +45,7 @@ internal static class WallpaperBitmapDecoder
                     particle = particle with { Pixels = pixels };
                 scene.Layers[i] = layer with { Pixels = pixels, Particle = particle };
             }
-            return scene.WithDecodedPixels(token);
+            return scene;
 
             async ValueTask<WallpaperPixels> DecodeSharedAsync(WallpaperPixels source)
             {
@@ -59,8 +64,8 @@ internal static class WallpaperBitmapDecoder
         using var memory = new MemoryStream(source.Data, writable: false);
         using var stream = memory.AsRandomAccessStream();
         var decoder = await BitmapDecoder.CreateAsync(stream).AsTask(token).ConfigureAwait(false);
-        // The parser reserved the scene's pixel budget using the TEX header. Verify the
-        // embedded image agrees before letting Windows allocate its decompressed buffer.
+        // Verify the embedded image agrees with the parser's logical pixel budget
+        // before letting Windows allocate its decompressed buffer.
         if (decoder.FrameCount != 1 || decoder.PixelWidth != source.Width || decoder.PixelHeight != source.Height
             || decoder.PixelWidth is 0 or > 16384 || decoder.PixelHeight is 0 or > 16384)
             throw new InvalidDataException("Wallpaper texture dimensions do not match its image.");

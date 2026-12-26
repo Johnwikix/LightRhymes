@@ -88,6 +88,12 @@ internal sealed class WallpaperScenePackage : IDisposable
         return path;
     }
 
+    internal bool Contains(string name)
+    {
+        string key = Normalize(name);
+        return _package != null ? _entries.ContainsKey(key) : WallpaperLibrary.ResolveAsset(_folder, key) != null;
+    }
+
     internal JsonDocument? ReadJson(string name, bool scene = false)
     {
         if (!name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException();

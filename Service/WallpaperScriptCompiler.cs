@@ -16,6 +16,7 @@ internal sealed partial class WallpaperScript
         private readonly IReadOnlyDictionary<string, JsonElement> _layers;
         private readonly Dictionary<string, int> _globals = new(StringComparer.Ordinal);
         private readonly Dictionary<string, int> _locals = new(StringComparer.Ordinal);
+        private readonly HashSet<int> _variables = [];
         private readonly HashSet<string> _events = new(StringComparer.Ordinal);
         private readonly HashSet<int> _constants = [];
         private readonly Dictionary<string, string> _strings = new(StringComparer.Ordinal);
@@ -33,12 +34,12 @@ internal sealed partial class WallpaperScript
         internal Compiler(string source, WallpaperField field, Value initial, JsonElement owner, JsonElement properties,
             JsonElement defaults, IReadOnlyDictionary<string, JsonElement> layers)
         {
+            Field = field;
             _tokens = Tokenize(source);
             _properties = properties;
             _owner = owner;
             _defaults = defaults;
             _layers = layers;
-            Field = field;
             // Argument and property start equal, but assigning the argument alone doesn't change thisLayer.
             Registers.Add(initial);
             Registers.Add(initial);
@@ -75,6 +76,11 @@ internal sealed partial class WallpaperScript
                 {
                     while (i < text.Length && text[i] != ch)
                     {
+                        if (Field == WallpaperField.Text && text[i] == '\\' && i + 1 < text.Length && text[i + 1] == 'n')
+                        {
+                            i += 2;
+                            continue;
+                        }
                         if (text[i++] is '\\' or '\n' or '\r') throw Unsupported();
                     }
                     if (++i > text.Length) throw Unsupported();
@@ -93,7 +99,7 @@ internal sealed partial class WallpaperScript
                         while (i < text.Length && char.IsAsciiDigit(text[i])) i++;
                     }
                 }
-                else if (i < text.Length && text[i] == '=' && ch is '=' or '!' or '+' or '-' or '*' or '/' or '<' or '>')
+                else if (i < text.Length && text[i] == '=' && ch is '=' or '!' or '+' or '-' or '*' or '/' or '%' or '<' or '>')
                 {
                     i++;
                     if (ch is '=' or '!' && i < text.Length && text[i] == '=') i++;
@@ -209,6 +215,8 @@ internal sealed partial class WallpaperScript
                 _changed = null;
             }
             Globals = new(0, Code.Count);
+            if (Field == WallpaperField.Text && (!Clock || Audio || Cursor || References.Count != 0 ||
+                SharedNames.Count != 0 || !Code.Exists(i => i.Code == Op.Return))) throw Unsupported();
             if (!Code.Exists(i => i.Code is Op.Return or Op.WriteShared || i.Result == 1 && i.Code is Op.Copy or Op.Set))
                 throw Unsupported();
             return new(this);
@@ -216,18 +224,19 @@ internal sealed partial class WallpaperScript
 
         private void Declare()
         {
-            bool immutable = Pop() == "const";
-            do { Declarator(immutable); } while (Match(","));
+            var kind = Pop();
+            do { Declarator(kind); } while (Match(","));
             EndStatement();
         }
 
-        private void Declarator(bool immutable)
+        private void Declarator(string kind)
         {
+            bool immutable = kind == "const";
             string name = Name();
             if (_strings.ContainsKey(name) || name == _settings || name == _audio || name == _math || name == _color)
                 throw Unsupported();
             bool initialized = Match("=");
-            if (!_function && initialized && (Token.StartsWith('"') || Token.StartsWith('\'')))
+            if (Field != WallpaperField.Text && !_function && initialized && (Token.StartsWith('"') || Token.StartsWith('\'')))
             {
                 if (_globals.ContainsKey(name)) throw Unsupported();
                 _strings.Add(name, Literal());
@@ -263,7 +272,18 @@ internal sealed partial class WallpaperScript
             else
             {
                 if (!initialized && immutable) throw Unsupported();
-                int slot = Slot(Value.Invalid);
+                var scope = _function ? _locals : _globals;
+                bool existing = scope.TryGetValue(name, out int slot);
+                if (existing)
+                {
+                    // Repeated var declarations in mutually exclusive branches name one slot.
+                    if (kind != "var" || (slot != 0 && !_variables.Contains(slot))) throw Unsupported();
+                }
+                else
+                {
+                    slot = Slot(Value.Invalid);
+                    if (kind == "var") _variables.Add(slot);
+                }
                 if (initialized && Match("{")) ObjectLiteral(slot, immutable);
                 else if (initialized)
                 {
@@ -273,7 +293,7 @@ internal sealed partial class WallpaperScript
                         _resolutionNames[name] = (int)Registers[value].X;
                     Assign(slot, value);
                 }
-                if (!(_function ? _locals : _globals).TryAdd(name, slot)) throw Unsupported();
+                if (!existing) scope.Add(name, slot);
                 if (immutable) _constants.Add(slot);
             }
         }
@@ -348,7 +368,7 @@ internal sealed partial class WallpaperScript
                 else result = Expression();
                 if (assignment != "=")
                 {
-                    if (assignment is not ("+=" or "-=" or "*=" or "/=")) throw Unsupported();
+                    if (assignment is not ("+=" or "-=" or "*=" or "/=" or "%=")) throw Unsupported();
                     int source = component < 0 ? target : Emit(Op.Field, target, d: component);
                     result = Emit(Binary(assignment[..1]).Code, source, result);
                 }
@@ -388,7 +408,16 @@ internal sealed partial class WallpaperScript
             {
                 if (Match("(")) { result = Expression(); Need(")"); }
                 else result = Primary();
-                while (Match(".")) result = Member(result, Name());
+                while (true)
+                {
+                    if (Match(".")) result = Member(result, Name());
+                    else if (Field == WallpaperField.Text && Match("["))
+                    {
+                        result = Emit(Op.TextIndex, result, Expression());
+                        Need("]");
+                    }
+                    else break;
+                }
             }
             while (Binary(Token) is var op && op.Priority >= minimum)
             {

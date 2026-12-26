@@ -33,10 +33,20 @@ internal sealed partial record WallpaperScene
                         particle = particle with { Size = PositiveRange(field, size, 65536), SizeExponent = exponent };
                         break;
                     case "rotationrandom":
-                        particle = particle with { Rotation = AngularRange(field, 0, MathF.Tau) };
+                        particle = particle with
+                        {
+                            Rotation = AngularRange(field, 0, MathF.Tau, out var lower, out var upper),
+                            TiltMin = lower,
+                            TiltMax = upper
+                        };
                         break;
                     case "angularvelocityrandom":
-                        particle = particle with { AngularVelocity = AngularRange(field, -1, 1) };
+                        particle = particle with
+                        {
+                            AngularVelocity = AngularRange(field, -1, 1, out var slow, out var fast),
+                            SpinMin = slow,
+                            SpinMax = fast
+                        };
                         break;
                     case "alpharandom":
                         particle = particle with
@@ -94,18 +104,19 @@ internal sealed partial record WallpaperScene
             return new(Math.Min(min, max), Math.Max(min, max));
         }
 
-        private Vector2 AngularRange(JsonElement item, float min, float max)
+        private static Vector2 AngularRange(JsonElement item, float min, float max, out Vector2 lower, out Vector2 upper)
         {
-            float ReadAngle(string key, float fallback)
+            Vector3 ReadAngle(string key, float fallback)
             {
                 var field = Field(item, key);
-                if (Empty(field)) return fallback;
-                if (Value(field).ValueKind == JsonValueKind.Number) return Scalar(item, key, fallback);
-                var angle = ParticleVector(item, key);
-                if (angle.X != 0 || angle.Y != 0) _limitations |= WallpaperSceneLimitations.Camera;
-                return angle.Z;
+                return Empty(field) || Value(field).ValueKind == JsonValueKind.Number
+                    ? new(0, 0, Scalar(item, key, fallback)) : ParticleVector(item, key);
             }
-            return new(ReadAngle("min", min), ReadAngle("max", max));
+            var from = ReadAngle("min", min);
+            var to = ReadAngle("max", max);
+            lower = new(from.X, from.Y);
+            upper = new(to.X, to.Y);
+            return new(from.Z, to.Z);
         }
 
         private WallpaperParticle ReadOperators(JsonElement root, WallpaperParticle p)
@@ -124,9 +135,11 @@ internal sealed partial record WallpaperScene
                         p = p with { Gravity = ParticleVector(item, "gravity"), Drag = Scalar(item, "drag", 0, 0) };
                         break;
                     case "angularmovement":
+                        var torque = ParticleVector(item, "force");
                         p = p with
                         {
-                            AngularForce = ParticleVector(item, "force").Z,
+                            AngularForce = torque.Z,
+                            TiltForce = new(torque.X, torque.Y),
                             AngularDrag = Scalar(item, "drag", 0, 0)
                         };
                         break;

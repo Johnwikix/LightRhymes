@@ -114,21 +114,66 @@ internal sealed partial class WallpaperScript
 
         internal static Value InitialValue(JsonElement node) => ParseValue(node);
 
+        private Value ShortText(string text)
+        {
+            var result = Value.Text(text.Replace("\\n", "\n", StringComparison.Ordinal));
+            return result.Valid ? result : throw Unsupported();
+        }
+
+        private int TextTable()
+        {
+            int first = Registers.Count;
+            while (!Match("]"))
+            {
+                if (Registers.Count - first >= 32) throw Unsupported();
+                Slot(ShortText(Literal()));
+                if (Token != "]") Need(",");
+            }
+            int count = Registers.Count - first;
+            if (count == 0) throw Unsupported();
+            // Singleton delimiter arrays concatenate as the contained string.
+            return count == 1 ? first : Slot(new(first, count, Size: 5));
+        }
+
+        private void ComboOptions()
+        {
+            Need("[");
+            while (!Match("]"))
+            {
+                Need("{");
+                while (!Match("}"))
+                {
+                    var field = Token.StartsWith('"') || Token.StartsWith('\'') ? Literal() : Name();
+                    if (field is not ("label" or "value")) throw Unsupported();
+                    Need(":");
+                    if (Token.StartsWith('"') || Token.StartsWith('\'')) Literal();
+                    else LiteralNumber(Pop());
+                    if (Token != "}") Need(",");
+                }
+                if (Token != "]") Need(",");
+            }
+        }
+
         private void ScriptProperties()
         {
             Need("("); Need(")");
             while (Match("."))
             {
                 if (Match("finish")) { Need("("); Need(")"); return; }
-                if (Name() is not ("addSlider" or "addCheckbox" or "addColor")) throw Unsupported();
+                string option = Name();
+                bool textOption = option == "addText" && Field == WallpaperField.Text;
+                bool combo = option == "addCombo" && Field == WallpaperField.Text;
+                if (!textOption && !combo && option is not ("addSlider" or "addCheckbox" or "addColor")) throw Unsupported();
                 Need("("); Need("{");
                 string? name = null;
+                string? fallbackText = null;
                 double? fallback = null;
                 while (!Match("}"))
                 {
                     string key = Token.StartsWith('"') || Token.StartsWith('\'') ? Literal() : Name();
                     Need(":");
-                    if (Token.StartsWith('"') || Token.StartsWith('\''))
+                    if (combo && key == "options") ComboOptions();
+                    else if (Token.StartsWith('"') || Token.StartsWith('\''))
                     {
                         var text = Literal();
                         while (Match("+"))
@@ -137,6 +182,7 @@ internal sealed partial class WallpaperScript
                             Literal(); // Labels may span several string literals.
                         }
                         if (key == "name") name = text;
+                        if (key == "value") fallbackText = text;
                     }
                     else
                     {
@@ -151,8 +197,31 @@ internal sealed partial class WallpaperScript
                 Need(")");
                 if (name == null) throw Unsupported();
                 var configured = Get(_properties, name);
-                var value = Get(configured, "user") is { ValueKind: JsonValueKind.String } link
-                    ? User(link.GetString()!) : configured.ValueKind != JsonValueKind.Undefined
+                if (Get(configured, "user") is { ValueKind: JsonValueKind.String } user &&
+                    Get(_defaults, user.GetString()!) is { ValueKind: JsonValueKind.Object } linked)
+                {
+                    // Orphaned links in older projects still carry the saved property
+                    // value. Use it only when no corresponding definition exists.
+                    if (!textOption)
+                    {
+                        if (!_options.TryAdd(name, Slot(User(user.GetString()!)))) throw Unsupported();
+                        continue;
+                    }
+                    configured = linked;
+                }
+                if (textOption)
+                {
+                    if (configured.ValueKind == JsonValueKind.Object) configured = Get(configured, "value");
+                    string chosen = configured.ValueKind switch
+                    {
+                        JsonValueKind.String => configured.GetString()!,
+                        JsonValueKind.Undefined when fallbackText != null => fallbackText,
+                        _ => throw Unsupported()
+                    };
+                    if (!_options.TryAdd(name, Slot(ShortText(chosen)))) throw Unsupported();
+                    continue;
+                }
+                var value = configured.ValueKind != JsonValueKind.Undefined
                     ? ParseValue(configured) : new Value(fallback ?? throw Unsupported());
                 if (!_options.TryAdd(name, Slot(value))) throw Unsupported();
             }
@@ -167,6 +236,9 @@ internal sealed partial class WallpaperScript
         {
             if (Match("true")) return Number(1);
             if (Match("false")) return Number(0);
+            if (Field == WallpaperField.Text && Match("[")) return TextTable();
+            if (Field == WallpaperField.Text && (Token.StartsWith('"') || Token.StartsWith('\'')))
+                return Slot(ShortText(Literal()));
             if (Token.Length != 0 && !IdentifierStart(Token[0])) return Number(LiteralNumber(Pop()));
             bool construct = Match("new");
             string name = Name();
@@ -325,6 +397,14 @@ internal sealed partial class WallpaperScript
             if (_objects.TryGetValue(source, out var fields))
                 return fields.TryGetValue(name, out int slot) ? slot : throw Unsupported();
             if (Token != "(") return Emit(Op.Field, source, d: Component(name));
+            if (name == "slice" && Field == WallpaperField.Text)
+            {
+                Need("(");
+                int start = Expression();
+                int end = Match(",") ? Expression() : Number(Value.TextLimit);
+                Need(")");
+                return Emit(Op.Slice, source, start, end);
+            }
             if (name is "add" or "subtract" or "multiply" or "divide")
             {
                 Need("(");

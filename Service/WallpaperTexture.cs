@@ -2,15 +2,64 @@ using System;
 using System.Buffers.Binary;
 using System.IO;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace WinExSpectrumTest.Service;
 
-// Encoded 保留 PNG/JPEG，交由宿主核对解码尺寸。其余数据是去掉行尾填充的预乘 BGRA8。
+// Width/Height 保留逻辑尺寸，实际像素按裁剪后的行宽紧密排列。
+// Encoded 保留 PNG/JPEG，解码后使用预乘 BGRA8，单页遮罩可直接保留 R8 或 RG88。
 internal sealed record WallpaperPixels(int Width, int Height, byte[] Data, bool Encoded)
 {
+    internal int X { get; init; }
+    internal int Y { get; init; }
+    internal int StoredWidth { get; init; } = Width;
+    internal int StoredHeight { get; init; } = Height;
+    internal int Channels { get; init; } = 4;
+    // A single DXT1 atlas page may be uploaded verbatim as BC1. Storage is
+    // eight bytes per 4x4 block. Alpha is either opaque or transparent black.
+    internal bool BlockCompressed { get; init; }
+    internal bool GlyphCoverage { get; init; }
     internal WallpaperAtlas? Atlas { get; init; }
     internal WallpaperStreamPlan? Stream { get; init; }
+
+    // Only the primary image can use cropped UVs. Preserve every nonzero component,
+    // including hidden RGB, and one transparent texel for bilinear clamping at each cut.
+    internal WallpaperPixels Trim(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (Encoded || Channels != 4 || BlockCompressed || Atlas != null || Stream != null ||
+            StoredWidth != Width || StoredHeight != Height) return this;
+        if (Data.Length != (long)Width * Height * 4) throw new InvalidDataException();
+        var pixels = MemoryMarshal.Cast<byte, uint>(Data.AsSpan());
+        int left = Width, top = Height, right = 0, bottom = 0;
+        for (int y = 0; y < Height; y++)
+        {
+            token.ThrowIfCancellationRequested();
+            var row = pixels.Slice(y * Width, Width);
+            int first = row.IndexOfAnyExcept(0u);
+            if (first < 0) continue;
+            left = Math.Min(left, first);
+            right = Math.Max(right, row.LastIndexOfAnyExcept(0u) + 1);
+            top = Math.Min(top, y);
+            bottom = y + 1;
+        }
+        if (bottom == 0)
+            return this with { StoredWidth = 1, StoredHeight = 1, Data = new byte[4] };
+
+        left = Math.Max(0, left - 1);
+        top = Math.Max(0, top - 1);
+        int w = Math.Min(Width, right + 1) - left;
+        int h = Math.Min(Height, bottom + 1) - top;
+        if (w == Width && h == Height) return this;
+        var trimmed = GC.AllocateUninitializedArray<byte>(w * h * 4);
+        for (int y = 0; y < h; y++)
+        {
+            token.ThrowIfCancellationRequested();
+            Data.AsSpan(((top + y) * Width + left) * 4, w * 4).CopyTo(trimmed.AsSpan(y * w * 4));
+        }
+        return this with { X = left, Y = top, StoredWidth = w, StoredHeight = h, Data = trimmed };
+    }
 }
 
 internal sealed class WallpaperAtlas(int width, int height, WallpaperAtlas.Frame[] frames)
@@ -82,7 +131,8 @@ internal static partial class WallpaperTexture
         return true;
     }
 
-    internal static WallpaperPixels Decode(ReadOnlySpan<byte> data, int maxPixels, CancellationToken cancellation)
+    internal static WallpaperPixels Decode(ReadOnlySpan<byte> data, int maxPixels, CancellationToken cancellation,
+        bool straightAlpha = false, bool blockCompressed = false)
     {
         cancellation.ThrowIfCancellationRequested();
         if (data.Length >= 2 && (data[0] == 137 || (data[0] == 0xff && data[1] == 0xd8)))
@@ -120,7 +170,8 @@ internal static partial class WallpaperTexture
         if (version >= 4 && ReadInt(ref data) != 0)
             throw new NotSupportedException("Video textures are unsupported.");
         if ((flags & SpriteSheet) != 0 && codec == Raw)
-            return DecodeAtlas(data, pages, format, maxPixels, cancellation);
+            return DecodeAtlas(data, pages, format, maxPixels, cancellation, straightAlpha,
+                blockCompressed && !straightAlpha && format == Dxt1 && pages == 1);
         if (pages != 1) throw new NotSupportedException("Unsupported TEX page count.");
         int mipCount = ReadInt(ref data);
         if (mipCount is < 1 or > 32)
@@ -162,11 +213,13 @@ internal static partial class WallpaperTexture
             throw new NotSupportedException("Embedded video textures are unsupported.");
         if (storageWidth > Math.Max(8, width * 2) || storageHeight > Math.Max(8, height * 2))
             throw new InvalidDataException("Excessive TEX padding.");
-        return DecodePixels(data, format, storageWidth, storageHeight, width, height, compression == 1, size, cancellation);
+        return DecodePixels(data, format, storageWidth, storageHeight, width, height, compression == 1, size, cancellation,
+            compactMask: true, straightAlpha: straightAlpha);
     }
 
     private static WallpaperPixels DecodePixels(ReadOnlySpan<byte> data, int format, int storageWidth, int storageHeight,
-        int width, int height, bool compressed, int size, CancellationToken cancellation)
+        int width, int height, bool compressed, int size, CancellationToken cancellation, bool compactMask = false,
+        bool straightAlpha = false)
     {
         int blocks = ((storageWidth + 3) / 4) * ((storageHeight + 3) / 4);
         int expected = format switch
@@ -188,15 +241,30 @@ internal static partial class WallpaperTexture
             data = unpacked;
         }
 
+        if (compactMask && format is R8 or Rg88)
+        {
+            int channels = format == R8 ? 1 : 2;
+            int pitch = width * channels;
+            if (unpacked?.Length == pitch * height)
+                return new(width, height, unpacked, false) { Channels = channels };
+            byte[] mask = GC.AllocateUninitializedArray<byte>(pitch * height);
+            for (int y = 0; y < height; y++)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                data.Slice(y * storageWidth * channels, pitch).CopyTo(mask.AsSpan(y * pitch));
+            }
+            return new(width, height, mask, false) { Channels = channels };
+        }
+
         // RGBA 无填充时可在解压缓冲区原地换序，避免同时保留两份全分辨率图像。
         byte[] pixels = format == Rgba && unpacked?.Length == width * height * 4
             ? unpacked : GC.AllocateUninitializedArray<byte>(width * height * 4);
         if (format == Rgba)
-            ConvertRgba(data, pixels, storageWidth, width, height, cancellation);
+            ConvertRgba(data, pixels, storageWidth, width, height, cancellation, straightAlpha);
         else if (format is R8 or Rg88)
             ConvertMask(data, pixels, format == R8 ? 1 : 2, storageWidth, width, height, cancellation);
         else
-            ConvertDxt(data, pixels, format, storageWidth, width, height, cancellation);
+            ConvertDxt(data, pixels, format, storageWidth, width, height, cancellation, straightAlpha);
         return new(width, height, pixels, false);
     }
 
@@ -435,7 +503,7 @@ internal static partial class WallpaperTexture
     }
 
     internal static void ConvertRgba(ReadOnlySpan<byte> source, Span<byte> output, int stride,
-        int width, int height, CancellationToken cancellation)
+        int width, int height, CancellationToken cancellation, bool straightAlpha = false)
     {
         for (int y = 0; y < height; y++)
         {
@@ -443,7 +511,7 @@ internal static partial class WallpaperTexture
             var row = source.Slice(y * stride * 4, width * 4);
             var dest = output.Slice(y * width * 4, width * 4);
             for (int i = 0; i < row.Length; i += 4)
-                Store(dest[i..], new(row[i], row[i + 1], row[i + 2]), row[i + 3]);
+                Store(dest[i..], new(row[i], row[i + 1], row[i + 2]), row[i + 3], straightAlpha);
         }
     }
 
@@ -461,16 +529,18 @@ internal static partial class WallpaperTexture
                 (a.B * weight + b.B) / (weight + 1));
     }
 
-    private static void Store(Span<byte> pixel, Rgb color, int alpha)
+    private static void Store(Span<byte> pixel, Rgb color, int alpha, bool straightAlpha)
     {
-        pixel[0] = (byte)((color.B * alpha + 127) / 255);
-        pixel[1] = (byte)((color.G * alpha + 127) / 255);
-        pixel[2] = (byte)((color.R * alpha + 127) / 255);
+        // A normal map stores independent components even where alpha is zero.
+        int multiplier = straightAlpha ? 255 : alpha;
+        pixel[0] = (byte)((color.B * multiplier + 127) / 255);
+        pixel[1] = (byte)((color.G * multiplier + 127) / 255);
+        pixel[2] = (byte)((color.R * multiplier + 127) / 255);
         pixel[3] = (byte)alpha;
     }
 
     internal static void ConvertDxt(ReadOnlySpan<byte> source, Span<byte> output, int format,
-        int stride, int width, int height, CancellationToken cancellation)
+        int stride, int width, int height, CancellationToken cancellation, bool straightAlpha = false)
     {
         int blockSize = format == Dxt1 ? 8 : 16;
         int blockStride = (stride + 3) / 4;
@@ -519,7 +589,7 @@ internal static partial class WallpaperTexture
                             _ => cutout && index == 3 ? 0 : 255
                         };
                         int offset = ((y + dy) * width + x + dx) * 4;
-                        Store(output[offset..], colors[index], opacity);
+                        Store(output[offset..], colors[index], opacity, straightAlpha);
                     }
                 }
             }

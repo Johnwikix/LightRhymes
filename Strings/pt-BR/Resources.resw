@@ -978,7 +978,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoBrowse.Content" xml:space="preserve"><value>Escolher arquivo</value></data>
   <data name="VideoLibrary.Header" xml:space="preserve"><value>Oficina do Wallpaper Engine</value></data>
   <data name="VideoRescan.Content" xml:space="preserve"><value>Buscar novamente</value></data>
-  <data name="VideoCompatibility.Text" xml:space="preserve"><value>A lista mostra apenas projetos Video e Scene. O suporte experimental a Scene inclui algumas camadas 2D, animações, cordas, emissores secundários, paralaxe, eventos ao passar o ponteiro e propriedades do SceneScript. Scripts complexos, cliques, conteúdo 3D e certos efeitos podem estar ausentes ou diferir do original.</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>A lista mostra apenas projetos Video e Scene. O suporte experimental a Scene inclui algumas camadas 2D, animações, refração e oclusão de partículas, paralaxe e interações do SceneScript. Alguns relógios e datas usam uma fonte do sistema. Scripts complexos, cliques, modelos 3D e certos efeitos podem estar ausentes ou diferir do original.</value></data>
   <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>Pesquisar título ou ID da Oficina</value></data>
   <data name="VideoAll.Content" xml:space="preserve"><value>Todos os tipos</value></data>
   <data name="VideoOnly.Content" xml:space="preserve"><value>Vídeos</value></data>

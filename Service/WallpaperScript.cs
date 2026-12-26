@@ -3,7 +3,7 @@ using System.Numerics;
 
 namespace WinExSpectrumTest.Service;
 
-internal enum WallpaperField { Visible, Alpha, Color, Origin, Scale, Angles, Opacity, Rate, WaveStrength }
+internal enum WallpaperField { Visible, Alpha, Color, Origin, Scale, Angles, Opacity, Rate, WaveStrength, Text }
 
 // A frame borrows a published spectrum only until evaluation returns.
 internal readonly ref struct WallpaperScriptFrame(double seconds, double delta, DateTime local,
@@ -32,18 +32,18 @@ internal readonly ref struct WallpaperScriptFrame(double seconds, double delta, 
     }
 }
 
-/// <summary>One immutable, forward-only numeric program for a bound property. No JS runtime or host calls.</summary>
+/// <summary>One immutable, forward-only program for a bound property. No JS runtime or host calls.</summary>
 internal sealed partial class WallpaperScript
 {
-    internal readonly record struct Value(double X, double Y = 0, double Z = 0, double W = 0, int Size = 1)
+    internal readonly partial record struct Value(double X, double Y = 0, double Z = 0, double W = 0, int Size = 1)
     {
         internal static Value Vector(Vector2 v) => new(v.X, v.Y, Size: 2);
         internal static Value Scalar(double x, int size) => new(x, x, x, x, size);
         internal Value Degrees() => new(X * 180 / Math.PI, Y * 180 / Math.PI, Z * 180 / Math.PI, Size: 3);
-        internal bool Truth => X != 0 && !double.IsNaN(X);
+        internal bool Truth => Size < 0 ? TextLength != 0 : X != 0 && !double.IsNaN(X);
         internal bool Valid => Math.Abs(X) <= 1e15 && Math.Abs(Y) <= 1e15 && Math.Abs(Z) <= 1e15 && Math.Abs(W) <= 1e15;
         internal double At(int i) => i >= Size ? double.NaN : i switch { 0 => X, 1 => Y, 2 => Z, _ => W };
-        internal Value Set(int i, double n) => i >= Size ? Invalid : i switch
+        internal Value Set(int i, double n) => i >= Size || Size > 4 ? Invalid : i switch
         {
             0 => this with { X = n }, 1 => this with { Y = n }, 2 => this with { Z = n }, _ => this with { W = n }
         };
@@ -56,7 +56,7 @@ internal sealed partial class WallpaperScript
         Add, Subtract, Multiply, Divide, Modulo, Equal, Different, Less, Greater, AtMost, AtLeast, And, Or, Select,
         Sin, Cos, Abs, Floor, Ceil, Round, Sqrt, Pow, Min, Max, Clamp, Smooth, Mix,
         Clock, Runtime, Delta, Canvas, Screen, Cursor, Date, Hour, Minute, Second, Millisecond, Day, Weekday, Month, Year,
-        Average, VectorMath, ReadLayer, ReadShared, WriteShared, Now, LocalDate, CalendarDate, Branch, Jump, Return
+        Average, VectorMath, ReadLayer, ReadShared, WriteShared, Now, LocalDate, CalendarDate, Slice, TextIndex, Branch, Jump, Return
     }
 
     private readonly record struct Instruction(Op Code, int Result, int A, int B, int C, int D);
@@ -129,6 +129,11 @@ internal sealed partial class WallpaperScript
                 }
                 if (op.Code == Op.Return)
                 {
+                    if (program.Field == WallpaperField.Text)
+                    {
+                        Current = a.AsText();
+                        return;
+                    }
                     int size = program.Initial.Size;
                     if (a.Valid && (a.Size == size || a.Size == 1))
                         Current = a.Size == size ? a : Value.Scalar(a.X, size);
@@ -145,6 +150,11 @@ internal sealed partial class WallpaperScript
                 r[op.Result] = op.Code switch
                 {
                     Op.Copy => a,
+                    Op.Slice => a.Slice(b, c),
+                    Op.TextIndex => a.Index(b, program._registers),
+                    Op.Add when a.Size < 0 || b.Size < 0 => Value.Concat(a, b),
+                    Op.Equal when a.Size < 0 && b.Size < 0 => new(a == b ? 1 : 0),
+                    Op.Different when a.Size < 0 && b.Size < 0 => new(a == b ? 0 : 1),
                     Op.ReadLayer => bindings[program._dependencies[op.D]].Current,
                     Op.ReadShared => shared[program._slots[op.D]],
                     Op.Field => new(a.At(op.D)),

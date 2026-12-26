@@ -16,6 +16,14 @@ internal sealed partial class WallpaperScript
         property.TryGetProperty("scriptproperties", out var options);
         try
         {
+            if (field == WallpaperField.Text)
+            {
+                if (!property.TryGetProperty("value", out var preview) ||
+                    preview.ValueKind != JsonValueKind.String) return null;
+                var text = Value.Text(preview.GetString());
+                if (!text.Valid) return null;
+                return new Compiler(source, field, text, owner, options, defaults, namedLayers).Parse();
+            }
             var initial = Compiler.InitialValue(property);
             if (!initial.Valid || initial.Size != (field is WallpaperField.Origin or WallpaperField.Scale
                 or WallpaperField.Angles or WallpaperField.Color ? 3 : 1)) return null;

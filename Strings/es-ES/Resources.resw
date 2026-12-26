@@ -978,7 +978,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoBrowse.Content" xml:space="preserve"><value>Elegir archivo</value></data>
   <data name="VideoLibrary.Header" xml:space="preserve"><value>Workshop de Wallpaper Engine</value></data>
   <data name="VideoRescan.Content" xml:space="preserve"><value>Buscar de nuevo</value></data>
-  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Solo se muestran proyectos Video y Scene. La compatibilidad experimental con Scene incluye algunas capas 2D, animaciones, cuerdas, emisores secundarios, paralaje, eventos al pasar el puntero y propiedades de SceneScript. Los scripts complejos, los clics, el contenido 3D y algunos efectos pueden faltar o diferir del original.</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Solo se muestran proyectos Video y Scene. La compatibilidad experimental con Scene incluye algunas capas 2D, animaciones, refracción y oclusión de partículas, paralaje e interacciones de SceneScript. Algunos relojes y fechas usan una fuente del sistema. Los scripts complejos, los clics, los modelos 3D y ciertos efectos pueden faltar o diferir del original.</value></data>
   <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>Buscar por título o ID de Workshop</value></data>
   <data name="VideoAll.Content" xml:space="preserve"><value>Todos</value></data>
   <data name="VideoOnly.Content" xml:space="preserve"><value>Vídeos</value></data>

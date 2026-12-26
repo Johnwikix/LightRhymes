@@ -10,7 +10,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     // Matches ParticleVS. GpuGraphics fences each non-buffered frame before this upload is reused.
     private struct ParticleInstance
     {
-        internal Vector4 X, Y, Color, Current, Next;
+        internal Vector4 X, Y, Color, Current, Next, Projection, Tangents;
     }
 
     private sealed partial class ParticleEmitter
@@ -25,17 +25,19 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             internal double Birth;
             internal float Life, Width, Alpha, Rotation, Spin, Random;
             internal Vector3 Position, Velocity, Color;
+            internal Vector2 Tilt, TiltSpeed;
         }
 
         private double _focalLength;
+        private Vector2 _cameraShift;
+        internal void SetCameraShift(Vector2 shift) => _cameraShift = new(shift.X, -shift.Y);
         internal void SetProjection(double verticalSpan) => _focalLength = verticalSpan * _config.FocalScale;
 
-        // A billboard is parallel to the image plane. Perspective scales both its center
-        // about the view center and its axes. Clip the depth before performing the divide.
+        // Rope edges are already positioned in world space before this divide.
         private double Project(float z)
         {
             if (_focalLength == 0) return 1;
-            double depth = _focalLength - (_config.OriginZ + z * _config.ScaleZ);
+            double depth = _focalLength - z;
             return depth >= 5 && depth <= Math.Max(15000, _focalLength + 1000) ? _focalLength / depth : 0;
         }
         private readonly Sprite[] _pool;
@@ -62,7 +64,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 config.Count < Math.Ceiling(config.Rate * config.Lifetime.Y)))
                 _deaths = new(config.Count);
             // Keep atlas metadata but release the original CPU pixel array after initialization.
-            _config = config with { Pixels = config.Pixels with { Data = [] } };
+            _config = config with { Pixels = config.Pixels with { Data = [] }, Normal = null };
         }
 
         private static float Unit(ref uint state)
@@ -123,7 +125,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 Rotation = Range(config.Rotation, Unit(ref state)),
                 Spin = Range(config.AngularVelocity, Unit(ref state)),
                 Color = Vector3.Lerp(config.Color, config.ColorMax, Unit(ref state)),
-                Random = Unit(ref state)
+                Random = Unit(ref state),
+                Tilt = config.TiltMin + (config.TiltMax - config.TiltMin) * new Vector2(Unit(ref state), Unit(ref state)),
+                TiltSpeed = config.SpinMin + (config.SpinMax - config.SpinMin) * new Vector2(Unit(ref state), Unit(ref state))
             };
         }
 
@@ -182,6 +186,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 if (_active >= _pool.Length) break;
                 var sprite = Create(sequence, birth);
                 if (_config.Rope != null) PrepareRope(ref sprite, sequence, cursor);
+                if (WorldSpace) PlaceInWorld(ref sprite);
                 _deaths?.Enqueue(0, birth + sprite.Life);
                 if (now - birth < sprite.Life) _pool[_active++] = sprite;
                 else Expire(ref sprite, now, cursor);
@@ -194,7 +199,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             // Bounded substeps for pre-warm or discontinuities. Constant velocity needs only one step.
             double delta = to - from;
             int steps = p.Turbulence == null && p.Attraction == null && p.Vortex == null && p.Gravity == Vector3.Zero &&
-                p.Drag == 0 && p.AngularDrag == 0 && p.AngularForce == 0 ? 1 :
+                p.Drag == 0 && p.AngularDrag == 0 && p.AngularForce == 0 && p.TiltForce == default ? 1 :
                 Math.Clamp((int)Math.Ceiling(delta * 60 - 1e-7), 1, 240);
             float dt = (float)(delta / steps);
             for (int i = 0; i < steps; i++)
@@ -205,7 +210,10 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 sprite.Spin += p.AngularForce * dt;
                 sprite.Rotation += sprite.Spin * dt;
                 sprite.Spin *= 1 - Math.Min(.99999988f, p.AngularDrag * dt);
-                if (p.Vortex is { } vortex) ApplyVortex(ref sprite, vortex, dt);
+                sprite.TiltSpeed += p.TiltForce * dt;
+                sprite.Tilt += sprite.TiltSpeed * dt;
+                sprite.TiltSpeed *= 1 - Math.Min(.99999988f, p.AngularDrag * dt);
+                if (_vortex is { } vortex) ApplyVortex(ref sprite, vortex, dt);
                 if (p.Turbulence is { } field)
                 {
                     float time = (float)(from + (i + 1) * dt);
@@ -216,6 +224,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 if (p.Attraction is { } attraction)
                 {
                     Vector3 center = attraction.Origin + (attraction.Cursor ? cursor : Vector3.Zero);
+                    if (WorldSpace) center = Vector3.Transform(center, _model);
                     var direction = center - sprite.Position;
                     float distance = direction.Length();
                     if (distance > 0 && distance < attraction.Threshold)
@@ -260,12 +269,11 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         {
             var p = _config;
             double seconds = elapsed + p.StartTime;
+            BindSpace(layer, x, y, sin, cos);
             Advance(seconds, cursor, rateMultiplier);
             if (_config.Rope != null)
-                return WriteRope(buffer, layer, seconds, clipX, clipY, x, y, sin, cos, opacity, ref budget);
+                return WriteRope(buffer, seconds, clipX, clipY, opacity, ref budget);
             double aspect = (double)(layer.Atlas?.Height ?? layer.PixelHeight) / (layer.Atlas?.Width ?? layer.PixelWidth);
-            double xx = cos * layer.Width, xy = -sin * layer.Height;
-            double yx = sin * layer.Width, yy = cos * layer.Height;
             int visible = 0;
             for (int i = 0; i < _active; i++)
             {
@@ -292,42 +300,18 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     var (u0, v0) = MathF.SinCos(phase);
                     position += new Vector3(u - u0, v - v0, u0 - u) * wave.Mask * Range(wave.Scale, sprite.Random);
                 }
-                double perspective = Project(position.Z);
-                if (perspective <= 0) continue;
-                double cx = (x + xx * position.X - xy * position.Y) * clipX * perspective;
-                double cy = (y + yx * position.X - yy * position.Y) * clipY * perspective;
-                size *= perspective;
-                var (s, c) = Math.SinCos(sprite.Rotation);
-                double height = size * aspect;
-                if (p.TrailLength > 0)
-                {
-                    var speed = new Vector2(sprite.Velocity.X, sprite.Velocity.Y);
-                    double length = speed.Length();
-                    if (length <= 1e-6) continue;
-                    s = speed.X / length;
-                    c = speed.Y / length;
-                    height *= Math.Min(length * p.TrailLength, p.TrailMaxLength);
-                }
-                double ax = (xx * c + xy * s) * clipX * size;
-                double ay = (yx * c + yy * s) * clipY * size;
-                double bx = (xy * c - xx * s) * clipX * height;
-                double by = (yy * c - yx * s) * clipY * height;
-                if (Math.Abs(cx) > 1 + .5 * (Math.Abs(ax) + Math.Abs(bx)) ||
-                    Math.Abs(cy) > 1 + .5 * (Math.Abs(ay) + Math.Abs(by))) continue;
-                double coverage = Math.Min(1, Math.Abs(ax * by - ay * bx) * .25);
-                if (!(coverage <= budget)) continue;
-                budget -= coverage;
+                if (!ProjectSprite(sprite, position, size, aspect, clipX, -clipY, out var instance, ref budget)) continue;
                 Vector3 color = sprite.Color;
                 if (p.ColorChange is { } tint)
                     color *= Vector3.Lerp(tint.StartValue, tint.EndValue, Progress(tint.StartTime, tint.EndTime, fraction));
                 Frames(layer.Atlas, age, fraction, sprite.Random, out var current, out var next, out float blend);
                 // Single stores only: mapped upload memory may be write-combined.
-                buffer[First + visible++] = new ParticleInstance
-                {
-                    X = new((float)ax, (float)bx, (float)cx, (float)alpha),
-                    Y = new((float)ay, (float)by, (float)cy, blend),
-                    Color = new(color, (float)p.Map), Current = current, Next = next
-                };
+                instance.X.W = (float)alpha;
+                instance.Y.W = blend;
+                instance.Color = new(color, (float)p.Map);
+                instance.Current = current;
+                instance.Next = next;
+                buffer[First + visible++] = instance;
             }
             return visible;
         }

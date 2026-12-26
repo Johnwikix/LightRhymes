@@ -5,6 +5,7 @@ namespace WinExSpectrumTest.Service;
 internal enum WallpaperParticleMap { Rgba, Coverage, LuminanceAlpha }
 internal enum WallpaperParticleAnimation { Lifetime, RandomFrame, Sequence }
 internal enum ParticleTrigger { Static, Follow, Spawn, Death }
+internal enum ParticleOrientation { Screen, Upright, Fixed }
 
 internal readonly record struct ParticleTurbulence(Vector2 Speed, Vector2 Phase, float Scale, float TimeScale,
     float Offset, Vector3 Mask);
@@ -33,6 +34,22 @@ internal sealed partial record WallpaperParticle(WallpaperPixels Pixels, int Cou
     internal float SizeExponent { get; init; } = 1;
     internal float LifetimeExponent { get; init; } = 1;
     internal bool Additive { get; init; }
+    internal bool Refract { get; init; }
+    internal float RefractAmount { get; init; } = .05f;
+    internal WallpaperPixels? Normal { get; init; }
+    internal int NormalFormat { get; init; } = 8;
+    internal bool DepthTest { get; init; }
+    internal bool DepthWrite { get; init; }
+    internal bool CullBack { get; init; }
+    internal Vector2 Tilt { get; init; }
+    internal Vector2 TiltMin { get; init; }
+    internal Vector2 TiltMax { get; init; }
+    internal Vector2 SpinMin { get; init; }
+    internal Vector2 SpinMax { get; init; }
+    internal Vector2 TiltForce { get; init; }
+    internal ParticleOrientation Orientation { get; init; }
+    internal Vector3 Axis { get; init; } = Vector3.UnitY;
+    internal bool LockOrientation { get; init; }
     internal WallpaperParticleAnimation Animation { get; init; }
     internal float SequenceMultiplier { get; init; } = 1;
     internal float TrailLength { get; init; }

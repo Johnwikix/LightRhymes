@@ -60,6 +60,13 @@ internal interface IMachiRenderEffect
     void MachiFramePresented();
 }
 
+/// <summary>Allows a direct scene pass to snapshot the current FP16 color. The borrowed
+/// resource must be left in RenderTarget state and must not be retained by the effect.</summary>
+internal interface IGpuSceneTargetEffect
+{
+    void RecordScene(ID3D12GraphicsCommandList commands, CpuDescriptorHandle target, ID3D12Resource sceneColor);
+}
+
 /// <summary>Records an opaque linear Rec.709 scene on the owning render thread.</summary>
 /// <remarks>The host drains both queues before resize, replacement or disposal. Effects never present or release borrowed devices.</remarks>
 internal interface IGpuVisualizerEffect : IDisposable

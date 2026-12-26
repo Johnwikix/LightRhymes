@@ -1,0 +1,174 @@
+using System;
+using System.Numerics;
+using WinExSpectrumTest.Service;
+
+namespace WinExSpectrumTest.Effects.Wallpapers;
+
+internal sealed unsafe partial class WallpaperSceneGpuEffect
+{
+    private sealed partial class ParticleEmitter
+    {
+        // Scene coordinates here are Y-up, centered at the canvas origin. Keep camera
+        // motion outside the model so a world-space emission never bakes in parallax.
+        private Matrix4x4 _model = Matrix4x4.Identity;
+        private Matrix4x4 _inverse = Matrix4x4.Identity;
+        private Vector3 _right, _up, _forward;
+        private ParticleVortex? _vortex;
+        private bool WorldSpace => (_config.Flags & 1) != 0;
+
+        private void BindSpace(in Layer layer, double x, double y, double sin, double cos)
+        {
+            var p = _config;
+            float c = (float)cos, s = (float)sin;
+            var turn = new Matrix4x4(c, -s, 0, 0, s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
+            var model = Matrix4x4.CreateScale((float)layer.Width, (float)layer.Height, (float)p.ScaleZ);
+            if (p.Tilt != default)
+                model *= Matrix4x4.CreateRotationX(p.Tilt.X) * Matrix4x4.CreateRotationY(p.Tilt.Y);
+            model *= turn;
+            model.Translation = new((float)x - _cameraShift.X, (float)-y - _cameraShift.Y, (float)p.OriginZ);
+            _model = model;
+            _vortex = p.Vortex;
+            if (_vortex is { } vortex && WorldSpace)
+                _vortex = vortex with
+                {
+                    Center = Vector3.Transform(vortex.Center, model),
+                    Axis = UnitOr(Vector3.TransformNormal(vortex.Axis, model), Vector3.UnitZ)
+                };
+            if (!WorldSpace && (p.TrailLength > 0 || _parent is { WorldSpace: true }) &&
+                !Matrix4x4.Invert(model, out _inverse))
+                _inverse = Matrix4x4.Identity;
+            if (p.Rope != null) return;
+
+            // Renderer flags and simulation flags are independent. Bit 0 on a
+            // renderer fixes the orientation reference in view space.
+            if (WorldSpace) model = Matrix4x4.Identity;
+            var axis = p.Axis;
+            var up = Vector3.UnitY;
+            var forward = Vector3.UnitZ;
+            switch (p.Orientation)
+            {
+                case ParticleOrientation.Fixed:
+                    forward = axis;
+                    var reference = Math.Abs(axis.Y) > .99999f ? -Vector3.UnitZ : Vector3.UnitY;
+                    up = UnitOr(reference - axis * Vector3.Dot(reference, axis), Vector3.UnitY);
+                    if (!p.LockOrientation)
+                    {
+                        forward = Vector3.TransformNormal(forward, model);
+                        up = Vector3.TransformNormal(up, model);
+                    }
+                    break;
+                case ParticleOrientation.Upright:
+                    up = p.LockOrientation ? Vector3.UnitY : Vector3.TransformNormal(axis, model);
+                    var lateral = Vector3.Cross(up, forward);
+                    forward = Vector3.Cross(lateral, up);
+                    break;
+                default:
+                    if (!p.LockOrientation)
+                    {
+                        up = Vector3.TransformNormal(up, model);
+                        up.Z = 0;
+                    }
+                    break;
+            }
+
+            // The native sprite constants are normalized in local space after
+            // multiplication by the transposed linear model (not its inverse).
+            var transpose = Matrix4x4.Transpose(model);
+            _forward = UnitOr(Vector3.TransformNormal(forward, transpose), Vector3.UnitZ);
+            _up = UnitOr(Vector3.TransformNormal(up, transpose), Vector3.UnitY);
+            _right = UnitOr(Vector3.Cross(_up, _forward), Vector3.UnitX);
+        }
+
+        private static Vector3 UnitOr(Vector3 value, Vector3 fallback) =>
+            value.LengthSquared() is > 1e-12f and < float.PositiveInfinity ? Vector3.Normalize(value) : fallback;
+
+        private void PlaceInWorld(ref Sprite sprite)
+        {
+            sprite.Position = Vector3.Transform(sprite.Position, _model);
+            sprite.SpawnPosition = sprite.Position;
+            sprite.Velocity = Vector3.TransformNormal(sprite.Velocity, _model);
+        }
+
+        private void SpriteAxes(in Sprite sprite, out Vector3 right, out Vector3 up)
+        {
+            var (s, c) = MathF.SinCos(sprite.Rotation);
+            if (sprite.Tilt == default)
+            {
+                right = c * _right - s * _up;
+                up = s * _right + c * _up;
+                return;
+            }
+
+            // Z, then X, then Y. Keep the out-of-plane components through the
+            // projection divide so near and far corners have different screen sizes.
+            var (sx, cx) = MathF.SinCos(sprite.Tilt.X);
+            var (sy, cy) = MathF.SinCos(sprite.Tilt.Y);
+            var x = cy * _right + sy * _forward;
+            var y = sx * sy * _right + cx * _up - sx * cy * _forward;
+            right = c * x - s * y;
+            up = s * x + c * y;
+        }
+
+        private bool ProjectSprite(in Sprite sprite, Vector3 position, double size, double aspect,
+            double clipX, double clipY, out ParticleInstance instance, ref double budget)
+        {
+            instance = default;
+            var p = _config;
+            var center = WorldSpace ? position : Vector3.Transform(position, _model);
+            center += new Vector3(_cameraShift, 0);
+            Vector3 right, up;
+            if (p.TrailLength > 0)
+            {
+                float speed = sprite.Velocity.Length();
+                if (!(speed > 1e-6f)) return false;
+                up = sprite.Velocity / speed;
+                var eye = _focalLength == 0 ? -Vector3.UnitZ : center - new Vector3(0, 0, (float)_focalLength);
+                if (!WorldSpace) eye = Vector3.TransformNormal(eye, _inverse);
+                right = UnitOr(Vector3.Cross(eye, up), Vector3.Zero);
+                aspect *= Math.Min(speed * p.TrailLength, p.TrailMaxLength);
+            }
+            else SpriteAxes(sprite, out right, out up);
+            if (!WorldSpace)
+            {
+                right = Vector3.TransformNormal(right, _model);
+                up = Vector3.TransformNormal(up, _model);
+            }
+            if (p.Refract)
+            {
+                var r = UnitOr(right, Vector3.UnitX);
+                var u = UnitOr(up, Vector3.UnitY);
+                instance.Tangents = new(r.X, u.X, r.Y, u.Y);
+            }
+            var a = right * (float)size;
+            var b = up * (float)(-size * aspect);
+            double ax = a.X * clipX, bx = b.X * clipX, x = center.X * clipX;
+            double ay = a.Y * clipY, by = b.Y * clipY, y = center.Y * clipY;
+            double w = 1, aw = 0, bw = 0, nearest = 1, farthest = 1;
+            if (_focalLength > 0)
+            {
+                w = 1 - center.Z / _focalLength;
+                aw = -a.Z / _focalLength;
+                bw = -b.Z / _focalLength;
+                double extent = .5 * (Math.Abs(aw) + Math.Abs(bw));
+                nearest = Math.Max(5 / _focalLength, w - extent);
+                farthest = Math.Min(Math.Max(15000, _focalLength + 1000) / _focalLength, w + extent);
+                if (!(nearest <= farthest)) return false;
+            }
+            if (Math.Abs(x) > farthest + .5 * (Math.Abs(ax) + Math.Abs(bx)) ||
+                Math.Abs(y) > farthest + .5 * (Math.Abs(ay) + Math.Abs(by))) return false;
+
+            // Signed area of a projective quad has constant sign over its visible
+            // domain. The nearest clipped depth bounds the Jacobian for the fill cap.
+            double determinant = (ax * by - ay * bx) * w +
+                (ay * bw - aw * by) * x + (aw * bx - ax * bw) * y;
+            if (!double.IsFinite(determinant) || determinant == 0 || (p.CullBack && determinant > 0)) return false;
+            double area = Math.Min(1, Math.Abs(determinant) * .25 / (nearest * nearest * nearest));
+            if (!(area <= budget)) return false;
+            budget -= area;
+            instance.X = new((float)ax, (float)bx, (float)x, 0);
+            instance.Y = new((float)ay, (float)by, (float)y, 0);
+            instance.Projection = new(a.Z, b.Z, center.Z, (float)_focalLength);
+            return true;
+        }
+    }
+}

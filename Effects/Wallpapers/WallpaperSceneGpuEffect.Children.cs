@@ -57,6 +57,14 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
 
         private Vector3 LocalAnchor(Vector3 point)
         {
+            var parent = _parent!;
+            if (WorldSpace)
+            {
+                if (!parent.WorldSpace) point = Vector3.Transform(point, parent._model);
+                return point + (_model.Translation - parent._model.Translation);
+            }
+            if (parent.WorldSpace)
+                return Vector3.TransformNormal(point - parent._model.Translation, _inverse);
             var scale = _config.ParentScale;
             return new(point.X / scale.X, point.Y / scale.Y, scale.Z == 0 ? 0 : point.Z / scale.Z);
         }
@@ -147,6 +155,11 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     var child = Create(_lastBirth++, birth);
                     if (now - birth >= child.Life) continue;
                     float t = local || to <= from ? 1 : (float)Math.Clamp((birth - from) / (to - from), 0, 1);
+                    if (WorldSpace)
+                    {
+                        child.Position = Vector3.TransformNormal(child.Position, _model);
+                        child.Velocity = Vector3.TransformNormal(child.Velocity, _model);
+                    }
                     child.Position += Vector3.Lerp(group.Previous, group.Position, t);
                     child.Group = i;
                     group.Count++;

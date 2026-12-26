@@ -22,7 +22,7 @@ internal enum WallpaperSceneLimitations
     Timeline = 32,
     Camera = 64,
     Budget = 128,
-    FirstBackdrop = 256
+    Font = 256
 }
 
 internal sealed record WallpaperLayer(WallpaperPixels Pixels, double CenterX, double CenterY,
@@ -36,6 +36,7 @@ internal sealed record WallpaperLayer(WallpaperPixels Pixels, double CenterX, do
     internal Vector3 Tint { get; init; } = Vector3.One;
     internal Vector2 ParallaxDepth { get; init; } = Vector2.One;
     internal WallpaperParticle? Particle { get; init; }
+    internal WallpaperText? Text { get; init; }
     internal WallpaperScript[] Scripts { get; init; } = [];
     internal int? SourceId { get; init; }
     internal Vector2 Anchor { get; init; }

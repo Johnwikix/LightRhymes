@@ -2,6 +2,15 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-26 修复复杂 Scene 图层丢失，扩展粒子材质、空间运动和文字脚本
+
+- `WallpaperTexture*.cs`、`WallpaperScene*.cs`、`WallpaperBitmapDecoder.cs` 和 `WallpaperSceneGpuEffect.cs` 逐张解码并裁去静态主图的全透明边缘，紧凑存储 R8、RG88 遮罩并直接上传部分 BC1 图集，保留逻辑尺寸和采样边界，修复工坊 2825644221 等场景因贴图预算丢失前景的问题。
+- `WallpaperScene.cs` 和 `WallpaperScenePackage.cs` 支持部分内置纯色层，区分特殊合成图层与资源缺失。
+- `WallpaperParticle*.cs` 和 `WallpaperSceneGpuEffect*.cs` 支持部分三维朝向、世界空间轨迹、折射材质及粒子间深度读写。
+- `GpuGraphics.cs`、`IGpuVisualizerEffect.cs`、`WallpaperShaderSource.cs` 和 `ShaderCatalog.cs` 为折射粒子提供前序画面快照及预编译着色器。
+- `WallpaperScript*.cs`、`WallpaperSceneText.cs` 和 `WallpaperSceneGpuEffect.cs` 通过受限表达式计算时钟与日期，使用系统字体离屏生成字形，支持短 ASCII 文字和换行。
+- 八份 `Resources.resw` 和中英文 README 更新兼容范围与字体替代说明。
+
 ## 2026-12-26 扩展 Scene 的绳索、子发射器、透视粒子及脚本交互
 
 - `WallpaperParticle*.cs`、`WallpaperScene*.cs` 和 `WallpaperSceneGpuEffect*.cs` 解析并绘制部分 Rope、RopeTrail 和透视粒子，增加静态、跟随、出生及消亡触发的子发射器。

@@ -978,7 +978,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoBrowse.Content" xml:space="preserve"><value>ファイルを選択</value></data>
   <data name="VideoLibrary.Header" xml:space="preserve"><value>Wallpaper Engine ワークショップ</value></data>
   <data name="VideoRescan.Content" xml:space="preserve"><value>再スキャン</value></data>
-  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Video と Scene のみ表示します。Scene は一部の 2D レイヤー、アニメーション、ロープ、子エミッター、視差効果、ポインターのホバー操作、SceneScript のプロパティに試験的に対応しています。複雑なスクリプト、クリック操作、3D コンテンツ、一部のエフェクトは再現できない場合があります。</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>表示するのは Video と Scene のみです。Scene は一部の 2D レイヤー、アニメーション、パーティクルの屈折と遮蔽、視差効果、SceneScript による操作に試験的に対応しています。一部の時計と日付にはシステムフォントを使用します。複雑なスクリプト、クリック操作、3D モデル、一部のエフェクトは再現できない場合があります。</value></data>
   <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>タイトルまたはワークショップ ID で検索</value></data>
   <data name="VideoAll.Content" xml:space="preserve"><value>すべて</value></data>
   <data name="VideoOnly.Content" xml:space="preserve"><value>動画</value></data>
