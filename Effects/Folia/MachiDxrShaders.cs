@@ -131,9 +131,30 @@ internal static class MachiDxrShaders
             : (land ? LandRrPass : SolidOpaqueRrPass, OpticalRrPass, OceanRrPass);
     }
 
-    internal static string InlineSource(int index, bool community = false)
+    // Only solid shading reads the grid. Keep the original SM 6.5 path for devices without native 16-bit types.
+    internal static bool QueriesSharc(int index) => InlinePasses[index].Entry is "ShadeSolid" or "ShadeSolidRR" or "ShadeResampled";
+    private static readonly Lazy<string> SharcTrace = new(BuildSharcTrace);
+    private static readonly Lazy<string> SharcUpdates = new(() => "#define SHARC_UPDATE 1\n" +
+        SharcTrace.Value + "\n" + FoliaShaderLibrary.Load("MachiSharcUpdate"));
+
+    private static string BuildSharcTrace()
+    {
+        string sdk = Resource("SHaRC", "SharcCommon");
+        foreach (string header in new[] { "HashGridTypes", "HashGridCommon", "SharcTypes" })
+            sdk = sdk.Replace($"#include \"{header}.h\"", Resource("SHaRC", header));
+        string cache = FoliaShaderLibrary.Load("MachiSharc").Replace("#include \"SharcCommon.h\"", sdk);
+        return InlineTrace.Replace("#include \"MachiSharc.hlsl\"", cache);
+    }
+
+    private const string SharcDefine = "#define MACHI_SHARC 1\n";
+    internal static string SharcUpdateSource(bool community) =>
+        SharcDefine + (community ? PointLights : "") + SharcUpdates.Value;
+
+    internal static string InlineSource(int index, bool community = false, bool sharc = false)
     {
         var pass = InlinePasses[index];
+        if (sharc && QueriesSharc(index))
+            return SharcDefine + "#define SHARC_UPDATE 0\n" + (community ? PointLights : "") + pass.Defines + SharcTrace.Value;
         // Community packages have no displaced ocean or moving headlight beams.
         // Keep those unused fallback slots and the queue reset shared.
         return community && pass.Entry is not ("ShadeOcean" or "TraceBeamFog" or "ResetOpticalQueue")

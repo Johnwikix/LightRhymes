@@ -9,6 +9,7 @@
     <EmbeddedResource Include="../../External/SMAA/SMAA.hlsl" LogicalName="Spectrum.SMAA.SMAA.hlsl" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../External/SHARC/*.h" LogicalName="Spectrum.SHaRC.%(Filename).hlsli" />
     <EmbeddedResource Include="../../External/RTXPT/*.hlsli" LogicalName="Spectrum.RTXPT.%(Filename).hlsli" />
     <Compile Include="../../Effects/Folia/MachiDxrShaders.cs" Link="Runtime/MachiDxrShaders.cs" />
     <EmbeddedResource Include="../../External/NRD/Shaders/NRD.hlsli;../../External/NRD/Shaders/NRDConfig.hlsli" LogicalName="Spectrum.NRD.%(Filename)%(Extension)" />

@@ -151,6 +151,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
     private ReconstructionMode _machiSuperResolutionMode;
     private string _machiDlssPreset = "k";
     private MachiDenoisingMode _machiDenoising;
+    private bool _machiSharc;
     private (FoliaSong Song, string Scene, RayscapeSceneDefinition? Community, string Denoiser)? _failedMachiSelection;
 
     internal RayscapeGpuEffect(FoliaPlaybackState playback, AppSettings settings, bool forceCpuGlyphs = false)
@@ -181,10 +182,13 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
 
     // A failed SIGMA dispatch can leave RELAX available, but the next frame
     // must release shadow resources and rebind both descriptor slots first.
+    public bool MachiConfigurationChanged => _machiSharc != _settings.FoliaMachiSharc;
+    public bool MachiReblurActive => _machiBackend?.ReblurActive == true;
+    public bool MachiSharcActive => _machiBackend?.SharcActive == true && _settings.FoliaMachiMaxBounces > 1;
     public bool CanBufferMachiFrame => MachiDenoisingRequested switch
     {
         MachiDenoisingMode.RayReconstruction => MachiStatus == MachiRenderStatus.RayReconstruction,
-        MachiDenoisingMode.Nrd => _machiBackend is { ShadowResult: 0, DenoiserResult: 0, SuperResolutionResult: 0 }
+        MachiDenoisingMode.Nrd or MachiDenoisingMode.Reblur => _machiBackend is { ShadowResult: 0, DenoiserResult: 0, SuperResolutionResult: 0 }
             && MachiStatus is MachiRenderStatus.Nrd or MachiRenderStatus.NrdSuperResolution,
         MachiDenoisingMode.None => _machiBackend is { DenoisingDisabled: true, SuperResolutionResult: 0 }
             && MachiStatus is MachiRenderStatus.Raw or MachiRenderStatus.RawSuperResolution,
@@ -201,6 +205,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             if (_machiBackend.DenoisingDisabled)
                 return superResolution ? MachiRenderStatus.RawSuperResolution : MachiRenderStatus.Raw;
             if (_machiBackend.RayReconstructionActive) return MachiRenderStatus.RayReconstruction;
+            if (_machiBackend.RelaxRetryPending) return MachiRenderStatus.Idle;
             if (!_machiBackend.DenoiserAvailable) return MachiRenderStatus.Unavailable;
             if (MachiRayReconstructionRequested && _settings.FoliaMachiDenoiser == "dlss-rr") return MachiRenderStatus.NrdFallback;
             return superResolution ? MachiRenderStatus.NrdSuperResolution : MachiRenderStatus.Nrd;
@@ -214,6 +219,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
         _machiSuperResolutionMode = mode;
         _machiDlssPreset = preset;
         _machiDenoising = denoising;
+        _machiSharc = _settings.FoliaMachiSharc;
         _waitForMachiVendorInitialization = waitForVendorInitialization;
     }
 
@@ -285,7 +291,8 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             try
             {
                 _machiBackend.Resize(MachiTraceSize(size), _machiSuperResolutionMode, _machiDlssPreset,
-                    MachiRayReconstructionRequested, MachiDenoisingRequested == MachiDenoisingMode.None);
+                    MachiRayReconstructionRequested, MachiDenoisingRequested == MachiDenoisingMode.None,
+                    preferReblur: PreferReblur, sharc: _machiSharc);
             }
             catch (Exception error)
             {
@@ -838,6 +845,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
     internal static MachiDenoisingMode ResolveMachiDenoising(string requested) => requested switch
     {
         "none" => MachiDenoisingMode.None,
+        "reblur" => MachiDenoisingMode.Reblur,
         "auto" or "dlss-rr" => MachiDenoisingMode.RayReconstruction,
         _ => MachiDenoisingMode.Nrd
     };
@@ -847,6 +855,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             ? _machiTraceSize : stage with { OutputWidth = stage.Width, OutputHeight = stage.Height };
 
     private MachiDenoisingMode MachiDenoisingRequested => _machiTraceSize.OutputWidth != 0 ? _machiDenoising : RequestedMachiDenoising;
+    private bool PreferReblur => MachiDenoisingRequested is MachiDenoisingMode.Reblur or MachiDenoisingMode.RayReconstruction;
     private bool MachiRayReconstructionRequested => MachiDenoisingRequested == MachiDenoisingMode.RayReconstruction;
 
     private void PrepareMachiTargets(bool active)
@@ -998,7 +1007,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             superResolutionMode: _machiSuperResolutionMode, preset: _machiDlssPreset,
             disableDenoising: MachiDenoisingRequested == MachiDenoisingMode.None, tracePipeline: tracePipeline,
             dynamicLights: asset.DynamicLights, layout: asset.Layout,
-            deferVendorInitialization: deferVendorInitialization);
+            deferVendorInitialization: deferVendorInitialization, preferReblur: PreferReblur, sharc: _machiSharc);
         _installedMachi = asset;
     }
 
@@ -1242,7 +1251,9 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             in _machiFrame, _actorTransforms, timing, SupplyGenerationInputs, submission);
         commands.ResourceBarrierTransition(_textures[3]!, ResourceStates.UnorderedAccess, ResourceStates.PixelShaderResource);
         commands.ResourceBarrierTransition(_panelTexture!, ResourceStates.NonPixelShaderResource, ResourceStates.PixelShaderResource);
-        if (!_machiBackend.DenoisingDisabled && !_machiBackend.DenoiserAvailable && !_machiBackend.RayReconstructionActive)
+        // A failed REBLUR dispatch retires this frame before retrying RELAX on the next one.
+        if (!_machiBackend.DenoisingDisabled && !_machiBackend.DenoiserAvailable &&
+            !_machiBackend.RayReconstructionActive && !_machiBackend.RelaxRetryPending)
             RecordMachiFailure(_activeRequest);
 
         WriteWeatherHeadlights();

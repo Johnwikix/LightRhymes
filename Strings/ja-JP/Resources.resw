@@ -411,6 +411,8 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaMachiSamplesPerPixel.Description" xml:space="preserve"><value>レンダリングされる每个ピクセルあたりの照明サンプル数。値が高くなるほどノイズが減少します。</value></data>
   <data name="FoliaMachiMaxBounces.Header" xml:space="preserve"><value>最大反射回数</value></data>
   <data name="FoliaMachiMaxBounces.Description" xml:space="preserve"><value>光の経路あたりに許可される反射または屈折の数。値が高くなるほど間接照明が正確に捕獲されます。</value></data>
+  <data name="FoliaMachiSharc.Header" xml:space="preserve"><value>SHaRC 放射輝度キャッシュ</value></data>
+  <data name="FoliaMachiSharc.Description" xml:space="preserve"><value>対応 GPU で間接照明を再利用します。ビデオメモリを約 40 MiB 追加で使用します。</value></data>
   <data name="FoliaMachiDenoiser.Header" xml:space="preserve"><value>パストレーシングのノイズ除去</value></data>
   <data name="FoliaMachiDenoiserAuto.Content" xml:space="preserve"><value>自動 (DLSS RRを優先)</value></data>
   <data name="FoliaMachiDenoiserNone.Content" xml:space="preserve"><value>ノイズ除去なし</value></data>
@@ -434,8 +436,8 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaMachiAntiAliasing.Header" xml:space="preserve"><value>アンチエイリアス</value></data>
   <data name="FoliaMachiAntiAliasing.Description" xml:space="preserve"><value>NRDまたはノイズ除去が適用されています。GPUのサポートしているアップスケーラーが自動的に選ばれます。アップスケーリングが利用できない場合、FXAAが使用されます。</value></data>
   <data name="FoliaMachiAntiAliasingAuto.Content" xml:space="preserve"><value>自動（GPUアップスケーリング）</value></data>
-  <data name="MachiNrdSuperResolutionActive" xml:space="preserve"><value>NRD と {0} を使用したハードウェアパストレーシングが有効です。</value></data>
-  <data name="MachiRrFallbackSuperResolution" xml:space="preserve"><value>DLSSレイレイレコンストラクションは利用できません。NRDと{0}が有効です。</value></data>
+  <data name="MachiNrdSuperResolutionActive" xml:space="preserve"><value>{1} と {0} を使用したハードウェアパストレーシングが有効です。</value></data>
+  <data name="MachiRrFallbackSuperResolution" xml:space="preserve"><value>DLSSレイレイレコンストラクションは利用できません。{1}と{0}が有効です。</value></data>
   <data name="MachiSceneAuto.Content" xml:space="preserve"><value>曲ごとに選ぶ</value></data>
   <data name="MachiSceneKonbini.Content" xml:space="preserve"><value>コンビニ</value></data>
   <data name="MachiSceneStation.Content" xml:space="preserve"><value>ガソリンスターション</value></data>
@@ -451,9 +453,9 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="MachiCapabilityPending" xml:space="preserve"><value>RayscapeはDXRをサポートするGPUが必要です。</value></data>
   <data name="MachiRequiresDxr" xml:space="preserve"><value>このGPUはDXRをサポートしていませんので、Rayscapeステージは利用できません。一般設定で下部サブタイトルを有効にできます。</value></data>
   <data name="MachiDxrAvailable" xml:space="preserve"><value>ハードウェアレイトレースが利用可能です。</value></data>
-  <data name="MachiNrdActive" xml:space="preserve"><value>NRDによるハードウェアパストレースが有効です。</value></data>
+  <data name="MachiNrdActive" xml:space="preserve"><value>{1}によるハードウェアパストレースが有効です。</value></data>
   <data name="MachiRrActive" xml:space="preserve"><value>DLSSレイレイレコンストラクションによるハードウェアパストレースが有効です。</value></data>
-  <data name="MachiRrFallback" xml:space="preserve"><value>DLSSレイレイレコンストラクションは利用できません。NRDが有効です。</value></data>
+  <data name="MachiRrFallback" xml:space="preserve"><value>DLSSレイレイレコンストラクションは利用できません。{1}が有効です。</value></data>
   <data name="MachiStageFailed" xml:space="preserve"><value>Rayscapeステージを開始できませんでした。シーンまたは効果を切り替えて再試行してください。一般設定で下部サブタイトルを有効にできます。</value></data>
   <data name="MachiFrameLoading" xml:space="preserve"><value>Rayscapeのシーンをレンダリング中…</value></data>
   <data name="MachiFrameFailed" xml:space="preserve"><value>Rayscapeがレンダリングできません。シーンまたは効果を切り替えて再試行してください。</value></data>
@@ -912,7 +914,9 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="RenderDebugGeneration" xml:space="preserve"><value>DLSS FG SUBMIT | 実フレーム {0:F1} FPS | 生成 {1:F1} FPS</value></data>
   <data name="RenderDebugGenerationTarget" xml:space="preserve"><value>出力目標 {0:0.##} FPS</value></data>
   <data name="RenderDebugSlotWait" xml:space="preserve"><value>スワップチェーン待機 {0:F2} ms</value></data>
-  <data name="FoliaCommunitySettings.Description" xml:space="preserve"><value>ローカルフォルダからホットリロードされる歌詞モードプラグイン。</value></data>
+  <data name="FoliaCommunitySettings.Description" xml:space="preserve"><value>信頼できる歌詞モードのフォルダーをここにコピーし、上の一覧から選択してください。</value></data>
+  <data name="FoliaCommunityEmpty" xml:space="preserve"><value>コミュニティ歌詞モードが見つかりません。モードのフォルダーを追加してから「更新」を選択してください。</value></data>
+  <data name="SearchFoliaCommunity" xml:space="preserve"><value>コミュニティ歌詞モード</value></data>
   <data name="FoliaCommunitySettings.Header" xml:space="preserve"><value>コミュニティ歌詞モード</value></data>
   <data name="FoliaPluginBadgeCommunity" xml:space="preserve"><value>コミュニティ</value></data>
   <data name="FoliaPluginBadgeIncompatible" xml:space="preserve"><value>非互換</value></data>
@@ -923,7 +927,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaPluginOpenFolder.Content" xml:space="preserve"><value>フォルダを開く</value></data>
   <data name="FoliaPluginRefresh.Content" xml:space="preserve"><value>更新</value></data>
   <data name="FoliaPluginResetParams.Content" xml:space="preserve"><value>パラメータをリセット</value></data>
-  <data name="FoliaPluginRetry.Content" xml:space="preserve"><value>再試行</value></data>
+  <data name="CommunityRetry.Content" xml:space="preserve"><value>隔離を解除して再試行</value></data>
   <data name="FoliaPluginStatusDiscovering" xml:space="preserve"><value>コミュニティモードを読み込み中…</value></data>
   <data name="FoliaPluginStatusFailed" xml:space="preserve"><value>コミュニティモードの実行に失敗しました</value></data>
   <data name="FoliaPluginStatusIncompatible" xml:space="preserve"><value>互換性のないコミュニティモード</value></data>
@@ -932,7 +936,6 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaPluginStatusPreparing" xml:space="preserve"><value>コミュニティモードを準備中…</value></data>
   <data name="FoliaPluginStatusQuarantined" xml:space="preserve"><value>障害のため隔離されました</value></data>
   <data name="RayscapeCommunitySettings.Header" xml:space="preserve"><value>コミュニティシーン</value></data>
-  <data name="RayscapeRetry.Content" xml:space="preserve"><value>隔離を解除して再試行</value></data>
   <data name="RayscapeInstallHint" xml:space="preserve"><value>シーンごとにフォルダーを丸ごとここにコピーし、上の一覧から選択してください。</value></data>
   <data name="RayscapeFallback" xml:space="preserve"><value>{0} は利用できません。再び利用できるようになるまで「{1}」を表示します。</value></data>
   <data name="CommunityScanning" xml:space="preserve"><value>検索中</value></data>

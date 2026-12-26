@@ -43,7 +43,7 @@ internal readonly record struct MachiDxrFrame(MachiCamera Camera, Vector3 Sky, V
     internal float SteadyBoardDiffuseLimit { get; init; }
     internal Vector4 CruiseNeonColorShift { get; init; }
     internal int SamplesPerPixel { get; init; } = 1;
-    internal int MaxBounces { get; init; } = 8;
+    internal int MaxBounces { get; init; } = 4;
     internal float? Headlights { get; init; }
     internal Vector4 OceanParams { get; init; }
     internal FoliaMachi.CruiseSea Sea { get; init; }
@@ -128,6 +128,8 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         public FogMode FogReuse;
         public uint FogCellOffset, SurfaceLayers, PropLayers, CenterPostDepth;
         public uint ReflectionSkyStride;
+        public uint UseReblur, SharcCellSize, SharcCapacity;
+        public Vector3 SharcPreviousEye;
     }
 
     private int _width, _height;
@@ -178,6 +180,9 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     private int _previousSamplesPerPixel, _previousMaxBounces;
     private bool _previousSpectrumEnabled;
 
+    private bool _preferReblur, _reblurFailed;
+    internal bool ReblurActive { get; private set; }
+    internal bool RelaxRetryPending => ReblurActive && !DenoiserAvailable;
     internal bool DenoiserAvailable { get; private set; }
     internal bool DenoisingDisabled { get; private set; }
     internal bool TraceReady => _tracePipeline != null;
@@ -198,7 +203,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     internal Vector2 LightingUvOffset => new(-_previousJitter.X / _width, -_previousJitter.Y / _height);
     private ID3D12Resource Signal(MachiDxrSignal slot) => _signals[(int)slot];
 
-    internal const string ResolvePipelineKeyPrefix = "Machi/Resolve/root-v14/celestial-v4/scale-v2/snow-shelters-v1/mist-v2/reflection-sky-v2/";
+    internal const string ResolvePipelineKeyPrefix = "Machi/Resolve/root-v15/celestial-v4/scale-v2/snow-shelters-v1/mist-v2/reflection-sky-v2/";
 
     internal static ID3D12RootSignature CreateResolveRootSignature(ID3D12Device device) =>
         device.CreateRootSignature(new RootSignatureDescription1(RootSignatureFlags.None,
@@ -215,7 +220,8 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         ReadOnlySpan<FoliaMachi.Light> lights = default, int outputWidth = 0, int outputHeight = 0,
         ReconstructionMode superResolutionMode = ReconstructionMode.Off, string preset = "k", bool disableDenoising = false,
         TracePipeline? tracePipeline = null, ReadOnlySpan<FoliaMachi.DynamicLight> dynamicLights = default,
-        FoliaMachi.VertexLayout? layout = null, bool deferVendorInitialization = false)
+        FoliaMachi.VertexLayout? layout = null, bool deferVendorInitialization = false,
+        bool preferReblur = false, bool sharc = false)
     {
         _device = device.QueryInterface<ID3D12Device5>();
         try
@@ -260,7 +266,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             _mapped = _constantBuffer.Map<byte>(0);
             ReplaceScene(vertices, indices, signPixels, signWidth, signHeight, staticIndexCount, actors, lights, dynamicLights, layout);
             Resize(new(outputWidth > 0 ? outputWidth : width, outputHeight > 0 ? outputHeight : height, width, height),
-                superResolutionMode, preset, preferRayReconstruction, disableDenoising, deferVendorInitialization);
+                superResolutionMode, preset, preferRayReconstruction, disableDenoising, deferVendorInitialization, preferReblur, sharc);
         }
         catch
         {
@@ -282,6 +288,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         _dispatch.Width = (uint)_width;
         _dispatch.Height = (uint)_height;
         _tracePipeline = pipeline;
+        ConfigureSharc();
         _fogStored = false;
     }
 
@@ -311,16 +318,19 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
 
     /// <summary>Recreates screen-space resources after the caller drains the queue. Scene acceleration structures survive.</summary>
     internal void Resize(int width, int height) =>
-        Resize(new(width, height, width, height), _superResolutionMode, _preset, _preferRayReconstruction, DenoisingDisabled);
+        Resize(new(width, height, width, height), _superResolutionMode, _preset, _preferRayReconstruction, DenoisingDisabled,
+            preferReblur: _preferReblur, sharc: _sharcRequested);
 
     internal void Resize(in GpuRenderSize size, ReconstructionMode mode, string preset, bool preferRayReconstruction,
-        bool disableDenoising = false, bool deferVendorInitialization = false)
+        bool disableDenoising = false, bool deferVendorInitialization = false,
+        bool preferReblur = false, bool sharc = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         int width = size.Width, height = size.Height;
         if (width <= 0 || height <= 0) throw new ArgumentOutOfRangeException(nameof(size));
         if (!deferVendorInitialization && _renderSize == size && _superResolutionMode == mode && _preset == preset &&
-            _preferRayReconstruction == preferRayReconstruction && DenoisingDisabled == disableDenoising && _sizeReady) return;
+            _preferRayReconstruction == preferRayReconstruction && DenoisingDisabled == disableDenoising &&
+            _preferReblur == preferReblur && _sharcRequested == sharc && _sizeReady) return;
 
         bool reuseTraceTargets = _sizeReady && _width == width && _height == height && DenoisingDisabled == disableDenoising;
         bool outputChanged = _renderSize.OutputWidth != size.OutputWidth || _renderSize.OutputHeight != size.OutputHeight;
@@ -333,7 +343,9 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         if (!reuseTraceTargets) ReleaseSizeResources();
         else
         {
-            if (DirectionalNrd != (mode >= ReconstructionMode.XeSS)) ReleaseDenoisers();
+            if (DirectionalNrd != (mode >= ReconstructionMode.XeSS) || _preferReblur != preferReblur ||
+                (rayReconstructionChanged && _reblurFailed))
+                ReleaseDenoisers();
             if (!reuseSuperResolution) DisposeSuperResolution();
             if (outputChanged || rayReconstructionChanged || !preferRayReconstruction || !RayReconstructionAvailable)
             {
@@ -346,6 +358,9 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         _superResolutionMode = mode;
         _preset = preset;
         _preferRayReconstruction = preferRayReconstruction;
+        _preferReblur = preferReblur;
+        _sharcRequested = sharc;
+        if (!_denoiserAttempted || rayReconstructionChanged) _reblurFailed = false;
         DenoisingDisabled = disableDenoising;
         _width = width;
         _height = height;
@@ -430,6 +445,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
                     Service.AppLog.Caught(error);
                 }
             }
+            ConfigureSharc();
             _sizeReady = true;
         }
         catch
@@ -503,6 +519,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         DisposeSuperResolution();
         ReleaseDenoisers();
         ReleaseReservoirs();
+        ReleaseSharc();
         _primaryHits?.Dispose();
         _primaryHits = null;
         _hasFogStorage = false;
@@ -521,6 +538,18 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     {
         _historyValid = false;
         _jitterIndex = 0;
+    }
+
+    private int CreateNrdContexts(bool reblur)
+    {
+        int result = reblur
+            ? NativeNrd.CreateReblur(_device.NativePointer, (uint)_width, (uint)_height, DirectionalNrd ? 1u : 0u, out _nrd[0])
+            : DirectionalNrd
+                ? NativeNrd.CreatePbr(_device.NativePointer, (uint)_width, (uint)_height, out _nrd[0])
+                : NativeNrd.CreatePbrRadiance(_device.NativePointer, (uint)_width, (uint)_height, out _nrd[0]);
+        if (result == 0)
+            result = NativeNrd.CreateOpticalPair(_device.NativePointer, (uint)_width, (uint)_height, out _nrd[1], out _nrd[2]);
+        return result;
     }
 
     private void InitializeDenoisers()
@@ -542,11 +571,18 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
                 if (!DirectionalNrd && i is 1 or 3) continue;
                 _denoised[i] = Texture(HdrFormat);
             }
-            DenoiserResult = DirectionalNrd
-                ? NativeNrd.CreatePbr(_device.NativePointer, (uint)_width, (uint)_height, out _nrd[0])
-                : NativeNrd.CreatePbrRadiance(_device.NativePointer, (uint)_width, (uint)_height, out _nrd[0]);
-            if (DenoiserResult == 0)
-                DenoiserResult = NativeNrd.CreateOpticalPair(_device.NativePointer, (uint)_width, (uint)_height, out _nrd[1], out _nrd[2]);
+            if (_preferReblur && !_reblurFailed)
+            {
+                try { DenoiserResult = CreateNrdContexts(reblur: true); }
+                catch (EntryPointNotFoundException exception) { DenoiserResult = exception.HResult; }
+                ReblurActive = DenoiserResult == 0;
+                if (!ReblurActive)
+                {
+                    _reblurFailed = true;
+                    DestroyDenoisers();
+                }
+            }
+            if (!ReblurActive) DenoiserResult = CreateNrdContexts(reblur: false);
             DenoiserAvailable = DenoiserResult == 0;
         }
         catch (DllNotFoundException exception) { DenoiserResult = exception.HResult; }
@@ -619,7 +655,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         foreach (var texture in _denoised) texture?.Dispose();
         Array.Clear(_denoised);
         Array.Clear(_nrdBound);
-        DenoiserAvailable = _denoiserAttempted = false;
+        ReblurActive = DenoiserAvailable = _denoiserAttempted = false;
         DenoiserResult = 0;
     }
 
@@ -686,6 +722,12 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         bool wasRayReconstruction = RayReconstructionActive;
         bool requestRayReconstruction = !DenoisingDisabled && PrepareRayReconstruction(list, frame.RequestRayReconstruction);
         // Provider changes run only on the drained, single-frame path.
+        if (RelaxRetryPending)
+        {
+            _reblurFailed = true;
+            ReleaseDenoisers();
+            ResetHistory();
+        }
         if (_shadow != 0 && (requestRayReconstruction || !DenoiserAvailable || ShadowResult != 0))
             ReleaseShadows();
         if (requestRayReconstruction && _denoiserAttempted)
@@ -777,6 +819,10 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             ShelterHeights = frame.ShelterHeights, RainSlope = frame.RainSlope,
             SkyFlash = frame.SkyFlash, SkyWeather = frame.SkyWeather, GroundY = frame.GroundY,
             ReflectionSkyStride = ReflectionSkyUpdateStride(frame),
+            UseReblur = ReblurActive ? 1u : 0u,
+            SharcCellSize = SharcActive && frame.MaxBounces > 1 ? _sharcCellSize : 0,
+            SharcCapacity = SharcEntries,
+            SharcPreviousEye = previous.RayBasis.Translation,
             SnowShelters = frame.SnowShelters,
             SkyHalfPixel = AtmospherePrepared
                 ? 1 / (camera.Projection.M22 * _renderSize.OutputHeight) : 0,
@@ -798,7 +844,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         if (constants.ReflectionSkyStride != 0)
             RecordReflectionSky(list, offset, constants.ReflectionSkyStride);
         RecordTrace(list, frameSlot, offset, guides, constants.ShadowLight, constants.SamplesPerPixel,
-            resample, frame.Fog > 0, frame, constants.FogReuse);
+            resample, frame.Fog > 0, frame, constants.FogReuse, constants.SharcCellSize, reset);
         if (submission != null) list = submission.SubmitTrace();
 
         SuperResolutionActive = ReconstructionMode.Off;
@@ -822,6 +868,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
                     AtmospherePrepared = false;
                 }
                 var fallbackGuides = DenoiserAvailable ? TraceGuides.Nrd : TraceGuides.Raw;
+                constants.UseReblur = ReblurActive ? 1u : 0u;
                 constants.AnalyticLightControl.W = (int)fallbackGuides;
                 constants.Lighting.W = 0;
                 constants.LightSampleCount = 0;
@@ -946,7 +993,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
 
     private void RecordTrace(ID3D12GraphicsCommandList4 list, int frameSlot, int offset,
         TraceGuides guides, ShadowSource shadow, uint samplesPerPixel, bool resample, bool fog, in MachiDxrFrame frame,
-        FogMode fogMode = FogMode.Full)
+        FogMode fogMode = FogMode.Full, uint updateCellSize = 0, bool resetGrid = false)
     {
         var tracePipeline = _tracePipeline!;
         TransitionTraceSignals(list, Read, Write, guides, shadow);
@@ -984,6 +1031,8 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             list.SetPipelineState(tracePipeline.GetInlinePass(0));
             list.Dispatch(x, y, 1);
             list.ResourceBarrierUnorderedAccessView(_primaryHits);
+            if (tracePipeline.SupportsSharc)
+                RecordSharc(list, tracePipeline, updateCellSize, resetGrid);
             int solidPass = resample ? MachiDxrShaders.ResampledPass : MachiDxrShaders.SolidPass;
             int opticalPass = MachiDxrShaders.OpticalPass, oceanPass = MachiDxrShaders.OceanPass;
             // MACHI_LAND folds the complete ocean vector to zero. Check both

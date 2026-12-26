@@ -2,6 +2,23 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-26 光迹万象新增 REBLUR 降噪和 SHaRC 辐射缓存
+
+- `WindowSettingsPage.xaml`、`SettingViewModel.Folia.cs`、`RayscapeGpuEffect.cs` 将 NRD REBLUR 和 NRD RELAX 分列，旧版手选 NRD 继续使用 RELAX，自动模式依次尝试 DLSS RR、REBLUR、RELAX。
+- `Nrd.cpp`、`MachiDxrBackend*.cs`、`MachiTrace.hlsl`、`MachiResolve.hlsl` 接入 REBLUR 的普通和球谐信号，保留玻璃反射与透射的 RELAX 处理。
+- `AppSettings.cs`、`SaveSetting.cs`、`DataJsonService.cs` 新增默认开启的独立 SHaRC 开关，`MachiSharc*.hlsl` 在支持的显卡上复用间接光照，关闭时释放约 40 MiB 缓存。
+
+## 2026-12-26 光迹万象默认最大反弹次数调整为 4
+
+- `AppSettings.cs`、`SaveSetting.cs`、`MachiDxrBackend.cs`、`SettingViewModel.Experience.cs` 同步调整新窗口、缺失字段和均衡预设的默认值，保留已保存的反弹次数。中英文 README 同步更新。
+
+## 2026-12-26 补齐辞曲新境的社区歌词模式列表，统一三个社区展开区
+
+- `View/WindowSettingsPage.xaml`、`ViewModel/CommunityPackageInfo.cs`、`SettingViewModel.*.cs` 统一目录按钮、作品信息、参数间距和诊断布局，选中的歌词模式和光迹万象场景各只显示一次。
+- `SettingViewModel*.cs` 在页面绑定前初始化歌词模式列表，展示扫描状态、空目录和未选中模式的异常，支持单独解除隔离。
+- `FoliaModePluginService.cs`、`VisualizerWindowManager.cs` 在目录错误变化时同步更新，忽略已过期的扫描结果。
+- `View/WindowSettingsPage.Experience.cs`、`Strings/*/Resources.resw` 支持搜索社区歌词模式设置，补齐八种语言的提示和重试文案。
+
 ## 2026-12-26 修复光迹万象和音域回响的社区设置展开内容与间距
 
 - `View/WindowSettingsPage.xaml` 将社区插件恢复为折叠组，两页展开后列出社区作品，折叠时提示加载异常。隐藏空效果层列表，统一卡片间距。

@@ -581,6 +581,7 @@ public sealed partial class CanvasPanel : UserControl
         if (name == nameof(AppSettings.RefreshRate)) { ChangeRefreshRate(); return; }
         if (name is nameof(AppSettings.FoliaMachiGpuQualityOverride) or nameof(AppSettings.FoliaMachiGpuQuality)
             or nameof(AppSettings.FoliaMachiDlssPreset) or nameof(AppSettings.FoliaMachiDenoiser)
+            or nameof(AppSettings.FoliaMachiSharc)
             or nameof(AppSettings.MachiDlssFrameGeneration) or nameof(AppSettings.MachiDlssFrameGenerationMultiplier)
             or nameof(AppSettings.WallpaperEnabled))
         {

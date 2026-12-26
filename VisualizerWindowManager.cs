@@ -501,7 +501,7 @@ internal sealed partial class VisualizerWindowManager
             _dispatcher.TryEnqueue(() => OnFoliaPluginCatalogChanged(catalog));
             return;
         }
-        if (App.IsExiting) return;
+        if (App.IsExiting || !ReferenceEquals(catalog, Service.FoliaPlugins.FoliaModePluginService.Shared.Current)) return;
         foreach (MainWindow window in _windows)
             window.Settings.ResolveFoliaSelection(catalog);
     }

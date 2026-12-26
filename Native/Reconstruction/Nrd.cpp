@@ -167,7 +167,7 @@ struct NrdContext {
     uint32_t width = 0, height = 0, stride = 0, descriptorsPerSet = 0, constantStride = 0, maxSets = 0;
     uint32_t dispatchCount = 0, diffuseHistoryFrames = 0, specularHistoryFrames = 0;
     uint32_t cachedFastFrameLimit = 0;
-    bool sh = false, combined = false, primaryPath = false, opticalPath = false, shadow = false;
+    bool reblur = false, sh = false, combined = false, primaryPath = false, opticalPath = false, shadow = false;
     ~NrdContext() {
         if (mapped) constants->Unmap(0, nullptr);
         if (instance) api.destroy(*instance);
@@ -189,9 +189,34 @@ struct NrdContext {
             texture.resource = texture.owned.Get();
         }
     }
+    void SetReblurSettings(uint32_t frames) {
+        // The main SH and radiance variants share one history budget. Glass uses its own RELAX contexts.
+        nrd::ReblurSettings settings{};
+        settings.hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3;
+        settings.maxAccumulatedFrameNum = std::min(frames, nrd::REBLUR_MAX_HISTORY_FRAME_NUM);
+        settings.maxFastAccumulatedFrameNum = std::min(5u, settings.maxAccumulatedFrameNum);
+        settings.historyFixFrameNum = std::min(3u, settings.maxFastAccumulatedFrameNum - 1);
+        settings.enableAntiFirefly = false;
+        settings.diffusePrepassBlurRadius = 2.0f;
+        settings.specularPrepassBlurRadius = 4.0f;
+        settings.minBlurRadius = 0.35f;
+        settings.maxBlurRadius = 12.0f;
+        settings.lobeAngleFraction = 0.09f;
+        settings.roughnessFraction = 0.09f;
+        settings.planeDistanceSensitivity = 0.009f;
+        settings.convergenceSettings.s = 1.6f;
+        Check(api.settings(*instance, denoiserId, &settings), "Configure NRD REBLUR");
+    }
     void SetSettings(uint32_t diffuseFrames, uint32_t specularFrames, uint32_t fastFrameLimit = 0) {
         if (diffuseHistoryFrames == diffuseFrames && specularHistoryFrames == specularFrames
             && cachedFastFrameLimit == fastFrameLimit) return;
+        if (reblur) SetReblurSettings(diffuseFrames);
+        else SetRelaxSettings(diffuseFrames, specularFrames, fastFrameLimit);
+        diffuseHistoryFrames = diffuseFrames;
+        specularHistoryFrames = specularFrames;
+        cachedFastFrameLimit = fastFrameLimit;
+    }
+    void SetRelaxSettings(uint32_t diffuseFrames, uint32_t specularFrames, uint32_t fastFrameLimit) {
         nrd::RelaxSettings settings{};
         // Subpixel lamps are genuine high-radiance samples on the primary surface. The
         // separate glass paths mix secondary bounces and still benefit from outlier rejection.
@@ -221,15 +246,13 @@ struct NrdContext {
         settings.historyFixFrameNum = std::min(settings.historyFixFrameNum, shortestFast ? shortestFast - 1 : 0);
         if (combined) settings.hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3;
         Check(api.settings(*instance, denoiserId, &settings), "Configure NRD RELAX");
-        diffuseHistoryFrames = diffuseFrames;
-        specularHistoryFrames = specularFrames;
-        cachedFastFrameLimit = fastFrameLimit;
     }
     void Initialize(ID3D12Device* gpu, uint32_t w, uint32_t h, nrd::Denoiser kind,
         bool pathTracing = false, NrdContext* opticalPeer = nullptr) {
         device = gpu; width = w; height = h;
-        sh = kind == nrd::Denoiser::RELAX_DIFFUSE_SPECULAR_SH;
-        combined = sh || kind == nrd::Denoiser::RELAX_DIFFUSE_SPECULAR;
+        reblur = kind == nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR_SH || kind == nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR;
+        sh = kind == nrd::Denoiser::RELAX_DIFFUSE_SPECULAR_SH || kind == nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR_SH;
+        combined = reblur || sh || kind == nrd::Denoiser::RELAX_DIFFUSE_SPECULAR;
         shadow = kind == nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY;
         primaryPath = pathTracing && combined;
         opticalPath = pathTracing && !combined;
@@ -462,6 +485,10 @@ API int NrdExecute(NrdContext* context, ID3D12GraphicsCommandList* commands, con
     try { context->Execute(commands, *frame); return 0; }
     catch (const std::exception& e) { strncpy_s(diagnostic, e.what(), _TRUNCATE); return -2; }
     catch (...) { strcpy_s(diagnostic, "Unknown NRD dispatch error"); return -3; }
+}
+API int NrdCreateReblur(ID3D12Device* device, uint32_t width, uint32_t height, uint32_t directional, NrdContext** output) noexcept {
+    const auto kind = directional ? nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR_SH : nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR;
+    return CreateDenoiser(device, width, height, output, kind, true);
 }
 API int NrdCreatePbr(ID3D12Device* device, uint32_t width, uint32_t height, NrdContext** output) noexcept {
     return CreateDenoiser(device, width, height, output, nrd::Denoiser::RELAX_DIFFUSE_SPECULAR_SH, true);

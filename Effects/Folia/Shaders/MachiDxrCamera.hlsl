@@ -43,6 +43,8 @@ cbuffer Camera : register(b0)
     uint FogTableCount, FogReuse;
     uint FogCellOffset, SurfaceLayers, PropLayers, CenterPostDepth;
     uint ReflectionSkyStride; // 0 disabled, 1 complete hemisphere, 2 interleaved 2x2 refresh.
+    uint UseReblur, SharcCellSize, SharcCapacity;
+    float3 SharcPreviousEye;
 }
 
 // MachiDxrBackend.TraceGuides also controls which UAVs are allocated and transitioned.

@@ -47,6 +47,19 @@ internal static class ShaderCatalog
             compile(MachiDxrShaders.InlineSource(i), MachiDxrShaders.InlinePasses[i].Entry, "cs_6_5");
             compile(MachiDxrShaders.InlineSource(i, community: true), MachiDxrShaders.InlinePasses[i].Entry, "cs_6_5");
         }
+        foreach (bool community in new[] { false, true })
+        {
+            string update = MachiDxrShaders.SharcUpdateSource(community);
+            compile(update, "UpdateSharc", "cs_6_6");
+            if (!community)
+            {
+                compile(update, "ClearSharc", "cs_6_6");
+                compile(update, "ResolveSharc", "cs_6_6");
+            }
+            for (int i = 0; i < MachiDxrShaders.InlinePasses.Length; i++)
+                if (MachiDxrShaders.QueriesSharc(i))
+                    compile(MachiDxrShaders.InlineSource(i, community, sharc: true), MachiDxrShaders.InlinePasses[i].Entry, "cs_6_6");
+        }
         string resolve = MachiDxrShaders.Resolve;
         compile(resolve, "Resolve", "cs_6_0");
         compile(resolve, "ResolveRaw", "cs_6_0");

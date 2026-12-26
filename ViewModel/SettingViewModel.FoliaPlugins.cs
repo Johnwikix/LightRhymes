@@ -4,7 +4,6 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.Windows.ApplicationModel.Resources;
 using WinExSpectrumTest.Model;
 using WinExSpectrumTest.Service.FoliaPlugins;
 
@@ -25,38 +24,29 @@ public sealed record FoliaModeOptionItem(
 public partial class SettingViewModel
 {
     private long _foliaOptionsCatalogVersion = -1;
-    private bool _foliaPluginEventsAttached;
+    private string? _foliaOptionsRequestedId;
     private DispatcherQueueTimer? _foliaPrepareDebounceTimer;
-    private readonly ObservableCollection<FoliaModeOptionItem> _foliaModeOptions = [];
     private readonly ObservableCollection<FoliaPluginParameterViewModel> _foliaPluginParameterItems = [];
     private string? _foliaParamsLoadedKey;
 
     internal long FoliaOptionsCatalogVersion => _foliaOptionsCatalogVersion;
-    public ObservableCollection<FoliaModeOptionItem> FoliaModeOptions
-    {
-        get
-        {
-            EnsureFoliaPluginSubscription();
-            if (_foliaModeOptions.Count == 0)
-                RebuildFoliaModeOptions(FoliaModePluginService.Shared.Current);
-            return _foliaModeOptions;
-        }
-    }
-
+    public ObservableCollection<FoliaModeOptionItem> FoliaModeOptions { get; private set; } = [];
     public ObservableCollection<FoliaPluginParameterViewModel> FoliaPluginParameterItems => _foliaPluginParameterItems;
+    public ObservableCollection<CommunityPackageInfo> OtherFoliaModes { get; private set; } = [];
+    public ObservableCollection<CommunityPackageIssue> FoliaIssues { get; private set; } = [];
+    public CommunityPackageInfo? FoliaPluginInfo { get; private set; }
+    public bool HasFoliaPluginInfo => FoliaPluginInfo != null;
+    public bool HasFoliaIssues => FoliaIssues.Count > 0
+        || (ShowFoliaPluginDiagnostic && FoliaPluginDiagnosticSeverity != InfoBarSeverity.Informational);
+    public string FoliaCatalogStatus { get; private set; } = "";
+    public bool ShowFoliaCatalogStatus => FoliaCatalogStatus.Length > 0 && !ShowFoliaPluginDiagnostic;
 
     public int SelectedFoliaModeIndex
     {
         get
         {
-            EnsureFoliaPluginSubscription();
-            if (_foliaModeOptions.Count == 0)
-                RebuildFoliaModeOptions(FoliaModePluginService.Shared.Current);
-            string requested = _settings.RequestedFoliaLyricMode;
-            for (int i = 0; i < _foliaModeOptions.Count; i++)
-                if (string.Equals(_foliaModeOptions[i].Id, requested, StringComparison.Ordinal))
-                    return i;
-            return Math.Max(0, FindOptionIndex(FoliaSettings.DefaultLyricMode));
+            int index = FindOptionIndex(_settings.RequestedFoliaLyricMode);
+            return index >= 0 ? index : Math.Max(0, FindOptionIndex(FoliaSettings.DefaultLyricMode));
         }
     }
 
@@ -74,23 +64,16 @@ public partial class SettingViewModel
         _ => InfoBarSeverity.Error
     };
 
-    public string FoliaPluginDiagnosticTitle
+    public string FoliaPluginDiagnosticTitle => _settings.EffectiveFoliaSelection.Status switch
     {
-        get
-        {
-            var resources = new ResourceLoader();
-            return _settings.EffectiveFoliaSelection.Status switch
-            {
-                FoliaPluginSelectionStatus.Discovering => resources.GetString("FoliaPluginStatusDiscovering"),
-                FoliaPluginSelectionStatus.Preparing => resources.GetString("FoliaPluginStatusPreparing"),
-                FoliaPluginSelectionStatus.Missing => resources.GetString("FoliaPluginStatusMissing"),
-                FoliaPluginSelectionStatus.Incompatible => resources.GetString("FoliaPluginStatusIncompatible"),
-                FoliaPluginSelectionStatus.Quarantined => resources.GetString("FoliaPluginStatusQuarantined"),
-                FoliaPluginSelectionStatus.Failed => resources.GetString("FoliaPluginStatusFailed"),
-                _ => resources.GetString("FoliaPluginStatusInvalid")
-            };
-        }
-    }
+        FoliaPluginSelectionStatus.Discovering => _strings.GetString("FoliaPluginStatusDiscovering"),
+        FoliaPluginSelectionStatus.Preparing => _strings.GetString("FoliaPluginStatusPreparing"),
+        FoliaPluginSelectionStatus.Missing => _strings.GetString("FoliaPluginStatusMissing"),
+        FoliaPluginSelectionStatus.Incompatible => _strings.GetString("FoliaPluginStatusIncompatible"),
+        FoliaPluginSelectionStatus.Quarantined => _strings.GetString("FoliaPluginStatusQuarantined"),
+        FoliaPluginSelectionStatus.Failed => _strings.GetString("FoliaPluginStatusFailed"),
+        _ => _strings.GetString("FoliaPluginStatusInvalid")
+    };
 
     public string FoliaPluginDiagnosticMessage
     {
@@ -102,23 +85,10 @@ public partial class SettingViewModel
         }
     }
 
-    public string FoliaPluginMetaText
+    private void AttachFoliaCatalog()
     {
-        get
-        {
-            if (!IsCommunityFoliaMode) return "";
-            var plugin = _settings.EffectiveFoliaSelection.Plugin;
-            if (plugin is null) return _settings.RequestedFoliaLyricMode;
-            string author = string.IsNullOrWhiteSpace(plugin.Author) ? "" : $" · {plugin.Author}";
-            return $"{plugin.Id} v{plugin.Version}{author}";
-        }
-    }
-
-    private void EnsureFoliaPluginSubscription()
-    {
-        if (_foliaPluginEventsAttached || _disposed) return;
-        _foliaPluginEventsAttached = true;
         FoliaModePluginService.Shared.CatalogChanged += OnFoliaPluginCatalogChanged;
+        RebuildFoliaModeOptions(FoliaModePluginService.Shared.Current);
     }
 
     internal void FlushPendingFoliaEdits()
@@ -139,8 +109,6 @@ public partial class SettingViewModel
 
     private void DetachFoliaPluginSubscription()
     {
-        if (!_foliaPluginEventsAttached) return;
-        _foliaPluginEventsAttached = false;
         FoliaModePluginService.Shared.CatalogChanged -= OnFoliaPluginCatalogChanged;
         if (_foliaPrepareDebounceTimer is { } timer)
         {
@@ -158,7 +126,8 @@ public partial class SettingViewModel
             _dispatcher.TryEnqueue(() => OnFoliaPluginCatalogChanged(catalog));
             return;
         }
-        _settings.ResolveFoliaSelection(catalog);
+        if (App.IsExiting || !ReferenceEquals(catalog, FoliaModePluginService.Shared.Current)) return;
+        // The window manager resolves the selection before the editor receives this snapshot.
         RebuildFoliaModeOptions(catalog);
         RefreshFoliaPluginParameters();
         RebuildFoliaSceneMenuForCatalog();
@@ -168,33 +137,40 @@ public partial class SettingViewModel
 
     private int FindOptionIndex(string id)
     {
-        for (int i = 0; i < _foliaModeOptions.Count; i++)
-            if (string.Equals(_foliaModeOptions[i].Id, id, StringComparison.Ordinal))
+        for (int i = 0; i < FoliaModeOptions.Count; i++)
+            if (string.Equals(FoliaModeOptions[i].Id, id, StringComparison.Ordinal))
                 return i;
         return -1;
     }
 
     private void RebuildFoliaModeOptions(FoliaPluginCatalog catalog)
     {
-        var resources = new ResourceLoader();
-        _foliaOptionsCatalogVersion = catalog.Version;
-        _foliaModeOptions.Clear();
+        string requested = _settings.RequestedFoliaLyricMode;
+        if (_foliaOptionsCatalogVersion == catalog.Version && _foliaOptionsRequestedId == requested) return;
+        var options = new ObservableCollection<FoliaModeOptionItem>();
 
         foreach (var builtIn in FoliaSettings.BuiltInModes)
         {
-            _foliaModeOptions.Add(new FoliaModeOptionItem(
+            options.Add(new FoliaModeOptionItem(
                 builtIn.Id,
-                resources.GetString("FoliaModeName_" + builtIn.Id),
+                _strings.GetString("FoliaModeName_" + builtIn.Id),
                 IsCommunity: false,
                 FoliaPluginSelectionStatus.BuiltIn,
                 "",
                 IsSelectable: true));
         }
 
-        string communityBadge = resources.GetString("FoliaPluginBadgeCommunity");
-        string quarantinedBadge = resources.GetString("FoliaPluginBadgeQuarantined");
-        string invalidBadge = resources.GetString("FoliaPluginBadgeInvalid");
-        string incompatibleBadge = resources.GetString("FoliaPluginBadgeIncompatible");
+        string communityBadge = _strings.GetString("FoliaPluginBadgeCommunity");
+        string quarantinedBadge = _strings.GetString("FoliaPluginBadgeQuarantined");
+        string invalidBadge = _strings.GetString("FoliaPluginBadgeInvalid");
+        string incompatibleBadge = _strings.GetString("FoliaPluginBadgeIncompatible");
+        var others = new ObservableCollection<CommunityPackageInfo>();
+        var issues = new ObservableCollection<CommunityPackageIssue>();
+        foreach (var diagnostic in catalog.GlobalDiagnostics)
+            issues.Add(new(diagnostic.File, diagnostic.Message));
+
+        catalog.TryGet(requested, out var selected);
+        FoliaPluginInfo = null;
 
         foreach (var plugin in catalog.AllPlugins)
         {
@@ -205,23 +181,39 @@ public partial class SettingViewModel
                 FoliaPluginStatus.Incompatible => (FoliaPluginSelectionStatus.Incompatible, incompatibleBadge, false),
                 _ => (FoliaPluginSelectionStatus.Invalid, invalidBadge, false)
             };
-            _foliaModeOptions.Add(new FoliaModeOptionItem(
+            string name = plugin.ResolveName();
+            options.Add(new FoliaModeOptionItem(
                 plugin.Id,
-                plugin.ResolveName(),
+                name,
                 IsCommunity: true,
                 status,
                 badge,
                 selectable));
+
+            // Only the resolved folder owns the editor. A duplicate ID still needs its own diagnostic.
+            if (plugin.IsRunnable || ReferenceEquals(plugin, selected))
+            {
+                string details = CommunityPackageInfo.FormatDetails(plugin.Author, plugin.Version, plugin.Id);
+                if (ReferenceEquals(plugin, selected)) FoliaPluginInfo = new(name, details);
+                else others.Add(new(name, details));
+            }
+            else
+            {
+                var diagnostic = plugin.Diagnostics.Count == 0 ? null : plugin.Diagnostics[^1];
+                string details = diagnostic == null ? plugin.Id : $"{diagnostic.File} · {diagnostic.Message}";
+                issues.Add(new($"{plugin.FolderName} · {badge}", details,
+                    plugin.Status == FoliaPluginStatus.Quarantined
+                        ? new AsyncRelayCommand(() => RetryFoliaPackageAsync(plugin)) : null));
+            }
         }
 
         // Keep an unresolved requested community id visible in the picker so fallback never hides user intent.
-        string requested = _settings.RequestedFoliaLyricMode;
-        if (FoliaSettings.IsValidCommunityId(requested) && FindOptionIndex(requested) < 0)
+        if (FoliaSettings.IsValidCommunityId(requested) && selected is null)
         {
             string missingBadge = catalog.InitialScanCompleted
-                ? resources.GetString("FoliaPluginBadgeMissing")
-                : resources.GetString("FoliaPluginStatusDiscovering");
-            _foliaModeOptions.Add(new FoliaModeOptionItem(
+                ? _strings.GetString("FoliaPluginBadgeMissing")
+                : _strings.GetString("FoliaPluginStatusDiscovering");
+            options.Add(new FoliaModeOptionItem(
                 requested,
                 requested,
                 IsCommunity: true,
@@ -230,6 +222,21 @@ public partial class SettingViewModel
                 IsSelectable: true));
         }
 
+        _foliaOptionsCatalogVersion = catalog.Version;
+        _foliaOptionsRequestedId = requested;
+        FoliaModeOptions = options;
+        OtherFoliaModes = others;
+        FoliaIssues = issues;
+        FoliaCatalogStatus = !catalog.InitialScanCompleted ? _strings.GetString("CommunityScanning")
+            : catalog.AllPlugins.Count == 0 && issues.Count == 0 ? _strings.GetString("FoliaCommunityEmpty") : "";
+        OnPropertyChanged(nameof(FoliaModeOptions));
+        OnPropertyChanged(nameof(OtherFoliaModes));
+        OnPropertyChanged(nameof(FoliaIssues));
+        OnPropertyChanged(nameof(FoliaPluginInfo));
+        OnPropertyChanged(nameof(HasFoliaPluginInfo));
+        OnPropertyChanged(nameof(FoliaCatalogStatus));
+        OnPropertyChanged(nameof(ShowFoliaCatalogStatus));
+        OnPropertyChanged(nameof(HasFoliaIssues));
         OnPropertyChanged(nameof(SelectedFoliaModeIndex));
     }
 
@@ -334,7 +341,8 @@ public partial class SettingViewModel
         OnPropertyChanged(nameof(FoliaPluginDiagnosticSeverity));
         OnPropertyChanged(nameof(FoliaPluginDiagnosticTitle));
         OnPropertyChanged(nameof(FoliaPluginDiagnosticMessage));
-        OnPropertyChanged(nameof(FoliaPluginMetaText));
+        OnPropertyChanged(nameof(HasFoliaIssues));
+        OnPropertyChanged(nameof(ShowFoliaCatalogStatus));
         OnPropertyChanged(nameof(SelectedFoliaModeIndex));
         RetryFoliaPluginCommand.NotifyCanExecuteChanged();
     }
@@ -343,29 +351,19 @@ public partial class SettingViewModel
     private void OpenFoliaPluginFolder() => FoliaModePluginService.Shared.OpenPluginDirectory();
 
     [RelayCommand]
-    private async Task RefreshFoliaPluginsAsync()
-    {
-        await FoliaModePluginService.Shared.RefreshAsync();
-        if (_disposed) return;
-        if (_dispatcher.HasThreadAccess)
-            OnFoliaPluginCatalogChanged(FoliaModePluginService.Shared.Current);
-        else
-            _dispatcher.TryEnqueue(() => OnFoliaPluginCatalogChanged(FoliaModePluginService.Shared.Current));
-    }
+    private Task RefreshFoliaPluginsAsync() => FoliaModePluginService.Shared.RefreshAsync();
 
     [RelayCommand(CanExecute = nameof(CanUnquarantineFoliaPlugin))]
-    private async Task RetryFoliaPluginAsync()
+    private Task RetryFoliaPluginAsync() => CanUnquarantineFoliaPlugin
+        ? RetryFoliaPackageAsync(_settings.EffectiveFoliaSelection.Plugin!) : Task.CompletedTask;
+
+    private Task RetryFoliaPackageAsync(FoliaPluginDefinition plugin)
     {
-        var plugin = _settings.EffectiveFoliaSelection.Plugin;
-        if (plugin is null) return;
-        await FoliaModePluginService.Shared.RetryAsync(plugin.Id, plugin.ContentHash);
-        if (_disposed) return;
-        _dispatcher.TryEnqueue(() =>
-        {
-            if (_disposed) return;
-            _settings.ResolveFoliaSelection(FoliaModePluginService.Shared.Current, bumpActivation: true);
-            NotifyFoliaPluginState();
-        });
+        if (_disposed || App.IsExiting) return Task.CompletedTask;
+        var service = FoliaModePluginService.Shared;
+        if (!service.Current.TryGet(plugin.Id, out var current) || !ReferenceEquals(current, plugin))
+            return Task.CompletedTask;
+        return service.RetryAsync(plugin.Id, plugin.ContentHash);
     }
 
     [RelayCommand]

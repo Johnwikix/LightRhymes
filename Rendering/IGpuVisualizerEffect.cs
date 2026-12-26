@@ -29,7 +29,7 @@ internal readonly record struct GpuEffectServices(GraphicsDevice Compute, ID3D12
 
 internal enum MachiFrameStatus { None, Loading, Ready, Unsupported, Failed }
 internal enum MachiRenderStatus { Idle, Nrd, RayReconstruction, NrdFallback, Unavailable, NrdSuperResolution, Raw, RawSuperResolution }
-internal enum MachiDenoisingMode { Nrd, RayReconstruction, None }
+internal enum MachiDenoisingMode { Nrd, RayReconstruction, None, Reblur }
 
 /// <summary>The host submits the trace and returns a fresh list for denoising and composition.</summary>
 internal interface IMachiTraceSubmission
@@ -49,6 +49,9 @@ internal interface IMachiRenderEffect
     void ResetMachiHistory();
     bool HasMachiNeonPeak { get; }
     MachiRenderStatus MachiStatus { get; }
+    bool MachiConfigurationChanged => false;
+    bool MachiReblurActive => false;
+    bool MachiSharcActive => false;
     bool CanBufferMachiFrame { get; }
     bool WaitingForMachiVendorInitialization => false;
     bool TryPrepareBufferedFrame(double elapsed, int slot);

@@ -53,7 +53,7 @@ public partial class SettingViewModel
             return values switch
             {
                 (30, 75, 50, 1, 3) => 0,
-                (60, 100, 67, 1, 8) => 1,
+                (60, 100, 67, 1, 4) => 1,
                 (60, 100, 100, 2, 10) => 2,
                 _ => 3
             };
@@ -64,7 +64,7 @@ public partial class SettingViewModel
             var (rate, scale, dxrScale, samples, bounces) = value switch
             {
                 0 => (30, 75, 50, 1, 3),
-                1 => (60, 100, 67, 1, 8),
+                1 => (60, 100, 67, 1, 4),
                 _ => (60, 100, 100, 2, 10)
             };
             _applyingQuality = true;

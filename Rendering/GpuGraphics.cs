@@ -70,7 +70,8 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             var active = machiStatus == MachiRenderStatus.RayReconstruction ? ReconstructionMode.Off
                 : machi.MachiSuperResolution >= ReconstructionMode.XeSS ? machi.MachiSuperResolution : _activeMode;
             return new(_capabilities, _machiRequestedMode, active, machi.MachiUnsupportedScale, _hardwareRaytracing, machiStatus, _generationStatus,
-                    _generation?.Multiplier ?? 0, _generation?.MaxMultiplier ?? 0, _knownCapabilities);
+                _generation?.Multiplier ?? 0, _generation?.MaxMultiplier ?? 0, _knownCapabilities,
+                machi.MachiReblurActive, machi.MachiSharcActive);
         }
     }
     private ColorOutputPipelines _pipelines = null!;
@@ -581,7 +582,8 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
         var sonic = _effect as SonicGpuEffect;
         bool switchSonic = sonic?.PollCommunity() == true;
         if (switchSonic || _reconstructionDirty || _stageOwnsReconstruction != ownsReconstruction ||
-            (ownsReconstruction && _effect is IMachiRenderEffect stage && _machiDenoising != stage.RequestedMachiDenoising))
+            (ownsReconstruction && _effect is IMachiRenderEffect stage &&
+                (_machiDenoising != stage.RequestedMachiDenoising || stage.MachiConfigurationChanged)))
         {
             WaitForGpu();
             if (switchSonic) sonic!.BeginCommunitySwitch();
@@ -1015,4 +1017,5 @@ internal readonly record struct GpuSceneOptions(int RenderScalePercent, Reconstr
 /// <summary>Immutable render-thread status, marshalled to the UI only when it changes.</summary>
 internal readonly record struct ReconstructionStatus(uint Capabilities, ReconstructionMode Requested, ReconstructionMode Active, bool UnsupportedScale = false,
     bool HardwareRaytracing = false, MachiRenderStatus Machi = MachiRenderStatus.Idle, DlssGenerationStatus Generation = DlssGenerationStatus.Off,
-    int GenerationMultiplier = 0, int GenerationMaxMultiplier = 0, uint KnownCapabilities = 0);
+    int GenerationMultiplier = 0, int GenerationMaxMultiplier = 0, uint KnownCapabilities = 0,
+    bool MachiReblurActive = false, bool MachiSharcActive = false);

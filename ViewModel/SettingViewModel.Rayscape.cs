@@ -16,11 +16,6 @@ public sealed record RayscapeSceneOption(string Id, string DisplayName, string B
     public override string ToString() => DisplayName;
 }
 
-public sealed record RayscapeSceneIssue(string Title, string Details, IAsyncRelayCommand? RetryCommand)
-{
-    public bool CanRetry => RetryCommand is not null;
-}
-
 public partial class SettingViewModel
 {
     private RayscapeSceneCatalog? _rayscapeCatalog;
@@ -28,7 +23,7 @@ public partial class SettingViewModel
     private bool _updatingRayscapePicker;
 
     public ObservableCollection<RayscapeSceneOption> RayscapeSceneOptions { get; } = [];
-    public ObservableCollection<RayscapeSceneIssue> RayscapeSceneIssues { get; } = [];
+    public ObservableCollection<CommunityPackageIssue> RayscapeSceneIssues { get; } = [];
     public ObservableCollection<CommunityPackageInfo> OtherRayscapeScenes { get; private set; } = [];
     public bool IsRayscapeCatalogEmpty => _rayscapeCatalog?.Entries.Count == 0;
     public string RayscapeCatalogStatus => _strings.GetString(
@@ -36,8 +31,8 @@ public partial class SettingViewModel
     public ObservableCollection<CommunityParameterViewModel> RayscapeParameters { get; } = [];
     public bool HasRayscapeParameters => RayscapeParameters.Count > 0;
     public bool HasRayscapeSceneIssues => RayscapeSceneIssues.Count > 0;
-    public bool HasRayscapeSceneInfo => RayscapeSceneInfo.Length > 0;
-    public string RayscapeSceneInfo { get; private set; } = "";
+    public bool HasRayscapeSceneInfo => RayscapeSceneInfo != null;
+    public CommunityPackageInfo? RayscapeSceneInfo { get; private set; }
     public string RayscapeCommunityDescription { get; private set; } = "";
     internal RayscapeSceneDefinition? RayscapePreview =>
         _rayscapeCatalog != null && _rayscapeCatalog.TryGet(FoliaMachiScene, out var scene)
@@ -118,12 +113,20 @@ public partial class SettingViewModel
 
         if (catalogChanged || definitionChanged)
         {
-            // The selected community scene already has its own preview and parameter editor.
+            RayscapeSceneInfo = null;
             var others = new ObservableCollection<CommunityPackageInfo>();
             foreach (var entry in catalog.Entries)
-                if (entry.IsReady && entry.Id != selection.Definition?.Id)
-                    others.Add(new(entry.Name, $"{entry.Manifest.Author} · v{entry.Manifest.Version} · {entry.Id}"));
+            {
+                if (!entry.IsReady) continue;
+                string details = CommunityPackageInfo.FormatDetails(entry.Manifest.Author, entry.Manifest.Version, entry.Id);
+                if (entry.Id == selection.Definition?.Id)
+                    RayscapeSceneInfo = new(entry.Name, details);
+                else
+                    others.Add(new(entry.Name, details));
+            }
             OtherRayscapeScenes = others;
+            OnPropertyChanged(nameof(RayscapeSceneInfo));
+            OnPropertyChanged(nameof(HasRayscapeSceneInfo));
             OnPropertyChanged(nameof(OtherRayscapeScenes));
         }
 
@@ -136,16 +139,10 @@ public partial class SettingViewModel
         }
         finally { _updatingRayscapePicker = false; }
 
-        if (selection.Definition is { } scene)
-            RayscapeSceneInfo = $"{scene.Name} · {scene.Manifest.Author} · v{scene.Manifest.Version}\n{scene.Id}";
-        else
-            RayscapeSceneInfo = "";
         RayscapeCommunityDescription = selection.RequestedId != selection.EffectiveId
             ? string.Format(_strings.GetString("RayscapeFallback"), selection.RequestedId, CurrentMachiSceneName)
             : _strings.GetString("RayscapeInstallHint");
         OnPropertyChanged(nameof(RayscapeCommunityDescription));
-        OnPropertyChanged(nameof(RayscapeSceneInfo));
-        OnPropertyChanged(nameof(HasRayscapeSceneInfo));
         OnPropertyChanged(nameof(RayscapePreview));
         if (sceneChanged) NotifySceneSelection();
     }

@@ -44,6 +44,7 @@ struct Surface
 };
 struct Plane
 {
+    bool cachedIndirect;
     float3 position, previousPosition, normal, color, deterministic;
     float3 albedo, specularAlbedo, materialFactor;
     float hitDistance, roughness;
@@ -2090,6 +2091,10 @@ bool Scatter(Surface s, float3 samples, inout float3 direction, inout float3 thr
     return true;
 }
 
+#if MACHI_SHARC
+#include "MachiSharc.hlsl"
+#endif
+
 Plane FollowPath(float3 origin, float3 direction, float3 throughput, float bsdfPdf,
     uint3 path, uint stream, uint remaining, uint firstLightSamples, bool oceanReflect,
     bool splitIndirect, out float3 firstEmission, out float3 connectionNormal, bool presampled = false, bool cabin = false,
@@ -2145,10 +2150,22 @@ Plane FollowPath(float3 origin, float3 direction, float3 throughput, float bsdfP
             result.color += throughput * OceanVolumeRadiance(s, -direction);
         // At the budget boundary the last ray may still see a light or the sky.
         if (step == remaining) break;
-        // The light hit at this vertex belongs to direct MIS. Only the remaining
-        // incoming radiance can be reconnected to another diffuse receiver.
-        if (splitIndirect && step == 0 && hit.instance == 0 && !IsOpticalMaterial(s.material)
-            && !IsOceanMaterial(s.material) && s.roughness >= .45 && s.metal < .5 && s.wetCoverage < .1)
+        // Keep direct MIS and first-hit guides. Only replace the indirect tail on static diffuse receivers.
+        bool diffuseReceiver = step == 0 && hit.instance == 0 && !IsOpticalMaterial(s.material)
+            && !IsOceanMaterial(s.material) && s.roughness >= .45 && s.metal < .5 && s.wetCoverage < .1;
+#if MACHI_SHARC && !SHARC_UPDATE
+        [branch] if (SharcCellSize != 0 && stream == 3 && diffuseReceiver)
+        {
+            float3 cached;
+            if (SharcGetCachedRadiance(MachiGrid(), GridSurface(s, 0), cached, false))
+            {
+                result.color += throughput * cached;
+                result.cachedIndirect = true;
+                break;
+            }
+        }
+#endif
+        if (splitIndirect && diffuseReceiver)
         {
             firstEmission = result.color;
             connectionNormal = s.face;
@@ -2942,7 +2959,7 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
                     Plane sample = FollowPath(ray.origin, ray.direction, ray.weight, ray.pdf, path, specular ? 4 : 3,
                         MaxBounces - 1, 1, false, reuseDiffuse, firstEmission, connectionNormal, resample,
                         false, ray.skyWeight);
-                    if (reuseDiffuse)
+                    if (reuseDiffuse && !sample.cachedIndirect)
                         ResampleIndirect(s, view, path, probability, ray.weight, firstEmission, connectionNormal,
                             reservoirs, sample, ray.direction);
                     if (specular)
@@ -3069,7 +3086,27 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
     float transmissionToEye = PrimaryTransmission(pixel, primary, depth);
     if (writeDenoiser)
     {
-        if (writeMoments)
+        // REBLUR uses normalized distance and YCoCg. Optical signals below stay in RELAX format.
+        if (UseReblur != 0)
+        {
+            float3 parameters = float3(3, .1, 20); // nrd::ReblurHitDistanceParameters
+            float diffuseHit = REBLUR_FrontEnd_GetNormHitDist(dDistance, z, parameters, 1);
+            float specularHit = REBLUR_FrontEnd_GetNormHitDist(sDistance, z, parameters, roughness);
+            if (writeMoments)
+            {
+                float4 dSh, sSh;
+                Diffuse[pixel] = REBLUR_FrontEnd_PackSh(d / dFactor, diffuseHit, dDirection, dSh, true);
+                Specular[pixel] = REBLUR_FrontEnd_PackSh(r / sFactor, specularHit, sDirection, sSh, true);
+                DiffuseSh[pixel] = dSh;
+                SpecularSh[pixel] = sSh;
+            }
+            else
+            {
+                Diffuse[pixel] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(d / dFactor, diffuseHit, true);
+                Specular[pixel] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(r / sFactor, specularHit, true);
+            }
+        }
+        else if (writeMoments)
         {
             float4 dSh, sSh;
             Diffuse[pixel] = RELAX_FrontEnd_PackSh(d / dFactor, dDistance, dDirection, dSh, true);

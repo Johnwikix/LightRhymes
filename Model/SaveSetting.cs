@@ -60,9 +60,10 @@ namespace WinExSpectrumTest.Model
         public int FoliaMachiFocalLengthMm { get; set; } = AppSettings.MachiDefaultFocalLengthMm;
         public string FoliaMachiTimeOfDay { get; set; } = "cycle";
         public string FoliaMachiWeather { get; set; } = "auto";
+        public bool FoliaMachiSharc { get; set; } = true;
         public string FoliaMachiDenoiser { get; set; } = "auto";
         public int FoliaMachiSamplesPerPixel { get; set; } = 1;
-        public int FoliaMachiMaxBounces { get; set; } = 8;
+        public int FoliaMachiMaxBounces { get; set; } = 4;
         public bool MachiDlssFrameGeneration { get; set; }
         public int MachiDlssFrameGenerationMultiplier { get; set; } = 2;
         public bool FoliaMachiChromaticAberration { get; set; } = true;

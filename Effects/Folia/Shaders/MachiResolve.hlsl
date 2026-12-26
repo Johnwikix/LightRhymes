@@ -55,13 +55,24 @@ void Resolve(uint3 id : SV_DispatchThreadID)
         float3 diffuseColor, specularColor;
         [branch] if (DirectionalNrd == 0)
         {
-            diffuseColor = RELAX_BackEnd_UnpackRadiance(Diffuse[p]).rgb;
-            specularColor = RELAX_BackEnd_UnpackRadiance(Specular[p]).rgb;
+            diffuseColor = UseReblur != 0 ? REBLUR_BackEnd_UnpackRadianceAndNormHitDist(Diffuse[p]).rgb
+                : RELAX_BackEnd_UnpackRadiance(Diffuse[p]).rgb;
+            specularColor = UseReblur != 0 ? REBLUR_BackEnd_UnpackRadianceAndNormHitDist(Specular[p]).rgb
+                : RELAX_BackEnd_UnpackRadiance(Specular[p]).rgb;
         }
         else
         {
-            NRD_SG diffuse = RELAX_BackEnd_UnpackSh(Diffuse[p], DiffuseSh[p].xyz);
-            NRD_SG specular = RELAX_BackEnd_UnpackSh(Specular[p], SpecularSh[p].xyz);
+            NRD_SG diffuse, specular;
+            if (UseReblur != 0)
+            {
+                diffuse = REBLUR_BackEnd_UnpackSh(Diffuse[p], DiffuseSh[p].xyz);
+                specular = REBLUR_BackEnd_UnpackSh(Specular[p], SpecularSh[p].xyz);
+            }
+            else
+            {
+                diffuse = RELAX_BackEnd_UnpackSh(Diffuse[p], DiffuseSh[p].xyz);
+                specular = RELAX_BackEnd_UnpackSh(Specular[p], SpecularSh[p].xyz);
+            }
             diffuseColor = NRD_SG_ExtractColor(diffuse);
             specularColor = NRD_SG_ExtractColor(specular);
             if (TraceGuideMode == NrdSuperResolutionGuides)

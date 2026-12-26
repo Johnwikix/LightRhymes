@@ -295,13 +295,19 @@ public partial class SettingViewModel
         set { if (_isInitialized && (uint)value < (uint)FoliaMachiWeathers.Length) FoliaMachiWeather = FoliaMachiWeathers[value]; }
     }
 
+    public bool FoliaMachiSharc
+    {
+        get => _settings.FoliaMachiSharc;
+        set => _settings.FoliaMachiSharc = value;
+    }
+
     public int FoliaMachiDenoiserIndex
     {
-        get => _settings.FoliaMachiDenoiser switch { "nrd" => 1, "dlss-rr" => 2, "none" => 3, _ => 0 };
+        get => _settings.FoliaMachiDenoiser switch { "reblur" => 1, "nrd" => 2, "dlss-rr" => 3, "none" => 4, _ => 0 };
         set
         {
-            if (_isInitialized && value is >= 0 and <= 3)
-                _settings.FoliaMachiDenoiser = value switch { 1 => "nrd", 2 => "dlss-rr", 3 => "none", _ => "auto" };
+            if (_isInitialized && value is >= 0 and <= 4)
+                _settings.FoliaMachiDenoiser = value switch { 1 => "reblur", 2 => "nrd", 3 => "dlss-rr", 4 => "none", _ => "auto" };
         }
     }
 
@@ -505,8 +511,9 @@ public partial class SettingViewModel
                     Rendering.MachiRenderStatus.Unavailable => "MachiStageFailed",
                     _ => "MachiDxrAvailable"
                 };
-            string message = _strings.GetString(key);
-            return upscaler == null ? message : string.Format(CultureInfo.CurrentCulture, message, upscaler);
+            string nrd = status.MachiReblurActive ? "NRD REBLUR" : "NRD RELAX";
+            string message = string.Format(CultureInfo.CurrentCulture, _strings.GetString(key), upscaler, nrd);
+            return status.MachiSharcActive ? message + " · SHaRC" : message;
         }
     }
 
@@ -597,6 +604,7 @@ public partial class SettingViewModel
         OnPropertyChanged(nameof(FoliaMachiMotion));
         OnPropertyChanged(nameof(FoliaMachiFocalLengthMm));
         OnPropertyChanged(nameof(FoliaMachiDenoiserIndex));
+        OnPropertyChanged(nameof(FoliaMachiSharc));
         OnPropertyChanged(nameof(FoliaMachiSamplesPerPixel));
         OnPropertyChanged(nameof(FoliaMachiMaxBounces));
         OnPropertyChanged(nameof(MachiDlssFrameGeneration));

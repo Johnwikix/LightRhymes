@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace WinExSpectrumTest.Rendering;
 
-/// <summary>Declares the NRD RELAX and SIGMA dispatch adapter and its borrowed-resource frame contract.</summary>
+/// <summary>Declares the NRD REBLUR, RELAX and SIGMA dispatch adapter and its borrowed-resource frame contract.</summary>
 internal static unsafe partial class NativeNrd
 {
     [StructLayout(LayoutKind.Sequential)]
@@ -31,6 +31,8 @@ internal static unsafe partial class NativeNrd
     internal static partial nint Diagnostic();
     [LibraryImport("Spectrum.Reconstruction", EntryPoint = "NrdCreate")]
     internal static partial int Create(nint device, uint width, uint height, out nint context);
+    [LibraryImport("Spectrum.Reconstruction", EntryPoint = "NrdCreateReblur")]
+    internal static partial int CreateReblur(nint device, uint width, uint height, uint directional, out nint context);
     [LibraryImport("Spectrum.Reconstruction", EntryPoint = "NrdCreatePbr")]
     internal static partial int CreatePbr(nint device, uint width, uint height, out nint context);
     [LibraryImport("Spectrum.Reconstruction", EntryPoint = "NrdCreatePbrRadiance")]

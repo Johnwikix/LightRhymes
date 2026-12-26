@@ -131,8 +131,8 @@ internal sealed unsafe partial class MachiDxrBackend
         return passes.ToArray();
     }
 
-    private static string TracePipelineKey(string pass, int index, bool community) =>
-        $"Machi/Trace/root-v28/materials-v4/{(community ? "point-lights-v1" : "area-lights-v3")}/optical-queue-v2/triangle-info-v4/beam-fog-v1/reflection-sky-v2/{pass}/{index}";
+    private static string TracePipelineKey(string pass, int index, bool community, bool sharc) =>
+        $"Machi/Trace/root-v29/materials-v4/sharc-{sharc}/{(community ? "point-lights-v1" : "area-lights-v3")}/optical-queue-v2/triangle-info-v4/beam-fog-v1/reflection-sky-v2/{pass}/{index}";
 
     private static bool IsUnsupportedDriverError(SharpGenException error) =>
         error.HResult is unchecked((int)0x80070057) or unchecked((int)0x80004001) or unchecked((int)0x887A0004);
@@ -155,7 +155,10 @@ internal sealed unsafe partial class MachiDxrBackend
                 Root(RootParameterType.UnorderedAccessView, TraceOutputs + 2),
                 Table(DescriptorRangeType.ShaderResourceView, 2, 9),
                 Root(RootParameterType.ShaderResourceView, 11),
-                Table(DescriptorRangeType.ShaderResourceView, 1, 12)
+                Table(DescriptorRangeType.ShaderResourceView, 1, 12),
+                Root(RootParameterType.UnorderedAccessView, 40),
+                Root(RootParameterType.UnorderedAccessView, 41),
+                Root(RootParameterType.UnorderedAccessView, 42)
             ],
             [new StaticSamplerDescription(0, Filter.MinMagMipLinear, TextureAddressMode.Clamp, TextureAddressMode.Clamp,
                 TextureAddressMode.Clamp, 0, 1, ComparisonFunction.Never, StaticBorderColor.TransparentBlack,
@@ -166,6 +169,11 @@ internal sealed unsafe partial class MachiDxrBackend
              new StaticSamplerDescription(2, Filter.MinMagMipLinear, TextureAddressMode.Wrap, TextureAddressMode.Clamp,
                 TextureAddressMode.Clamp, 0, 1, ComparisonFunction.Never, StaticBorderColor.TransparentBlack,
                 0, float.MaxValue, ShaderVisibility.All, 0)]));
+
+    private static bool CanUseSharc(ID3D12Device device) =>
+        device.CheckHighestShaderModel(ShaderModel.Model6_6) >= ShaderModel.Model6_6 &&
+        device.CheckFeatureSupport<FeatureDataD3D12Options1>(Vortice.Direct3D12.Feature.Options1).Int64ShaderOps &&
+        device.CheckFeatureSupport<FeatureDataD3D12Options4>(Vortice.Direct3D12.Feature.Options4).Native16BitShaderOpsSupported;
 
     private static RootParameter1 Root(RootParameterType type, uint register) =>
         new(type, new RootDescriptor1(register, 0), ShaderVisibility.All);
@@ -232,11 +240,13 @@ internal sealed unsafe partial class MachiDxrBackend
                 {
                     bool community = hint.SceneId.StartsWith("community.", StringComparison.Ordinal);
                     var denoising = Rayscape.RayscapeGpuEffect.ResolveMachiDenoising(hint.Denoiser);
+                    bool supportsSharc = CanUseSharc(device);
                     int[] passes = PriorityInlinePasses(
                         hint.SceneId, denoising, hint.SamplesPerPixel, hint.SuperResolution, vendorId == 0x10DE);
                     foreach (int index in passes)
                     {
                         int passIndex = index;
+                        bool sharc = supportsSharc && MachiDxrShaders.QueriesSharc(index);
                         work.Add(() =>
                         {
                             try
@@ -247,8 +257,8 @@ internal sealed unsafe partial class MachiDxrBackend
                                     new ComputePipelineStateDescription
                                     {
                                         RootSignature = traceRoot,
-                                        ComputeShader = ShaderCompiler.Compile(MachiDxrShaders.InlineSource(passIndex, community), pass, "cs_6_5")
-                                    }, TracePipelineKey(pass, passIndex, community), cacheGeneration);
+                                        ComputeShader = ShaderCompiler.Compile(MachiDxrShaders.InlineSource(passIndex, community, sharc), pass, sharc ? "cs_6_6" : "cs_6_5")
+                                    }, TracePipelineKey(pass, passIndex, community, sharc), cacheGeneration);
                             }
                             catch (SharpGenException error) when (IsUnsupportedDriverError(error))
                             {
@@ -331,6 +341,20 @@ internal sealed unsafe partial class MachiDxrBackend
         internal readonly DispatchRaysDescription FogDispatch;
         internal readonly DispatchRaysDescription BeamFogDispatch;
         internal bool UsesInlineTraversal => _inlinePasses != null;
+        internal bool SupportsSharc => UsesInlineTraversal && ResolveSharc != null;
+        internal readonly ID3D12PipelineState? ClearSharc, UpdateSharc, ResolveSharc;
+
+        private ID3D12PipelineState CreateSharcPass(ID3D12Device5 device, string entry)
+        {
+            bool community = _community && entry == "UpdateSharc";
+            string source = MachiDxrShaders.SharcUpdateSource(community);
+            return Keep(GpuPipelineCache.CreateBackgroundCompute(device,
+                new ComputePipelineStateDescription
+                {
+                    RootSignature = TraceRoot,
+                    ComputeShader = ShaderCompiler.Compile(source, entry, "cs_6_6")
+                }, TracePipelineKey(entry, -1, community, true), _cacheGeneration));
+        }
 
         internal TracePipeline(ID3D12Device5 device, long? cacheGeneration = null, int[]? priorityPasses = null,
             bool community = false)
@@ -344,7 +368,26 @@ internal sealed unsafe partial class MachiDxrBackend
                 if (options.RaytracingTier >= RaytracingTier.Tier1_1 &&
                     device.CheckHighestShaderModel(ShaderModel.Model6_5) >= ShaderModel.Model6_5)
                 {
+                    if (CanUseSharc(device))
+                    {
+                        try
+                        {
+                            ClearSharc = CreateSharcPass(device, "ClearSharc");
+                            UpdateSharc = CreateSharcPass(device, "UpdateSharc");
+                            ResolveSharc = CreateSharcPass(device, "ResolveSharc");
+                        }
+                        catch (Exception error) when (error is SharpGenException or InvalidOperationException)
+                        {
+                            AppLog.Caught(error, "SHaRC unavailable, using ordinary path tracing");
+                        }
+                    }
                     _inlinePasses = TryCreateInlinePasses(device, _cacheGeneration, priorityPasses);
+                    if (_inlinePasses == null && ResolveSharc != null)
+                    {
+                        // A driver may support the grid passes but reject 64-bit atomics in a tracing shader.
+                        ResolveSharc = null;
+                        _inlinePasses = TryCreateInlinePasses(device, _cacheGeneration, priorityPasses);
+                    }
                     if (_inlinePasses != null)
                     {
                         _inlineDevice = device.QueryInterface<ID3D12Device5>();
@@ -448,12 +491,13 @@ internal sealed unsafe partial class MachiDxrBackend
             int index, long cacheGeneration)
         {
             string pass = MachiDxrShaders.InlinePasses[index].Entry;
+            bool sharc = ResolveSharc != null && MachiDxrShaders.QueriesSharc(index);
             var description = new ComputePipelineStateDescription
             {
                 RootSignature = root,
-                ComputeShader = ShaderCompiler.Compile(MachiDxrShaders.InlineSource(index, _community), pass, "cs_6_5")
+                ComputeShader = ShaderCompiler.Compile(MachiDxrShaders.InlineSource(index, _community, sharc), pass, sharc ? "cs_6_6" : "cs_6_5")
             };
-            return GpuPipelineCache.CreateBackgroundCompute(device, description, TracePipelineKey(pass, index, _community), cacheGeneration);
+            return GpuPipelineCache.CreateBackgroundCompute(device, description, TracePipelineKey(pass, index, _community, sharc), cacheGeneration);
         }
 
         private (ID3D12PipelineState Pipeline, int Resolved)? BuildInlinePassWithFallback(

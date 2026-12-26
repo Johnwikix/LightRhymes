@@ -79,7 +79,9 @@ internal static partial class ShaderCompiler
     internal static string Key(string source, string entry, string profile)
         => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             (UsesDxc(profile) ? "dxc-1.9.2609.5/O3/HV2021/cache-v1\n" : "d3dcompiler47/O3/cache-v1\n") +
-            profile + "\n" + entry + "\n" + source)));
+            (Native16(source) ? "-enable-16bit-types\n" : "") + profile + "\n" + entry + "\n" + source)));
+
+    private static bool Native16(string source) => source.StartsWith("#define MACHI_SHARC 1\n", StringComparison.Ordinal);
 
     private static bool UsesDxc(string profile) => profile.Contains("_6_", StringComparison.Ordinal);
 
@@ -159,6 +161,7 @@ internal static partial class ShaderCompiler
                 start.ArgumentList.Add("-E");
                 start.ArgumentList.Add(entry);
             }
+            if (Native16(source)) start.ArgumentList.Add("-enable-16bit-types");
             start.ArgumentList.Add(input);
             using var process = Process.Start(start) ?? throw new InvalidOperationException("DXC failed to start.");
             string errors = process.StandardError.ReadToEnd();

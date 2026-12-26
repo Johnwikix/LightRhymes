@@ -233,6 +233,7 @@ namespace WinExSpectrumTest.Service
                 runtime.FoliaMachiCamera = settings.FoliaMachiCamera;
                 runtime.FoliaMachiMotion = settings.FoliaMachiMotion;
                 runtime.FoliaMachiFocalLengthMm = settings.FoliaMachiFocalLengthMm;
+                runtime.FoliaMachiSharc = settings.FoliaMachiSharc;
                 runtime.FoliaMachiDenoiser = settings.FoliaMachiDenoiser;
                 runtime.FoliaMachiSamplesPerPixel = settings.FoliaMachiSamplesPerPixel;
                 runtime.FoliaMachiMaxBounces = settings.FoliaMachiMaxBounces;
@@ -388,6 +389,7 @@ namespace WinExSpectrumTest.Service
                 FoliaMachiCamera = runtime.FoliaMachiCamera,
                 FoliaMachiMotion = runtime.FoliaMachiMotion,
                 FoliaMachiFocalLengthMm = runtime.FoliaMachiFocalLengthMm,
+                FoliaMachiSharc = runtime.FoliaMachiSharc,
                 FoliaMachiDenoiser = runtime.FoliaMachiDenoiser,
                 FoliaMachiSamplesPerPixel = runtime.FoliaMachiSamplesPerPixel,
                 FoliaMachiMaxBounces = runtime.FoliaMachiMaxBounces,

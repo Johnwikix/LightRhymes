@@ -162,9 +162,10 @@ namespace WinExSpectrumTest.Model
         public string FoliaMachiTimeOfDay { get => _foliaMachiTimeOfDay; set => Set(ref _foliaMachiTimeOfDay, value is "auto" or "day" or "dusk" or "night" ? value : "cycle"); }
         private string _foliaMachiWeather = "auto";
         public string FoliaMachiWeather { get => _foliaMachiWeather; set => Set(ref _foliaMachiWeather, value is "clear" or "rain" or "snow" or "fog" ? value : "auto"); }
+        private bool _foliaMachiSharc = true;
         private string _foliaMachiDenoiser = "auto";
         public const int MachiSamplesPerPixelLimit = 16, MachiBounceLimit = 32;
-        private int _foliaMachiSamplesPerPixel = 1, _foliaMachiMaxBounces = 8;
+        private int _foliaMachiSamplesPerPixel = 1, _foliaMachiMaxBounces = 4;
         public int FoliaMachiSamplesPerPixel { get => _foliaMachiSamplesPerPixel; set => Set(ref _foliaMachiSamplesPerPixel, Math.Clamp(value, 1, MachiSamplesPerPixelLimit)); }
         public int FoliaMachiMaxBounces { get => _foliaMachiMaxBounces; set => Set(ref _foliaMachiMaxBounces, Math.Clamp(value, 1, MachiBounceLimit)); }
         private string _foliaMachiCamera = "cinematic";
@@ -174,7 +175,8 @@ namespace WinExSpectrumTest.Model
             set => Set(ref _foliaMachiCamera, value is "classic" ? "classic" : "cinematic");
         }
         public bool FoliaMachiMotion { get => _foliaMachiMotion; set => Set(ref _foliaMachiMotion, value); }
-        public string FoliaMachiDenoiser { get => _foliaMachiDenoiser; set => Set(ref _foliaMachiDenoiser, value is "dlss-rr" or "none" or "nrd" ? value : "auto"); }
+        public bool FoliaMachiSharc { get => _foliaMachiSharc; set => Set(ref _foliaMachiSharc, value); }
+        public string FoliaMachiDenoiser { get => _foliaMachiDenoiser; set => Set(ref _foliaMachiDenoiser, value is "dlss-rr" or "none" or "nrd" or "reblur" ? value : "auto"); }
         private bool _machiDlssFrameGeneration;
         public bool MachiDlssFrameGeneration { get => _machiDlssFrameGeneration; set => Set(ref _machiDlssFrameGeneration, value); }
         private int _machiDlssFrameGenerationMultiplier = 2;

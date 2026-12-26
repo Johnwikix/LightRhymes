@@ -718,6 +718,7 @@ namespace WinExSpectrumTest.ViewModel
             _isInitialized = true;
             _settingsSaveTimer.Tick += OnSaveSettingsTick;
             _settings.Changed += OnSettingsChanged;
+            AttachFoliaCatalog();
             AttachRayscapeCatalog();
             Service.SonicModes.SonicModeService.Shared.CatalogChanged += OnSonicCatalogChanged;
             _settings.SonicRuntimeMessageChanged += OnSonicRuntimeMessageChanged;
@@ -889,7 +890,7 @@ namespace WinExSpectrumTest.ViewModel
                 if (GetFoliaComboIndexProperty(name) is { } indexProperty)
                     OnPropertyChanged(indexProperty);
                 if (name is nameof(AppSettings.FoliaMachiGpuQualityOverride) or nameof(AppSettings.FoliaMachiGpuQuality)
-                    or nameof(AppSettings.FoliaMachiDenoiser))
+                    or nameof(AppSettings.FoliaMachiDenoiser) or nameof(AppSettings.FoliaMachiSharc))
                 {
                     OnPropertyChanged(nameof(MachiRendererStatus));
                     OnPropertyChanged(nameof(GpuReconstructionStatus));

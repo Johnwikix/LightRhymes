@@ -26,11 +26,6 @@ public sealed class SonicOption
     public override string ToString() => Name;
 }
 
-public sealed record SonicIssue(string Title, string Details, IAsyncRelayCommand? Retry)
-{
-    public bool CanRetry => Retry != null;
-}
-
 public sealed class SonicPartEditor
 {
     public required string Title { get; init; }
@@ -76,7 +71,7 @@ public partial class SettingViewModel
     public ObservableCollection<SonicOption> SonicSceneOptions { get; private set; } = [];
     public ObservableCollection<SonicOption> SonicLayerOptions { get; private set; } = [];
     public ObservableCollection<CommunityPackageInfo> SonicCommunityPlugins { get; private set; } = [];
-    public ObservableCollection<SonicIssue> SonicIssues { get; private set; } = [];
+    public ObservableCollection<CommunityPackageIssue> SonicIssues { get; private set; } = [];
     public bool HasSonicIssues => SonicIssues.Count > 0;
     public bool IsSonicCatalogEmpty => _sonicCatalog?.Entries.Count == 0;
     public string SonicCatalogStatus => _strings.GetString(
@@ -193,7 +188,7 @@ public partial class SettingViewModel
     private void UpdateSonicCommunity(SonicCatalog catalog)
     {
         var plugins = new ObservableCollection<CommunityPackageInfo>();
-        var issues = new ObservableCollection<SonicIssue>();
+        var issues = new ObservableCollection<CommunityPackageIssue>();
         foreach (var entry in catalog.Entries)
         {
             // Only the pickers can offer a previous working version when the installed one fails.
@@ -201,7 +196,8 @@ public partial class SettingViewModel
             {
                 var manifest = installed.Manifest;
                 string kind = _strings.GetString(manifest.Kind == "scene" ? "SonicScene" : "SonicLayer");
-                plugins.Add(new(manifest.Name, $"{kind} · {manifest.Author} · v{manifest.Version} · {entry.Id}"));
+                string details = CommunityPackageInfo.FormatDetails(manifest.Author, manifest.Version, entry.Id);
+                plugins.Add(new(manifest.Name, $"{kind} · {details}"));
             }
             if (entry.Diagnostic.Length != 0)
             {

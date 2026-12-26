@@ -362,7 +362,6 @@ public partial class SettingViewModel
 
     private MenuModel[] CreateFoliaSceneMenu()
     {
-        EnsureFoliaPluginSubscription();
         string lyricMode = _settings.EffectiveFoliaSelection.EffectiveId;
         var items = new List<MenuModel>(FoliaSettings.LyricModes.Length + 8);
         for (int i = 0; i < FoliaSettings.LyricModes.Length; i++)

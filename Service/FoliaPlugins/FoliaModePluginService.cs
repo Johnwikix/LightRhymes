@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
@@ -352,7 +353,7 @@ internal sealed class FoliaModePluginService : IAsyncDisposable
             if (result.DirectoryUnavailable)
             {
                 // Preserve existing catalog when root is temporarily inaccessible.
-                if (forcePublish || !previous.InitialScanCompleted)
+                if (forcePublish || !previous.DirectoryUnavailable || !previous.GlobalDiagnostics.SequenceEqual(result.GlobalDiagnostics))
                 {
                     var keep = new FoliaPluginCatalog(
                         Interlocked.Increment(ref _catalogVersion),
@@ -374,14 +375,18 @@ internal sealed class FoliaModePluginService : IAsyncDisposable
                     byId[p.Id] = p;
             }
 
-            bool changed = forcePublish || !previous.InitialScanCompleted || previous.AllPlugins.Count != result.Plugins.Count;
+            // A folder error can appear or clear without changing any runnable plugin.
+            bool changed = forcePublish || !previous.InitialScanCompleted || previous.DirectoryUnavailable
+                || previous.AllPlugins.Count != result.Plugins.Count
+                || !previous.GlobalDiagnostics.SequenceEqual(result.GlobalDiagnostics);
             if (!changed)
             {
                 for (int i = 0; i < result.Plugins.Count; i++)
                 {
                     var a = previous.AllPlugins[i];
                     var b = result.Plugins[i];
-                    if (a.Id != b.Id || a.ContentHash != b.ContentHash || a.Status != b.Status || a.DirectoryPath != b.DirectoryPath)
+                    if (a.Id != b.Id || a.ContentHash != b.ContentHash || a.Status != b.Status || a.DirectoryPath != b.DirectoryPath
+                        || !a.Diagnostics.SequenceEqual(b.Diagnostics))
                     {
                         changed = true;
                         break;

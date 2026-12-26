@@ -470,6 +470,8 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaMachiSamplesPerPixel.Description" xml:space="preserve"><value>Lighting samples per rendered pixel per frame. Higher values reduce noise.</value></data>
   <data name="FoliaMachiMaxBounces.Header" xml:space="preserve"><value>Maximum bounces</value></data>
   <data name="FoliaMachiMaxBounces.Description" xml:space="preserve"><value>Reflections or refractions allowed per light path. Higher values capture more indirect light.</value></data>
+  <data name="FoliaMachiSharc.Header" xml:space="preserve"><value>SHaRC radiance cache</value></data>
+  <data name="FoliaMachiSharc.Description" xml:space="preserve"><value>Reuse indirect lighting on supported GPUs. Uses about 40 MiB of additional video memory.</value></data>
   <data name="FoliaMachiDenoiser.Header" xml:space="preserve"><value>Path tracing denoiser</value></data>
   <data name="FoliaMachiDenoiserAuto.Content" xml:space="preserve"><value>Auto (prefer DLSS RR)</value></data>
   <data name="FoliaMachiDenoiserNone.Content" xml:space="preserve"><value>No denoising</value></data>
@@ -506,8 +508,8 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaMachiAntiAliasing.Header" xml:space="preserve"><value>Anti-aliasing</value></data>
   <data name="FoliaMachiAntiAliasing.Description" xml:space="preserve"><value>Applies with NRD or no denoising. Auto picks a supported upscaler for your GPU. If upscaling is unavailable, FXAA is used.</value></data>
   <data name="FoliaMachiAntiAliasingAuto.Content" xml:space="preserve"><value>Auto (GPU upscaling)</value></data>
-  <data name="MachiNrdSuperResolutionActive" xml:space="preserve"><value>Hardware path tracing with NRD denoising and {0} is active.</value></data>
-  <data name="MachiRrFallbackSuperResolution" xml:space="preserve"><value>DLSS Ray Reconstruction is unavailable. NRD and {0} are active.</value></data>
+  <data name="MachiNrdSuperResolutionActive" xml:space="preserve"><value>Hardware path tracing with {1} denoising and {0} is active.</value></data>
+  <data name="MachiRrFallbackSuperResolution" xml:space="preserve"><value>DLSS Ray Reconstruction is unavailable. {1} and {0} are active.</value></data>
   <data name="MachiSceneAuto.Content" xml:space="preserve"><value>Choose by song</value></data>
   <data name="MachiSceneKonbini.Content" xml:space="preserve"><value>Convenience store</value></data>
   <data name="MachiSceneStation.Content" xml:space="preserve"><value>Gas station</value></data>
@@ -523,9 +525,9 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="MachiCapabilityPending" xml:space="preserve"><value>Rayscape requires a GPU with DXR support.</value></data>
   <data name="MachiRequiresDxr" xml:space="preserve"><value>This GPU does not support DXR, so the Rayscape stage is unavailable. You can still enable bottom subtitles in General.</value></data>
   <data name="MachiDxrAvailable" xml:space="preserve"><value>Hardware ray tracing is available.</value></data>
-  <data name="MachiNrdActive" xml:space="preserve"><value>Hardware path tracing with NRD is active.</value></data>
+  <data name="MachiNrdActive" xml:space="preserve"><value>Hardware path tracing with {1} is active.</value></data>
   <data name="MachiRrActive" xml:space="preserve"><value>Hardware path tracing with DLSS Ray Reconstruction is active.</value></data>
-  <data name="MachiRrFallback" xml:space="preserve"><value>DLSS Ray Reconstruction is unavailable. NRD is active.</value></data>
+  <data name="MachiRrFallback" xml:space="preserve"><value>DLSS Ray Reconstruction is unavailable. {1} is active.</value></data>
   <data name="MachiStageFailed" xml:space="preserve"><value>The Rayscape stage could not start. Switch scenes or effects to retry. You can still enable bottom subtitles in General.</value></data>
   <data name="MachiFrameLoading" xml:space="preserve"><value>Rendering the Rayscape scene…</value></data>
   <data name="MachiFrameFailed" xml:space="preserve"><value>Rayscape could not render. Switch scenes or effects to retry.</value></data>
@@ -971,7 +973,9 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="SearchDxr" xml:space="preserve"><value>Ray tracing · DXR · Denoiser · Sampling · Bounces</value></data>
   <data name="SearchRendering" xml:space="preserve"><value>Anti-aliasing · Render scale · DLSS · FSR · XeSS</value></data>
   <data name="SearchFoliaMotion" xml:space="preserve"><value>Folia · Audio response · Camera motion</value></data>
-  <data name="FoliaCommunitySettings.Description" xml:space="preserve"><value>Hot-reloadable lyric mode plugins from your local plugin folder.</value></data>
+  <data name="FoliaCommunitySettings.Description" xml:space="preserve"><value>Copy trusted lyric mode folders here, then select a mode above.</value></data>
+  <data name="FoliaCommunityEmpty" xml:space="preserve"><value>No community lyric modes found. Add a mode folder, then select Refresh.</value></data>
+  <data name="SearchFoliaCommunity" xml:space="preserve"><value>Community lyric modes</value></data>
   <data name="FoliaCommunitySettings.Header" xml:space="preserve"><value>Community lyric modes</value></data>
   <data name="FoliaPluginBadgeCommunity" xml:space="preserve"><value>Community</value></data>
   <data name="FoliaPluginBadgeIncompatible" xml:space="preserve"><value>Incompatible</value></data>
@@ -982,7 +986,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaPluginOpenFolder.Content" xml:space="preserve"><value>Open folder</value></data>
   <data name="FoliaPluginRefresh.Content" xml:space="preserve"><value>Refresh</value></data>
   <data name="FoliaPluginResetParams.Content" xml:space="preserve"><value>Reset parameters</value></data>
-  <data name="FoliaPluginRetry.Content" xml:space="preserve"><value>Retry plugin</value></data>
+  <data name="CommunityRetry.Content" xml:space="preserve"><value>Remove from quarantine and retry</value></data>
   <data name="FoliaPluginStatusDiscovering" xml:space="preserve"><value>Loading community modes…</value></data>
   <data name="FoliaPluginStatusFailed" xml:space="preserve"><value>Community mode failed to run</value></data>
   <data name="FoliaPluginStatusIncompatible" xml:space="preserve"><value>Incompatible community mode</value></data>
@@ -991,7 +995,6 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="FoliaPluginStatusPreparing" xml:space="preserve"><value>Preparing community mode…</value></data>
   <data name="FoliaPluginStatusQuarantined" xml:space="preserve"><value>Community mode disabled after failure</value></data>
   <data name="RayscapeCommunitySettings.Header" xml:space="preserve"><value>Community scenes</value></data>
-  <data name="RayscapeRetry.Content" xml:space="preserve"><value>Retry scene</value></data>
   <data name="RayscapeInstallHint" xml:space="preserve"><value>Copy each complete scene folder here, then select it above.</value></data>
   <data name="RayscapeFallback" xml:space="preserve"><value>{0} is unavailable. Showing {1} until the scene is available again.</value></data>
   <data name="CommunityScanning" xml:space="preserve"><value>Scanning</value></data>

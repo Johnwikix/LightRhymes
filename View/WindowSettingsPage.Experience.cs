@@ -178,10 +178,11 @@ public sealed partial class WindowSettingsPage
             AddSearchEntries(4, "Environment", "Location", "Board", "Camera", "Dxr");
             _search[_resources.GetString("SearchRendering")] = (0, "RenderExpander");
             _search[_resources.GetString("SearchFoliaMotion")] = (3, "FoliaAudioResponseCard");
+            _search[_resources.GetString("SearchFoliaCommunity")] = (3, nameof(FoliaCommunityModeSettings));
             foreach (var mode in Model.FoliaSettings.LyricModes)
                 _search[_resources.GetString("FoliaModeName_" + mode)] = (3, "FoliaLyricsModeCard");
             foreach (var plugin in Service.FoliaPlugins.FoliaModePluginService.Shared.Current.AllPlugins)
-                _search[plugin.ResolveName()] = (3, "FoliaLyricsModeCard");
+                _search[plugin.ResolveName()] = (3, plugin.IsRunnable ? nameof(FoliaLyricsModeCard) : nameof(FoliaCommunityModeSettings));
             _search[_resources.GetString("SearchRayscapeCommunity")] = (4, "RayscapeCommunitySettings");
             foreach (var scene in scenes.Entries)
                 _search.TryAdd(scene.Name, (4, scene.IsReady ? "RayscapeSceneCard" : "RayscapeCommunitySettings"));

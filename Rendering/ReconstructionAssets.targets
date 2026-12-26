@@ -11,6 +11,8 @@
     <Content Include="$(ReconstructionRoot)External\Upscalers\NOTICE.txt" Link="Licenses\Graphics-NOTICE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="$(ReconstructionRoot)External\SHARC\*.h" LogicalName="Spectrum.SHaRC.%(Filename).hlsli" />
+    <Content Include="$(ReconstructionRoot)External\SHARC\License.md" Link="Licenses\SHaRC.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <EmbeddedResource Include="$(ReconstructionRoot)External\RTXPT\*.hlsli" LogicalName="Spectrum.RTXPT.%(Filename).hlsli" />
     <Content Include="$(ReconstructionRoot)External\RTXPT\LICENSE.txt" Link="Licenses\RTXPT.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <EmbeddedResource Include="$(ReconstructionRoot)External\NRD\Shaders\*.hlsli" LogicalName="Spectrum.NRD.%(Filename).hlsli" />
