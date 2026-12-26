@@ -32,6 +32,8 @@ public partial class SettingViewModel
             if (id == FoliaGpuEffect.EffectId) return name + " · " + CurrentFoliaModeName;
             if (id == RayscapeGpuEffect.EffectId) return name + " · " + CurrentMachiSceneName;
             if (id == SonicTopographyEffect.EffectId) return SonicSceneMenuTitle;
+            if (id == EffectRegistry.VideoEffectId && _settings.VideoPath.Length > 0)
+                return name + " · " + System.IO.Path.GetFileName(_settings.VideoPath);
             return name;
         }
     }
@@ -418,6 +420,7 @@ public partial class SettingViewModel
         SonicTopographyEffect.EffectId => "\uE9D2",
         FoliaGpuEffect.EffectId => "\uE71D",
         RayscapeGpuEffect.EffectId => "\uE706",
+        EffectRegistry.VideoEffectId => "\uE714",
         _ => "\uE71D"
     };
 }

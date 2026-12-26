@@ -176,6 +176,7 @@ public sealed partial class WindowSettingsPage
             }
             AddSearchEntries(3, "FoliaTheme");
             AddSearchEntries(4, "Environment", "Location", "Board", "Camera", "Dxr");
+            AddSearchEntries(5, "VideoLibrary");
             _search[_resources.GetString("SearchRendering")] = (0, "RenderExpander");
             _search[_resources.GetString("SearchFoliaMotion")] = (3, "FoliaAudioResponseCard");
             _search[_resources.GetString("SearchFoliaCommunity")] = (3, nameof(FoliaCommunityModeSettings));

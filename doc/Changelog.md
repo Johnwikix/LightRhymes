@@ -2,6 +2,12 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-26 视频壁纸与 Wallpaper Engine 本地资源库
+
+- `CanvasPanel.xaml.cs`、`VideoWallpaperHost.cs` 新增静音循环的视频场景，跟随窗口暂停与恢复，切换时释放播放器及本窗口的音频采集租约。
+- `WallpaperLibrary.cs`、`WindowSettingsPage.xaml`、`SettingViewModel.Video.cs` 自动扫描各 Steam 库的工坊订阅、自建、备份和内置项目，支持按标题或 ID 搜索。视频直接播放，场景、网页和工坊预设仅显示预览图或 GIF，不执行应用程序。
+- `AppSettings.cs`、`SaveSetting.cs`、`DataJsonService.cs`、`ScenePresets.cs` 按窗口保存媒体路径和画面适配方式，导出视频预设前提示将包含本机路径。原有窗口的效果不变。
+
 ## 2026-12-26 光迹万象新增 REBLUR 降噪和 SHaRC 辐射缓存
 
 - `WindowSettingsPage.xaml`、`SettingViewModel.Folia.cs`、`RayscapeGpuEffect.cs` 将 NRD REBLUR 和 NRD RELAX 分列，旧版手选 NRD 继续使用 RELAX，自动模式依次尝试 DLSS RR、REBLUR、RELAX。

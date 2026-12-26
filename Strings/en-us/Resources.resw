@@ -1028,4 +1028,42 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="SonicTerrainFallback" xml:space="preserve"><value>Rhythm Ridge is active until this scene is available again.</value></data>
   <data name="SonicNoDepth" xml:space="preserve"><value>Skipped because the scene provides no depth data.</value></data>
   <data name="SonicActionFailed" xml:space="preserve"><value>Could not update community packages. Check folder permissions and try again.</value></data>
+  <data name="VideoEffectName" xml:space="preserve"><value>Video wallpaper</value></data>
+  <data name="VideoEffectOption.Content" xml:space="preserve"><value>Video wallpaper</value></data>
+  <data name="SettingsSectionVideo.Text" xml:space="preserve"><value>Video wallpaper</value></data>
+  <data name="SearchVideoLibrary" xml:space="preserve"><value>Wallpaper Engine · Steam Workshop</value></data>
+  <data name="VideoIntroduction.Text" xml:space="preserve"><value>Choose a local video or a Wallpaper Engine project.json to play it on a muted loop in this window. Switch to wallpaper to show it behind your desktop icons.</value></data>
+  <data name="VideoSource.Header" xml:space="preserve"><value>Local file</value></data>
+  <data name="VideoBrowse.Content" xml:space="preserve"><value>Choose file</value></data>
+  <data name="VideoLibrary.Header" xml:space="preserve"><value>Wallpaper Engine Workshop</value></data>
+  <data name="VideoRescan.Content" xml:space="preserve"><value>Rescan</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Select a video to play the original file. Scenes, web pages and Workshop presets use the author’s preview image or GIF without effects or interaction. Application wallpapers are unavailable.</value></data>
+  <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>Search by title or Workshop ID</value></data>
+  <data name="VideoAll.Content" xml:space="preserve"><value>All types</value></data>
+  <data name="VideoOnly.Content" xml:space="preserve"><value>Videos</value></data>
+  <data name="VideoPreviews.Content" xml:space="preserve"><value>Previews</value></data>
+  <data name="VideoUnsupported.Content" xml:space="preserve"><value>Unavailable</value></data>
+  <data name="VideoPlayback.Header" xml:space="preserve"><value>Picture</value></data>
+  <data name="VideoFit.Header" xml:space="preserve"><value>Fit entire picture</value></data>
+  <data name="VideoFit.Description" xml:space="preserve"><value>Keep black bars if needed. Turn off to crop and fill the window.</value></data>
+  <data name="VideoScanning" xml:space="preserve"><value>Finding Steam libraries and local wallpapers…</value></data>
+  <data name="VideoNoSteam" xml:space="preserve"><value>No library found. Choose a video or a project.json file directly.</value></data>
+  <data name="VideoScanFailed" xml:space="preserve"><value>Scan failed. Check access to your Steam libraries and try again.</value></data>
+  <data name="VideoScanSummary" xml:space="preserve"><value>{0} videos · {1} previews · {2} unavailable · {3} unreadable</value></data>
+  <data name="VideoOriginal" xml:space="preserve"><value>Video</value></data>
+  <data name="VideoWebPreview" xml:space="preserve"><value>Web preview</value></data>
+  <data name="VideoScenePreview" xml:space="preserve"><value>Scene preview</value></data>
+  <data name="VideoAppUnsupported" xml:space="preserve"><value>Application · unsupported</value></data>
+  <data name="VideoUnknown" xml:space="preserve"><value>Unknown · unsupported</value></data>
+  <data name="VideoUnavailable" xml:space="preserve"><value>Missing or unsupported</value></data>
+  <data name="VideoChooseHint" xml:space="preserve"><value>Choose a file or Workshop item in Settings → Video wallpaper.</value></data>
+  <data name="VideoInvalidProject" xml:space="preserve"><value>This project has no usable video or preview, or its type is unsupported.</value></data>
+  <data name="VideoConfirmPreview" xml:space="preserve"><value>Only the preview image or GIF is available for this project. Use it as the wallpaper?</value></data>
+  <data name="VideoMissing" xml:space="preserve"><value>The file is missing or inaccessible. Check the location and choose the file again.</value></data>
+  <data name="VideoFailed" xml:space="preserve"><value>Cannot play this file. Check the file and Windows codec support, or choose a different file.</value></data>
+  <data name="VideoExportPath" xml:space="preserve"><value>The preset will include the following local path. The media file is excluded. Export anyway?</value></data>
+  <data name="VideoNoMatches.Text" xml:space="preserve"><value>No matching items.</value></data>
+  <data name="VideoHdrStatus" xml:space="preserve"><value>Windows manages video output.</value></data>
+  <data name="VideoGpuStatus" xml:space="preserve"><value>Video wallpaper uses the media frame rate and skips scene reconstruction.</value></data>
+  <data name="VideoPresetPreview" xml:space="preserve"><value>Preset preview</value></data>
 </root>

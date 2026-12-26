@@ -101,7 +101,9 @@ internal static class ScenePresets
         if (file.Length is 0 or > 256 * 1024) throw new InvalidDataException();
         var preset = JsonSerializer.Deserialize(file, SettingsJsonContext.Default.ScenePreset);
         if (preset is not { LightRhymesVersion: 1, Scene: { } scene } ||
-            scene.VisualEffect is not ("aurora-ring" or "sonic-topography" or "folia" or "rayscape") ||
+            scene.VisualEffect is not ("aurora-ring" or "sonic-topography" or "folia" or "rayscape" or Effects.EffectRegistry.VideoEffectId) ||
+            (scene.VisualEffect == Effects.EffectRegistry.VideoEffectId && !string.IsNullOrEmpty(scene.VideoPath)
+                && !WallpaperLibrary.IsLocalPath(scene.VideoPath)) ||
             !AppSettings.ValidSonicPreset(scene) ||
             (scene.VisualEffect == "rayscape" && !AppSettings.BuiltInRayscapeScenes.Contains(scene.FoliaMachiScene)
                 && !RayscapeScenes.RayscapeManifestReader.ValidId(scene.FoliaMachiScene)) ||

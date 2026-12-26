@@ -94,6 +94,7 @@ public partial class SettingViewModel
     public bool SonicActive => VisualEffect == "sonic-topography";
     public bool FoliaActive => VisualEffect == "folia";
     public bool RayscapeActive => VisualEffect == "rayscape";
+    public bool VideoActive => VisualEffect == Effects.EffectRegistry.VideoEffectId;
 
     private void NotifyActiveEffect()
     {
@@ -102,6 +103,9 @@ public partial class SettingViewModel
         OnPropertyChanged(nameof(SonicActive));
         OnPropertyChanged(nameof(FoliaActive));
         OnPropertyChanged(nameof(RayscapeActive));
+        OnPropertyChanged(nameof(VideoActive));
+        OnPropertyChanged(nameof(HdrStatusText));
+        OnPropertyChanged(nameof(GpuReconstructionStatus));
     }
 
     private void UpdateDxrSupport()
@@ -126,7 +130,7 @@ public partial class SettingViewModel
         });
     }
 
-    private bool AudioUnused => FoliaActive && _settings.FoliaAudioResponse == Model.FoliaAudioResponse.Off;
+    private bool AudioUnused => VideoActive || (FoliaActive && _settings.FoliaAudioResponse == Model.FoliaAudioResponse.Off);
 
     internal float ReadAudioMeter() =>
         _disposed || _owner.IsPaused || AudioUnused || _analyzer.Reconnecting || SampleRate == 0

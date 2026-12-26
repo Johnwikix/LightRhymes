@@ -40,7 +40,7 @@ namespace WinExSpectrumTest.ViewModel
         public string HdrWhiteLabel => $"{_settings.HdrWhiteNits:0} nit";
         public string HdrPeakLabel => $"{_settings.HdrPeakNits:0} nit";
         public string HdrStatusText => _strings.GetString(
-            _owner.HdrStatus.Mode switch
+            VideoActive ? "VideoHdrStatus" : _owner.HdrStatus.Mode switch
             {
                 WinExSpectrumTest.Rendering.HdrOutputMode.Unsupported => "HdrStatusUnsupported",
                 WinExSpectrumTest.Rendering.HdrOutputMode.Starting => "HdrStatusStarting",
@@ -389,7 +389,7 @@ namespace WinExSpectrumTest.ViewModel
             }
         }
 
-        private static readonly string[] VisualEffects = ["aurora-ring", "sonic-topography", "folia", "rayscape"];
+        private static readonly string[] VisualEffects = ["aurora-ring", "sonic-topography", "folia", "rayscape", Effects.EffectRegistry.VideoEffectId];
 
         private string _visualEffect = "aurora-ring";
         public string VisualEffect
@@ -533,6 +533,7 @@ namespace WinExSpectrumTest.ViewModel
         {
             get
             {
+                if (VideoActive) return _strings.GetString("VideoGpuStatus");
                 if (Effects.EffectRegistry.Resolve(_settings.VisualEffect).Host != Effects.EffectHost.Gpu)
                     return _strings.GetString("GpuReconstructionWin2D");
                 var status = _owner.Reconstruction.Status;
@@ -760,6 +761,7 @@ namespace WinExSpectrumTest.ViewModel
         {
             if (_disposed) return;
             _disposed = true;
+            CancelWallpaperScan();
             _settingsSaveTimer.Stop();
             _settingsSaveTimer.Tick -= OnSaveSettingsTick;
             DetachFoliaPluginSubscription();
@@ -784,6 +786,12 @@ namespace WinExSpectrumTest.ViewModel
             }
             if (name is nameof(AppSettings.WindowName) or nameof(AppSettings.TargetDisplayId))
                 return;
+            if (name == nameof(AppSettings.VideoError))
+            {
+                OnPropertyChanged(nameof(VideoError));
+                OnPropertyChanged(nameof(HasVideoError));
+                return;
+            }
             if (name == nameof(AppSettings.EffectiveSonicSelection))
             {
                 UpdateSonicEditor();
@@ -802,6 +810,12 @@ namespace WinExSpectrumTest.ViewModel
                 _settingsSaveTimer.Start();
             }
             if (name is nameof(SaveSetting.RayscapeParameters) or nameof(SaveSetting.SonicParameters)) return;
+            if (name == nameof(AppSettings.VideoPath))
+            {
+                OnPropertyChanged(nameof(VideoSourceLabel));
+                OnPropertyChanged(nameof(ActiveSceneName));
+                return;
+            }
             if (name is nameof(AppSettings.SonicSceneId) or nameof(AppSettings.SonicLayers))
             {
                 UpdateSonicEditor();

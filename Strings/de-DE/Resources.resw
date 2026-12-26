@@ -969,4 +969,42 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="SonicTerrainFallback" xml:space="preserve"><value>Bis diese Szene wieder verfügbar ist, wird Rhythm Ridge angezeigt.</value></data>
   <data name="SonicNoDepth" xml:space="preserve"><value>Diese Ebene wird übersprungen, da die Szene keine Tiefendaten liefert.</value></data>
   <data name="SonicActionFailed" xml:space="preserve"><value>Pakete konnten nicht aktualisiert werden. Ordnerberechtigungen prüfen und erneut versuchen.</value></data>
+  <data name="VideoEffectName" xml:space="preserve"><value>Video-Hintergrund</value></data>
+  <data name="VideoEffectOption.Content" xml:space="preserve"><value>Video-Hintergrund</value></data>
+  <data name="SettingsSectionVideo.Text" xml:space="preserve"><value>Video-Hintergrund</value></data>
+  <data name="SearchVideoLibrary" xml:space="preserve"><value>Wallpaper Engine · Steam Workshop</value></data>
+  <data name="VideoIntroduction.Text" xml:space="preserve"><value>Wähle ein lokales Video oder eine project.json von Wallpaper Engine für die stumme Endlosschleife in diesem Fenster. Im Hintergrundmodus läuft das Video hinter den Desktopsymbolen.</value></data>
+  <data name="VideoSource.Header" xml:space="preserve"><value>Lokale Datei</value></data>
+  <data name="VideoBrowse.Content" xml:space="preserve"><value>Datei wählen</value></data>
+  <data name="VideoLibrary.Header" xml:space="preserve"><value>Wallpaper Engine Workshop</value></data>
+  <data name="VideoRescan.Content" xml:space="preserve"><value>Neu suchen</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Videos werden im Original abgespielt. Szenen, Webseiten und Workshop-Voreinstellungen zeigen nur das Vorschaubild oder GIF des Autors ohne Effekte oder Interaktion. Anwendungen werden nicht ausgeführt.</value></data>
+  <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>Titel oder Workshop-ID suchen</value></data>
+  <data name="VideoAll.Content" xml:space="preserve"><value>Alle Typen</value></data>
+  <data name="VideoOnly.Content" xml:space="preserve"><value>Videos</value></data>
+  <data name="VideoPreviews.Content" xml:space="preserve"><value>Vorschauen</value></data>
+  <data name="VideoUnsupported.Content" xml:space="preserve"><value>Nicht verfügbar</value></data>
+  <data name="VideoPlayback.Header" xml:space="preserve"><value>Bild</value></data>
+  <data name="VideoFit.Header" xml:space="preserve"><value>Ganzes Bild anzeigen</value></data>
+  <data name="VideoFit.Description" xml:space="preserve"><value>Bei Bedarf schwarze Balken anzeigen. Ausschalten, um das Bild auf die Fenstergröße zuzuschneiden.</value></data>
+  <data name="VideoScanning" xml:space="preserve"><value>Steam-Bibliotheken und lokale Hintergründe werden gesucht…</value></data>
+  <data name="VideoNoSteam" xml:space="preserve"><value>Keine Bibliothek gefunden. Wähle ein Video oder eine project.json aus.</value></data>
+  <data name="VideoScanFailed" xml:space="preserve"><value>Suche fehlgeschlagen. Prüfe den Zugriff auf die Steam-Bibliotheken und versuche es erneut.</value></data>
+  <data name="VideoScanSummary" xml:space="preserve"><value>{0} Videos · {1} Vorschauen · {2} nicht verfügbar · {3} unlesbar</value></data>
+  <data name="VideoOriginal" xml:space="preserve"><value>Video</value></data>
+  <data name="VideoWebPreview" xml:space="preserve"><value>Webvorschau</value></data>
+  <data name="VideoScenePreview" xml:space="preserve"><value>Szenenvorschau</value></data>
+  <data name="VideoAppUnsupported" xml:space="preserve"><value>App · nicht unterstützt</value></data>
+  <data name="VideoUnknown" xml:space="preserve"><value>Typ nicht unterstützt</value></data>
+  <data name="VideoUnavailable" xml:space="preserve"><value>Fehlt oder inkompatibel</value></data>
+  <data name="VideoChooseHint" xml:space="preserve"><value>Wähle unter Einstellungen → Video-Hintergrund eine Datei oder ein Workshop-Objekt.</value></data>
+  <data name="VideoInvalidProject" xml:space="preserve"><value>Das Projekt hat kein verwendbares Video oder Vorschaubild oder der Typ wird nicht unterstützt.</value></data>
+  <data name="VideoConfirmPreview" xml:space="preserve"><value>Für dieses Projekt ist nur das Vorschaubild oder GIF verfügbar. Als Hintergrund verwenden?</value></data>
+  <data name="VideoMissing" xml:space="preserve"><value>Datei fehlt oder ist nicht zugänglich. Prüfe den Pfad und wähle sie erneut aus.</value></data>
+  <data name="VideoFailed" xml:space="preserve"><value>Wiedergabe fehlgeschlagen. Prüfe die Datei und die Windows-Codecs oder wähle eine andere Datei.</value></data>
+  <data name="VideoExportPath" xml:space="preserve"><value>Die Voreinstellung enthält den folgenden lokalen Pfad. Die Mediendatei wird nicht mitgeliefert. Exportieren?</value></data>
+  <data name="VideoNoMatches.Text" xml:space="preserve"><value>Keine passenden Einträge.</value></data>
+  <data name="VideoHdrStatus" xml:space="preserve"><value>Windows verwaltet die Videoausgabe.</value></data>
+  <data name="VideoGpuStatus" xml:space="preserve"><value>Videos nutzen ihre eigene Bildrate und keine Szenenrekonstruktion.</value></data>
+  <data name="VideoPresetPreview" xml:space="preserve"><value>Voreinstellung · Vorschau</value></data>
 </root>

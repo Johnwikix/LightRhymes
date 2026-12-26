@@ -305,6 +305,21 @@ namespace WinExSpectrumTest.Model
         private string _VisualEffect = "aurora-ring";
         public string VisualEffect { get => _VisualEffect; set => Set(ref _VisualEffect, value); }
 
+        private string _videoPath = "";
+        public string VideoPath { get => _videoPath; set => Set(ref _videoPath, value ?? ""); }
+        private bool _videoFit;
+        public bool VideoFit { get => _videoFit; set => Set(ref _videoFit, value); }
+
+        // Selecting the same file again explicitly retries a failed or replaced source.
+        internal void SelectVideo(string path)
+        {
+            if (VideoPath == path) Changed?.Invoke(nameof(VideoPath));
+            else VideoPath = path;
+        }
+
+        private string? _videoError;
+        internal string? VideoError { get => _videoError; set => Set(ref _videoError, value); }
+
         public const int HdrMaximumNits = 4000;
 
         private bool _hdrEnabled;

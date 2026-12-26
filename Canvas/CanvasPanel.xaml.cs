@@ -19,7 +19,7 @@ using WinExSpectrumTest.ViewModel;
 
 namespace WinExSpectrumTest.Canvas;
 
-/// <summary>UI owner of mutually exclusive Win2D and native D3D12 hosts.</summary>
+/// <summary>UI owner of mutually exclusive Win2D, native D3D12 and video hosts.</summary>
 public sealed partial class CanvasPanel : UserControl
 {
     public RenderDebugViewModel DebugOverlay { get; } = new();
@@ -35,6 +35,7 @@ public sealed partial class CanvasPanel : UserControl
     private CanvasAnimatedControl? _auroraCanvas;
     private AuroraRingEffect? _aurora;
     private GpuPanel? _gpu;
+    private VideoWallpaperHost? _video;
     private EffectDescriptor? _activeGpuEffect;
     private MachiFrameStatus _machiFrameStatus;
     private DispatcherQueueTimer? _machiLoadingTimer;
@@ -155,15 +156,20 @@ public sealed partial class CanvasPanel : UserControl
             {
                 attempted = _requestedId;
                 _switching = true;
-                UpdateMachiFrameStatus();
+                UpdateHostStatus();
                 DebugOverlay.SetActive(false);
                 PauseAurora();
+                if (_activeId == EffectRegistry.VideoEffectId)
+                {
+                    _activeId = null;
+                    ReleaseVideoHost();
+                }
                 _media?.SetActive(false);
                 _sonicLyrics?.SetActive(false);
                 _foliaPlayback.SetActive(false);
                 await DrainAuroraAsync();
                 if (_disposed) return;
-                // GPU-to-GPU switches keep the host. Leaving it for Aurora drains
+                // GPU-to-GPU switches keep the host. Leaving it drains
                 // the worker in StopAsync instead of pausing and then stopping it.
                 if (_gpu != null && EffectRegistry.Resolve(_requestedId).Host == EffectHost.Gpu)
                     await _gpu.PauseAsync();
@@ -186,11 +192,16 @@ public sealed partial class CanvasPanel : UserControl
                 {
                     // A hidden host still owns its swap chain, reconstruction context and
                     // effect resources. Stop it after the frame barrier instead of caching
-                    // an entire inactive renderer alongside the Win2D effect.
+                    // an entire inactive renderer alongside another host.
                     await ReleaseGpuHostAsync();
                     if (_disposed) return;
                     if (_requestedId != id) continue;
-                    EnsureAuroraHost();
+                    if (descriptor.Host == EffectHost.Video)
+                    {
+                        ReleaseAuroraHost();
+                        OpenVideo();
+                    }
+                    else EnsureAuroraHost();
                     _activeId = id;
                     _hdrStatus.Set(HdrOutputMode.Unsupported);
                 }
@@ -201,6 +212,7 @@ public sealed partial class CanvasPanel : UserControl
         catch (Exception ex)
         {
             _activeId = null;
+            ReleaseVideoHost();
             if (!EffectNeedsAudioCapture) UpdateCaptureActivity();
             App.WriteCrashLog("Effect switch", ex.Message, ex);
             _hdrStatus.Set(HdrOutputMode.Failed);
@@ -211,6 +223,35 @@ public sealed partial class CanvasPanel : UserControl
             completed.SetResult();
             if (!_disposed && attempted != _requestedId) RequestEffect(_requestedId);
         }
+    }
+
+    private void OpenVideo()
+    {
+        if (_settings.VideoPath.Length == 0) return;
+        try
+        {
+            _video = new VideoWallpaperHost(key => _settings.VideoError = key);
+            _video.SetFit(_settings.VideoFit);
+            RenderHost.Children.Insert(0, _video.Root);
+            _ = _video.OpenAsync(_settings.VideoPath);
+        }
+        catch (Exception error)
+        {
+            ReleaseVideoHost();
+            _settings.VideoError = "VideoFailed";
+            AppLog.Caught(error, "Creating video host");
+        }
+    }
+
+    private void ReleaseVideoHost()
+    {
+        if (_video != null)
+        {
+            _video.Dispose();
+            RemoveHostElement(_video.Root);
+            _video = null;
+        }
+        _settings.VideoError = null;
     }
 
     private void EnsureAuroraHost()
@@ -383,15 +424,15 @@ public sealed partial class CanvasPanel : UserControl
     private void OnMachiFrameStatusChanged(MachiFrameStatus status)
     {
         _machiFrameStatus = status;
-        UpdateMachiFrameStatus();
+        UpdateHostStatus();
     }
 
-    private void UpdateMachiFrameStatus()
+    private void UpdateHostStatus()
     {
         if (CanShowMachiStatus && _machiFrameStatus == MachiFrameStatus.Loading)
         {
             if (MachiLoadingRing.IsActive) return;
-            MachiStatusCard.Visibility = Visibility.Collapsed;
+            HostStatusCard.Visibility = Visibility.Collapsed;
             if (_machiLoadingTimer == null)
             {
                 _machiLoadingTimer = DispatcherQueue.CreateTimer();
@@ -404,27 +445,32 @@ public sealed partial class CanvasPanel : UserControl
         }
 
         _machiLoadingTimer?.Stop();
+        if (_activeId == EffectRegistry.VideoEffectId && CanRender)
+        {
+            ShowHostStatus(_settings.VideoPath.Length == 0 ? "VideoChooseHint" : _settings.VideoError);
+            return;
+        }
         string? message = CanShowMachiStatus ? _machiFrameStatus switch
         {
             MachiFrameStatus.Unsupported => "MachiRequiresDxr",
             MachiFrameStatus.Failed => "MachiFrameFailed",
             _ => null
         } : null;
-        ShowMachiStatus(message);
+        ShowHostStatus(message);
     }
 
     private void OnMachiLoadingDelay(DispatcherQueueTimer sender, object args)
     {
         if (CanShowMachiStatus && _machiFrameStatus == MachiFrameStatus.Loading)
-            ShowMachiStatus("MachiFrameLoading", loading: true);
+            ShowHostStatus("MachiFrameLoading", loading: true);
     }
 
-    private void ShowMachiStatus(string? message, bool loading = false)
+    private void ShowHostStatus(string? message, bool loading = false)
     {
         MachiLoadingRing.IsActive = loading;
         MachiLoadingRing.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
-        MachiStatusCard.Visibility = message == null ? Visibility.Collapsed : Visibility.Visible;
-        if (message != null) MachiStatusText.Text = (_resources ??= new()).GetString(message);
+        HostStatusCard.Visibility = message == null ? Visibility.Collapsed : Visibility.Visible;
+        if (message != null) HostStatusText.Text = (_resources ??= new()).GetString(message);
     }
 
     private double CurrentDpiScale()
@@ -470,6 +516,7 @@ public sealed partial class CanvasPanel : UserControl
         UpdateCaptureActivity();
         if (!_loaded || _switching || _disposed) return;
         bool render = CanRender;
+        _video?.SetActive(render);
         bool aurora = _activeId == AuroraRingEffect.EffectId && render;
         if (_auroraCanvas != null && _drawAurora != aurora)
         {
@@ -495,11 +542,15 @@ public sealed partial class CanvasPanel : UserControl
         UpdateSonicLyricsLayout();
         _sonicLyrics?.SetActive(sonicLyrics && render);
         UpdateDebugOverlay();
-        UpdateMachiFrameStatus();
+        UpdateHostStatus();
     }
 
-    private bool EffectNeedsAudioCapture => (_activeId ?? _settings.VisualEffect) != Effects.Folia.FoliaGpuEffect.EffectId
-        || _settings.FoliaAudioResponse != FoliaAudioResponse.Off;
+    private bool EffectNeedsAudioCapture => (_activeId ?? _settings.VisualEffect) switch
+    {
+        EffectRegistry.VideoEffectId => false,
+        Effects.Folia.FoliaGpuEffect.EffectId => _settings.FoliaAudioResponse != FoliaAudioResponse.Off,
+        _ => true
+    };
 
     private void UpdateCaptureActivity()
     {
@@ -513,7 +564,8 @@ public sealed partial class CanvasPanel : UserControl
         _captureLease = null;
     }
 
-    private void UpdateDebugOverlay() => DebugOverlay.SetActive(_loaded && CanRender && _activeId != null && _settings.ShowDebugOverlay);
+    private void UpdateDebugOverlay() => DebugOverlay.SetActive(_loaded && CanRender
+        && _activeId is not (null or EffectRegistry.VideoEffectId) && _settings.ShowDebugOverlay);
 
     public void SetRenderingSuspended(bool suspended)
     {
@@ -571,6 +623,18 @@ public sealed partial class CanvasPanel : UserControl
             return;
         }
         if (name == nameof(AppSettings.VisualEffect)) { RequestEffect(_settings.VisualEffect); return; }
+        if (name == nameof(AppSettings.VideoError)) { UpdateHostStatus(); return; }
+        if (name == nameof(AppSettings.VideoFit)) { _video?.SetFit(_settings.VideoFit); return; }
+        if (name == nameof(AppSettings.VideoPath))
+        {
+            if (!_switching && _activeId == EffectRegistry.VideoEffectId)
+            {
+                ReleaseVideoHost();
+                OpenVideo();
+                ApplyActivity();
+            }
+            return;
+        }
         if (name == nameof(AppSettings.FoliaAudioResponse)) { UpdateCaptureActivity(); return; }
         if (name == nameof(AppSettings.ShowDebugOverlay)) { UpdateDebugOverlay(); return; }
         if (name == nameof(AppSettings.BottomSubtitleEnabled))
@@ -654,12 +718,13 @@ public sealed partial class CanvasPanel : UserControl
     private async Task StopCoreAsync()
     {
         _disposed = true;
-        UpdateMachiFrameStatus();
+        UpdateHostStatus();
         if (_machiLoadingTimer != null) _machiLoadingTimer.Tick -= OnMachiLoadingDelay;
         UpdateCaptureActivity();
         _sonicLyrics?.SetActive(false);
         _foliaPlayback.SetActive(false);
         DebugOverlay.Dispose();
+        ReleaseVideoHost();
         PauseAurora();
         Loaded -= OnLoaded;
         RenderHost.SizeChanged -= OnSizeChanged;

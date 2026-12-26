@@ -92,6 +92,8 @@ public sealed partial class WindowSettingsPage
     private async void ExportScene(object sender, RoutedEventArgs args) => await RunActionAsync(sender, async () =>
     {
         var scene = ScenePresets.Capture(Target.Settings);
+        if (scene.VisualEffect == EffectRegistry.VideoEffectId && !string.IsNullOrEmpty(scene.VideoPath) &&
+            !await AskAsync("SceneTitle", _resources.GetString("VideoExportPath") + "\n" + scene.VideoPath, true)) return;
         var picker = new FileSavePicker { SuggestedFileName = "LightRhymes-" + scene.VisualEffect };
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(_owner));
         picker.FileTypeChoices.Add("LightRhymes", new[] { ".json" });
@@ -104,6 +106,8 @@ public sealed partial class WindowSettingsPage
         if (await PickFileAsync(".json") is not { } path) return;
         var preset = await Task.Run(() => ScenePresets.Read(path));
         string message = EffectRegistry.GetDisplayName(preset.Scene.VisualEffect);
+        if (preset.Scene.VisualEffect == EffectRegistry.VideoEffectId)
+            message += "\n" + preset.Scene.VideoPath;
         if (preset.Scene.VisualEffect == "sonic-topography")
         {
             // A preset can select installed plugins, including ones that are temporarily missing.

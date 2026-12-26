@@ -125,6 +125,8 @@
                         x:Uid="SettingsSectionRayscape"
                         FontSize="16"
                         Tag="Rayscape" />
+                    <SelectorBarItem x:Uid="SettingsSectionVideo" FontSize="16" Tag="Video"
+                        AutomationProperties.AutomationId="SectionVideo" />
                 </SelectorBar>
             </ScrollViewer>
         </StackPanel>
@@ -161,6 +163,7 @@
                                 <ComboBoxItem
                                     x:Uid="RayscapeEffectOption" AutomationProperties.AutomationId="Effect-rayscape"
                                     IsEnabled="{x:Bind ViewModel.MachiAvailable, Mode=OneWay}" />
+                                <ComboBoxItem x:Uid="VideoEffectOption" AutomationProperties.AutomationId="Effect-video" />
                             </ComboBox>
                         </controls:SettingsCard>
                         <controls:SettingsExpander x:Uid="ScenePresets" x:Name="PresetsAnchor">
@@ -2615,6 +2618,83 @@
                                     Value="{x:Bind ViewModel.FoliaFontWeight, Mode=TwoWay}" />
                             </Grid>
                         </controls:SettingsCard>
+                    </StackPanel>
+                </ScrollView>
+            </Grid>
+            <Grid x:Name="VideoSection" x:Load="False" Visibility="Collapsed">
+                <ScrollView>
+                    <StackPanel Margin="{StaticResource SettingsPageContentMargin}" Spacing="4">
+                        <controls:SettingsCard x:Uid="AppliedEffect" Description="{x:Bind ViewModel.ActiveSceneName, Mode=OneWay}">
+                            <Grid>
+                                <Button x:Uid="ApplyEffect" Style="{StaticResource AccentButtonStyle}"
+                                    Visibility="{x:Bind ViewModel.NotApplied(ViewModel.VideoActive), Mode=OneWay}"
+                                    Command="{x:Bind ViewModel.ActivateEffectCommand}" CommandParameter="video" />
+                                <TextBlock x:Uid="UsingEffect" Visibility="{x:Bind ViewModel.VideoActive, Mode=OneWay}" />
+                            </Grid>
+                        </controls:SettingsCard>
+                        <TextBlock x:Uid="VideoIntroduction" Margin="0,8,0,12" TextWrapping="Wrap"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <InfoBar IsClosable="False" Severity="Warning" IsOpen="{x:Bind ViewModel.HasVideoError, Mode=OneWay}"
+                            Message="{x:Bind ViewModel.VideoError, Mode=OneWay}" />
+                        <controls:SettingsCard x:Uid="VideoSource">
+                            <controls:SettingsCard.Description>
+                                <TextBlock Text="{x:Bind ViewModel.VideoSourceLabel, Mode=OneWay}" TextTrimming="CharacterEllipsis"
+                                    ToolTipService.ToolTip="{x:Bind ViewModel.VideoSourceLabel, Mode=OneWay}" />
+                            </controls:SettingsCard.Description>
+                            <Button x:Uid="VideoBrowse" Click="ChooseVideo" Style="{StaticResource AccentButtonStyle}" />
+                        </controls:SettingsCard>
+                        <controls:SettingsCard x:Uid="WindowManagementMode" Visibility="{x:Bind ViewModel.VideoActive, Mode=OneWay}">
+                            <Button Command="{x:Bind ViewModel.ToggleWallpaperModeCommand}"
+                                Content="{x:Bind ViewModel.VideoWallpaperAction(ViewModel.WallpaperEnabled), Mode=OneWay}" />
+                        </controls:SettingsCard>
+                        <controls:SettingsExpander x:Name="VideoLibraryAnchor" x:Uid="VideoLibrary"
+                            Description="{x:Bind ViewModel.WallpaperStatus, Mode=OneWay}" IsExpanded="False">
+                            <Button x:Uid="VideoRescan" Command="{x:Bind ViewModel.RefreshWallpapersCommand}" />
+                            <controls:SettingsExpander.ItemsFooter>
+                                <StackPanel Margin="16,12" Spacing="10">
+                                    <TextBlock x:Uid="VideoCompatibility" TextWrapping="Wrap"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                        <TextBox x:Uid="VideoSearch" Text="{x:Bind ViewModel.WallpaperQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                        <ComboBox Grid.Column="1" SelectedIndex="{x:Bind ViewModel.WallpaperFilter, Mode=TwoWay}">
+                                            <ComboBoxItem x:Uid="VideoAll" />
+                                            <ComboBoxItem x:Uid="VideoOnly" />
+                                            <ComboBoxItem x:Uid="VideoPreviews" />
+                                            <ComboBoxItem x:Uid="VideoUnsupported" />
+                                        </ComboBox>
+                                    </Grid>
+                                    <TextBlock x:Uid="VideoNoMatches" Visibility="{x:Bind ViewModel.NoWallpaperMatches, Mode=OneWay}" />
+                                    <GridView ItemsSource="{x:Bind ViewModel.VisibleWallpapers, Mode=OneWay}"
+                                        MaxHeight="410" SelectionMode="None" IsItemClickEnabled="True" ItemClick="OnWallpaperClicked"
+                                        ContainerContentChanging="OnWallpaperContainerChanged">
+                                        <GridView.ItemTemplate>
+                                            <DataTemplate x:DataType="vm:WallpaperItem">
+                                                <StackPanel Width="160" Margin="4,4,4,8" Spacing="3" ToolTipService.ToolTip="{x:Bind Location}">
+                                                    <Grid Height="90" Background="{ThemeResource ControlFillColorSecondaryBrush}" CornerRadius="5">
+                                                        <FontIcon Glyph="&#xEB9F;" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                        <Image Stretch="UniformToFill" Loaded="OnThumbnailLoaded" Unloaded="OnThumbnailUnloaded"
+                                                            DataContextChanged="OnThumbnailChanged" />
+                                                    </Grid>
+                                                    <TextBlock Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Text="{x:Bind Detail}" Style="{ThemeResource CaptionTextBlockStyle}"
+                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </GridView.ItemTemplate>
+                                    </GridView>
+                                    <TextBlock Text="{x:Bind ViewModel.WallpaperRoots, Mode=OneWay}" IsTextSelectionEnabled="True"
+                                        Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </StackPanel>
+                            </controls:SettingsExpander.ItemsFooter>
+                        </controls:SettingsExpander>
+                        <controls:SettingsExpander x:Uid="VideoPlayback" IsExpanded="False">
+                            <controls:SettingsExpander.Items>
+                                <controls:SettingsCard x:Uid="VideoFit">
+                                    <ToggleSwitch IsOn="{x:Bind ViewModel.VideoFit, Mode=TwoWay}" />
+                                </controls:SettingsCard>
+                            </controls:SettingsExpander.Items>
+                        </controls:SettingsExpander>
                     </StackPanel>
                 </ScrollView>
             </Grid>

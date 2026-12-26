@@ -118,6 +118,7 @@ namespace WinExSpectrumTest.Service
             ApplyEffectSettings(runtime, settings, "rayscape");
             ApplyEffectSettings(runtime, settings, "aurora-ring");
             ApplyEffectSettings(runtime, settings, "sonic-topography");
+            ApplyEffectSettings(runtime, settings, Effects.EffectRegistry.VideoEffectId);
             runtime.VisualEffect = migrateMachiToRayscape ? Effects.Rayscape.RayscapeGpuEffect.EffectId : (settings.VisualEffect ?? "aurora-ring");
             runtime.GpuQuality = GpuQualitySettings.FromSaved(settings);
         }
@@ -253,6 +254,11 @@ namespace WinExSpectrumTest.Service
                 runtime.FoliaMachiGpuQuality = new(settings.FoliaMachiRenderScalePercent, settings.FoliaMachiAntiAliasing);
                 runtime.FoliaMachiDlssPreset = settings.FoliaMachiDlssPreset;
                 runtime.FoliaMachiGpuQualityOverride = settings.FoliaMachiGpuQualityOverride;
+            }
+            else if (effect == Effects.EffectRegistry.VideoEffectId)
+            {
+                runtime.VideoFit = settings.VideoFit;
+                runtime.SelectVideo(settings.VideoPath ?? "");
             }
             else if (effect == "aurora-ring")
             {
@@ -459,6 +465,8 @@ namespace WinExSpectrumTest.Service
                 BarCount = runtime.BarCount,
                 VisualEffect = runtime.VisualEffect == "rayscape" && runtime.PendingEffectFallback is { } previous
                     ? previous : runtime.VisualEffect,
+                VideoPath = runtime.VideoPath,
+                VideoFit = runtime.VideoFit,
                 SonicSceneId = runtime.SonicSceneId,
                 SonicLayers = [.. runtime.SonicLayers],
                 SonicParameters = runtime.GetSavedSonicParameters(),

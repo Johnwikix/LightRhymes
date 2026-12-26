@@ -969,4 +969,42 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="SonicTerrainFallback" xml:space="preserve"><value>Rhythm Ridge será exibida até que esta cena esteja disponível novamente.</value></data>
   <data name="SonicNoDepth" xml:space="preserve"><value>A camada foi ignorada porque a cena não fornece dados de profundidade.</value></data>
   <data name="SonicActionFailed" xml:space="preserve"><value>Não foi possível atualizar os pacotes. Verifique as permissões da pasta e tente novamente.</value></data>
+  <data name="VideoEffectName" xml:space="preserve"><value>Papel de parede em vídeo</value></data>
+  <data name="VideoEffectOption.Content" xml:space="preserve"><value>Papel de parede em vídeo</value></data>
+  <data name="SettingsSectionVideo.Text" xml:space="preserve"><value>Papel de parede em vídeo</value></data>
+  <data name="SearchVideoLibrary" xml:space="preserve"><value>Wallpaper Engine · Oficina Steam</value></data>
+  <data name="VideoIntroduction.Text" xml:space="preserve"><value>Escolha um vídeo local ou um arquivo project.json do Wallpaper Engine para reproduzir em loop sem som nesta janela. Mude para o modo papel de parede para exibi-lo atrás dos ícones da área de trabalho.</value></data>
+  <data name="VideoSource.Header" xml:space="preserve"><value>Arquivo local</value></data>
+  <data name="VideoBrowse.Content" xml:space="preserve"><value>Escolher arquivo</value></data>
+  <data name="VideoLibrary.Header" xml:space="preserve"><value>Oficina do Wallpaper Engine</value></data>
+  <data name="VideoRescan.Content" xml:space="preserve"><value>Buscar novamente</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Selecione um vídeo para reproduzir o original. Cenas, páginas da web e predefinições da Oficina exibem apenas a imagem ou o GIF de prévia do autor, sem efeitos ou interação. Aplicativos não estão disponíveis.</value></data>
+  <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>Pesquisar título ou ID da Oficina</value></data>
+  <data name="VideoAll.Content" xml:space="preserve"><value>Todos os tipos</value></data>
+  <data name="VideoOnly.Content" xml:space="preserve"><value>Vídeos</value></data>
+  <data name="VideoPreviews.Content" xml:space="preserve"><value>Prévias</value></data>
+  <data name="VideoUnsupported.Content" xml:space="preserve"><value>Indisponíveis</value></data>
+  <data name="VideoPlayback.Header" xml:space="preserve"><value>Imagem</value></data>
+  <data name="VideoFit.Header" xml:space="preserve"><value>Mostrar a imagem inteira</value></data>
+  <data name="VideoFit.Description" xml:space="preserve"><value>Adiciona faixas pretas quando necessário. Desative para recortar a imagem e preencher a janela.</value></data>
+  <data name="VideoScanning" xml:space="preserve"><value>Buscando bibliotecas Steam e papéis de parede locais…</value></data>
+  <data name="VideoNoSteam" xml:space="preserve"><value>Nenhuma biblioteca encontrada. Escolha um vídeo ou um arquivo project.json.</value></data>
+  <data name="VideoScanFailed" xml:space="preserve"><value>Falha na busca. Verifique o acesso às bibliotecas Steam e tente novamente.</value></data>
+  <data name="VideoScanSummary" xml:space="preserve"><value>{0} vídeos · {1} prévias · {2} indisponíveis · {3} ilegíveis</value></data>
+  <data name="VideoOriginal" xml:space="preserve"><value>Vídeo</value></data>
+  <data name="VideoWebPreview" xml:space="preserve"><value>Prévia da web</value></data>
+  <data name="VideoScenePreview" xml:space="preserve"><value>Prévia de cena</value></data>
+  <data name="VideoAppUnsupported" xml:space="preserve"><value>App incompatível</value></data>
+  <data name="VideoUnknown" xml:space="preserve"><value>Tipo desconhecido</value></data>
+  <data name="VideoUnavailable" xml:space="preserve"><value>Ausente ou incompatível</value></data>
+  <data name="VideoChooseHint" xml:space="preserve"><value>Escolha um arquivo ou item da Oficina em Configurações → Papel de parede em vídeo.</value></data>
+  <data name="VideoInvalidProject" xml:space="preserve"><value>O projeto não tem um vídeo ou uma prévia utilizável, ou o tipo não é compatível.</value></data>
+  <data name="VideoConfirmPreview" xml:space="preserve"><value>Só a imagem ou o GIF de prévia deste projeto está disponível. Usar como papel de parede?</value></data>
+  <data name="VideoMissing" xml:space="preserve"><value>Arquivo ausente ou inacessível. Confira o local e selecione o arquivo novamente.</value></data>
+  <data name="VideoFailed" xml:space="preserve"><value>Não foi possível reproduzir. Verifique o arquivo e os codecs do Windows ou escolha outro arquivo.</value></data>
+  <data name="VideoExportPath" xml:space="preserve"><value>A predefinição incluirá o caminho local abaixo, sem o arquivo de mídia. Continuar a exportação?</value></data>
+  <data name="VideoNoMatches.Text" xml:space="preserve"><value>Nenhum resultado.</value></data>
+  <data name="VideoHdrStatus" xml:space="preserve"><value>O Windows gerencia a saída de vídeo.</value></data>
+  <data name="VideoGpuStatus" xml:space="preserve"><value>O vídeo usa a taxa de quadros original e dispensa a reconstrução de cena.</value></data>
+  <data name="VideoPresetPreview" xml:space="preserve"><value>Prévia de predefinição</value></data>
 </root>

@@ -58,6 +58,7 @@ namespace WinExSpectrumTest.Effects
     public static class EffectRegistry
     {
         public const string DefaultEffectId = AuroraRingEffect.EffectId;
+        public const string VideoEffectId = "video";
 
         private sealed record RegisteredEffect(EffectDescriptor Descriptor,
             Func<AppSettings, FoliaPlaybackState, IGpuVisualizerEffect>? Factory = null);
@@ -72,7 +73,8 @@ namespace WinExSpectrumTest.Effects
                 static (settings, playback) => new FoliaGpuEffect(playback, settings)),
             new(new(RayscapeGpuEffect.EffectId, "RayscapeEffectName", EffectHost.Gpu, false, null,
                 GetMachiQuality: static settings => settings.EffectiveFoliaMachiGpuQuality),
-                static (settings, playback) => new RayscapeGpuEffect(playback, settings))
+                static (settings, playback) => new RayscapeGpuEffect(playback, settings)),
+            new(new(VideoEffectId, "VideoEffectName", EffectHost.Video, false, null))
         ];
 
         private static RegisteredEffect Find(string? id)

@@ -969,4 +969,42 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="SonicTerrainFallback" xml:space="preserve"><value>Пока эта сцена недоступна, отображается Rhythm Ridge.</value></data>
   <data name="SonicNoDepth" xml:space="preserve"><value>Слой пропущен, так как сцена не передаёт данные о глубине.</value></data>
   <data name="SonicActionFailed" xml:space="preserve"><value>Не удалось обновить пакеты. Проверьте права доступа к папке и повторите попытку.</value></data>
+  <data name="VideoEffectName" xml:space="preserve"><value>Видеообои</value></data>
+  <data name="VideoEffectOption.Content" xml:space="preserve"><value>Видеообои</value></data>
+  <data name="SettingsSectionVideo.Text" xml:space="preserve"><value>Видеообои</value></data>
+  <data name="SearchVideoLibrary" xml:space="preserve"><value>Wallpaper Engine · Мастерская Steam</value></data>
+  <data name="VideoIntroduction.Text" xml:space="preserve"><value>Выберите локальное видео или файл project.json из Wallpaper Engine для повтора без звука в этом окне. В режиме обоев видео появится за значками рабочего стола.</value></data>
+  <data name="VideoSource.Header" xml:space="preserve"><value>Локальный файл</value></data>
+  <data name="VideoBrowse.Content" xml:space="preserve"><value>Выбрать файл</value></data>
+  <data name="VideoLibrary.Header" xml:space="preserve"><value>Мастерская Wallpaper Engine</value></data>
+  <data name="VideoRescan.Content" xml:space="preserve"><value>Найти заново</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Выберите видео для воспроизведения оригинала. Для сцен, веб-страниц и пресетов Мастерской доступно только превью автора в виде изображения или GIF без эффектов и взаимодействия. Приложения не запускаются.</value></data>
+  <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>Название или ID в Мастерской</value></data>
+  <data name="VideoAll.Content" xml:space="preserve"><value>Все типы</value></data>
+  <data name="VideoOnly.Content" xml:space="preserve"><value>Видео</value></data>
+  <data name="VideoPreviews.Content" xml:space="preserve"><value>Превью</value></data>
+  <data name="VideoUnsupported.Content" xml:space="preserve"><value>Недоступные</value></data>
+  <data name="VideoPlayback.Header" xml:space="preserve"><value>Изображение</value></data>
+  <data name="VideoFit.Header" xml:space="preserve"><value>Показывать целиком</value></data>
+  <data name="VideoFit.Description" xml:space="preserve"><value>При необходимости добавляются чёрные полосы. Отключите, чтобы обрезать изображение до размеров окна.</value></data>
+  <data name="VideoScanning" xml:space="preserve"><value>Поиск библиотек Steam и загруженных обоев…</value></data>
+  <data name="VideoNoSteam" xml:space="preserve"><value>Библиотеки не найдены. Выберите видео или файл project.json вручную.</value></data>
+  <data name="VideoScanFailed" xml:space="preserve"><value>Ошибка поиска. Проверьте доступ к библиотекам Steam и повторите попытку.</value></data>
+  <data name="VideoScanSummary" xml:space="preserve"><value>Видео {0} · Превью {1} · Недоступно {2} · Ошибки чтения {3}</value></data>
+  <data name="VideoOriginal" xml:space="preserve"><value>Видео</value></data>
+  <data name="VideoWebPreview" xml:space="preserve"><value>Превью веб-страницы</value></data>
+  <data name="VideoScenePreview" xml:space="preserve"><value>Превью сцены</value></data>
+  <data name="VideoAppUnsupported" xml:space="preserve"><value>Приложение недоступно</value></data>
+  <data name="VideoUnknown" xml:space="preserve"><value>Неизвестный тип</value></data>
+  <data name="VideoUnavailable" xml:space="preserve"><value>Нет файла или поддержки</value></data>
+  <data name="VideoChooseHint" xml:space="preserve"><value>Выберите файл или объект Мастерской в разделе «Настройки → Видеообои».</value></data>
+  <data name="VideoInvalidProject" xml:space="preserve"><value>Нет доступного видео или превью, либо тип проекта не поддерживается.</value></data>
+  <data name="VideoConfirmPreview" xml:space="preserve"><value>Доступно только превью проекта в виде изображения или GIF. Использовать как обои?</value></data>
+  <data name="VideoMissing" xml:space="preserve"><value>Файл не найден или недоступен. Проверьте путь и выберите файл ещё раз.</value></data>
+  <data name="VideoFailed" xml:space="preserve"><value>Ошибка воспроизведения. Проверьте файл и кодеки Windows или выберите другой файл.</value></data>
+  <data name="VideoExportPath" xml:space="preserve"><value>В пресет войдёт указанный локальный путь без самого медиафайла. Продолжить экспорт?</value></data>
+  <data name="VideoNoMatches.Text" xml:space="preserve"><value>Совпадений нет.</value></data>
+  <data name="VideoHdrStatus" xml:space="preserve"><value>Видеовыводом управляет Windows.</value></data>
+  <data name="VideoGpuStatus" xml:space="preserve"><value>Видео использует исходную частоту кадров без реконструкции сцены.</value></data>
+  <data name="VideoPresetPreview" xml:space="preserve"><value>Превью пресета</value></data>
 </root>

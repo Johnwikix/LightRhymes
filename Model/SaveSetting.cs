@@ -129,6 +129,8 @@ namespace WinExSpectrumTest.Model
         public int SampleRate { get; set; } = 12000;
         public int BarCount { get; set; } = 512;
         public string VisualEffect { get; set; } = "aurora-ring";
+        public string VideoPath { get; set; } = "";
+        public bool VideoFit { get; set; }
         public bool HdrEnabled { get; set; } = false;
         public float HdrWhiteNits { get; set; } = 200f;
         public float HdrPeakNits { get; set; } = 1000f;

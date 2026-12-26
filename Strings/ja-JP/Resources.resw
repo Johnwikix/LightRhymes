@@ -969,4 +969,42 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="SonicTerrainFallback" xml:space="preserve"><value>このシーンが再び利用可能になるまで「リズムの稜線」を表示します。</value></data>
   <data name="SonicNoDepth" xml:space="preserve"><value>シーンに深度データがないため、このレイヤーをスキップしました。</value></data>
   <data name="SonicActionFailed" xml:space="preserve"><value>パッケージを更新できません。フォルダーのアクセス権を確認して再試行してください。</value></data>
+  <data name="VideoEffectName" xml:space="preserve"><value>動画壁紙</value></data>
+  <data name="VideoEffectOption.Content" xml:space="preserve"><value>動画壁紙</value></data>
+  <data name="SettingsSectionVideo.Text" xml:space="preserve"><value>動画壁紙</value></data>
+  <data name="SearchVideoLibrary" xml:space="preserve"><value>Wallpaper Engine · Steam ワークショップ</value></data>
+  <data name="VideoIntroduction.Text" xml:space="preserve"><value>ローカル動画または Wallpaper Engine の project.json を選ぶと、このウィンドウで音声なしでループ再生します。壁紙に切り替えるとデスクトップアイコンの背後に表示されます。</value></data>
+  <data name="VideoSource.Header" xml:space="preserve"><value>ローカルファイル</value></data>
+  <data name="VideoBrowse.Content" xml:space="preserve"><value>ファイルを選択</value></data>
+  <data name="VideoLibrary.Header" xml:space="preserve"><value>Wallpaper Engine ワークショップ</value></data>
+  <data name="VideoRescan.Content" xml:space="preserve"><value>再スキャン</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>動画は元のファイルを再生します。シーン、ウェブ、ワークショップのプリセットは作者のプレビュー画像または GIF のみを表示し、操作やエフェクトには対応しません。アプリは実行できません。</value></data>
+  <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>タイトルまたはワークショップ ID で検索</value></data>
+  <data name="VideoAll.Content" xml:space="preserve"><value>すべて</value></data>
+  <data name="VideoOnly.Content" xml:space="preserve"><value>動画</value></data>
+  <data name="VideoPreviews.Content" xml:space="preserve"><value>プレビュー</value></data>
+  <data name="VideoUnsupported.Content" xml:space="preserve"><value>利用不可</value></data>
+  <data name="VideoPlayback.Header" xml:space="preserve"><value>画面表示</value></data>
+  <data name="VideoFit.Header" xml:space="preserve"><value>全体を表示</value></data>
+  <data name="VideoFit.Description" xml:space="preserve"><value>必要に応じて黒い余白を付けます。オフにすると縦横比を保ったまま画面いっぱいに表示します。</value></data>
+  <data name="VideoScanning" xml:space="preserve"><value>Steam ライブラリとダウンロード済みの壁紙を検索中…</value></data>
+  <data name="VideoNoSteam" xml:space="preserve"><value>ライブラリが見つかりません。動画または project.json を直接選択してください。</value></data>
+  <data name="VideoScanFailed" xml:space="preserve"><value>検索に失敗しました。Steam ライブラリへのアクセス権を確認して再試行してください。</value></data>
+  <data name="VideoScanSummary" xml:space="preserve"><value>動画 {0} 件 · プレビュー {1} 件 · 利用不可 {2} 件 · 読み込み失敗 {3} 件</value></data>
+  <data name="VideoOriginal" xml:space="preserve"><value>動画</value></data>
+  <data name="VideoWebPreview" xml:space="preserve"><value>ウェブのプレビュー</value></data>
+  <data name="VideoScenePreview" xml:space="preserve"><value>シーンのプレビュー</value></data>
+  <data name="VideoAppUnsupported" xml:space="preserve"><value>アプリ · 非対応</value></data>
+  <data name="VideoUnknown" xml:space="preserve"><value>不明な形式 · 非対応</value></data>
+  <data name="VideoUnavailable" xml:space="preserve"><value>ファイルなしまたは非対応</value></data>
+  <data name="VideoChooseHint" xml:space="preserve"><value>設定 → 動画壁紙からファイルまたはワークショップの項目を選んでください。</value></data>
+  <data name="VideoInvalidProject" xml:space="preserve"><value>再生可能な動画やプレビューがないか、非対応のプロジェクトです。</value></data>
+  <data name="VideoConfirmPreview" xml:space="preserve"><value>このプロジェクトではプレビュー画像または GIF のみ表示できます。壁紙に使用しますか？</value></data>
+  <data name="VideoMissing" xml:space="preserve"><value>ファイルが見つからないか、読み取れません。場所を確認して選び直してください。</value></data>
+  <data name="VideoFailed" xml:space="preserve"><value>再生できません。ファイルと Windows のコーデックを確認するか、別のファイルを選んでください。</value></data>
+  <data name="VideoExportPath" xml:space="preserve"><value>エクスポートするプリセットに次のローカルパスが含まれます。メディアファイルは含まれません。続行しますか？</value></data>
+  <data name="VideoNoMatches.Text" xml:space="preserve"><value>該当する項目がありません。</value></data>
+  <data name="VideoHdrStatus" xml:space="preserve"><value>動画出力は Windows が管理します。</value></data>
+  <data name="VideoGpuStatus" xml:space="preserve"><value>動画は元のフレームレートで再生され、シーンの再構成は適用されません。</value></data>
+  <data name="VideoPresetPreview" xml:space="preserve"><value>プリセットのプレビュー</value></data>
 </root>
