@@ -19,6 +19,7 @@ internal sealed class WallpaperAtlas(int width, int height, WallpaperAtlas.Frame
     internal int Width => width;
     internal int Height => height;
     internal int FrameCount => frames.Length;
+    internal Vector4 FrameAtIndex(int index) => frames[index].Uv;
     internal double Duration => frames[^1].End;
 
     // 粒子图集按生命进度读取相邻两帧。最后一帧保持到消亡，不能回绕到第一帧。
@@ -28,7 +29,7 @@ internal sealed class WallpaperAtlas(int width, int height, WallpaperAtlas.Frame
         int index = Math.Min((int)position, frames.Length - 1);
         current = frames[index].Uv;
         next = frames[Math.Min(index + 1, frames.Length - 1)].Uv;
-        blend = (float)(position - index);
+        blend = index == frames.Length - 1 ? 0 : (float)(position - index);
     }
 
     // 每帧只查一次累计时长，变速图集也不必重传纹理或逐帧累加计时误差。
@@ -231,6 +232,10 @@ internal static partial class WallpaperTexture
             throw new InvalidDataException("Invalid TEX frame table.");
 
         var frames = new WallpaperAtlas.Frame[count];
+        // A rounded-up cell width can make the exporter wrap a column early. The particle
+        // shader instead walks a full grid. Accept only a single consistent, complete grid.
+        int columns = 0, rows = 0, writtenColumns = 0;
+        float cellWidth = 0, cellHeight = 0;
         double end = 0;
         for (int i = 0; i < count; i++)
         {
@@ -238,16 +243,37 @@ internal static partial class WallpaperTexture
             float interval = ReadFloat(ref data);
             float x = ReadFloat(ref data);
             float y = ReadFloat(ref data);
-            // 帧表包含两个像素方向向量。仅支持未旋转且与声明画布一致的完整帧。
-            if ((uint)page >= pages.Length || ReadFloat(ref data) != w || ReadFloat(ref data) != 0 ||
-                ReadFloat(ref data) != 0 || ReadFloat(ref data) != h)
+            float dx = ReadFloat(ref data), sy = ReadFloat(ref data);
+            float sx = ReadFloat(ref data), dy = ReadFloat(ref data);
+            if ((uint)page >= pages.Length || sy != 0 || sx != 0 || !(interval >= 0 && interval <= 3600))
                 throw new NotSupportedException("Unsupported TEX frame transform.");
-            if (!(interval >= 0 && interval <= 3600 && x >= 0 && x <= pages[page].Width - w &&
+            end += interval;
+            if (i == 0 && pages.Length == 1 && dx >= w && dx < w + 1 && dy >= h && dy < h + 1 &&
+                (dx != w || dy != h))
+            {
+                columns = (int)MathF.Round(width / dx);
+                rows = (int)MathF.Round(height / dy);
+                writtenColumns = (int)(width / dx);
+                if (columns * rows != count || writtenColumns < 1 ||
+                    Math.Abs(width - columns * dx) > 1 || Math.Abs(height - rows * dy) > 1)
+                    throw new NotSupportedException("Unsupported fractional TEX layout.");
+                cellWidth = dx;
+                cellHeight = dy;
+            }
+            if (columns != 0)
+            {
+                if (dx != cellWidth || dy != cellHeight ||
+                    !(Math.Abs(x - i % writtenColumns * dx) < .02f && Math.Abs(y - i / writtenColumns * dy) < .02f))
+                    throw new InvalidDataException("Inconsistent TEX frame grid.");
+                frames[i] = new(end, new((float)(i % columns) / columns, (float)(i / columns) / rows,
+                    1f / columns, 1f / rows));
+                continue;
+            }
+            if (!(dx == w && dy == h && x >= 0 && x <= pages[page].Width - w &&
                 y >= 0 && y <= pages[page].Height - h &&
                 x == MathF.Truncate(x) && y == MathF.Truncate(y)))
                 throw new InvalidDataException("Invalid TEX frame bounds or duration.");
             for (int j = 0; j < page; j++) y += pages[j].Height;
-            end += interval;
             frames[i] = new(end, new(x / width, y / height, (float)w / width, (float)h / height));
         }
         return new(w, h, frames);

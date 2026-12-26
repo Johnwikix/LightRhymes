@@ -978,7 +978,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoBrowse.Content" xml:space="preserve"><value>Datei wählen</value></data>
   <data name="VideoLibrary.Header" xml:space="preserve"><value>Wallpaper Engine Workshop</value></data>
   <data name="VideoRescan.Content" xml:space="preserve"><value>Neu suchen</value></data>
-  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Die Liste zeigt nur Video- und Scene-Projekte. Scene unterstützt derzeit einige 2D-Ebenen, Animationen und Nebelpartikel. Szenen mit Parallaxe können dem Mauszeiger folgen. Skripte, andere Partikel und manche Effekte fehlen. Das Bild kann vom Original abweichen.</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Angezeigt werden nur Video- und Scene-Projekte. Die experimentelle Scene-Unterstützung umfasst einige 2D-Ebenen, Animationen, Seile, untergeordnete Emitter, Parallaxe, Mauszeigerbewegungen über Ebenen und SceneScript-Eigenschaften. Komplexe Skripte, Klicks, 3D-Inhalte und manche Effekte können fehlen oder vom Original abweichen.</value></data>
   <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>Titel oder Workshop-ID suchen</value></data>
   <data name="VideoAll.Content" xml:space="preserve"><value>Alle Typen</value></data>
   <data name="VideoOnly.Content" xml:space="preserve"><value>Videos</value></data>

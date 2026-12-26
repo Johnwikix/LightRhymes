@@ -40,6 +40,7 @@ public sealed partial class CanvasPanel : UserControl
     private CancellationTokenSource? _sceneLifetime;
     private bool _reloadWallpaper;
     private bool _deferredScene;
+    private bool _sceneUsesAudio;
     private EffectDescriptor? _activeGpuEffect;
     private MachiFrameStatus _machiFrameStatus;
     private DispatcherQueueTimer? _machiLoadingTimer;
@@ -281,6 +282,7 @@ public sealed partial class CanvasPanel : UserControl
             EnsureGpuHost();
             _activeGpuEffect = EffectRegistry.BindWallpaperScene(scene, path, lifetime.Token,
                 new WallpaperPointerSource(_hwnd, lifetime.Token).Sample);
+            _sceneUsesAudio = scene.NeedsScriptAudio;
             _settings.VideoResult = new VideoLoadResult(path, Limited: limited);
             return true;
         }
@@ -330,6 +332,8 @@ public sealed partial class CanvasPanel : UserControl
     private void ReleaseVideoHost()
     {
         _deferredScene = false;
+        _sceneUsesAudio = false;
+        UpdateCaptureActivity();
         if (_video != null)
         {
             _video.Dispose();
@@ -511,6 +515,7 @@ public sealed partial class CanvasPanel : UserControl
             _settings.VideoResult is { } current && current.Path == _settings.VideoPath)
         {
             _settings.VideoResult = current with { Error = "VideoSceneFailed" };
+            UpdateCaptureActivity();
             ConfigureGpu(); // Stop device retries until the user selects a new binding.
         }
     }
@@ -654,7 +659,7 @@ public sealed partial class CanvasPanel : UserControl
 
     private bool EffectNeedsAudioCapture => (_activeId ?? _settings.VisualEffect) switch
     {
-        EffectRegistry.VideoEffectId => false,
+        EffectRegistry.VideoEffectId => _sceneUsesAudio && CanRender && _settings.VideoResult is { Error: null },
         Effects.Folia.FoliaGpuEffect.EffectId => _settings.FoliaAudioResponse != FoliaAudioResponse.Off,
         _ => true
     };

@@ -35,7 +35,12 @@ internal sealed record WallpaperLayer(WallpaperPixels Pixels, double CenterX, do
     internal WallpaperPass[] Passes { get; init; } = [];
     internal Vector3 Tint { get; init; } = Vector3.One;
     internal Vector2 ParallaxDepth { get; init; } = Vector2.One;
-    internal WallpaperFog? Fog { get; init; }
+    internal WallpaperParticle? Particle { get; init; }
+    internal WallpaperScript[] Scripts { get; init; } = [];
+    internal int? SourceId { get; init; }
+    internal Vector2 Anchor { get; init; }
+    internal WallpaperScriptLayout? Layout { get; set; }
+    internal float Brightness { get; init; } = 1;
 }
 
 internal abstract record WallpaperPass(WallpaperPixels? Mask, double Speed)
@@ -48,6 +53,7 @@ internal abstract record WallpaperPass(WallpaperPixels? Mask, double Speed)
 internal sealed record WallpaperWaves(WallpaperPixels? Mask, double Direction, double Speed, double Scale,
     double Strength, double Exponent = 1) : WallpaperPass(Mask, Speed)
 {
+    internal WallpaperScript? StrengthScript { get; init; }
     internal WallpaperSecondaryWave? Secondary { get; init; }
 }
 
@@ -79,7 +85,10 @@ internal sealed record WallpaperGodRays(WallpaperPixels? Mask, double Speed, dou
 
 // Consecutive opacity masks multiply in place. TimeOffset and OpacityMask hold masks 2 and 3.
 internal sealed record WallpaperOpacity(WallpaperPixels? Mask, double Alpha, WallpaperAnimation? Track = null)
-    : WallpaperPass(Mask, 0);
+    : WallpaperPass(Mask, 0)
+{
+    internal WallpaperScript? Script { get; init; }
+}
 
 internal sealed record WallpaperTint(WallpaperPixels? Mask, Vector3 Color, double Alpha, int Mode)
     : WallpaperPass(Mask, 0);

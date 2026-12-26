@@ -6,7 +6,7 @@ using WinExSpectrumTest.Helper;
 
 namespace WinExSpectrumTest.Canvas;
 
-/// <summary>Sample only for an active parallax scene, including click-through wallpaper windows.</summary>
+/// <summary>Sample only for an active pointer-dependent scene. NaN means outside or unavailable.</summary>
 internal sealed class WallpaperPointerSource(nint hwnd, CancellationToken lifetime)
 {
     [DllImport("user32.dll", ExactSpelling = true)]
@@ -18,10 +18,14 @@ internal sealed class WallpaperPointerSource(nint hwnd, CancellationToken lifeti
         WindowHelper.POINT origin = default;
         if (lifetime.IsCancellationRequested || hwnd == 0 || GetClientRect(hwnd, rect) == 0 ||
             !WindowHelper.ClientToScreen(hwnd, ref origin) || !WindowHelper.GetCursorPos(out var point))
-            return new(.5f);
+            return new(float.NaN);
+        int x = point.X - origin.X, y = point.Y - origin.Y;
+        if ((uint)x >= (uint)rect[2] || (uint)y >= (uint)rect[3] || width <= 0 || height <= 0 ||
+            Math.Abs(2d * x - rect[2]) > width || Math.Abs(2d * y - rect[3]) > height)
+            return new(float.NaN);
         // The render surface is centered inside the symmetric visualizer margin.
         // All coordinates are physical pixels, even on a secondary display at negative X.
-        return Normalize(point.X - origin.X, point.Y - origin.Y, rect[2], rect[3], width, height);
+        return Normalize(x, y, rect[2], rect[3], width, height);
     }
 
     internal static Vector2 Normalize(int x, int y, int clientWidth, int clientHeight, int width, int height)

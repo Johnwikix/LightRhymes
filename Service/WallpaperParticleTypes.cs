@@ -1,0 +1,66 @@
+using System.Numerics;
+
+namespace WinExSpectrumTest.Service;
+
+internal enum WallpaperParticleMap { Rgba, Coverage, LuminanceAlpha }
+internal enum WallpaperParticleAnimation { Lifetime, RandomFrame, Sequence }
+internal enum ParticleTrigger { Static, Follow, Spawn, Death }
+
+internal readonly record struct ParticleTurbulence(Vector2 Speed, Vector2 Phase, float Scale, float TimeScale,
+    float Offset, Vector3 Mask);
+internal readonly record struct ParticleOscillation(Vector2 Frequency, Vector2 Scale, Vector2 Phase, Vector3 Mask);
+internal readonly record struct ParticleCurve(float StartTime, float EndTime, float StartValue, float EndValue);
+internal readonly record struct ParticleColorCurve(float StartTime, float EndTime, Vector3 StartValue, Vector3 EndValue);
+internal readonly record struct ParticleAttraction(Vector3 Origin, float Scale, float Threshold, bool Cursor);
+
+internal sealed partial record WallpaperParticle(WallpaperPixels Pixels, int Count, double Rate, double StartTime,
+    Vector2 Lifetime, Vector2 Size, Vector2 Rotation, Vector2 Alpha, Vector3 Color, double FadeIn, double FadeOut)
+{
+    internal WallpaperParticleMap Map { get; init; }
+    internal int Parent { get; init; } = -1;
+    internal ParticleTrigger Trigger { get; init; }
+    internal float Probability { get; init; } = 1;
+    internal int MaxGroups { get; init; }
+    internal int PerGroup { get; init; }
+    internal Vector3 ParentScale { get; init; } = Vector3.One;
+    internal int Burst { get; init; }
+    internal float Duration { get; init; }
+    internal double EventWarmup { get; init; }
+    internal bool EmitEveryFrame { get; init; }
+    internal double FocalScale { get; init; }
+    internal double OriginZ { get; init; }
+    internal double ScaleZ { get; init; } = 1;
+    internal float SizeExponent { get; init; } = 1;
+    internal float LifetimeExponent { get; init; } = 1;
+    internal bool Additive { get; init; }
+    internal WallpaperParticleAnimation Animation { get; init; }
+    internal float SequenceMultiplier { get; init; } = 1;
+    internal float TrailLength { get; init; }
+    internal float TrailMaxLength { get; init; }
+    internal int Flags { get; init; }
+    internal Vector3 ColorMax { get; init; } = Color;
+    internal bool Box { get; init; }
+    internal Vector3 Origin { get; init; }
+    internal Vector3 MinDistance { get; init; }
+    internal Vector3 MaxDistance { get; init; }
+    internal Vector3 Directions { get; init; } = Vector3.One;
+    internal Vector3 Sign { get; init; }
+    internal Vector2 RadialSpeed { get; init; }
+    internal Vector3 VelocityMin { get; init; }
+    internal Vector3 VelocityMax { get; init; }
+    internal ParticleTurbulence? TurbulentVelocity { get; init; }
+    internal Vector2 AngularVelocity { get; init; }
+    internal Vector3 Gravity { get; init; }
+    internal float Drag { get; init; }
+    internal float AngularForce { get; init; }
+    internal float AngularDrag { get; init; }
+    internal ParticleTurbulence? Turbulence { get; init; }
+    internal ParticleOscillation? OscillatePosition { get; init; }
+    internal ParticleOscillation? OscillateAlpha { get; init; }
+    internal ParticleOscillation? OscillateSize { get; init; }
+    internal ParticleAttraction? Attraction { get; init; }
+    internal ParticleCurve? SizeChange { get; init; }
+    internal ParticleCurve? SecondSizeChange { get; init; }
+    internal ParticleCurve? AlphaChange { get; init; }
+    internal ParticleColorCurve? ColorChange { get; init; }
+}

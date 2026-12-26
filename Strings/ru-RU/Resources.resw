@@ -978,7 +978,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoBrowse.Content" xml:space="preserve"><value>Выбрать файл</value></data>
   <data name="VideoLibrary.Header" xml:space="preserve"><value>Мастерская Wallpaper Engine</value></data>
   <data name="VideoRescan.Content" xml:space="preserve"><value>Найти заново</value></data>
-  <data name="VideoCompatibility.Text" xml:space="preserve"><value>В списке только проекты Video и Scene. Экспериментальная поддержка Scene охватывает часть двумерных слоёв, анимаций и частиц тумана. Сцены с параллаксом могут реагировать на указатель. Скрипты, другие частицы и некоторые эффекты недоступны. Изображение может отличаться от оригинала.</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Показаны только проекты Video и Scene. В режиме Scene экспериментально поддерживаются некоторые 2D-слои, анимация, верёвки, дочерние эмиттеры, параллакс, события наведения указателя и свойства SceneScript. Сложные скрипты, щелчки, 3D-объекты и некоторые эффекты могут отсутствовать или отличаться от оригинала.</value></data>
   <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>Название или ID в Мастерской</value></data>
   <data name="VideoAll.Content" xml:space="preserve"><value>Все типы</value></data>
   <data name="VideoOnly.Content" xml:space="preserve"><value>Видео</value></data>

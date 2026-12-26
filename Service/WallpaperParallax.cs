@@ -34,7 +34,9 @@ internal sealed class WallpaperCamera(WallpaperParallax settings, WallpaperPoint
         var ratio = output / size;
         float scale = fit ? Math.Min(ratio.X, ratio.Y) : Math.Max(ratio.X, ratio.Y);
         var center = size * .5f;
-        var delta = (pointer(width, height) - new Vector2(.5f)) * output / scale;
+        var uv = pointer(width, height);
+        if (!float.IsFinite(uv.X) || !float.IsFinite(uv.Y)) uv = new(.5f);
+        var delta = (uv - new Vector2(.5f)) * output / scale;
         var target = center + Vector2.Clamp(delta, -center, center) * settings.Influence;
         float blend = settings.Delay <= 0 ? 1 : Math.Min(1, (1 - settings.Delay / 3) * 10 * (float)elapsed);
         _position += (target - _position) * blend;

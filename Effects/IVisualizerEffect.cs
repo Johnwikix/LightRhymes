@@ -97,6 +97,7 @@ namespace WinExSpectrumTest.Effects
             System.Threading.CancellationToken token, WallpaperPointer pointer)
         {
             WallpaperScene? prepared = scene;
+            bool usesAudio = scene.NeedsScriptAudio;
             return Resolve(VideoEffectId) with
             {
                 Host = EffectHost.Gpu,
@@ -107,7 +108,8 @@ namespace WinExSpectrumTest.Effects
                     // A shader or device rebuild can request another instance on its worker.
                     var current = prepared ?? WallpaperBitmapDecoder.LoadAsync(path, token).GetAwaiter().GetResult();
                     prepared = null;
-                    if (current.EmbeddedVideo != null) throw new NotSupportedException("Scene changed to video. Reload the wallpaper.");
+                    if (current.EmbeddedVideo != null || current.NeedsScriptAudio != usesAudio)
+                        throw new NotSupportedException("Scene requirements changed. Reload the wallpaper.");
                     return new WallpaperSceneGpuEffect(current, pointer);
                 }
             };

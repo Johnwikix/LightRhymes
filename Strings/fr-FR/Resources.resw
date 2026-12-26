@@ -978,7 +978,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoBrowse.Content" xml:space="preserve"><value>Choisir un fichier</value></data>
   <data name="VideoLibrary.Header" xml:space="preserve"><value>Workshop de Wallpaper Engine</value></data>
   <data name="VideoRescan.Content" xml:space="preserve"><value>Relancer la recherche</value></data>
-  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Seuls les projets Video et Scene sont affichés. La prise en charge expérimentale de Scene inclut certains calques 2D, des animations et des particules de brouillard. La parallaxe peut suivre le pointeur. Les scripts, les autres particules et certains effets restent indisponibles. Le rendu peut différer de l’original.</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Seuls les projets Video et Scene sont affichés. La prise en charge expérimentale de Scene couvre certains calques 2D, animations, cordes, émetteurs secondaires, effets de parallaxe, événements de survol et propriétés SceneScript. Les scripts complexes, les clics, le contenu 3D et certains effets peuvent manquer ou différer de l’original.</value></data>
   <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>Rechercher un titre ou un ID Workshop</value></data>
   <data name="VideoAll.Content" xml:space="preserve"><value>Tous les types</value></data>
   <data name="VideoOnly.Content" xml:space="preserve"><value>Vidéos</value></data>

@@ -58,7 +58,7 @@ internal sealed partial record WallpaperScene
                     if (pass is WallpaperOpacity alpha)
                     {
                         if (FoldOpacity(passes, alpha)) continue;
-                        if (!hasFade && index == effects.GetArrayLength() - 1 && alpha.Track == null)
+                        if (!hasFade && index == effects.GetArrayLength() - 1 && alpha.Track == null && alpha.Script == null)
                         {
                             if (alpha.Mask == null)
                             {
@@ -130,6 +130,7 @@ internal sealed partial record WallpaperScene
 
         private static bool FoldOpacity(List<WallpaperPass> passes, WallpaperOpacity current)
         {
+            if (current.Script != null || passes.Count > 0 && passes[^1] is WallpaperOpacity { Script: not null }) return false;
             if (current.Track == null && current.Alpha == 1 && current.Mask == null) return true;
             if (passes.Count == 0 || passes[^1] is not WallpaperOpacity last ||
                 (last.Track != null && current.Track != null) ||
@@ -162,8 +163,6 @@ internal sealed partial record WallpaperScene
             {
                 foreach (var property in values.EnumerateObject())
                 {
-                    if (Field(property.Value, "script").ValueKind != JsonValueKind.Undefined)
-                        _limitations |= WallpaperSceneLimitations.Script;
                     if (Field(property.Value, "animation").ValueKind != JsonValueKind.Undefined)
                         _limitations |= WallpaperSceneLimitations.Timeline;
                 }
@@ -175,7 +174,11 @@ internal sealed partial record WallpaperScene
                     var alpha = Field(values, "alpha");
                     double multiplier = Math.Clamp(Param(values, "alpha", 1), 0, 1);
                     var track = ReadAnimation(alpha, "c0", multiplier, 1, 0, opacity: true);
-                    return new WallpaperOpacity(Mask(textures, 1), track == null ? multiplier : 1, track);
+                    var script = Bind(alpha, WallpaperField.Opacity);
+                    return new WallpaperOpacity(Mask(textures, 1), track == null && script == null ? multiplier : 1, track)
+                    {
+                        Script = script
+                    };
                 case "effects/tint/effect.json":
                     int mode = (int)Number(Field(combos, "BLENDMODE"), 30);
                     if (!SupportedBlend(mode)) return null;
@@ -212,6 +215,7 @@ internal sealed partial record WallpaperScene
                         Param(values, "speed", 5), Param(values, "scale", 200),
                         Math.Clamp(Param(values, "strength", .1), 0, 1), Math.Clamp(Param(values, "exponent", 1), .01, 10))
                     {
+                        StrengthScript = Bind(Field(values, "strength"), WallpaperField.WaveStrength),
                         TimeOffset = Mask(textures, 2),
                         Secondary = Number(Field(combos, "DUALWAVES")) == 1
                             ? new(Param(values, "direction2", 0), Param(values, "speed2", 3),

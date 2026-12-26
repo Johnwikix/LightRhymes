@@ -304,20 +304,89 @@ internal static class WallpaperShaderSource
             return lerp(value / 12.92, pow((value + 0.055) / 1.055, 2.4), step(0.04045, value));
         }
 
-        float4 FogPS(Vertex input) : SV_Target
+        struct ParticleInstance
         {
-            // R8 and RG88 maps are normalized to separate brightness and opacity channels at load time.
+            float4 x, y; // affine rows xyz, opacity and atlas blend in w
+            float4 color; // tint rgb and texture encoding
+            float4 first, second;
+        };
+        StructuredBuffer<ParticleInstance> particles : register(t4);
+
+        struct ParticleVertex
+        {
+            float4 position : SV_Position;
+            float2 uv : TEXCOORD0;
+            nointerpolation float4 color : TEXCOORD1;
+            nointerpolation float4 first : TEXCOORD2;
+            nointerpolation float4 second : TEXCOORD3;
+            nointerpolation float2 weights : TEXCOORD4;
+        };
+
+        ParticleVertex ParticleVS(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
+        {
+            ParticleInstance sprite = particles[instanceId];
+            ParticleVertex output;
+            output.uv = float2(vertexId & 1, vertexId >> 1);
+            float3 local = float3(output.uv - 0.5, 1);
+            output.position = float4(dot(sprite.x.xyz, local), dot(sprite.y.xyz, local), 0, 1);
+            output.color = sprite.color;
+            output.first = sprite.first;
+            output.second = sprite.second;
+            output.weights = float2(sprite.x.w, sprite.y.w);
+            return output;
+        }
+
+        float4 ReadParticle(float2 uv, float4 tile, float2 margin, float encoding)
+        {
+            float2 coordinate = tile.xy + clamp(uv * tile.zw, margin, tile.zw - margin);
+            float4 texel = image.Sample(linearClamp, coordinate);
+            if (encoding == 1) return float4(1, 1, 1, texel.r);
+            if (encoding == 2) return float4(texel.rrr, texel.g);
+            return float4(texel.rgb / max(1e-6, texel.a), texel.a);
+        }
+
+        float4 ParticlePS(ParticleVertex input) : SV_Target
+        {
             uint width, height;
             image.GetDimensions(width, height);
             float2 margin = 0.5 / float2(width, height);
-            float2 uv = clamp(input.uv * frame.zw, margin, frame.zw - margin);
-            float2 current = image.Sample(linearClamp, frame.xy + uv).rg;
-            float2 next = image.Sample(linearClamp, effect.xy + uv).rg;
-            float2 particle = lerp(current, next, rowY.w);
-            float alpha = saturate(particle.y * rowX.w);
-            // Keep overbright contributions in the floating-point lighting buffer.
-            float3 light = SrgbToLinear(particle.x * saturate(tint.rgb)) * max(tint.rgb, 1);
-            return float4(light * alpha, 0);
+            float4 value = ReadParticle(input.uv, input.first, margin, input.color.a);
+            if (input.weights.y > 0)
+                value = lerp(value, ReadParticle(input.uv, input.second, margin, input.color.a), input.weights.y);
+            float alpha = saturate(value.a * input.weights.x);
+            float3 light = SrgbToLinear(value.rgb * saturate(input.color.rgb)) * max(input.color.rgb, 1);
+            return float4(light * alpha, alpha);
+        }
+
+        struct RopeVertex
+        {
+            float4 position : SV_Position;
+            float2 uv : TEXCOORD0;
+            float4 rgba : COLOR0;
+            nointerpolation float encoding : TEXCOORD1;
+        };
+
+        RopeVertex RopeVS(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
+        {
+            // Each end stores a center and a signed half-width vector in clip space.
+            ParticleInstance strip = particles[instanceId];
+            bool end = vertexId >= 2;
+            float u = vertexId & 1;
+            float4 edge = end ? strip.y : strip.x;
+            RopeVertex result;
+            result.position = float4(edge.xy + (2 * u - 1) * edge.zw, 0, 1);
+            result.uv = float2(u, end ? strip.color.y : strip.color.x);
+            result.rgba = end ? strip.second : strip.first;
+            result.encoding = strip.color.z;
+            return result;
+        }
+
+        float4 RopePS(RopeVertex input) : SV_Target
+        {
+            float4 value = ReadParticle(input.uv, float4(0, 0, 1, 1), float2(0, 0), input.encoding);
+            float alpha = saturate(value.a * input.rgba.a);
+            float3 light = SrgbToLinear(value.rgb * saturate(input.rgba.rgb)) * max(input.rgba.rgb, 1);
+            return float4(light * alpha, alpha);
         }
 
         float4 LayerPS(Vertex input) : SV_Target

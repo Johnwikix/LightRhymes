@@ -35,7 +35,10 @@ internal static class WallpaperBitmapDecoder
                         OpacityMask = pass.OpacityMask == null ? null : await DecodeSharedAsync(pass.OpacityMask).ConfigureAwait(false)
                     };
                 }
-                scene.Layers[i] = layer with { Pixels = pixels };
+                var particle = layer.Particle;
+                if (particle != null && !ReferenceEquals(particle.Pixels, pixels))
+                    particle = particle with { Pixels = pixels };
+                scene.Layers[i] = layer with { Pixels = pixels, Particle = particle };
             }
             return scene.WithDecodedPixels(token);
 

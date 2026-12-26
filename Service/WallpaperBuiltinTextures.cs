@@ -5,7 +5,7 @@ using System.Threading;
 
 namespace WinExSpectrumTest.Service;
 
-/// <summary>Optional shared maps. No installation path or filename comes from the scene.</summary>
+/// <summary>Optional maps below a local installation's materials directory.</summary>
 internal static class WallpaperBuiltinTextures
 {
     internal static byte[]? Read(string key, CancellationToken cancellation)
@@ -13,9 +13,9 @@ internal static class WallpaperBuiltinTextures
         string? relative = key switch
         {
             "util/noise" => "assets/materials/util/noise.tex",
+            "util/black" => "assets/materials/util/black.tex",
             "util/clouds_256" => "assets/materials/util/clouds_256.tex",
-            "particle/fog/fog1" => "assets/materials/particle/fog/fog1.tex",
-            "particle/fog/fog3" => "assets/materials/particle/fog/fog3.tex",
+            _ when IsParticleMap(key) => "assets/materials/" + key + ".tex",
             _ => null
         };
         if (relative == null) return null;
@@ -27,7 +27,7 @@ internal static class WallpaperBuiltinTextures
             {
                 if (!IsLocalInstallation(root) || WallpaperLibrary.ResolveAsset(root, relative) is not { } path) continue;
                 using var file = File.OpenRead(path);
-                if (file.Length is < 55 or > 1024 * 1024) continue;
+                if (file.Length is < 55 or > 4 * 1024 * 1024) continue;
                 var bytes = new byte[(int)file.Length];
                 file.ReadExactly(bytes);
                 if (bytes.AsSpan().StartsWith("TEXV0005\0TEXI0001\0"u8)) return bytes;
@@ -39,6 +39,18 @@ internal static class WallpaperBuiltinTextures
             }
         }
         return null;
+    }
+
+    private static bool IsParticleMap(string key)
+    {
+        if (key.Length > 128 || !key.StartsWith("particle/", StringComparison.Ordinal)) return false;
+        foreach (var range in key.AsSpan().Split('/'))
+        {
+            var segment = key.AsSpan(range);
+            if (segment.IsEmpty || segment.ContainsAnyExcept("abcdefghijklmnopqrstuvwxyz0123456789_-"))
+                return false;
+        }
+        return true;
     }
 
     private static bool IsLocalInstallation(string root)

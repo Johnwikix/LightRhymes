@@ -2,6 +2,20 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-26 扩展 Scene 的绳索、子发射器、透视粒子及脚本交互
+
+- `WallpaperParticle*.cs`、`WallpaperScene*.cs` 和 `WallpaperSceneGpuEffect*.cs` 解析并绘制部分 Rope、RopeTrail 和透视粒子，增加静态、跟随、出生及消亡触发的子发射器。
+- `WallpaperShaderSource.cs` 和 `ShaderCatalog.cs` 增加绳带渲染与正式预编译入口。
+- `WallpaperScript*.cs`、`WallpaperPointerSource.cs` 和 `WallpaperParallax.cs` 支持部分跨图层引用、父级变换、颜色、日期、共享变量及图像区域的指针进入和离开事件。缺少依赖或出现循环时保留原属性值。
+- 八份 `Resources.resw` 和中英文 README 更新兼容范围和限制。
+
+## 2026-12-26 扩展 Scene 二维粒子并支持部分 SceneScript 属性脚本
+
+- `WallpaperParticle*.cs`、`WallpaperScene*.cs`、`WallpaperTexture.cs`、`WallpaperBitmapDecoder.cs` 和 `WallpaperBuiltinTextures.cs` 按项目配置解析发射器、粒子初始值、运动和材质，支持部分非整数分格图集及本机内置贴图。
+- `WallpaperSceneGpuEffect*.cs`、`WallpaperShaderSource.cs` 和 `ShaderCatalog.cs` 增加精灵和拖尾绘制，按存活数和绘制面积限制开销。
+- `WallpaperScript*.cs`、`IVisualizerEffect.cs` 和 `CanvasPanel.xaml.cs` 支持部分属性脚本，按时间、项目属性、指针和频谱更新图层及粒子发射速率。仅活动且绑定音频脚本的场景请求本机频谱。
+- 八份 `Resources.resw` 和中英文 README 更新兼容范围和使用说明。
+
 ## 2026-12-26 扩展 Scene 的视差、图层特效和动画资源支持
 
 - `WallpaperPropertyBindings.cs`、`WallpaperParallax.cs`、`WallpaperPointerSource.cs` 解析部分项目属性默认值，并按正交相机参数、指针和图层深度计算视差。
