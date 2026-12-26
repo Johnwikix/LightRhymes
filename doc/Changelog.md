@@ -2,6 +2,12 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-26 让加油站、便利店和九龙的高楼窗户反射动态云层
+
+- `RayscapeGpuEffect.cs`、`MachiTrace.hlsl` 按楼窗反射方向采样天空，保留沿途建筑遮挡与室内亮灯。
+- `MachiResolve.hlsl`、`MachiSky.hlsl` 复用主天空的体积云、天气和光照，闪电与当前帧同步。
+- `MachiDxrBackend*.cs`、`MachiDxrCamera.hlsl`、`ShaderCatalog.cs` 让楼窗共享分帧更新的半球贴图，切换场景或时间跳变时整张刷新。
+
 ## 2026-12-26 修复加油站与便利店背景楼窗反射
 
 - `city_blocks.py`、`frontages.py`、`districts.py` 让两处街景的写字楼和住宅楼共用九龙的反射玻璃，减弱亮窗的自发光，保留原有亮灯分布。

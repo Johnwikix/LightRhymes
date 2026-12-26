@@ -132,7 +132,7 @@ internal sealed unsafe partial class MachiDxrBackend
     }
 
     private static string TracePipelineKey(string pass, int index, bool community) =>
-        $"Machi/Trace/root-v27/materials-v4/{(community ? "point-lights-v1" : "area-lights-v3")}/optical-queue-v2/triangle-info-v4/beam-fog-v1/{pass}/{index}";
+        $"Machi/Trace/root-v28/materials-v4/{(community ? "point-lights-v1" : "area-lights-v3")}/optical-queue-v2/triangle-info-v4/beam-fog-v1/{pass}/{index}";
 
     private static bool IsUnsupportedDriverError(SharpGenException error) =>
         error.HResult is unchecked((int)0x80070057) or unchecked((int)0x80004001) or unchecked((int)0x887A0004);
@@ -154,13 +154,17 @@ internal sealed unsafe partial class MachiDxrBackend
                 Root(RootParameterType.UnorderedAccessView, TraceOutputs + 1),
                 Root(RootParameterType.UnorderedAccessView, TraceOutputs + 2),
                 Table(DescriptorRangeType.ShaderResourceView, 2, 9),
-                Root(RootParameterType.ShaderResourceView, 11)
+                Root(RootParameterType.ShaderResourceView, 11),
+                Table(DescriptorRangeType.ShaderResourceView, 1, 12)
             ],
             [new StaticSamplerDescription(0, Filter.MinMagMipLinear, TextureAddressMode.Clamp, TextureAddressMode.Clamp,
                 TextureAddressMode.Clamp, 0, 1, ComparisonFunction.Never, StaticBorderColor.TransparentBlack,
                 0, float.MaxValue, ShaderVisibility.All, 0),
              new StaticSamplerDescription(1, Filter.Anisotropic, TextureAddressMode.Wrap, TextureAddressMode.Wrap,
                 TextureAddressMode.Clamp, 0, 8, ComparisonFunction.Never, StaticBorderColor.TransparentBlack,
+                0, float.MaxValue, ShaderVisibility.All, 0),
+             new StaticSamplerDescription(2, Filter.MinMagMipLinear, TextureAddressMode.Wrap, TextureAddressMode.Clamp,
+                TextureAddressMode.Clamp, 0, 1, ComparisonFunction.Never, StaticBorderColor.TransparentBlack,
                 0, float.MaxValue, ShaderVisibility.All, 0)]));
 
     private static RootParameter1 Root(RootParameterType type, uint register) =>
@@ -255,7 +259,7 @@ internal sealed unsafe partial class MachiDxrBackend
                 }
 
                 string resolveSource = MachiDxrShaders.Resolve;
-                foreach (string entry in new[] { "Resolve", "ResolveRaw", "ResolveScale" })
+                foreach (string entry in new[] { "Resolve", "ResolveRaw", "ResolveScale", "BuildStreetSky" })
                 {
                     string resolveEntry = entry;
                     work.Add(() =>

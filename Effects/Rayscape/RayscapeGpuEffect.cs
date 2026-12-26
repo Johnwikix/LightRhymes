@@ -1205,6 +1205,7 @@ internal sealed unsafe class RayscapeGpuEffect : IGpuVisualizerEffect, IMachiRen
             // The light-volume pass samples the near set (see AtmospherePS).
             Fog = volume,
             SkyWeather = new(environment.Rain, environment.Snow, fog, environment.Daylight),
+            ReflectStreetSky = asset.SceneId is "station" or "konbini" or "kowloon",
             SkyFlash = flash, GroundY = asset.Weather.GroundY,
             SnowShelters = isTidegate ? MachiSnowShelters.Viaduct :
                 asset.SceneId == "kowloon" ? MachiSnowShelters.Market : MachiSnowShelters.None,

@@ -264,6 +264,7 @@ def shopfront(p, width, pitch, kind):
 def glazing(kit, name, light=None, tint="#697e89"):
     # A sealed, coated pane. In the opaque GGX workflow the tint controls
     # specular reflectance, independently of the light behind the glass.
+    # MachiTrace.hlsl uses the packed finish (0x1e) to select the reflected cloud field.
     return kit.mat("District glass/" + name, tint, .085, .92, emission=light)
 
 

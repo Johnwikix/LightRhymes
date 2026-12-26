@@ -61,6 +61,8 @@ Selected neighboring shops carry those colors beyond the main facades. The conve
 
 The background towers and apartments around the convenience store, gas station and Kowloon market share opaque, low-roughness panes from `city_blocks.py`. The tint and specular response stay on the visible face, including the parts backed by blinds. Lit rooms add a separate emission term so reflections remain visible even when the room lights are on. The window finishes are local to the façades so other props can still use the original lamp colors.
 
+In these three scenes, `MachiTrace.hlsl` identifies the panes by material 0 or 11 and the packed roughness and metalness byte `0x1e` from `glazing`. Keep this pair in sync when changing the finish. First-bounce specular rays that clear the buildings sample a shared 512 × 128 hemisphere. It uses the main sky's animated cloud field with a parallax correction at the middle of the cloud deck. Each frame normally updates one of four interleaved sets of texels. Lightning is applied at sample time.
+
 Each of the four outer rows has occupied rooms on both street-facing facades. Partially drawn curtains limit the emitting area of their warm and cool windows. Service windows and loading-bay lamps also light the opposite side of the near streets.
 
 The Kowloon handcart keeps the original wooden body and handles. Its through axle connects both hubs to hangers beneath the bed. The exporter seats both tires and the rear parking foot on the finished alley pavement.

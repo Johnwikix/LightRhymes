@@ -259,6 +259,14 @@ float3 CloudRadiance(float3 eye, float3 ray, float3 sky, float3 horizon, float3 
     return sky * (1 - cloud) + sum * fade;
 }
 
+// Keep lightning at frame rate even when the reflected cloud deck is interleaved.
+float3 SkyVeil(float3 sky, float cloud, float elevation, float3 horizon, float4 weather, float flash, bool cruise)
+{
+    sky += float3(.58,.69,1) * flash * (.18 + 1.1 * cloud);
+    float nearHorizon = 1 - smoothstep(.015, .36, max(elevation, 0));
+    return lerp(sky, MachiMist(horizon, weather.w, weather.z, cruise), weather.z * lerp(.18, 1, nearHorizon));
+}
+
 // Primary misses before temporal reconstruction and the native post pass
 // share this sky. Weather contains rain, snow, fog and daylight in order.
 float3 SkyAtmosphere(float3 eye, float3 direction, float3 horizon, float3 zenith,
@@ -297,9 +305,7 @@ float3 SkyAtmosphere(float3 eye, float3 direction, float3 horizon, float3 zenith
     if (cruise) {
         sky += OceanMoonHalo(direction,moonDir,moon,halfPixel) * (1 - .67*cloud);
     }
-    sky += float3(.58,.69,1) * flash * (.18 + 1.1 * cloud);
-    float nearHorizon=1-smoothstep(.015,.36,max(direction.y,0));
-    return lerp(sky,MachiMist(horizon,daylight,haze,cruise),haze*lerp(.18,1,nearHorizon));
+    return SkyVeil(sky, cloud, direction.y, horizon, weather, flash, cruise);
 }
 
 // Mean density of an exponential height layer along a straight ray. At

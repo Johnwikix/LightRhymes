@@ -31,6 +31,7 @@ internal readonly record struct MachiDxrFrame(MachiCamera Camera, Vector3 Sky, V
     internal Vector2 RainSlope { get; init; }
     internal float Fog { get; init; }
     internal Vector4 SkyWeather { get; init; }
+    internal bool ReflectStreetSky { get; init; }
     internal float SkyFlash { get; init; }
     internal float GroundY { get; init; }
     internal MachiSnowShelters SnowShelters { get; init; }
@@ -65,6 +66,10 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     private const int ResolveProxy = ResolveRawSource + 1;
     private const int ResolveOutput = ResolveProxy + 1;
     private const int DescriptorsPerFrame = ResolveOutput + 1;
+    // Immutable views following the shared RR UAV range. All slots use the same ordered direct queue.
+    private const int StreetSkySrv = FrameSlots * DescriptorsPerFrame + TraceOutputs;
+    private const int StreetSkyUav = StreetSkySrv + 1;
+    private const uint StreetSkyWidth = 512, StreetSkyHeight = 128;
     // Only the UAV table is shared by RR frames. The trace may already be in
     // flight when a failed dispatch needs to populate the ordinary NRD tables.
     private const int RayReconstructionUavSlot = FrameSlots;
@@ -121,6 +126,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         public uint FogTableCount;
         public FogMode FogReuse;
         public uint FogCellOffset, SurfaceLayers, PropLayers, CenterPostDepth;
+        public uint StreetSkyStride;
     }
 
     private int _width, _height;
@@ -150,6 +156,10 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     private TracePipeline? _tracePipeline;
     private readonly ID3D12RootSignature _resolveRoot;
     private readonly ID3D12PipelineState _resolve, _resolveRaw, _resolveScale;
+    private readonly ID3D12PipelineState _buildStreetSky;
+    private readonly ID3D12Resource _streetSky;
+    private float _streetSkyTime = float.NegativeInfinity;
+    private Vector4 _streetSkyWeather;
     private ID3D12Resource? _resolveInput;
     private ID3D12Resource? _primaryHits, _reservoirs;
     private ulong _opticalQueueOffset;
@@ -187,7 +197,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
     internal Vector2 LightingUvOffset => new(-_previousJitter.X / _width, -_previousJitter.Y / _height);
     private ID3D12Resource Signal(MachiDxrSignal slot) => _signals[(int)slot];
 
-    internal const string ResolvePipelineKeyPrefix = "Machi/Resolve/root-v14/celestial-v4/scale-v2/snow-shelters-v1/mist-v2/";
+    internal const string ResolvePipelineKeyPrefix = "Machi/Resolve/root-v14/celestial-v4/scale-v2/snow-shelters-v1/mist-v2/street-sky-v1/";
 
     internal static ID3D12RootSignature CreateResolveRootSignature(ID3D12Device device) =>
         device.CreateRootSignature(new RootSignatureDescription1(RootSignatureFlags.None,
@@ -211,7 +221,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         {
             _stride = (int)device.GetDescriptorHandleIncrementSize(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView);
             _descriptors = Keep(device.CreateDescriptorHeap(new(DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView,
-                FrameSlots * DescriptorsPerFrame + TraceOutputs, DescriptorHeapFlags.ShaderVisible)));
+                StreetSkyUav + 1, DescriptorHeapFlags.ShaderVisible)));
             _tracePipeline = tracePipeline;
             _dispatch = tracePipeline?.Dispatch ?? default;
             _resolveRoot = Keep(CreateResolveRootSignature(device));
@@ -219,6 +229,12 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             _resolve = ResolvePipeline("Resolve");
             _resolveRaw = ResolvePipeline("ResolveRaw");
             _resolveScale = ResolvePipeline("ResolveScale");
+            _buildStreetSky = ResolvePipeline("BuildStreetSky");
+            _streetSky = Keep(device.CreateCommittedResource(new HeapProperties(HeapType.Default), HeapFlags.None,
+                ResourceDescription.Texture2D(HdrFormat, StreetSkyWidth, StreetSkyHeight, 1, 1, 1, 0,
+                    ResourceFlags.AllowUnorderedAccess), Read));
+            device.CreateShaderResourceView(_streetSky, null, Cpu(0, StreetSkySrv));
+            device.CreateUnorderedAccessView(_streetSky, null, null, Cpu(0, StreetSkyUav));
             ID3D12PipelineState ResolvePipeline(string entry) => Keep(GpuPipelineCache.Create(device, new ComputePipelineStateDescription
             {
                 RootSignature = _resolveRoot,
@@ -744,6 +760,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             CenterPostDepth = AtmospherePrepared && frame.DepthOfFieldStrength > 0 ? 1u : 0u,
             ShelterHeights = frame.ShelterHeights, RainSlope = frame.RainSlope,
             SkyFlash = frame.SkyFlash, SkyWeather = frame.SkyWeather, GroundY = frame.GroundY,
+            StreetSkyStride = StreetSkyUpdateStride(frame),
             SnowShelters = frame.SnowShelters,
             SkyHalfPixel = AtmospherePrepared
                 ? 1 / (camera.Projection.M22 * _renderSize.OutputHeight) : 0,
@@ -761,6 +778,9 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
             _outputs[frameSlot] = output.NativePointer;
         }
         *(Constants*)(_mapped + offset) = constants;
+        // A retrace after reconstruction failure reuses the same sky.
+        if (constants.StreetSkyStride != 0)
+            RecordStreetSky(list, offset, constants.StreetSkyStride);
         RecordTrace(list, frameSlot, offset, guides, constants.ShadowLight, constants.SamplesPerPixel,
             resample, frame.Fog > 0, frame, constants.FogReuse);
         if (submission != null) list = submission.SubmitTrace();
@@ -861,6 +881,8 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         }
         _reservoirsValid = resample;
         _reservoirLightScale = frame.Artificial;
+        _streetSkyTime = frame.ReflectStreetSky ? frame.AmbientTime : float.NegativeInfinity;
+        _streetSkyWeather = frame.SkyWeather;
         _historyValid = true;
         _previousSamplesPerPixel = frame.SamplesPerPixel;
         _previousMaxBounces = frame.MaxBounces;
@@ -870,6 +892,28 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         _jitterIndex++;
         _frameIndex++;
         return submission == null ? commands : list;
+    }
+
+    private uint StreetSkyUpdateStride(in MachiDxrFrame frame)
+    {
+        if (!frame.ReflectStreetSky) return 0;
+        // Catch time jumps and abrupt changes before interleaving the four phases again.
+        if (!_historyValid || frame.ResetHistory || MathF.Abs(frame.AmbientTime - _streetSkyTime) > .25f ||
+            Vector4.DistanceSquared(frame.SkyWeather, _streetSkyWeather) > .0025f)
+            return 1;
+        return 2;
+    }
+
+    private void RecordStreetSky(ID3D12GraphicsCommandList4 list, int offset, uint stride)
+    {
+        list.SetDescriptorHeaps(_descriptors);
+        list.SetComputeRootSignature(_resolveRoot);
+        list.SetComputeRootDescriptorTable(3, Gpu(0, StreetSkyUav));
+        list.SetComputeRootConstantBufferView(4, _constantBuffer.GPUVirtualAddress + (uint)offset);
+        list.SetPipelineState(_buildStreetSky);
+        list.ResourceBarrierTransition(_streetSky, Read, Write);
+        list.Dispatch(StreetSkyWidth / (8 * stride), StreetSkyHeight / (8 * stride), 1);
+        list.ResourceBarrierTransition(_streetSky, Write, Read);
     }
 
     private void RecordTrace(ID3D12GraphicsCommandList4 list, int frameSlot, int offset,
@@ -891,6 +935,7 @@ internal sealed unsafe partial class MachiDxrBackend : IDisposable
         list.SetComputeRootShaderResourceView(6, _instanceData.GPUVirtualAddress + (ulong)(frameSlot * _instances.Length * sizeof(InstanceData)));
         list.SetComputeRootShaderResourceView(7, _emitters.GPUVirtualAddress);
         list.SetComputeRootShaderResourceView(14, _emitters.GPUVirtualAddress + _beamOffset);
+        list.SetComputeRootDescriptorTable(15, Gpu(0, StreetSkySrv));
         list.SetComputeRootShaderResourceView(8, _emitterPdf.GPUVirtualAddress);
         list.SetComputeRootShaderResourceView(9, _analyticLights.GPUVirtualAddress + (ulong)(frameSlot * _analyticSlotBytes));
         if (resample) list.ResourceBarrierUnorderedAccessView(_reservoirs!);

@@ -40,6 +40,7 @@ struct Surface
     float3 p, previousP, n, previousNormal, face, base, emission;
     float roughness, metal, coatRoughness, waterRoughness, wetCoverage, neonPeak, foam;
     uint material, entering;
+    bool windowPane;
 };
 struct Plane
 {
@@ -107,6 +108,8 @@ struct BeamFace
     float threshold;
 };
 StructuredBuffer<BeamFace> BeamFaces : register(t11);
+Texture2D<float4> StreetSky : register(t12);
+SamplerState SkyWrap : register(s2);
 SamplerState LinearClamp : register(s0);
 RWTexture2D<float4> Diffuse : register(u0);
 RWTexture2D<float4> DiffuseSh : register(u1);
@@ -290,6 +293,24 @@ float3 EnvironmentRadiance(float3 direction)
     }
     return sky + CityGlow.rgb * (.48 + 1.18 * skyline * skyline);
 }
+
+// Sample only on a miss. The horizon retains the analytic ground and city glow.
+float3 StreetEnvironment(float3 origin, float3 direction, float skyWeight)
+{
+    float3 env = EnvironmentRadiance(direction);
+    [branch] if (StreetSkyStride == 0 || skyWeight <= 0 || direction.y <= 0) return env;
+
+    // Project from the hit point back to the world-centred hemisphere at
+    // the middle of CloudRadiance's 1.12–1.43 km deck. Keep its horizon curvature.
+    float grazing = sqrt(direction.y * direction.y + .0021);
+    float2 span = direction.xz * (1 - origin.y / 1275) + origin.xz * (grazing / 1275);
+    float2 uv = float2(atan2(span.y, span.x) / 6.283185307 + .5,
+        atan2(direction.y, length(span)) / 1.570796327);
+    float4 sky = StreetSky.SampleLevel(SkyWrap, uv, 0);
+    float3 clouds = SkyVeil(sky.rgb, sky.a, direction.y, SkyBottom.rgb, SkyWeather, SkyFlash, false);
+    return lerp(env, clouds, skyWeight * smoothstep(0, .035, direction.y));
+}
+
 float OvercastReflection(float3 direction, float radius)
 {
     float overcast = max(max(SkyWeather.x, SkyWeather.y * .83), SkyWeather.z);
@@ -882,6 +903,8 @@ Surface Evaluate(Hit hit, float3 rayOrigin, uint group = AllGroups, uint surface
     s.wetCoverage = 0;
     s.foam = 0;
     uint materialParameters = (uint)a.v.w;
+    // District glass from city_blocks.glazing packs roughness 1 and metalness 14.
+    s.windowPane = materialParameters == 0x1e && (s.material == 0 || s.material == 11);
     s.roughness = materialParameters == 0 ? .72 : max(.03, (materialParameters >> 4) / 15.0);
     s.metal = (materialParameters & 15) / 15.0;
     // Inline primary rays already classified the hit, so their shading pass
@@ -1306,9 +1329,10 @@ bool BacklitFabric(uint material, float nl, float faceLight)
     return material == BannerMaterial && nl < 0 && faceLight < 0;
 }
 
-float2 EvaluateBsdf(Surface s, float3 view, float3 l, out float3 diffuse, out float3 specular)
+float2 EvaluateBsdf(Surface s, float3 view, float3 l, out float3 diffuse, out float3 specular, out float waterSpecular)
 {
     diffuse = specular = 0;
+    waterSpecular = 0;
     float nv = dot(s.n, view);
     float nl = dot(s.n, l);
     if (!ReflectingHemisphere(s.material, nv, nl, dot(s.face, l))) return 0;
@@ -1339,7 +1363,8 @@ float2 EvaluateBsdf(Surface s, float3 view, float3 l, out float3 diffuse, out fl
     if (s.wetCoverage > 0)
     {
         float2 wet = EvaluateGgx(WaterAlpha(s), nh, nv, nl);
-        specular += wet.x * GlassFresnel(vh, WaterEta) * s.wetCoverage;
+        waterSpecular = wet.x * GlassFresnel(vh, WaterEta) * s.wetCoverage;
+        specular += waterSpecular;
         if (!oceanWater)
         {
             // A wet solid still has a diffuse substrate beneath the air/water boundary.
@@ -1349,6 +1374,12 @@ float2 EvaluateBsdf(Surface s, float3 view, float3 l, out float3 diffuse, out fl
         specularPdf = lerp(dryPdf, wet.y, WaterSpecularProbability(s, nv));
     }
     return float2(nl / Pi, specularPdf);
+}
+
+float2 EvaluateBsdf(Surface s, float3 view, float3 l, out float3 diffuse, out float3 specular)
+{
+    float unusedWaterSpecular;
+    return EvaluateBsdf(s, view, l, diffuse, specular, unusedWaterSpecular);
 }
 
 // Only the printed sail of a nobori transmits light. Split its diffuse
@@ -2040,7 +2071,8 @@ bool Scatter(Surface s, float3 samples, inout float3 direction, inout float3 thr
 
 Plane FollowPath(float3 origin, float3 direction, float3 throughput, float bsdfPdf,
     uint3 path, uint stream, uint remaining, uint firstLightSamples, bool oceanReflect,
-    bool splitIndirect, out float3 firstEmission, out float3 connectionNormal, bool presampled = false, bool cabin = false)
+    bool splitIndirect, out float3 firstEmission, out float3 connectionNormal, bool presampled = false, bool cabin = false,
+    float skyWeight = 0)
 {
     firstEmission = connectionNormal = 0;
     Plane result = (Plane)0;
@@ -2060,7 +2092,8 @@ Plane FollowPath(float3 origin, float3 direction, float3 throughput, float bsdfP
                 result.color += throughput * env;
                 break;
             }
-            env = (oceanReflect && step == 0) ? OceanSkyRadiance(direction) : EnvironmentRadiance(direction);
+            env = (oceanReflect && step == 0) ? OceanSkyRadiance(direction)
+                : StreetEnvironment(origin, direction, step == 0 ? skyWeight : 0);
             result.color += throughput * env;
             // Non-delta vertices already integrate the disk by direct light sampling.
             if (bsdfPdf == 0) result.color += throughput * CelestialDisk(direction);
@@ -2210,7 +2243,8 @@ float3 ShadeEndpoint(OpticalEndpoint endpoint, uint3 path, float3 color)
     return clamp(color, 0, 320);
 }
 
-Plane FollowOptical(float3 origin, float3 direction, float3 throughput, uint3 path, uint stream, bool inWater, out OpticalEndpoint endpoint)
+Plane FollowOptical(float3 origin, float3 direction, float3 throughput, uint3 path, uint stream,
+    bool inWater, bool reflectSky, out OpticalEndpoint endpoint)
 {
     endpoint = (OpticalEndpoint)0;
     Plane result = (Plane)0;
@@ -2228,7 +2262,11 @@ Plane FollowOptical(float3 origin, float3 direction, float3 throughput, uint3 pa
             if (DistantOceanEnvironment(origin, direction, env))
                 result.deterministic = throughput * env;
             else
-                result.deterministic = throughput * (EnvironmentRadiance(direction) + CelestialDisk(direction));
+            {
+                // Keep the transmitted cabin view and subsequent interfaces on their existing lighting path.
+                env = StreetEnvironment(origin, direction, reflectSky && depth == 1 ? 1 : 0);
+                result.deterministic = throughput * (env + CelestialDisk(direction));
+            }
             return result;
         }
         traveled += hit.t;
@@ -2503,7 +2541,7 @@ void TracePrimary(uint2 pixel : SV_DispatchThreadID)
 struct SolidRay
 {
     float3 origin, direction, weight;
-    float pdf;
+    float pdf, skyWeight;
 };
 
 SolidRay SpawnSolidRay(Surface s, float3 view, uint3 path, bool specular, bool splitLobes, float specularRate,
@@ -2513,7 +2551,8 @@ SolidRay SpawnSolidRay(Surface s, float3 view, uint3 path, bool specular, bool s
     float3 direction = specular ? SampleSpecular(s, view, samples.xy, samples.z) : CosineSample(s.n, samples.xy);
     probability = splitLobes ? 1 : specular ? specularRate : 1 - specularRate;
     float3 sampledDiffuse, sampledSpecular;
-    float2 conditionalPdf = EvaluateBsdf(s, view, direction, sampledDiffuse, sampledSpecular);
+    float waterSpecular;
+    float2 conditionalPdf = EvaluateBsdf(s, view, direction, sampledDiffuse, sampledSpecular, waterSpecular);
     float pdf = (specular ? conditionalPdf.y : conditionalPdf.x) * probability;
     SolidRay ray = (SolidRay)0;
     if (pdf <= 0) return ray;
@@ -2522,6 +2561,10 @@ SolidRay SpawnSolidRay(Surface s, float3 view, uint3 path, bool specular, bool s
     ray.origin = Offset(s, direction);
     ray.direction = direction;
     ray.pdf = pdf;
+    // Both microfacet lobes contribute to a sampled direction. Only the water part
+    // sees the cloud map on mixed patches. Town paving and paint are dielectrics.
+    if (specular)
+        ray.skyWeight = s.windowPane ? 1 : waterSpecular / max(sampledSpecular.x, 1e-12);
     return ray;
 }
 
@@ -2655,7 +2698,8 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
                 for (uint i = sampleLane; i < SamplesPerPixel; i += sampleStride)
                 {
                     OpticalEndpoint endpoint;
-                    Plane sample = FollowOptical(originOnPane, direction, throughput, uint3(pixel, firstSample + i), optical + 1, inWater, endpoint);
+                    Plane sample = FollowOptical(originOnPane, direction, throughput, uint3(pixel, firstSample + i),
+                        optical + 1, inWater, optical == 0 && s.material == GlassMaterial, endpoint);
                     if (Sampling().sampleOneEndpoint && endpoint.depth != 0)
                     {
                         // Both paths keep their guides, sky and visible emission.
@@ -2874,7 +2918,8 @@ void ShadeScene(uint2 pixel, uint group, uint sampleLane = 0, uint sampleStride 
                     bool reuseDiffuse = reuseSample && !specular && MaxBounces > 1;
                     float3 firstEmission, connectionNormal;
                     Plane sample = FollowPath(ray.origin, ray.direction, ray.weight, ray.pdf, path, specular ? 4 : 3,
-                        MaxBounces - 1, 1, false, reuseDiffuse, firstEmission, connectionNormal, resample);
+                        MaxBounces - 1, 1, false, reuseDiffuse, firstEmission, connectionNormal, resample,
+                        false, ray.skyWeight);
                     if (reuseDiffuse)
                         ResampleIndirect(s, view, path, probability, ray.weight, firstEmission, connectionNormal,
                             reservoirs, sample, ray.direction);

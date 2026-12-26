@@ -18,6 +18,26 @@ Texture2D<float4> Unshadowed : register(t13);
 Texture2D<float4> ShadowMask : register(t14);
 RWTexture2D<float4> Output : register(u0);
 
+// World-space hemisphere shared by street glass and wet ground. The solar and lunar
+// disks are already sampled by the path tracer's direct lighting estimator.
+[numthreads(8, 8, 1)]
+void BuildStreetSky(uint3 id : SV_DispatchThreadID)
+{
+    uint phase = (uint)SunDirectionFrame.w;
+    uint2 pixel = id.xy * StreetSkyStride + (StreetSkyStride - 1) * uint2(phase & 1, (phase >> 1) & 1);
+    uint width, height;
+    Output.GetDimensions(width, height);
+    float2 uv = (float2(pixel) + .5) / float2(width, height);
+    float azimuth = (uv.x - .5) * 6.283185307;
+    float elevation = uv.y * 1.570796327;
+    float3 ray = float3(cos(azimuth) * cos(elevation), sin(elevation), sin(azimuth) * cos(elevation));
+    float3 sky = MachiSkyGradient(ray, SkyBottom.rgb, SkyWetness.rgb);
+    float cloud;
+    sky = CloudRadiance(0, ray, sky, SkyBottom.rgb, SkyWetness.rgb, SunDirectionFrame.xyz,
+        SunRadianceFar.rgb, MoonDirection.xyz, MoonRadiance.rgb, SkyWeather, HemiGroundTime.w, false, cloud);
+    Output[pixel] = float4(sky, cloud);
+}
+
 [numthreads(8, 8, 1)]
 void Resolve(uint3 id : SV_DispatchThreadID)
 {
