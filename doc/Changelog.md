@@ -2,6 +2,17 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-26 补齐夜班街口、海上邮轮和社区场景的动态云层反射
+
+- `MachiDxrBackend*.cs`、`RayscapeGpuEffect.cs`、`MachiDxrCamera.hlsl`、`ShaderCatalog.cs` 按场景材质启用共享云图，移除街景名称限制，仅海面构建额外的过滤层级。
+- `MachiResolve.hlsl`、`MachiSky.hlsl`、`MachiTrace.hlsl` 让近远海面、池水、玻璃和光滑表面采样主天空的动态云层，分通道计算有色地面的水膜反射。
+- `External/Folia/Machi/README.md`、`doc/RayscapeSceneGuide.md` 说明材质适用范围和反射路径，已有社区场景无需重新导出。
+
+## 2026-12-26 修复加油站、便利店和九龙雨天积水与透明玻璃的天空反射
+
+- `MachiTrace.hlsl` 让水膜、积水和车窗、橱窗的首跳镜面反射采样动态云层，保留干路面、涟漪、沿途遮挡和透过玻璃看到的景物。
+- `MachiDxrBackend*.cs`、`MachiDxrCamera.hlsl`、`MachiResolve.hlsl`、`RayscapeGpuEffect.cs`、`ShaderCatalog.cs` 将楼窗云图改名为 `StreetSky`，三类反射共用一次更新。
+
 ## 2026-12-26 让加油站、便利店和九龙的高楼窗户反射动态云层
 
 - `RayscapeGpuEffect.cs`、`MachiTrace.hlsl` 按楼窗反射方向采样天空，保留沿途建筑遮挡与室内亮灯。

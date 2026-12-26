@@ -63,6 +63,8 @@ internal sealed unsafe partial class MachiDxrBackend
     private Mesh[] _instances = [];
     private uint _oceanVertexCount;
     private bool _hasOceanMaterial;
+    private bool _hasSkyReflectors;
+    private bool _hasWettableGround;
     private bool _hasAlphaGeometry, _hasPaneRange;
     private ID3D12RootSignature? _oceanRoot;
     private ID3D12PipelineState? _oceanPipeline;
@@ -342,6 +344,14 @@ internal sealed unsafe partial class MachiDxrBackend
                 materials |= 1UL << (int)material;
                 // Match TracePrimary's first indexed vertex across all instances, including non-deforming water.
                 _hasOceanMaterial |= material == 17;
+                // Asphalt (22) retains puddles in dry weather. Match Evaluate's packed
+                // roughness and the district glazing tag on directional emitters (11).
+                if (!_hasSkyReflectors)
+                {
+                    _hasSkyReflectors = material is 1 or 13 or 17 or 18 or 19 or 22 ||
+                        (material == 11 && a.UvY.W == 0x1e) ||
+                        (material is 0 or 5 or 14 or 15 or 16 && a.UvY.W is > 0 and < 0x60);
+                }
                 if (instance == 0 && material == FoliaMachi.TidegateLightMaterial) tidegate = true;
                 // The dynamic board remains sampleable when its current frame is black. The shader reads its actual radiance.
                 float estimate = material switch
@@ -409,6 +419,7 @@ internal sealed unsafe partial class MachiDxrBackend
                 weights.Add(area * estimate);
             }
         }
+        _hasWettableGround = (materials & ((1UL << 4) | (1UL << 9) | (1UL << 39))) != 0;
         PrepareMaterialMaps(materials);
         _emitterCount = (uint)emitters.Count;
         _emitterWeight = total;
@@ -689,6 +700,8 @@ internal sealed unsafe partial class MachiDxrBackend
         _instances = [];
         _oceanVertexCount = 0;
         _hasOceanMaterial = false;
+        _hasSkyReflectors = false;
+        _hasWettableGround = false;
         _hasAlphaGeometry = _hasPaneRange = false;
         _staticLights = [];
         _dynamicLights = [];

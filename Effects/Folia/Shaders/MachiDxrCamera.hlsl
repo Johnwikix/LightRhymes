@@ -42,7 +42,7 @@ cbuffer Camera : register(b0)
     uint SnowShelters; // MachiSnowShelters: 0 none, 1 viaduct, 2 market.
     uint FogTableCount, FogReuse;
     uint FogCellOffset, SurfaceLayers, PropLayers, CenterPostDepth;
-    uint StreetSkyStride; // 0 disabled, 1 complete hemisphere, 2 interleaved 2x2 refresh.
+    uint ReflectionSkyStride; // 0 disabled, 1 complete hemisphere, 2 interleaved 2x2 refresh.
 }
 
 // MachiDxrBackend.TraceGuides also controls which UAVs are allocated and transitioned.

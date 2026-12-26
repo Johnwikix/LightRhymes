@@ -18,24 +18,26 @@ Texture2D<float4> Unshadowed : register(t13);
 Texture2D<float4> ShadowMask : register(t14);
 RWTexture2D<float4> Output : register(u0);
 
-// World-space hemisphere shared by street glass and wet ground. The solar and lunar
-// disks are already sampled by the path tracer's direct lighting estimator.
+// Solar and lunar disks are sampled separately by the direct lighting estimator.
 [numthreads(8, 8, 1)]
-void BuildStreetSky(uint3 id : SV_DispatchThreadID)
+void BuildReflectionSky(uint3 id : SV_DispatchThreadID)
 {
     uint phase = (uint)SunDirectionFrame.w;
-    uint2 pixel = id.xy * StreetSkyStride + (StreetSkyStride - 1) * uint2(phase & 1, (phase >> 1) & 1);
+    uint2 pixel = id.xy * ReflectionSkyStride + (ReflectionSkyStride - 1) * uint2(phase & 1, (phase >> 1) & 1);
     uint width, height;
     Output.GetDimensions(width, height);
     float2 uv = (float2(pixel) + .5) / float2(width, height);
     float azimuth = (uv.x - .5) * 6.283185307;
     float elevation = uv.y * 1.570796327;
     float3 ray = float3(cos(azimuth) * cos(elevation), sin(elevation), sin(azimuth) * cos(elevation));
-    float3 sky = MachiSkyGradient(ray, SkyBottom.rgb, SkyWetness.rgb);
+    bool cruise = OceanParams.z > 0;
+    float3 clearSky = MachiSkyGradient(ray, SkyBottom.rgb, SkyWetness.rgb);
     float cloud;
-    sky = CloudRadiance(0, ray, sky, SkyBottom.rgb, SkyWetness.rgb, SunDirectionFrame.xyz,
-        SunRadianceFar.rgb, MoonDirection.xyz, MoonRadiance.rgb, SkyWeather, HemiGroundTime.w, false, cloud);
-    Output[pixel] = float4(sky, cloud);
+    float3 sky = CloudRadiance(0, ray, clearSky, SkyBottom.rgb, SkyWetness.rgb, SunDirectionFrame.xyz,
+        SunRadianceFar.rgb, MoonDirection.xyz, MoonRadiance.rgb, SkyWeather, HemiGroundTime.w, cruise, cloud);
+    // The ocean integrates its clear sky analytically across the horizon.
+    // Filter just the signed cloud contribution there to avoid counting the gradient twice.
+    Output[pixel] = float4(cruise ? sky - clearSky : sky, cloud);
 }
 
 [numthreads(8, 8, 1)]
@@ -114,6 +116,18 @@ void Resolve(uint3 id : SV_DispatchThreadID)
 
 Texture2D<float4> ResolvedInput : register(t15);
 Texture2D<float4> Raw : register(t16);
+
+// The SRV exposes only the preceding level. The final level is four rows high.
+[numthreads(8, 8, 1)]
+void FilterReflectionSky(uint3 id : SV_DispatchThreadID)
+{
+    uint width, height;
+    Output.GetDimensions(width, height);
+    if (id.x >= width || id.y >= height) return;
+    int3 p = int3(id.xy * 2, 0);
+    Output[id.xy] = .25 * (ResolvedInput.Load(p) + ResolvedInput.Load(p + int3(1, 0, 0))
+        + ResolvedInput.Load(p + int3(0, 1, 0)) + ResolvedInput.Load(p + int3(1, 1, 0)));
+}
 
 [numthreads(8, 8, 1)]
 void ResolveScale(uint3 id : SV_DispatchThreadID)

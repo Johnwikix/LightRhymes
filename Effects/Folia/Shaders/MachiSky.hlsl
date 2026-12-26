@@ -177,9 +177,9 @@ float3 HighCloud(float3 ray, float3 sky, float3 horizon, float3 sunDir, float3 s
     return lerp(sky, color, .42 * density);
 }
 
-// Diffuse skylight leaking through the lower deck. The same broad field
-// modulates overcast reflections, filtered to the rough water's cone.
-float CloudDeckLight(float3 eye, float3 ray, float time, float spread)
+// Diffuse skylight leaking through the lower deck. Rough reflections now
+// filter the integrated cloud radiance in the hemisphere texture.
+float CloudDeckLight(float3 eye, float3 ray, float time)
 {
     // Diffuse light arrives from a broad range of elevations. Project on
     // a curved dome to avoid thin, stretched bands at grazing angles.
@@ -189,9 +189,8 @@ float CloudDeckLight(float3 eye, float3 ray, float time, float spread)
     float broad = CloudNoise(span + float2(7.1, 3.8), 31);
     float rolls = CloudNoise(span * 2 + 1.83 * broad, 63);
     float ripple = CloudNoise(span * 4 + 1.6 * rolls, 127);
-    float footprint = spread * extent * extent;
-    float banks = (.5 - broad) / (1 + footprint);
-    float detail = (.5 - rolls) / (1 + 4 * footprint) + .48 * (.5 - ripple) / (1 + 8 * footprint);
+    float banks = .5 - broad;
+    float detail = (.5 - rolls) + .48 * (.5 - ripple);
     return 1 + (.74 * banks + .52 * detail) * smoothstep(.015, .10, ray.y);
 }
 
@@ -218,7 +217,7 @@ float3 CloudRadiance(float3 eye, float3 ray, float3 sky, float3 horizon, float3 
     float3 path = float3(ray.x / grazing, 1, ray.z / grazing) * .31;
     float deckLight = 1;
     [branch] if (overcast > .4)
-        deckLight = lerp(1, CloudDeckLight(eye, ray, time, 0), smoothstep(.4, 1, overcast));
+        deckLight = lerp(1, CloudDeckLight(eye, ray, time), smoothstep(.4, 1, overcast));
     float3 underlight = cruise ? float3(.009,.0045,.0034) : float3(.006,.0055,.0067);
     float3 sum = 0;
     float throughput = 1;

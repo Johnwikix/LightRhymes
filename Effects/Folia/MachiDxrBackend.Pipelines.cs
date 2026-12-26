@@ -132,7 +132,7 @@ internal sealed unsafe partial class MachiDxrBackend
     }
 
     private static string TracePipelineKey(string pass, int index, bool community) =>
-        $"Machi/Trace/root-v28/materials-v4/{(community ? "point-lights-v1" : "area-lights-v3")}/optical-queue-v2/triangle-info-v4/beam-fog-v1/{pass}/{index}";
+        $"Machi/Trace/root-v28/materials-v4/{(community ? "point-lights-v1" : "area-lights-v3")}/optical-queue-v2/triangle-info-v4/beam-fog-v1/reflection-sky-v2/{pass}/{index}";
 
     private static bool IsUnsupportedDriverError(SharpGenException error) =>
         error.HResult is unchecked((int)0x80070057) or unchecked((int)0x80004001) or unchecked((int)0x887A0004);
@@ -259,7 +259,7 @@ internal sealed unsafe partial class MachiDxrBackend
                 }
 
                 string resolveSource = MachiDxrShaders.Resolve;
-                foreach (string entry in new[] { "Resolve", "ResolveRaw", "ResolveScale", "BuildStreetSky" })
+                foreach (string entry in new[] { "Resolve", "ResolveRaw", "ResolveScale", "BuildReflectionSky", "FilterReflectionSky" })
                 {
                     string resolveEntry = entry;
                     work.Add(() =>
