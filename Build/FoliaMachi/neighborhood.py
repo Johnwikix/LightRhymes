@@ -9,8 +9,10 @@ from math import cos, pi, sin, sqrt
 from random import Random
 
 import forecourts
+import kowloon_depth
 import set_dressing
-from wide_streets import build_streets, paving, surface as _surface
+from city_blocks import glazing
+from wide_streets import KOWLOON_GRADE, build_streets, paving, surface as _surface
 
 
 KOWLOON_SHOP_HEIGHT = 2.34
@@ -626,9 +628,9 @@ def _kowloon(kit, curb, paint):
         "canopy": kit.mat("Creased zinc shop awning", "#475756", .61, .31, kind=16),
         "tar": kit.mat("Patched bituminous roof", "#353337", .93, kind=15),
         "tank": kit.mat("Dulled cylindrical blue tank", "#486472", .47, .14),
-        "dark": kit.mat("Dark apartment glass", "#27303a", .27, .09),
+        "dark": glazing(kit, "Smoke"),
         "cloth": kit.mat("Lined apartment voile", "#8b8074", .94),
-        "window": kit.mat("Dim amber apartment window", "#655447", .56, emission=(.43, .23, .11)),
+        "window": glazing(kit, "Courtyard", (.18, .096, .045)),
         "shop": kit.mat("Old shop fluorescent glazing", "#576961", .49, emission=(.18, .32, .25)),
         "tube": kit.mat("Glazed cyan shop diffuser", "#9cecf2", .42, emission=(1.15, 3.3, 3.6)),
         "pinkTube": kit.mat("Magenta tube beside closed shop", "#ff6ec2", .38, emission=(4.3, .42, 2.5)),
@@ -641,8 +643,8 @@ def _kowloon(kit, curb, paint):
     ochre = kit.mat("Kowloon/Golden ochre shop enamel", "#cf8b29", .49, .12)
     chartreuse = kit.mat("Kowloon/Lime fascia diffuser", "#d4fb73", .40, emission=(1.69, 3.70, .48))
     amber = kit.mat("Kowloon/Amber fascia diffuser", "#ffbd57", .40, emission=(4.4, 2.25, .37))
-    lavender = kit.mat("Kowloon/Lavender upstairs glazing", "#a68ed5", .53, emission=(.66, .47, 1.12))
-    green_window = kit.mat("Kowloon/Green upstairs glazing", "#7bb39d", .51, emission=(.24, .82, .54))
+    lavender = glazing(kit, "Lavender", (.24, .17, .40))
+    green_window = glazing(kit, "Jade", (.10, .32, .21))
     shopfronts = {
         "Shutter tenement": (garnet, m["cyanTube"], lavender),
         "West balcony tenement": (turquoise, chartreuse, green_window),
@@ -709,19 +711,16 @@ def _kowloon(kit, curb, paint):
                m, garnet, amber, lavender)
     _parking_pocket(kit, "Kowloon/Small loading court", 7.34, 11.53, 1.83, 5.10, .029, 3,
                     m["stain"], curb, paint)
-    apron = kit.mat("Kowloon/Market court paving", "#575358", .82, kind=9)
-    paving(kit, "Kowloon/Shopfront concrete apron", -6.38, 17.65, 9.64, 16.38, .041, apron)
-    forecourts.market(kit, .041)
+    # The district ground already carries the wet concrete through the entire market.
+    forecourts.market(kit, KOWLOON_GRADE)
     for label, x, z, width, depth, wall, pane in [
         ("Market storage and deliveries", 14.64, 11.46, 4.79, 4.19, "salt", m["window"]),
     ]:
-        workshop = Facade(kit, f"Kowloon/Opposite {label}", x, .041, z, "rear")
+        workshop = Facade(kit, f"Kowloon/Opposite {label}", x, KOWLOON_GRADE, z, "rear")
         _service_shed(workshop, width, depth, m[wall], m["iron"], m["slab"], m["shutter"], m["dark"],
                       pane, m["tube"])
         _flat_roof(workshop, width, depth, 2.46, m["slab"], m["tar"])
-    from kowloon_depth import build as build_kowloon_depth
-
-    build_kowloon_depth(kit)
+    kowloon_depth.build(kit)
 
 
 def _motel_stair(front, u, y, base_depth, concrete, rail):

@@ -23,6 +23,7 @@ STATION_NORTH = (-24.00, -19.50)
 STATION_SOUTH = (18.20, 22.40)
 STATION_FAR_WALK = (6.80, 7.65)
 STATION_DRIVES = ((-13.61, -9.55), (8.79, 14.39))
+KOWLOON_GRADE = .0215
 
 
 def surface(kit, label, x0, x1, z0, z1, y, material):
@@ -81,7 +82,7 @@ def _ground(kit, district, asphalt, concrete, roads):
     for limits in [(-end, -edge, -end, end), (edge, end, -end, end),
                    (-edge, edge, -end, -edge), (-edge, edge, edge, end)]:
         surface(kit, "Continuous district ground", *limits,
-                .0215 if district == "kowloon" else .0015, concrete if district == "kowloon" else asphalt)
+                KOWLOON_GRADE if district == "kowloon" else .0015, concrete if district == "kowloon" else asphalt)
     if district == "kowloon":
         return
 

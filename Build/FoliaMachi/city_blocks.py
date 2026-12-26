@@ -261,11 +261,41 @@ def shopfront(p, width, pitch, kind):
         p.box((0, pitch*.812, .765), (width*.632, .102, .037), FINISH[kind][2])
 
 
-def elevation(p, width, floors, kind, pitch, seed, front, detail, quiet, north_flats=False):
+def glazing(kit, name, light=None, tint="#697e89"):
+    # A sealed, coated pane. In the opaque GGX workflow the tint controls
+    # specular reflectance, independently of the light behind the glass.
+    return kit.mat("District glass/" + name, tint, .085, .92, emission=light)
+
+
+def building_panes(kit):
+    """Use coated finishes on window inserts without changing lamps or shop signs."""
+    return {
+        "Glaze": glazing(kit, "Smoke").name,
+        "Indigo": glazing(kit, "Blue grey", tint="#536c80").name,
+        "Shale": glazing(kit, "Slate", tint="#636e79").name,
+        "Soot": glazing(kit, "Drawn shade", tint="#586369").name,
+        "Sugi": glazing(kit, "Bamboo blind", tint="#736f65").name,
+        "Canvas": glazing(kit, "Canvas blind", tint="#647c79").name,
+        "Room A": glazing(kit, "Tungsten", (.21, .086, .032)).name,
+        "Room B": glazing(kit, "Cool white", (.044, .093, .115)).name,
+        "Room C": glazing(kit, "Amber", (.067, .039, .016)).name,
+        "Room D": glazing(kit, "Television", (.011, .023, .028)).name,
+        "Room E": glazing(kit, "Warm white", (.105, .084, .071)).name,
+    }
+
+
+def window_finish(name, panes):
+    # Only window inserts use the optional coated finish. The same swatches
+    # also paint shop signs, balcony rails and furniture elsewhere.
+    return panes[name] if panes is not None else name
+
+
+def elevation(p, width, floors, kind, pitch, seed, front, detail, quiet, north_flats=False, panes=None):
     rng = Random(seed)
     _, trim, accent = FINISH[kind]
     is_gallery = kind == "flats" and front
     is_curtain_wall = kind == "office"
+    glazing = window_finish("Glaze", panes)
     span = {"flats": 2.07, "office": 1.47, "clinic": 1.83, "school": 2.24, "workshop": 2.04}[kind]
     n = max(3, round(width/span))
     bay = (width-.424)/n
@@ -313,32 +343,32 @@ def elevation(p, width, floors, kind, pitch, seed, front, detail, quiet, north_f
             balcony(p, width, base, bay, n, level+seed, detail, accent if level%4 == 0 else "Soot")
         elif is_curtain_wall or kind == "school":
             p.box((0, base+.199, .073), (width+.04, .201, .242), trim)
-            p.lens((0, y, .006), width-.407, clear, "Glaze", 0)
+            p.lens((0, y, .006), width-.407, clear, glazing, 0)
         else:
             p.box((0, y-clear*.5-.058, .095), (width-.04, .115, .261), trim)
         for i, lamp in enumerate(occupied):
             u = (i+.5-n*.5)*bay
             if i == blind:
-                p.lens((u, y-.311, .024), aperture*.68, clear*.508, "Glaze", 0)
+                p.lens((u, y-.311, .024), aperture*.68, clear*.508, glazing, 0)
                 p.lens((u, y-.281, .035), aperture*.691, .043, trim, 0)
                 continue
             if not is_curtain_wall and kind != "school":
                 p.lens((u, y, .019), aperture+.074, clear+.043, "Tar", 0)
             glass = rng.choice(("Glaze", "Glaze", "Glaze", "Indigo", "Shale"))
             if lamp or detail or not is_curtain_wall:
-                p.lens((u, y, .031), aperture, clear, glass, 0)
+                p.lens((u, y, .031), aperture, clear, window_finish(glass, panes), 0)
             if lamp:
                 drop = rng.choice((.087, .206, .283, .494, .611))*clear
                 if is_gallery:
                     # The solid railing already masks the bottom of the pane.
                     drop = min(drop, .194*clear)
-                p.lens((u, y-drop*.5, .043), aperture-.062, clear-drop-.048, lamp, 0)
+                p.lens((u, y-drop*.5, .043), aperture-.062, clear-drop-.048, window_finish(lamp, panes), 0)
                 if detail and drop > .3:
-                    p.lens((u, y+(clear-drop)*.5, .049), aperture-.03, drop-.05, "Soot", 0)
+                    p.lens((u, y+(clear-drop)*.5, .049), aperture-.03, drop-.05, window_finish("Soot", panes), 0)
                     p.lens((u, y+clear*.5-drop, .058), aperture-.025, .037, "Exterior Gutter", 0)
                 if kind == "flats" and rng.random() < .6:
                     edge = rng.choice((-1, 1))
-                    p.lens((u+edge*aperture*.399, y, .053), aperture*.184, clear, "Soot", 0)
+                    p.lens((u+edge*aperture*.399, y, .053), aperture*.184, clear, window_finish("Soot", panes), 0)
             if detail or lamp:
                 if not is_curtain_wall:
                     p.lens((u, y, .067), .054, clear+.048, "Gunmetal", 0)
@@ -352,7 +382,7 @@ def elevation(p, width, floors, kind, pitch, seed, front, detail, quiet, north_f
             p.box((end, y, .101), (.161, .087, .308), "Exterior Gutter")
 
 
-def city_blocks(site, group):
+def city_blocks(site, group, panes=None):
     for i, (x, z, yaw, w, d, floors, kind) in enumerate(CITY_LOTS[site]):
         seed = {"konbini": 336, "station": 118, "kowloon": 362, "cyberpunk": 457}[site]+i*37
         detail = x*x + z*z < 56**2
@@ -370,7 +400,7 @@ def city_blocks(site, group):
             wall = Part(group, origin, yaw+side*pi/2)
             elevation(wall, d if side else w, floors, kind, pitch, seed+side*173,
                       side == 0, detail, site == "cyberpunk",
-                      north_flats=(site, i, side) == ("konbini", 7, 0))
+                      north_flats=(site, i, side) == ("konbini", 7, 0), panes=panes)
             if not side and (site, i) in (("konbini", 2), ("station", 2), ("kowloon", 4)):
                 stair(wall, w, floors, pitch, -1 if site == "station" else 1)
             wall.finish(title+(" • street frontage" if side == 0 else f" • return {side}"))

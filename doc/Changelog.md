@@ -2,6 +2,17 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-26 修复加油站与便利店背景楼窗反射
+
+- `city_blocks.py`、`frontages.py`、`districts.py` 让两处街景的写字楼和住宅楼共用九龙的反射玻璃，减弱亮窗的自发光，保留原有亮灯分布。
+- `station.machi.br`、`konbini.machi.br` 更新内置场景，模型几何与招牌图集保持不变。
+
+## 2026-12-26 修平九龙前场并恢复住宅楼窗反射
+
+- `wide_streets.py`、`neighborhood.py`、`kowloon_depth.py` 移除市场前场的两块加高铺面，让桌凳、货盘和排水沟落在同一片可积水的路面上。
+- `frontages.py`、`districts.py`、`city_blocks.py`、`kowloon_depth.py` 为九龙住宅楼窗换用不透光的反射玻璃，调低室内灯光亮度，保留夜间冷暖色差。
+- `External/Folia/Machi/kowloon.machi.br` 重新导出九龙场景。
+
 ## 2026-12-26 重绘加油站与九龙的街道前景
 
 - `Build/FoliaMachi/forecourts.py`、`neighborhood.py` 在加油站对面加入斜列车位、轮挡、绿化岛和警示锥，在九龙补上排水沟、果筐和夜宵桌。低矮陈设分布在两侧，保留中央视线。

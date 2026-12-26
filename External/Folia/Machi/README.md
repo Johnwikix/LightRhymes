@@ -23,9 +23,9 @@ Closed panes use 16 mm thickness for the former web glass planes. The RainyCorne
 
 | Scene | Indexed vertices | Triangles | Sign atlas | Analytic lights | Actors | Brotli bytes |
 | --- | ---: | ---: | --- | ---: | ---: | ---: |
-| Convenience store | 2,546,724 | 2,166,591 | 2048 × 772 | 10 | 12 | 20,147,861 |
-| Gas station | 1,577,602 | 1,715,472 | 2048 × 1368 | 7 | 6 | 14,927,797 |
-| Kowloon | 1,578,031 | 1,399,228 | 2048 × 764 | 6 | 1 | 10,904,413 |
+| Convenience store | 2,543,074 | 2,166,479 | 2048 × 772 | 10 | 12 | 20,030,072 |
+| Gas station | 1,577,602 | 1,715,472 | 2048 × 1368 | 7 | 6 | 14,927,117 |
+| Kowloon | 1,578,003 | 1,399,214 | 2048 × 764 | 6 | 1 | 10,908,752 |
 | Ocean cruise | 2,883,289 | 4,041,895 | 2048 × 252 | 0 | 5 | 27,342,445 |
 | Night Shift | 1,466,826 | 1,260,315 | 1 × 1 | 20 | 3 | 10,362,935 |
 
@@ -43,7 +43,7 @@ The cruise windows use material 19 and the same linear emission channels as mate
 
 The six buoy instances are generated when loading the cruise scene. They use world-space anchors outside the ship's swept route and reuse the actor transforms for wave motion, inter-frame motion vectors and ray-traced occlusion. The displacement pass writes foam coverage to the ocean vertices alongside the existing wake displacement and normals.
 
-The table lists packed geometry. Including the spectrum displays and buoys, the loaded scenes have 2,166,598, 1,712,919, 1,387,478, 4,234,243 and 1,260,315 triangles respectively. Light counts in the table describe the beam records in the file. Emissive geometry, the sun, the moon and headlamps identified at load time are counted separately.
+The table lists packed geometry. Including the spectrum displays and buoys, the loaded scenes have 2,166,486, 1,715,484, 1,399,226, 4,234,243 and 1,260,315 triangles respectively. Light counts in the table describe the beam records in the file. Emissive geometry, the sun, the moon and headlamps identified at load time are counted separately.
 
 The Blender sources share geometry builders in `fabrication.py`. The street sets use `districts.py` for their skyline, `pavement.py` for the ground and `frontages.py` for the close façades. The shop interiors and equipment in `shops.py` sit behind the corner store gantry, the service bay in `roadside.py` and the market stalls in `dai_pai_dong.py`. The artist name at the convenience store uses a lightbox fixed to the outside of the parapet, above the title fascia. The animated taxi signs and the lyric truck have separate sightlines. The cruise ship carries a glazed observation lounge with the lyric display and translation strip integrated into its front wall.
 
@@ -59,11 +59,15 @@ The convenience store pairs coral and cyan awning strips with mint door lights a
 
 Selected neighboring shops carry those colors beyond the main facades. The convenience store's neighbors have glazed shopfronts and enamel awnings. The motel and roadside workshops have colored fascias and reception windows. In Kowloon, lit signs distinguish the ground-floor shops from the apartment windows above.
 
+The background towers and apartments around the convenience store, gas station and Kowloon market share opaque, low-roughness panes from `city_blocks.py`. The tint and specular response stay on the visible face, including the parts backed by blinds. Lit rooms add a separate emission term so reflections remain visible even when the room lights are on. The window finishes are local to the façades so other props can still use the original lamp colors.
+
 Each of the four outer rows has occupied rooms on both street-facing facades. Partially drawn curtains limit the emitting area of their warm and cool windows. Service windows and loading-bay lamps also light the opposite side of the near streets.
 
 The Kowloon handcart keeps the original wooden body and handles. Its through axle connects both hubs to hangers beneath the bed. The exporter seats both tires and the rear parking foot on the finished alley pavement.
 
 `forecourts.py` adds angled parking bays and a planted island across from the motel, and a produce pallet, drain and folding table in the market lane. The foreground props stay below 0.68 m to keep the displays visible from the street cameras. The two courts and the motel parking pockets use outdoor concrete (material 9). The painted guides use material 39. Both materials receive the rain film, puddles and ripples.
+
+The market lane in Kowloon uses the continuous district ground. The drain inlets, foreground props and delivery shed share its elevation (`KOWLOON_GRADE` in `wide_streets.py`).
 
 Printed textures supply diffuse color with zero emission. The motel arrow bulbs use material 12. Its first UV slot at vertex byte offset 18 stores the integer phase 0–3, and the sRGB color bytes store the upstream street-light palette. Both ray hits and sampled lights use the same scene time to switch between the upstream levels 0.18 and 1.9. The emitter distribution uses their time average of 1.04.
 
@@ -132,9 +136,9 @@ Each scene embeds one full-resolution `*.machi.br` asset. These triangle counts 
 
 | Scene | Triangles |
 | --- | ---: |
-| Konbini | 2,166,591 |
+| Konbini | 2,166,479 |
 | Station | 1,715,472 |
-| Kowloon | 1,399,228 |
+| Kowloon | 1,399,214 |
 | Cruise | 4,041,895 |
 | Night Shift | 1,260,315 |
 

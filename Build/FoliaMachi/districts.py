@@ -3,7 +3,7 @@
 from math import cos, pi, sin
 from random import Random
 
-from city_blocks import city_blocks, roof_tank, service_pod
+from city_blocks import city_blocks, roof_tank, service_pod, window_finish
 from fabrication import Part, Z, cable, label
 
 
@@ -54,7 +54,7 @@ def condenser(p, x, y, z, scale=1):
     )
 
 
-def walkup_return(p, x, floors, pitch, seed):
+def walkup_return(p, x, floors, pitch, seed, panes):
     """Paired sliding windows and a drain mouth on the exposed end wall."""
     rng = Random(seed+408)
     s = 1 if x > 0 else -1
@@ -67,13 +67,13 @@ def walkup_return(p, x, floors, pitch, seed):
             p.box((x+.033*s, y+1.335, z), (.104, h+.116, w+.115), "Gunmetal")
             tint = rng.choice(("Glaze", "Glaze", "Indigo", "Room C", "Room D"))
             p.face(p.points((x+s*.096, y+1.336+v*h, z-s*u*w)
-                            for u, v in ((-.5, -.5), (.5, -.5), (.5, .5), (-.5, .5))), tint)
+                            for u, v in ((-.5, -.5), (.5, -.5), (.5, .5), (-.5, .5))), window_finish(tint, panes))
             split = z + .113*(1 if i%2 else -1)
             p.box((x+.12*s, y+1.335, split), (.073, h+.024, .048), "Gunmetal")
             p.box((x+.118*s, y+1.663, z), (.069, .045, w+.021), "Gunmetal")
             p.box((x+.102*s, y+1.262-h*.5, z), (.286, .078, w+.243), "Salt")
             if rng.random() < .46:
-                p.box((x+.099*s, y+1.307+h*.39, z), (.005, h*.21, w), "Canvas")
+                p.box((x+.099*s, y+1.307+h*.39, z), (.005, h*.21, w), window_finish("Canvas", panes))
             if (seed+i+j)%3 == 0:
                 p.box((x+.171*s, y+2.181, z), (.494, .067, w+.264), "Shale")
     top = floors*pitch
@@ -118,7 +118,7 @@ def walkup_equipment(p, width, h, seed):
         p.box((-.59*u, y+.313, -1.944), (1.036, .639, .925), "Tile")
 
 
-def walkup(group, origin, yaw, floors, seed, width=6.4):
+def walkup(group, origin, yaw, floors, seed, width=6.4, panes=None):
     """Old concrete bays with additions in different states of repair."""
     rng = Random(seed)
     p = Part(group, origin, yaw)
@@ -136,11 +136,10 @@ def walkup(group, origin, yaw, floors, seed, width=6.4):
             w = bay - 0.32
             pane = rng.choice(("Glaze", "Glaze", "Room D", "Room E", "Room A", "Room C"))
             p.box((u, y + 1.32, 0.087), (w + 0.14, 1.56, 0.26), "Gunmetal")
-            p.lens((u, y + 1.32, 0.223), w, 1.43, pane, 0)
+            p.lens((u, y + 1.32, 0.223), w, 1.43, window_finish(pane, panes), 0)
             drop = rng.uniform(0.08, 1.23)
-            p.box(
-                (u, y + 2.046 - drop * 0.5, 0.238), (w - 0.031, drop, 0.011), rng.choice(("Canvas", "Indigo", "Sugi"))
-            )
+            blind = rng.choice(("Canvas", "Indigo", "Sugi"))
+            p.box((u, y + 2.046 - drop * 0.5, 0.238), (w - 0.031, drop, 0.011), window_finish(blind, panes))
             for j in range(1, 4):
                 p.box((u + w * (j * 0.25 - 0.5), y + 1.34, 0.25), (0.043, 1.48, 0.058), "Exterior Gutter")
             p.box((u, y + 1.69, 0.26), (w, 0.048, 0.058), "Exterior Gutter")
@@ -180,9 +179,9 @@ def walkup(group, origin, yaw, floors, seed, width=6.4):
             p.rod((u, y, 0.285), (u, y + 0.078, 0.285), 0.087, "Exterior Gutter")
     walkup_equipment(p, width, h, seed)
     if seed in (45, 46, 47, 88, 158, 207):
-        walkup_return(p, width*.5, floors, pitch, seed)
+        walkup_return(p, width*.5, floors, pitch, seed, panes)
     if seed in (44, 46, 83, 155, 210):
-        walkup_return(p, -width*.5, floors, pitch, seed)
+        walkup_return(p, -width*.5, floors, pitch, seed, panes)
     p.finish(f"Tenement • {seed}")
 
 
@@ -254,8 +253,8 @@ def viaduct(group):
     p.finish("Harbour expressway • spans and sodium lamps")
 
 
-def districts(site, group):
-    city_blocks(site, group)
+def districts(site, group, panes=None):
+    city_blocks(site, group, panes)
     if site == "konbini":
         # The origin is the front wall. Keep the five-metre backs and
         # projecting window cages inside their lots on both sides of the road.
@@ -265,7 +264,7 @@ def districts(site, group):
             (209, -24.45, 9.45, pi/2, 4),
             (210, -25.10, -1.75, 1.24, 5),  # Northwest corner of the junction.
         ):
-            walkup(group, (x, .12, z), yaw, floors, seed, 5.2)
+            walkup(group, (x, .12, z), yaw, floors, seed, 5.2, panes)
     elif site == "station":
         viaduct(group)
     elif site == "kowloon":
@@ -275,6 +274,6 @@ def districts(site, group):
             (-16.41, -25.94, 6.06), (-9.81, -26.67, 6.29), (-3.34, -26.38, 5.91),
             (3.02, -25.89, 5.98), (9.41, -26.93, 5.67), (15.81, -26.28, 6.06),
         )):
-            walkup(group, (x, 0, z), 0, 5 + (5*i)%4, 83+i, width)
+            walkup(group, (x, 0, z), 0, 5 + (5*i)%4, 83+i, width, panes)
         for i, (x, z) in enumerate(((-27.38, -7.4), (-26.98, -1.56), (-26.92, 4.27), (-27.49, 10.04))):
-            walkup(group, (x, 0, z), pi/2, 5+i%3, 155+i, 5.24)
+            walkup(group, (x, 0, z), pi/2, 5+i%3, 155+i, 5.24, panes)

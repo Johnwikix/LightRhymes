@@ -2,7 +2,8 @@
 
 from random import Random
 
-from wide_streets import surface
+from city_blocks import glazing
+from wide_streets import KOWLOON_GRADE, surface
 
 
 def _surface(kit, label, bounds, y, material):
@@ -59,12 +60,11 @@ def _junction(kit, materials):
         kit.rod("Kowloon depth/Loading bollard reflective band", (x, .52, z), (x, .58, z), .049, edge, sides=8)
     kit.box("Kowloon depth/Low delivery pallet", (14.38, .101, 5.59), (.84, .16, .62), materials["slab"])
     kit.box("Kowloon depth/Sealed workshop crate", (14.38, .33, 5.59), (.68, .30, .48), materials["shutter"], .019)
-    _surface(kit, "Front market apron", (-12.6, 18.4, 8.35, 9.60), .029, footway)
     for x in (-10.3, -7.2, -4.1, -.4, 3.1, 6.7, 10.4, 14.2, 17.2):
-        _surface(kit, "Front market linear drain", (x - .46, x + .46, 9.23, 9.38), .034, patch)
+        _surface(kit, "Front market linear drain", (x - .46, x + .46, 9.23, 9.38), KOWLOON_GRADE + .005, patch)
         for opening in range(5):
             u = x - .35 + .15 * opening
-            _surface(kit, "Front market drain opening", (u, u + .035, 9.253, 9.357), .035, asphalt)
+            _surface(kit, "Front market drain opening", (u, u + .035, 9.253, 9.357), KOWLOON_GRADE + .006, asphalt)
 
 
 def _walkup(front, width, depth, floors, body, materials, seed, shop):
@@ -136,9 +136,9 @@ def build(kit):
         "steel": kit.mat("Kowloon depth/sooted steelwork", "#36343a", .68, .27),
         "slab": kit.mat("Kowloon depth/aggregate window bands", "#58504f", .81, kind=15),
         "streak": kit.mat("Kowloon depth/washed window reveals", "#817773", .78, kind=15),
-        "glass": kit.mat("Kowloon depth/dark apartment glass", "#333340", .37),
-        "warm": kit.mat("Kowloon depth/muted amber apartments", "#826a59", .65, emission=(.38, .20, .095)),
-        "cool": kit.mat("Kowloon depth/green fluorescent service light", "#687e79", .58, emission=(.16, .29, .26)),
+        "glass": glazing(kit, "Smoke"),
+        "warm": glazing(kit, "Stairwell", (.15, .08, .038)),
+        "cool": glazing(kit, "Service landing", (.065, .115, .102)),
         "shutter": kit.mat("Kowloon depth/verdigris shutter", "#4b5b55", .56, .20),
         "awning": kit.mat("Kowloon depth/rain-faded folding awnings", "#556267", .56, .28, kind=16),
         "ac": kit.mat("Kowloon depth/aged air conditioner enamel", "#8d8a80", .64),

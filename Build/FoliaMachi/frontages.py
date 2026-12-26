@@ -11,6 +11,7 @@ import retail
 import roadside
 import set_dressing
 import pavement
+from city_blocks import building_panes
 from districts import condenser, districts, walkup
 from fabrication import Part, Y, Z, cable, circle, label
 from streetlife import crate, lantern, lightbox, paper_line, planter, shop_shade, sidewalk, town_finishes, tree
@@ -364,7 +365,7 @@ def forecourt(group):
     sidewalk(group, -4.71, 0.12, 7.17, pi, 15, False)
 
 
-def market(group):
+def market(group, panes):
     dai_pai_dong.build(group)
     # Stack workshop extensions above the old roofs without closing the bar sightline.
     for i, (x, z, h, yaw, w) in enumerate(
@@ -375,7 +376,7 @@ def market(group):
             (7.23, -4.42, 5.93, 0, 3.12),
         )
     ):
-        walkup(group, (x, h, z), yaw, 4 + i % 2, 44 + i, w)
+        walkup(group, (x, h, z), yaw, 4 + i % 2, 44 + i, w, panes)
     p = Part(group)
     for s in (-1, 1):
         x = -3.21 if s < 0 else 5.67
@@ -553,7 +554,8 @@ def tyre_stack(kit, x, y, z, diameter, count):
 
 def build(site, kit):
     town_finishes(kit)
-    districts(site, kit.collection)
+    panes = building_panes(kit)
+    districts(site, kit.collection, panes)
     pavement.build(site, kit)
     if site == "kowloon":
         retail.finishes(kit)
@@ -561,17 +563,19 @@ def build(site, kit):
         set_dressing.place(kit, "plastic_crate_01", (3.93, 0.021, 3.79))
         for y in (0.021, 0.274):
             set_dressing.place(kit, "plastic_crate_02", (3.55, y, 1.83))
-    if site == "konbini":
+        market(kit.collection, panes)
+    elif site == "konbini":
         retail.finishes(kit)
         retail.shop_stock(kit.collection)
         set_dressing.place(kit, "fire_hydrant", (1.735, 0.121, 1.232), 0.64)
         for y in (0.121, 0.386):
             set_dressing.place(kit, "plastic_crate_03", (-4.20, y, 1.325), -0.042)
-    if site == "station":
+        corner(kit.collection)
+    elif site == "station":
         set_dressing.place(kit, "hand_truck", (6.34, 0.019, -1.41), -0.11)
         set_dressing.place(kit, "utility_box_01", (7.047, 0.019, -0.611), -0.13)
         set_dressing.place(kit, "tool_cart", (-6.369, 0.019, 0.113), 1.325, 0.873)
         set_dressing.place(kit, "trashbag", (7.635, 0.019, 1.294), -0.37)
         tyre_stack(kit, -6.421, 0.019, 1.157, 0.631, 3)
         tyre_stack(kit, 5.6, 0.101, -2.90, 0.689, 4)
-    {"konbini": corner, "station": forecourt, "kowloon": market}[site](kit.collection)
+        forecourt(kit.collection)
