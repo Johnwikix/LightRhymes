@@ -21,10 +21,12 @@ internal sealed partial record WallpaperScene
                 if (layer.Rig is not { } rig || layer.SourceId is not int id ||
                     !_objects.TryGetValue(id, out var node) || node == null) continue;
                 var tracks = Field(node.Instance, "animationlayers");
-                if (tracks.ValueKind != JsonValueKind.Array || tracks.GetArrayLength() == 0) continue;
-                // The active sampler intentionally covers only planar local transforms.
+                int count = tracks.ValueKind == JsonValueKind.Array ? tracks.GetArrayLength() : 0;
+                bool dynamic = _createsClips && rig.Clips.Length != 0;
+                if (count == 0 && !dynamic) continue;
+                // Skin vertices and script pose queries share an XY projection.
                 _limitations |= WallpaperSceneLimitations.Timeline;
-                if (rig.Mesh is not { } mesh || tracks.GetArrayLength() > 16 ||
+                if (rig.Mesh is not { } mesh || count > 16 ||
                     layer.Pixels.Atlas != null || layer.Pixels.Stream != null ||
                     layer.Source != WallpaperLayerSource.Image || layer.Anchor != Vector2.Zero)
                 {
@@ -32,7 +34,7 @@ internal sealed partial record WallpaperScene
                     continue;
                 }
                 if (mesh.Vertices.Length > vertices || mesh.Indices.Length > indices ||
-                    rig.Bones.Length * tracks.GetArrayLength() > channels)
+                    rig.Bones.Length * count > channels)
                 {
                     Report(node, WallpaperSceneLimitations.Budget, "Skinning budget exhausted. Using the bind pose.");
                     continue;
@@ -41,14 +43,22 @@ internal sealed partial record WallpaperScene
                 {
                     var size = Vector(node.Instance, "size");
                     if (size.X != layer.Pixels.Width || size.Y != layer.Pixels.Height) throw new InvalidDataException();
-                    foreach (ref readonly var vertex in mesh.Vertices.AsSpan())
-                        if (Math.Abs((vertex.UV.X - .5) * size.X - vertex.Position.X) > .25 ||
-                            Math.Abs((.5 - vertex.UV.Y) * size.Y - vertex.Position.Y) > .25)
-                            throw new InvalidDataException();
-                    var plan = new WallpaperRigTrack[tracks.GetArrayLength()];
-                    int k = 0;
-                    foreach (var instance in tracks.EnumerateArray())
+                    for (int i = 0; i < mesh.Vertices.Length; i++)
                     {
+                        ref readonly var vertex = ref mesh.Vertices[i];
+                        var source = mesh.Original?[i] ?? vertex.Position;
+                        if (Math.Abs((vertex.UV.X - .5) * size.X - source.X) > .25 ||
+                            Math.Abs((.5 - vertex.UV.Y) * size.Y - source.Y) > .25)
+                            throw new InvalidDataException();
+                    }
+                    var plan = new WallpaperRigTrack[count];
+                    bool scripted = _queriesClips;
+                    for (int k = 0; k < count; k++)
+                    {
+                        var instance = tracks[k];
+                        scripted |= !Empty(Field(Field(instance, "visible"), "script")) ||
+                            !Empty(Field(Field(instance, "rate"), "script")) ||
+                            !Empty(Field(Field(instance, "blend"), "script"));
                         if (Field(instance, "animation") is not { ValueKind: JsonValueKind.Number } animation ||
                             !animation.TryGetInt32(out int key) ||
                             Array.Find(rig.Clips, clip => clip.Id == key) is not { } clip ||
@@ -56,25 +66,44 @@ internal sealed partial record WallpaperScene
                             throw new InvalidDataException();
                         double rate = Number(Field(instance, "rate"), 1), blend = Number(Field(instance, "blend"), 1);
                         if (!(rate is >= 0 and <= 100 && blend is >= 0 and <= 1)) throw new InvalidDataException();
-                        plan[k++] = new(clip, Enabled(instance, "additive"),
+                        plan[k] = new(clip, Enabled(instance, "additive"),
                             Value(Field(instance, "visible")).ValueKind != JsonValueKind.False,
                             rate, (float)blend, null, Enabled(instance, "startpaused"));
                     }
-                    // Reserve render bindings only after the entire skin is
-                    // admissible. Host-only controllers are linked afterwards.
-                    if (_sceneHasScripts)
+                    // A static clip uses the scene clock. Unrelated local scripts
+                    // must not start an interpreter just to advance that clock.
+                    WallpaperScript[] slots = [];
+                    if (_sceneHasScripts && scripted)
                     {
                         _scriptOwner = node.Instance;
                         List<WallpaperScript> bindings = [.. layer.Scripts];
                         for (int i = 0; i < plan.Length; i++)
                             plan[i] = plan[i] with { Control = BindClip(tracks[i], i, bindings, hostOnly: false) };
+                        if (dynamic)
+                        {
+                            // Reserve bounded transport slots, never additional
+                            // vertex buffers or script-selected resource paths.
+                            int capacity = Math.Min(4, channels / rig.Bones.Length - count);
+                            int first = bindings.Count;
+                            for (int j = 0; j < capacity; j++)
+                            {
+                                var slot = Bind(default, WallpaperField.AnimationLayer,
+                                    name: "animation", supplied: new(0, Size: 4));
+                                if (slot == null) break;
+                                slot.AnimationBank = rig.Clips;
+                                bindings.Add(slot);
+                            }
+                            slots = new WallpaperScript[bindings.Count - first];
+                            bindings.CopyTo(first, slots, 0, slots.Length);
+                        }
                         layer.Scripts = [.. bindings];
                     }
-                    layer.Skin = new(rig, plan, layer.Pixels.Width, layer.Pixels.Height);
+                    if (count == 0 && slots.Length == 0) continue;
+                    layer.Skin = new(rig, plan, layer.Pixels.Width, layer.Pixels.Height) { AnimationSlots = slots };
                     _skins.Add(id, layer.Skin);
                     vertices -= mesh.Vertices.Length;
                     indices -= mesh.Indices.Length;
-                    channels -= rig.Bones.Length * plan.Length;
+                    channels -= rig.Bones.Length * (plan.Length + slots.Length);
                 }
                 catch (Exception e) when (IsDeclarationError(e) || e is InvalidOperationException)
                 {
@@ -85,20 +114,25 @@ internal sealed partial record WallpaperScene
     }
 }
 
-internal readonly record struct WallpaperBoneKey(Vector3 Pose, Vector2 Scale);
+internal readonly record struct WallpaperBoneKey(Vector3 Pose, Vector2 Scale, Vector2 Tilt = default, float Depth = 0);
 
 internal sealed record WallpaperRigClip(int Id, float Fps, int Frames, string Mode, WallpaperBoneKey[] Keys)
 {
     internal double Duration => Frames / (double)Fps;
+    internal string Name { get; init; } = "";
+    internal bool Spatial { get; init; }
+    internal bool AuxiliaryChannels { get; init; }
 
     // Each track includes the end key, including looped clips. The Z component
     // is an angle in radians, not an independent cartesian coordinate.
-    internal WallpaperBoneKey Sample(int bone, double seconds)
+    internal WallpaperBoneKey Sample(int bone, double seconds, bool transport = false)
     {
-        if (Mode == "loop")
+        if (!transport && Mode is "loop" or "mirror")
         {
-            seconds %= Duration;
-            if (seconds < 0) seconds += Duration;
+            double period = Mode == "mirror" ? Duration * 2 : Duration;
+            seconds %= period;
+            if (seconds < 0) seconds += period;
+            if (seconds > Duration) seconds = period - seconds;
         }
         double time = Math.Clamp(seconds * Fps, 0, Frames);
         int frame = Math.Min((int)time, Frames - 1);
@@ -106,35 +140,40 @@ internal sealed record WallpaperRigClip(int Id, float Fps, int Frames, string Mo
         var a = Keys[first];
         var b = Keys[first + 1];
         float t = (float)(time - frame);
-        return new(Vector3.Lerp(a.Pose, b.Pose, t), Vector2.Lerp(a.Scale, b.Scale, t));
+        return new(Vector3.Lerp(a.Pose, b.Pose, t), Vector2.Lerp(a.Scale, b.Scale, t),
+            Spatial ? Vector2.Lerp(a.Tilt, b.Tilt, t) : default, float.Lerp(a.Depth, b.Depth, t));
     }
 }
 
 internal readonly record struct WallpaperSkinVertex(Vector2 Position, Vector2 UV,
     int Bone0, int Bone1, int Bone2, int Bone3, Vector4 Weights);
-internal sealed record WallpaperRigMesh(WallpaperSkinVertex[] Vertices, ushort[] Indices);
+internal sealed record WallpaperRigMesh(WallpaperSkinVertex[] Vertices, ushort[] Indices)
+{
+    internal Vector2[]? Original { get; set; }
+}
 
 internal sealed partial record WallpaperRig
 {
-    private static WallpaperRigClip[] ReadClips(Reader reader, int bones)
+    private static WallpaperRigClip[] ReadClips(Reader reader, int bones, int version)
     {
         int count = reader.Int();
         if (count is < 1 or > 32 || bones > 64) throw new InvalidDataException();
         var clips = new WallpaperRigClip[count];
         var ids = new HashSet<int>();
-        int capacity = 65536;
+        int capacity = 98304;
         for (int i = 0; i < count; i++)
         {
             int id = reader.Int();
             if (id < 0 || reader.Int() != 0 || !ids.Add(id)) throw new InvalidDataException();
-            reader.Text(256);
+            string name = reader.Text(256);
             string mode = reader.Text(32);
             float fps = BitConverter.Int32BitsToSingle(reader.Int());
             int frames = reader.Int();
-            if (mode is not ("loop" or "single") || !(fps is >= .01f and <= 240) ||
+            if (mode is not ("loop" or "single" or "mirror") || !(fps is >= .01f and <= 240) ||
                 frames is < 1 or > 4096 || (frames + 1) * bones > capacity ||
                 reader.Int() != 0 || reader.Int() != bones) throw new InvalidDataException();
             var keys = new WallpaperBoneKey[(frames + 1) * bones];
+            bool spatial = false;
             capacity -= keys.Length;
             for (int bone = 0; bone < bones; bone++)
             {
@@ -146,46 +185,69 @@ internal sealed partial record WallpaperRig
                     var origin = track[frame * 3];
                     var angles = track[frame * 3 + 1];
                     var scale = track[frame * 3 + 2];
-                    if (!(Math.Abs(origin.X) <= 65536 && Math.Abs(origin.Y) <= 65536 && origin.Z == 0 &&
-                        angles.X == 0 && angles.Y == 0 && Math.Abs(angles.Z) <= 1000) ||
-                        !(scale.X is >= .5f and <= 1.5f && scale.Y is >= .5f and <= 1.5f &&
+                    if (!(Math.Abs(origin.X) <= 65536 && Math.Abs(origin.Y) <= 65536 && Math.Abs(origin.Z) <= 65536 &&
+                        Math.Abs(angles.X) <= 1000 && Math.Abs(angles.Y) <= 1000 && Math.Abs(angles.Z) <= 1000) ||
+                        !(Math.Abs(scale.X) <= 1.5f && Math.Abs(scale.Y) <= 1.5f &&
                           Math.Abs(scale.Z - 1) < .0001f)) throw new InvalidDataException();
-                    keys[bone * (frames + 1) + frame] = new(new(origin.X, origin.Y, angles.Z), new(scale.X, scale.Y));
+                    Vector2 tilt = new(angles.X, angles.Y);
+                    spatial |= tilt != Vector2.Zero || origin.Z != 0;
+                    keys[bone * (frames + 1) + frame] = new(new(origin.X, origin.Y, angles.Z),
+                        new(scale.X, scale.Y), tilt, origin.Z);
                 }
             }
-            if (reader.ArrayIsNonzero(35)) throw new InvalidDataException();
-            clips[i] = new(id, fps, frames, mode, keys);
+            if (version == 16)
+            {
+                // MDLA0003 appends a scalar curve per bone. Its meaning has
+                // not been established. Validate it separately from pose data.
+                if (reader.Int() != 0 || reader.Byte() != 1) throw new InvalidDataException();
+                for (int bone = 0; bone < bones; bone++)
+                {
+                    if (reader.Int() != 0) throw new InvalidDataException();
+                    var values = MemoryMarshal.Cast<byte, float>(reader.Array(4));
+                    if (values.Length != frames + 1) throw new InvalidDataException();
+                    foreach (float value in values)
+                        if (!(value is >= 0 and <= 1)) throw new InvalidDataException();
+                }
+            }
+            if (reader.ArrayIsNonzero(version switch { 23 => 35, 19 => 34, _ => 4 })) throw new InvalidDataException();
+            clips[i] = new(id, fps, frames, mode, keys)
+            {
+                Name = name, Spatial = spatial, AuxiliaryChannels = version == 16
+            };
         }
         if (reader.Remaining != 0) throw new InvalidDataException();
         return clips;
     }
 
     private static WallpaperRigMesh ReadMesh(ReadOnlySpan<byte> stream, ReadOnlySpan<byte> triangles,
-        ReadOnlySpan<byte> sections, int bones)
+        ReadOnlySpan<byte> sections, int bones, int stride)
     {
-        int count = stream.Length / 80, indexCount = triangles.Length / 2;
-        if (count is < 3 or > 8192 || indexCount > 49152 || sections.Length / 16 != bones)
+        int count = stream.Length / stride, indexCount = triangles.Length / 2;
+        if (count is < 3 or > 16384 || indexCount > 98304 || !sections.IsEmpty && sections.Length / 16 != bones)
             throw new InvalidDataException();
         int covered = 0;
-        for (int i = 0; i < bones; i++)
+        ulong seen = 0;
+        for (int i = 0; i < sections.Length / 16; i++)
         {
             var range = MemoryMarshal.Cast<byte, int>(sections.Slice(i * 16, 16));
-            if (range[0] != i || range[1] != 0 || range[2] != covered || range[3] < 0 ||
+            if ((uint)range[0] >= (uint)bones || (seen & (1UL << range[0])) != 0 ||
+                range[1] != 0 || range[2] != covered || range[3] < 0 ||
                 range[3] % 3 != 0 || range[3] > indexCount - covered) throw new InvalidDataException();
+            seen |= 1UL << range[0];
             covered += range[3];
         }
-        if (covered != indexCount) throw new InvalidDataException();
+        if (!sections.IsEmpty && covered != indexCount) throw new InvalidDataException();
         var indices = MemoryMarshal.Cast<byte, ushort>(triangles);
         foreach (ushort index in indices)
             if (index >= count) throw new InvalidDataException();
         var vertices = new WallpaperSkinVertex[count];
         for (int i = 0; i < count; i++)
         {
-            var input = stream.Slice(i * 80, 80);
+            var input = stream.Slice(i * stride, stride);
             var xyz = MemoryMarshal.Read<Vector3>(input);
-            var ids = MemoryMarshal.Cast<byte, int>(input.Slice(40, 16));
-            var weights = MemoryMarshal.Read<Vector4>(input[56..]);
-            var uv = MemoryMarshal.Read<Vector2>(input[72..]);
+            var ids = MemoryMarshal.Cast<byte, int>(input[^40..^24]);
+            var weights = MemoryMarshal.Read<Vector4>(input[^24..]);
+            var uv = MemoryMarshal.Read<Vector2>(input[^8..]);
             if (!(Math.Abs(xyz.X) <= 65536 && Math.Abs(xyz.Y) <= 65536 && xyz.Z == 0 &&
                 uv.X is >= -.125f and <= 1.125f && uv.Y is >= -.125f and <= 1.125f))
                 throw new InvalidDataException();
@@ -197,6 +259,43 @@ internal sealed partial record WallpaperRig
         }
         return new(vertices, indices.ToArray());
     }
+
+    // Edited puppets store both the UV-aligned original and the runtime
+    // bind position. Accept the pair only if skinning the former with the
+    // two sets of bind matrices reproduces every primary-stream vertex.
+    private static void ValidateEditedBind(Reader edit, ReadOnlySpan<byte> original,
+        WallpaperJoint[] bones, WallpaperRigMesh mesh)
+    {
+        if (edit.Int() != bones.Length * 64 || edit.Remaining != bones.Length * 64)
+            throw new InvalidDataException();
+        Span<Matrix3x2> source = stackalloc Matrix3x2[bones.Length];
+        Span<Matrix3x2> transforms = stackalloc Matrix3x2[bones.Length];
+        for (int i = 0; i < bones.Length; ++i)
+        {
+            var local = edit.Planar();
+            int parent = bones[i].Parent;
+            source[i] = parent < 0 ? local : local * source[parent];
+            if (!Matrix3x2.Invert(source[i], out var inverse)) throw new InvalidDataException();
+            transforms[i] = inverse * bones[i].Model;
+        }
+        var points = MemoryMarshal.Cast<byte, Vector3>(original);
+        var positions = new Vector2[points.Length];
+        for (int i = 0; i < points.Length; i++)
+        {
+            var p = points[i];
+            if (!(p.Z == 0 && Math.Abs(p.X) <= 65536 && Math.Abs(p.Y) <= 65536))
+                throw new InvalidDataException();
+            Vector2 position = new(p.X, p.Y);
+            ref readonly var v = ref mesh.Vertices[i];
+            var expected = Vector2.Transform(position, transforms[v.Bone0]) * v.Weights.X +
+                Vector2.Transform(position, transforms[v.Bone1]) * v.Weights.Y +
+                Vector2.Transform(position, transforms[v.Bone2]) * v.Weights.Z +
+                Vector2.Transform(position, transforms[v.Bone3]) * v.Weights.W;
+            if (!(Vector2.DistanceSquared(expected, v.Position) <= .001f)) throw new InvalidDataException();
+            positions[i] = position;
+        }
+        mesh.Original = positions;
+    }
 }
 
 internal readonly record struct WallpaperRigTrack(WallpaperRigClip Clip, bool Additive, bool Visible,
@@ -204,29 +303,39 @@ internal readonly record struct WallpaperRigTrack(WallpaperRigClip Clip, bool Ad
 
 internal sealed record WallpaperSkin(WallpaperRig Rig, WallpaperRigTrack[] Layers, int Width, int Height)
 {
+    internal WallpaperScript[] AnimationSlots { get; init; } = [];
+
     // Both the renderer and the asynchronous host read the last committed controls.
     // Parent indices are validated to precede their children when the rig is loaded.
-    internal Matrix3x2 SampleBone(int index, WallpaperScriptPlayer? player, double seconds, Span<Matrix3x2> model)
+    internal Matrix3x2 SampleBone(int index, WallpaperScriptPlayer? player, double seconds, Span<Matrix4x4> model)
     {
         int parent = Rig.Bones[index].Parent;
         var local = Local(index, player, seconds);
         model[index] = parent < 0 ? local : local * model[parent];
-        return local;
+        return Project(local);
     }
 
-    internal Matrix3x2 Local(int bone, WallpaperScriptPlayer? player, double seconds)
+    // Retain the entire basis through the ancestor chain. Only the final
+    // deformation of an image-plane point (z = 0) is projected into XY.
+    internal static Matrix3x2 Project(in Matrix4x4 m) => new(m.M11, m.M12, m.M21, m.M22, m.M41, m.M42);
+
+    private Matrix4x4 Local(int bone, WallpaperScriptPlayer? player, double seconds)
     {
         var bind = Rig.Bones[bone].Local;
         var origin = new Vector3(bind.M31, bind.M32, MathF.Atan2(bind.M12, bind.M11));
         var result = origin;
         var scale = Vector2.One;
+        var tilt = Vector2.Zero;
+        float depth = 0;
         foreach (ref readonly var layer in Layers.AsSpan())
         {
             bool visible = layer.Visible;
+            bool additive = layer.Additive;
             // Before the first worker snapshot, and if it becomes unavailable,
             // respect the authored transport just as a script-free scene does.
             double time = layer.StartPaused ? 0 : seconds * layer.Rate;
             float blend = layer.Blend;
+            bool transport = false;
             if (layer.Control is { Index: >= 0 } control && player?.HasResult(control) == true)
             {
                 var state = player[control];
@@ -235,23 +344,43 @@ internal sealed record WallpaperSkin(WallpaperRig Rig, WallpaperRigTrack[] Layer
                     time = state.X;
                     blend = (float)state.Z;
                     visible = state.W != 0;
+                    additive = state.W == 2;
+                    transport = true;
                 }
             }
             if (!visible || blend == 0) continue;
-            var sample = layer.Clip.Sample(bone, time);
-            result += (sample.Pose - (layer.Additive ? origin : result)) * blend;
-            scale += (sample.Scale - (layer.Additive ? Vector2.One : scale)) * blend;
+            Apply(layer.Clip.Sample(bone, time, transport), additive, blend);
         }
-        var local = Matrix3x2.CreateScale(scale) * Matrix3x2.CreateRotation(result.Z);
-        local.Translation = new(result.X, result.Y);
+        if (player != null)
+            foreach (var control in AnimationSlots)
+            {
+                if (!player.HasResult(control)) continue;
+                var state = player[control];
+                if (state.W == 0 || state.Z == 0) continue;
+                var clip = Rig.Clips[(int)state.Y];
+                Apply(clip.Sample(bone, state.X, transport: true), state.W == 2, (float)state.Z);
+            }
+        var local = Matrix4x4.CreateScale(scale.X, scale.Y, 1);
+        if (tilt != Vector2.Zero)
+            local *= Matrix4x4.CreateRotationX(tilt.X) * Matrix4x4.CreateRotationY(tilt.Y);
+        local *= Matrix4x4.CreateRotationZ(result.Z);
+        local.Translation = new(result.X, result.Y, depth);
         return local;
+
+        void Apply(in WallpaperBoneKey sample, bool additive, float blend)
+        {
+            result += (sample.Pose - (additive ? origin : result)) * blend;
+            scale += (sample.Scale - (additive ? Vector2.One : scale)) * blend;
+            tilt += (sample.Tilt - (additive ? Vector2.Zero : tilt)) * blend;
+            depth += (sample.Depth - (additive ? 0 : depth)) * blend;
+        }
     }
 
     internal Matrix3x2 Attachment(WallpaperJoint point, WallpaperScriptPlayer? player, double seconds)
     {
-        var matrix = point.Local;
+        var matrix = new Matrix4x4(point.Local);
         for (int bone = point.Parent; bone >= 0; bone = Rig.Bones[bone].Parent)
             matrix *= Local(bone, player, seconds);
-        return matrix;
+        return Project(matrix);
     }
 }

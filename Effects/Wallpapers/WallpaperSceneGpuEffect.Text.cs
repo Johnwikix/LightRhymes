@@ -127,7 +127,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         Span<WallpaperTextFlow.Element> elements = stackalloc WallpaperTextFlow.Element[text.Length + 3];
         Span<WallpaperTextFlow.Line> lines = stackalloc WallpaperTextFlow.Line[text.Length + 1];
         int lineCount = flow.Arrange(text, elements, lines, out _);
-        Vector4 x = constants[0], y = constants[1];
+        Vector4 x = constants[0], y = constants[1], z = constants[8], w = constants[9];
         float area = Math.Abs(x.X * y.Y - x.Y * y.X) * cell.X * cell.Y * .25f;
         int start = 0;
         for (int line = 0; line < lineCount; line++)
@@ -143,6 +143,13 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 if (ch is ' ' or '\t' or '\u3000') continue;
                 bool wide = ch > '~' || element.Length > 1;
                 float cost = Math.Min(1, area * (wide ? 2 : 1));
+                if (w != Vector4.UnitZ)
+                {
+                    float span = wide ? cell.X * 2 : cell.X;
+                    var glyph = new WallpaperProjectedQuad(Cell(x, span, cell.Y, dx, dy), Cell(y, span, cell.Y, dx, dy),
+                        Cell(z, span, cell.Y, dx, dy), Cell(w, span, cell.Y, dx, dy));
+                    cost = (float)(glyph.PixelBound(_size.Width, _size.Height) / ((double)_size.Width * _size.Height));
+                }
                 if (_remainingGlyphs <= 0 || cost > _remainingTextArea)
                 {
                     TextBudgetSkips++;
@@ -152,12 +159,17 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 _remainingTextArea -= cost;
                 int slot = wide && _glyphCache != null ? _glyphCache.Resolve(text.Slice(element.Start, element.Length)) : -1;
                 float extent = slot < 0 ? cell.X : cell.X * 2;
-                constants[0] = new(x.X * extent, x.Y * cell.Y, x.Z + dx * x.X + dy * x.Y, x.W);
-                constants[1] = new(y.X * extent, y.Y * cell.Y, y.Z + dx * y.X + dy * y.Y, y.W);
+                constants[0] = Cell(x, extent, cell.Y, dx, dy);
+                constants[1] = Cell(y, extent, cell.Y, dx, dy);
+                constants[8] = Cell(z, extent, cell.Y, dx, dy);
+                constants[9] = Cell(w, extent, cell.Y, dx, dy);
                 constants[7] = slot < 0 ? WallpaperText.Frame(wide ? '?' : ch, _glyphCache != null) : WallpaperText.WideFrame(slot);
                 commands.SetGraphicsRoot32BitConstants(0, ConstantCount, constants, 0);
                 commands.DrawInstanced(4, 1, 0, 0);
             }
         }
+
+        static Vector4 Cell(Vector4 row, float width, float height, float dx, float dy) =>
+            new(row.X * width, row.Y * height, row.Z + dx * row.X + dy * row.Y, row.W);
     }
 }

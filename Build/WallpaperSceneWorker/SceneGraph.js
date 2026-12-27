@@ -1,12 +1,16 @@
 // Runtime scene order is independent of the immutable source array. Every live
 // replacement refers to one pre-admitted template. No script can ask for an IO.
-(function (data, layers, output, field, current, unsupported, destroy, particlePlayback, particleInstance) {
+(function (data, layers, output, field, current, unsupported, destroy, particlePlayback, particleInstance, worldMatrix, videoTexture) {
     'use strict';
     const originals = layers.slice();
     const indices = new Map(originals.map((object, i) => [object, i]));
     const dynamic = new Map(), pending = new Set(), configs = new WeakMap();
     const templates = data.templates ?? [], assets = new Map();
     const limit = data.limit ?? 0;
+    const byId = new Map();
+    if (limit) originals.forEach((layer, i) => {
+        if (data.layers[i].id != null) byId.set(data.layers[i].id, layer);
+    });
     const IScene = Object.freeze({ BEFORE: 'before', AFTER: 'after' });
     let nextId = -1, operations = 0;
     const reject = () => { unsupported(256); return null; };
@@ -49,6 +53,9 @@
             options[k] = Array.isArray(v) ? v.slice() : v?.copy?.() ?? v;
         if (source.instanceoverride) options.instanceoverride = { ...source.instanceoverride };
         options.name = original?.name ?? layer.name;
+        const prototype = original ?? dynamic.get(layer).prototype;
+        if (prototype?.parent != null) options.parent = prototype.parent;
+        if (prototype?.attachment) options.attachment = prototype.attachment;
         configs.set(options, original ? { source: original.id } : { template: dynamic.get(layer).template });
         return options;
     }
@@ -74,20 +81,26 @@
         if (template < 0) return reject();
         const def = templates[template];
         const parameters = typeof options === 'object' && options ? options : {};
+        // Only the loader may fix a parent and joint. Keep local coordinates
+        // on the wire even when a script queries a clone's world matrix.
+        const prototype = data.layers[indices.get(byId.get(def.source))];
+        const parent = prototype?.parent == null ? null : byId.get(prototype.parent);
+        while (byId.has(nextId)) --nextId;
         if (parameters.effects || parameters.particle && def.kind !== 3 || parameters.sound || parameters.model ||
-            parameters.parent || parameters.script || nextId < -2147483647) return reject();
+            parameters.parent !== prototype?.parent || parameters.attachment !== prototype?.attachment ||
+            parent === undefined || parameters.script || nextId < -2147483647) return reject();
         const layer = {
             name: String(parameters.name ?? '').slice(0, 256),
-            getParent() { return null; },
+            getParent() { return parent; },
+            getTransformMatrix() { return worldMatrix(layer, undefined, false, prototype); },
             getEffect() { return null; },
             getEffectCount() { return 0; },
             getAnimation() { return null; }
         };
         Object.defineProperty(layer, 'id', { value: nextId-- });
         if (def.kind === 0 || def.kind === 1) {
-            // Image and solid templates contain only preloaded pixels. A cloned
-            // atlas has no independent animation controller.
-            layer.getVideoTexture = () => null;
+            // Clones share the preloaded texture's video transport.
+            layer.getVideoTexture = () => videoTexture(def.video);
             layer.getTextureAnimation = () => {
                 if (def.animatedTexture) unsupported(2);
                 return null;
@@ -112,7 +125,7 @@
             fields.instanceoverride = { ...(parameters.instanceoverride ?? parameters.instance ?? {}) };
             const color = particleInstance(layer, fields.instanceoverride);
             dynamic.set(layer, { template, fields, playback: particlePlayback(layer), color });
-        } else dynamic.set(layer, { template, fields });
+        } else dynamic.set(layer, { template, fields, prototype });
         layers.splice(position, 0, layer);
         return layer;
     }
@@ -127,7 +140,10 @@
         sortLayer(arg, index) {
             const layer = resolve(arg);
             if (!layer || !Number.isInteger(index)) return false;
-            if (!canMove(layer) || ++operations > 512) { reject(); return false; }
+            if (!canMove(layer) || dynamic.get(layer)?.prototype?.parent != null || ++operations > 512) {
+                reject();
+                return false;
+            }
             layers.splice(layers.indexOf(layer), 1);
             layers.splice(index < 0 ? layers.length : Math.min(index, layers.length), 0, layer);
             return true;
@@ -161,7 +177,6 @@
             const layer = layers[index];
             if (indices.has(layer)) { output[base + indices.get(layer)] = index; continue; }
             const item = dynamic.get(layer);
-            if (!item.playback && (layer.angles.x !== 0 || layer.angles.y !== 0)) unsupported(256);
             const i = base + originals.length + 32 * count++;
             output[i] = item.template;
             output[i+1] = index;

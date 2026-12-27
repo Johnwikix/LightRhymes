@@ -11,6 +11,13 @@ internal sealed class WallpaperScriptLayers : Dictionary<string, JsonElement>
 {
     private readonly Dictionary<int, JsonElement> _ids = [];
     private readonly List<JsonElement> _ordered = [];
+    private (JsonElement Owner, WallpaperScript.Value Origin)? _canvas;
+
+    internal void CenterOnCanvas(JsonElement owner, double width, double height) =>
+        _canvas = (owner, new(width / 2, height / 2, Size: 3));
+
+    internal WallpaperScript.Value? AutoOrigin(JsonElement owner) =>
+        _canvas is { } canvas && canvas.Owner.Equals(owner) ? canvas.Origin : null;
 
     internal void Register(JsonElement item)
     {
@@ -145,6 +152,8 @@ internal sealed partial class WallpaperScript
                 "scale" => WallpaperField.Scale, "color" => WallpaperField.Color,
                 "size" => (WallpaperField?)null, _ => throw Unsupported()
             };
+            if (field == WallpaperField.Origin && _layers is WallpaperScriptLayers indexed &&
+                indexed.AutoOrigin(target) is { } origin) return Slot(origin);
             var source = Get(target, name);
             if (Get(source, "animation").ValueKind != JsonValueKind.Undefined) throw Unsupported();
             if (Get(source, "script").ValueKind == JsonValueKind.String)

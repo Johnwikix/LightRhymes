@@ -31,8 +31,9 @@ internal sealed partial record WallpaperScene
                 return ReadPaletteMaterial(pass, blend);
             if (Text(pass, "shader") != "genericparticle" || blend is not ("additive" or "translucent") ||
                 Text(pass, "cullmode") is not ("" or "nocull" or "normal") ||
-                Text(pass, "depthtest") is not ("disabled" or "enabled") ||
-                Text(pass, "depthwrite") is not ("disabled" or "enabled")) throw new NotSupportedException();
+                !Empty(Field(pass, "depthtest")) && Text(pass, "depthtest") is not ("disabled" or "enabled") ||
+                !Empty(Field(pass, "depthwrite")) && Text(pass, "depthwrite") is not ("disabled" or "enabled"))
+                throw new NotSupportedException();
             var combos = Field(pass, "combos");
             if (combos.ValueKind == JsonValueKind.Object)
             {
@@ -69,7 +70,7 @@ internal sealed partial record WallpaperScene
                 if (format == 9) throw new NotSupportedException();
             }
             return new(pixels, _particleChannels[path], blend == "additive", brightness,
-                Text(pass, "depthtest") == "enabled", Text(pass, "depthwrite") == "enabled",
+                Text(pass, "depthtest") != "disabled", Text(pass, "depthwrite") != "disabled",
                 refract, amount, normal, format, Text(pass, "cullmode") == "normal");
         }
 

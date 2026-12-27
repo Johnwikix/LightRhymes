@@ -43,6 +43,7 @@ internal sealed partial record WallpaperScene
         private WallpaperDynamicPlan? _dynamicPlan;
         private readonly HashSet<string> _dynamicModels = new(StringComparer.OrdinalIgnoreCase);
         private bool _dynamicRequested;
+        private bool _cloneRequested;
 
         partial void PrepareDynamicPlan(List<WallpaperLayer> layers, IReadOnlyCollection<string> modelKeys,
             ref WallpaperDynamicPlan? plan);
@@ -51,6 +52,11 @@ internal sealed partial record WallpaperScene
         // script's request. Computed paths can only refer to a preloaded template.
         private void InspectTopology(string source)
         {
+            _cloneRequested |= source.Contains("duplicateLayer", StringComparison.Ordinal) ||
+                source.Contains("getInitialLayerConfig", StringComparison.Ordinal) ||
+                source.Contains("createLayer", StringComparison.Ordinal) &&
+                (source.Contains("getLayer(", StringComparison.Ordinal) ||
+                    source.Contains("createLayer(thisLayer", StringComparison.Ordinal));
             _dynamicRequested |= source.Contains("createLayer", StringComparison.Ordinal) ||
                 source.Contains("duplicateLayer", StringComparison.Ordinal) ||
                 source.Contains("destroyLayer", StringComparison.Ordinal) ||
@@ -109,6 +115,7 @@ internal sealed partial record WallpaperScene
                 json.WriteNumber("kind", (int)template.Kind);
                 if (template.Kind == WallpaperTemplateKind.Image && template.Pixels.Atlas != null)
                     json.WriteBoolean("animatedTexture", true);
+                if (template.Pixels.Video?.Controller is { } video) json.WriteNumber("video", video.Index);
                 json.WriteNumber("width", template.Size.X);
                 json.WriteNumber("height", template.Size.Y);
                 json.WriteEndObject();

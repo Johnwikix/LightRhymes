@@ -40,7 +40,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             parent._eventWindow = Math.Max(parent._eventWindow, _config.Lifetime.Y);
             int groups = Math.Min(_config.MaxGroups, _pool.Length);
             _groups = new Group[groups];
-            _owners = new(groups);
+            // Resolve the long comparer here so its first use cannot allocate
+            // inside a later frame when the first child group is looked up.
+            _owners = new(groups, EqualityComparer<long>.Default);
             _free = new int[groups];
             for (int i = 0; i < groups; i++) _free[i] = groups - i - 1;
             _freeCount = groups;

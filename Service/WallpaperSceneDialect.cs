@@ -5,12 +5,16 @@ namespace WinExSpectrumTest.Service;
 
 internal readonly record struct WallpaperMaterialBinding(int Slot, int Width, string Name,
     WallpaperAnimation?[]? Tracks, WallpaperScript? Script);
-internal readonly record struct WallpaperAudioBinding(int Slot, int Resolution, int Start, bool Right);
+internal readonly record struct WallpaperAudioBinding(int Slot, int Resolution, int Start, bool Right, int FirstLane = 0);
 
 internal sealed record WallpaperDialect(WallpaperInstruction[] Instructions, Vector4[] Constants,
     WallpaperPixels?[] Textures, int Samples, int TextureMask) : WallpaperPass(null, 0)
 {
     internal WallpaperDialectCompiler.Program? Program { get; init; }
+    internal WallpaperDialectCompiler.Program? CanvasProgram { get; set; }
+    internal bool LitInput { get; init; }
+    internal bool RepeatSource { get; init; }
+    internal bool CanDrawBaseImage { get; init; }
     internal WallpaperPass? NativeFallback { get; init; }
     internal WallpaperMaterialBinding[] Bindings { get; init; } = [];
     internal WallpaperAudioBinding[] Audio { get; init; } = [];
@@ -65,7 +69,7 @@ internal sealed record WallpaperDialect(WallpaperInstruction[] Instructions, Vec
             Vector4 value = default;
             if (count > 0 && channel.Length % input.Resolution == 0)
                 for (int i = 0; i < 4; i++)
-                    value[i] = Group(channel, (input.Start + i) * count, count);
+                    value[(i - input.FirstLane) & 3] = Group(channel, (input.Start + i) * count, count);
             constants[input.Slot] = value;
         }
     }
@@ -77,6 +81,9 @@ internal sealed partial record WallpaperScene
     {
         get
         {
+            foreach (var mesh in Meshes)
+                foreach (var part in mesh.Parts)
+                    if (part.Material.Program is { Bindings.Audio.Length: > 0 }) return true;
             if (DynamicPlan is { } plan)
                 foreach (var template in plan.Templates)
                     if (template.Shader is { Audio.Length: > 0 }) return true;

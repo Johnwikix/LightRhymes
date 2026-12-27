@@ -71,9 +71,9 @@ internal sealed class WallpaperScriptPlayer : IDisposable
         }
     }
 
-    internal void Advance(in WallpaperScriptFrame frame)
+    internal void Advance(in WallpaperScriptFrame frame, bool applyCompleted = true)
     {
-        ApplyCompleted();
+        if (applyCompleted) ApplyCompleted();
         if (Started && frame.Delta <= 0) return;
         _session?.Submit(this, frame);
         if (!Started)

@@ -12,6 +12,10 @@ internal sealed partial record WallpaperDynamicTemplate
     internal required WallpaperPixels Pixels { get; init; }
     internal WallpaperOpacity? Opacity { get; init; }
     internal WallpaperDialect? Shader { get; init; }
+    internal WallpaperImageDepth ImageDepth { get; init; }
+    internal WallpaperScriptPose? Parent { get; init; }
+    internal WallpaperJoint? Attachment { get; init; }
+    internal float Brightness { get; init; } = 1;
     // Only the declaration loader knows if the terminal may be omitted.
     // A mask by itself does not prove that the terminal leaves alpha intact.
     internal bool CanKeepStaticMask { get; init; }
@@ -58,7 +62,7 @@ internal sealed partial record WallpaperScene
                     !referenced.Contains(id))
                     movable.Add(id);
 
-            bool create = false, clone = false, text = false, variableCount = false;
+            bool create = false, text = false, variableCount = false;
             Dictionary<string, string?> scoped = new(StringComparer.OrdinalIgnoreCase);
             foreach (var (program, declaration) in _declarations)
             {
@@ -71,9 +75,6 @@ internal sealed partial record WallpaperScene
                 bool duplicate = source.Contains("duplicateLayer", StringComparison.Ordinal);
                 if (!duplicate && !source.Contains("createLayer", StringComparison.Ordinal)) continue;
                 create = true;
-                clone |= duplicate || source.Contains("getInitialLayerConfig", StringComparison.Ordinal) ||
-                    source.Contains("getLayer(", StringComparison.Ordinal) ||
-                    source.Contains("createLayer(thisLayer", StringComparison.Ordinal);
                 text |= MentionsText(source);
                 string owner = Text(declaration.Owner, "image");
                 foreach (var key in modelKeys)
@@ -97,7 +98,7 @@ internal sealed partial record WallpaperScene
             }
             if (_solid != null)
                 templates.Add(new("", null, Vector2.One, WallpaperTemplateKind.Solid) { Pixels = _solid });
-            if (text || clone && HasTextSource())
+            if (text || _cloneRequested && HasTextSource())
             {
                 try
                 {
@@ -133,9 +134,10 @@ internal sealed partial record WallpaperScene
                         path = imported;
                     if (!_models.TryGetValue(path, out var model)) _models[path] = model = ResolveModel(path);
                     var pixels = DynamicPixels(model);
+                    var shader = DynamicModelShader(model, ref pixels);
                     templates.Add(new(key, null, ImageSize(default, pixels), WallpaperTemplateKind.Image)
                     {
-                        Pixels = pixels, Shader = DynamicModelShader(model)
+                        Pixels = pixels, Shader = shader, ImageDepth = model.ImageDepth
                     });
                 }
                 catch (Exception error) when (IsDeclarationError(error))
@@ -144,24 +146,53 @@ internal sealed partial record WallpaperScene
                     Issue(key, FailureKind(error), "Dynamic asset declaration or input unavailable.");
                 }
             }
-            if (clone)
+            if (_cloneRequested)
             {
                 // Include hidden source declarations: a style layer may never have
                 // produced a draw. Never instantiate a second controller or shared FBO.
+                // Reserve existing independent templates first under tight budgets.
+                AddClones(parented: false);
+                if (templates.Count < WallpaperDynamicPlan.MaximumLayers) AddClones(parented: true);
+            }
+            if (variableCount) ReserveTemplateBirths(templates);
+            plan = new([.. templates], [.. movable], templates.Count == 0 ? 0 : WallpaperDynamicPlan.MaximumLayers)
+            {
+                FocalScale = _particleFocalScale
+            };
+
+            void AddClones(bool parented)
+            {
                 foreach (var node in _objects.Values)
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    if (node is not { Id: int id, ParentId: null } || referenced.Contains(id) ||
-                        _rigs.ContainsKey(id)) continue;
+                    if (node is not { Id: int id, Mesh: null } || node.ParentId.HasValue != parented ||
+                        referenced.Contains(id) || _rigs.ContainsKey(id) ||
+                        !_namedLayers.ById(id).Equals(node.Instance)) continue;
+                    WallpaperScriptPose? parent = null;
+                    if (node.ParentId is int key)
+                    {
+                        if (!_scriptPoses.TryGetValue(key, out parent) || parent.Depth >= 32 ||
+                            !ValidCloneChain(node)) continue;
+                    }
+                    else if (!Empty(Field(node.Instance, "parent")) || Text(node.Instance, "attachment").Length > 0)
+                        continue;
                     if (templates.Count == WallpaperDynamicPlan.MaximumLayers)
                     {
                         Issue("", WallpaperSceneLimitations.Budget, "Dynamic template limit reached.");
                         break;
                     }
                     var checkpoint = TextureCheckpoint();
+                    var owner = _scriptOwner;
                     try
                     {
-                        if (CloneTemplate(node, id) is { } template) templates.Add(template);
+                        _scriptOwner = node.Instance;
+                        if (CloneTemplate(node, id) is { } template)
+                            templates.Add(template with
+                            {
+                                Parent = parent,
+                                Attachment = _attachmentPoints.TryGetValue(id, out var joint) ? joint : null,
+                                Brightness = (float)Math.Clamp(Number(Field(node.Instance, "brightness"), 1), 0, 100)
+                            });
                         else ReleaseTextures(checkpoint);
                     }
                     catch (Exception error) when (IsDeclarationError(error))
@@ -169,13 +200,23 @@ internal sealed partial record WallpaperScene
                         ReleaseTextures(checkpoint);
                         Report(node, FailureKind(error), "Dynamic clone input unavailable.");
                     }
+                    finally { _scriptOwner = owner; }
                 }
             }
-            if (variableCount) ReserveTemplateBirths(templates);
-            plan = new([.. templates], [.. movable], templates.Count == 0 ? 0 : WallpaperDynamicPlan.MaximumLayers)
+
+            bool ValidCloneChain(WallpaperObjectIr node)
             {
-                FocalScale = _particleFocalScale
-            };
+                for (int depth = 0; depth < 32; depth++)
+                {
+                    if (Text(node.Instance, "attachment").Length > 0 &&
+                        (node.Id is not int child || !_attachmentPoints.ContainsKey(child))) return false;
+                    if (node.ParentId is not int id) return Empty(Field(node.Instance, "parent"));
+                    if (_objects.GetValueOrDefault(id) is not { } ancestor ||
+                        !_namedLayers.ById(id).Equals(ancestor.Instance)) return false;
+                    node = ancestor;
+                }
+                return false;
+            }
 
             void Issue(string path, WallpaperSceneLimitations limitation, string reason) =>
                 Record(-1, null, -1, path, limitation, reason, stage: WallpaperDiagnosticStage.Lowering);
@@ -306,11 +347,14 @@ internal sealed partial record WallpaperScene
         {
             Vector2 cell = new(_cellWidth, _cellHeight);
             Vector2 advance = WallpaperGlyphs.AdvancePerPoint(cell);
-            float points = (float)Number(Field(item, "pointsize"));
+            float points = (float)Math.Clamp(Number(Field(item, "pointsize"), 32), 1, 512);
             string? preview = WallpaperScript.TextPreview(Value(Field(item, "text")));
-            if (points is > 0 and <= 512 && size.X > 0 && size.Y > 0 &&
-                preview is { Length: > 0 and <= WallpaperScript.Value.WireLimit })
-                advance = size / WallpaperText.Measure(preview) / points;
+            if (preview is { Length: > 0 and <= WallpaperScript.Value.WireLimit })
+            {
+                var measured = size / WallpaperText.Measure(preview) / points;
+                if (size.X > 0) advance.X = measured.X;
+                if (size.Y > 0) advance.Y = measured.Y;
+            }
             return new("", id, size, WallpaperTemplateKind.Text)
             {
                 Pixels = _glyphs!, Cell = cell, AdvancePerPoint = advance
@@ -320,10 +364,6 @@ internal sealed partial record WallpaperScene
         private WallpaperDynamicTemplate? CloneTemplate(WallpaperObjectIr node, int id)
         {
             var item = node.Instance;
-            // Only independent planar images can be cloned without retaining
-            // a parent chain or manufacturing a three-dimensional transform.
-            if (Enabled(item, "perspective") && (node.Model?.Source != WallpaperLayerSource.Image ||
-                Vector(item, "angles") is not (0, 0, _))) return null;
             foreach (var field in item.EnumerateObject())
                 if (!Empty(Field(field.Value, "script")) || !Empty(Field(field.Value, "animation"))) return null;
             if (_glyphs != null && Value(Field(item, "text")).ValueKind == JsonValueKind.String &&
@@ -334,6 +374,7 @@ internal sealed partial record WallpaperScene
             }
             if (node.Model is not { Source: WallpaperLayerSource.Image, Graph: not null } model ||
                 Number(Field(item, "colorBlendMode")) != 0) return null;
+            if (IsFullyTransparent(node.Effects)) return null;
             WallpaperOpacity? opacity = null;
             WallpaperEffectIr? terminal = null;
             foreach (var effect in node.Effects)
@@ -342,6 +383,7 @@ internal sealed partial record WallpaperScene
                 if (terminal != null || !Empty(Field(Field(effect.Instance, "visible"), "script"))) return null;
                 if (opacity == null && ResolvePrograms(effect).Graph is { CanLower: true, History: null,
                     Feedback.Length: 0, Steps: [{ Shader: "effects/opacity" } step] } &&
+                    !MappedValues(step) &&
                     (step.DeclaredShader != null || InspectShader(step) == ShaderCompatibility.Installed) &&
                     !Animated(step.Material) && !Animated(step.Override))
                 {
@@ -352,7 +394,7 @@ internal sealed partial record WallpaperScene
                 terminal = effect;
             }
             var pixels = DynamicPixels(model);
-            var shader = DynamicModelShader(model);
+            var shader = DynamicModelShader(model, ref pixels);
             bool canKeepMask = false;
             if (terminal != null)
             {
@@ -361,7 +403,7 @@ internal sealed partial record WallpaperScene
                 shader = terminal.Graph is { CanLower: true, History: null, Feedback.Length: 0,
                     Steps: [{ Kind: WallpaperOperationKind.Draw, Inputs:
                         [{ Kind: WallpaperInputKind.Resource, Slot: 0, Resource: 0 }] } single] }
-                    ? DynamicShader(terminal, single) : null;
+                    ? DynamicShader(terminal, single, ref pixels) : null;
                 if (shader == null)
                 {
                     // Never turn an unsupported solid or masked cutout into a rectangle.
@@ -378,22 +420,27 @@ internal sealed partial record WallpaperScene
             if (localSize.X > 32768 || localSize.Y > 32768) return null;
             return new("", id, localSize, WallpaperTemplateKind.Image)
             {
-                Pixels = pixels, Opacity = opacity, Shader = shader, CanKeepStaticMask = canKeepMask
+                Pixels = pixels, Opacity = opacity, Shader = shader, CanKeepStaticMask = canKeepMask,
+                ImageDepth = model.ImageDepth
             };
         }
 
-        private WallpaperDialect? DynamicModelShader(WallpaperModelIr model)
+        private WallpaperDialect? DynamicModelShader(WallpaperModelIr model, ref WallpaperPixels pixels)
         {
             if (model.Issue == WallpaperSceneLimitations.None) return null;
-            if (model.Material?.Passes is [{ Data: var pass, Shader: var name }] &&
+            var graph = model.ImageProgram;
+            // Retain the previous template-only path for generic variants.
+            // Only the shared independent material contract admits mappings.
+            if (graph == null && model.Material?.Passes is [{ Data: var pass, Shader: var name }] &&
                 Text(pass, "blending") is "translucent" or "normal" or "" &&
                 Text(pass, "cullmode") is "" or "nocull" && Text(pass, "depthtest") is "" or "disabled" &&
                 Text(pass, "depthwrite") is "" or "disabled" && Empty(Field(pass, "usertextures")) &&
-                Empty(Field(pass, "usershadervalues")) && !Animated(pass))
+                Empty(Field(pass, "usershadervalues")))
+                graph = GraphCompiler.Source(name, pass);
+            if (model.Texture != null && graph?.Steps is [var step])
             {
-                var step = new WallpaperRenderStep(name, pass, default, default, [new(0, 0)], 1, 0, 0);
-                var effect = new WallpaperEffectIr(-1, -1, default, model.Model, [], null, model.Issue);
-                if (DynamicShader(effect, step) is { } shader) return shader;
+                var effect = new WallpaperEffectIr(-1, -1, default, model.Model, [], graph, model.Issue);
+                if (DynamicShader(effect, step, ref pixels, model.Texture) is { } shader) return shader;
             }
             Record(-1, null, -1, model.Model.Path, model.Issue, model.Reason!,
                 stage: WallpaperDiagnosticStage.Lowering);
@@ -404,13 +451,19 @@ internal sealed partial record WallpaperScene
 
         // A clone shares the source declaration's already linked material slots.
         // Never create a second controller or reuse state based on a shader name.
-        private WallpaperDialect? DynamicShader(WallpaperEffectIr effect, WallpaperRenderStep step)
+        private WallpaperDialect? DynamicShader(WallpaperEffectIr effect, WallpaperRenderStep step,
+            ref WallpaperPixels pixels, string? baseTexture = null)
         {
             var checkpoint = TextureCheckpoint();
             bool keep = false;
             try
             {
-                if (TryDialect(effect, step) is not { Samples: <= 4 } shader ||
+                if (baseTexture == null && MappedValues(step) &&
+                    (!SupportedState(step.Material) || !SupportedState(step.Override) ||
+                     !Empty(Field(step.Override, "usershadervalues")) || UserTexture(step) != null)) return null;
+                var shader = baseTexture == null ? TryDialect(effect, step) :
+                    BaseMaterial(effect, step, baseTexture, ref pixels, terminal: true);
+                if (shader is not { Samples: <= 4 } ||
                     Array.Exists(shader.Instructions, static op => op.Op == WallpaperOpcode.Repeat)) return null;
                 for (int i = 0; i < shader.Bindings.Length; i++)
                 {

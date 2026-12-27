@@ -42,7 +42,7 @@ internal sealed partial class WallpaperDialectReader
             Require((uint)command.Index < 10, "logical texture index");
             physical = command with { Index = 0 };
         }
-        try { _width[id] = WallpaperDialectHlsl.Check(physical, _width.AsSpan(0, id), _constants.Count, 15); }
+        try { _width[id] = WallpaperDialectHlsl.Check(physical, _width.AsSpan(0, id), _constants.Count, 15, CurrentStage); }
         catch (InvalidDataException) { Require(false, "incompatible expression types"); }
         // Remove redundant vector reconstruction caused by partial writes.
         // This never simplifies arithmetic, so NaNs and zero divisors are not
@@ -109,7 +109,7 @@ internal sealed partial class WallpaperDialectReader
         bool d = command.D >= 0 && _varying[command.D];
         // Only affine combinations of interpolants commute with rasterization.
         // Time, resolution and material arithmetic are constant over the quad.
-        if (_vertex && (a || b || c || d))
+        if (_vertex && !_mesh && (a || b || c || d))
             Require(command.Op switch
             {
                 Op.Add or Op.Subtract or Op.Swizzle or Op.Construct or Op.Negative => true,
@@ -119,7 +119,7 @@ internal sealed partial class WallpaperDialectReader
                 Op.Select => !a,
                 _ => false
             }, "non-affine varying");
-        _varying[id] = command.Op == Op.UV || a || b || c || d;
+        _varying[id] = command.Op is Op.UV or Op.ProjectedXY || a || b || c || d;
         _ids.Add(command, id);
         _code.Add(command);
         return id;
@@ -177,6 +177,14 @@ internal sealed partial class WallpaperDialectReader
     {
         if (_parameters.TryGetValue(name, out int cached)) return cached;
         var (size, meta) = _uniforms[name];
+        if (_mesh)
+        {
+            if (name == "g_EyePosition" && size == 3) return Emit(new(Op.MeshEye));
+            if (name == "g_LightAmbientColor" && size == 3) return Emit(new(Op.MeshAmbient));
+            if (name == "g_LightSkylightColor" && size == 3) return Emit(new(Op.MeshSky));
+            if (name == "g_TexelSize" && size == 2) return Emit(new(Op.MeshTexel));
+            if (name == "g_TexelSizeHalf" && size == 2) return Emit(new(Op.Multiply, Emit(new(Op.MeshTexel)), Num(.5f)));
+        }
         if (name == "g_Time" && size == 1) return Emit(new(Op.Time));
         if (name == "g_Frametime" && size == 1) return Emit(new(Op.FrameTime));
         if (name == "g_PointerPosition" && size == 2) return Emit(new(Op.Pointer));
@@ -206,7 +214,9 @@ internal sealed partial class WallpaperDialectReader
         else
         {
             Require(data.ValueKind == JsonValueKind.String, "numeric material value");
-            string[] components = data.GetString()!.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+            var text = data.GetString()!;
+            string[] components = _mesh && text.Contains(',') ? text.Split(',', StringSplitOptions.TrimEntries)
+                : text.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
             Require(components.Length == size, "material vector size");
             for (int i = 0; i < size; i++)
             {
@@ -274,6 +284,19 @@ internal sealed partial class WallpaperDialectReader
             left = Num(f);
         }
         else if (Match("(")) left = Call(name, out integer);
+        else if (_vertex && _projectedQuad && name == "gl_Position")
+        {
+            // Only this vertex-stage quotient is an interpolant. Reading
+            // arbitrary clip components in the pixel program is not equivalent.
+            Eat(".");
+            Eat("xy");
+            Eat("/");
+            Eat("gl_Position");
+            Eat(".");
+            Eat("w");
+            Require(minimum <= 6 && Peek != ".", "projected quotient precedence");
+            left = Emit(new(Op.ProjectedXY));
+        }
         else if (SpectrumOf(name, out var spectrum)) left = SpectrumValue(spectrum);
         else if (_vars.TryGetValue(Element(name), out var v))
         {
@@ -380,7 +403,7 @@ internal sealed partial class WallpaperDialectReader
     // only bounded, uncropped CPU pixels. Never apply this to graph inputs.
     private bool ConstantSample(int slot)
     {
-        if ((_inputMask & (1 << slot)) != 0 || slot == 1 && _layerBound ||
+        if (_mesh || _texture == null || (_inputMask & (1 << slot)) != 0 || slot == 1 && _layerBound ||
             _at + 3 >= _tokens.Count || _tokens[_at + 1].Text != "." || _tokens[_at + 3].Text != ")" ||
             !_links.TryGetValue(Peek, out var producer) || !_vars.TryGetValue(Peek, out var variable) ||
             variable != (producer with { ReadOnly = true }))
@@ -392,7 +415,7 @@ internal sealed partial class WallpaperDialectReader
         if (_constantImages[slot] == null)
         {
             string? key = _textures[slot] ?? _defaultsBySlot[slot];
-            _constantImages[slot] = key != null && _texture!(key) is
+            _constantImages[slot] = key != null && _texture(key) is
                 { Encoded: false, BlockCompressed: false, Atlas: null, Stream: null, Channels: 4,
                   X: 0, Y: 0, Data.Length: >= 4 and <= 262144 } p &&
                 p.StoredWidth == p.Width && p.StoredHeight == p.Height &&
@@ -461,13 +484,35 @@ internal sealed partial class WallpaperDialectReader
                 if (value > 0) mip = (int)value;
             }
             Eat(")");
-            RegisterSample(slot, mip);
+            if (_mesh) slot = MeshSampler(slot, mip);
+            else RegisterSample(slot, mip);
             return Emit(new(Op.Sample, uv, Index: slot));
         }
         if (name == "mul")
         {
+            if (_mesh && _matrices2 != null && _matrices2.TryGetValue(Peek, out var rows2))
+            {
+                Take();
+                Eat(",");
+                int v = Expression();
+                Eat(")");
+                Require(_width[v] == 2, "matrix-vector dimensions");
+                return Vector(2, [Emit(new(Op.Dot, rows2.X, v)), Emit(new(Op.Dot, rows2.Y, v))]);
+            }
+            if (_mesh && _vertex && _calling.Count == 0 && _bases.TryGetValue(Peek, out var basis))
+            {
+                Require(!_vars.ContainsKey(Take()), "shadowed tangent frame");
+                Eat(",");
+                int operand = Expression();
+                Eat(")");
+                Require(_width[operand] == 3, "tangent-space operand");
+                return Vector(3, [Emit(new(Op.Dot, basis.U, operand)), Emit(new(Op.Dot, basis.V, operand)),
+                    Emit(new(Op.Dot, basis.W, operand))]);
+            }
             int p = Expression();
             Eat(",");
+            if (_mesh && Peek is "g_ModelMatrix" or "g_ViewProjectionMatrix" or "g_ModelViewProjectionMatrix" or "mat3" or "CAST3X3")
+                return MeshTransform(p);
             if (_directions.Contains(Peek))
             {
                 Require(_vertex && _calling.Count == 0 && !_vars.ContainsKey(Peek) &&
@@ -497,6 +542,8 @@ internal sealed partial class WallpaperDialectReader
                 Literal(position.B, 0) && Literal(position.C, 1), "unsupported projective transform");
             return Emit(new(Op.ProjectLayer, p));
         }
+        if (_mesh && !_vertex && _meshHeader && name == "ComputeLightSpecular" && !_functions.ContainsKey(name))
+            return LightContribution();
         Span<int> args = stackalloc int[4];
         Span<Spectrum> channels = stackalloc Spectrum[4];
         _functions.TryGetValue(name, out var fn);
@@ -521,6 +568,25 @@ internal sealed partial class WallpaperDialectReader
             Eat(")");
         }
         if (fn != null) return Inline(fn, args[..count], channels);
+        if (!_vertex && _meshHeader && name == "DecompressNormal" && count == 1)
+        {
+            if (_mesh) return Normal(args[0]);
+            Require(ImageQuad && _code[args[0]] is { Op: Op.Sample, Index: 1 } &&
+                _textures[1] != null && !_layerBound && _levels[1] == 0, "normal input");
+            var texture = _texture!(_textures[1]!);
+            Require(texture.StraightAlpha, "normal texture layout");
+            return Normal(args[0], texture.TextureFormat);
+        }
+        if (_mesh && !_vertex && _meshHeader && name is "ComputeMaterialSpecularPower" or "ComputeMaterialSpecularStrength")
+        {
+            Require(count == 2 && _width[args[0]] == 1 && _width[args[1]] == 1, "surface parameters");
+            int rough = args[0], metal = args[1];
+            if (name == "ComputeMaterialSpecularPower")
+                return Emit(new(Op.Multiply, Emit(new(Op.Subtract, Num(1.01f), rough)),
+                    Emit(new(Op.Mix, Num(400), Num(250), metal))));
+            int gain = Emit(new(Op.Add, Num(.5f), Emit(new(Op.Multiply, metal, Num(.5f)))));
+            return Emit(new(Op.Multiply, gain, Emit(new(Op.Subtract, Num(1), Emit(new(Op.Multiply, rough, Num(.9f)))))));
+        }
         if (integral && count > 0 && name is "min" or "max" or "abs" or "sign" or "clamp")
         {
             for (int i = 0; i < count; i++) Require(_code[args[i]].Op == Op.Literal, "dynamic integer intrinsic");
@@ -563,6 +629,8 @@ internal sealed partial class WallpaperDialectReader
         Op op = name switch
         {
             "min" => Op.Min,
+            "ddx" or "dFdx" when !_vertex => Op.Ddx,
+            "ddy" or "dFdy" when !_vertex => Op.Ddy,
             "max" => Op.Max,
             "step" => Op.Step,
             "pow" => Op.Pow,

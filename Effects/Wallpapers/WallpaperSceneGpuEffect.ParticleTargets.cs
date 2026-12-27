@@ -14,31 +14,59 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     private readonly record struct ParticleDraw(ID3D12PipelineState State, bool Depth, bool Refract,
         int Normal, int NormalFormat, float Amount);
 
-    private readonly Dictionary<(Pipeline, bool, bool), ID3D12PipelineState> _particleStates = [];
-    private ID3D12Device? _particleDevice;
-    private ID3D12Resource? _particleDepth;
-    private ID3D12DescriptorHeap? _particleDepthViews;
+    private readonly Dictionary<(Pipeline, bool, bool), ID3D12PipelineState> _drawStates = [];
+    private ID3D12Device? _targetDevice;
+    private ID3D12Resource? _sceneDepth;
+    private ID3D12DescriptorHeap? _sceneDepthViews;
     private CpuDescriptorHandle _dsv;
     private ID3D12Resource? _refraction;
+    private ID3D12Resource? _reflection;
+    private int _reflectionSlot = -1;
     private int _refractionCount;
     private int RefractionSlot => _images.Length + TargetPool.Capacity;
 
-    // A single FP16 snapshot is shared by all consumers. Copies and draws are ordered
-    // on the same graphics queue; no effect can retain it past its own draw sequence.
+    // Models, perspective layers and sprites draw into the same depth space.
+    // Local effect passes and the final bloom never bind this attachment.
+    private void RequireDepth(ID3D12Device device)
+    {
+        _targetDevice = device;
+        _sceneDepthViews ??= device.CreateDescriptorHeap(new(DescriptorHeapType.DepthStencilView, 1));
+        _dsv = _sceneDepthViews.GetCPUDescriptorHandleForHeapStart();
+    }
+
+    // An immediate image/sprite capture can share its FP16 snapshot with the
+    // next capture. The planar model reflection must survive these copies.
     private void RequireSceneColor(ID3D12Device device)
     {
         if (++_refractionCount > 8) throw new InvalidDataException();
-        _particleDevice = device;
+        _targetDevice = device;
     }
 
-    private void CopySceneColor(ID3D12GraphicsCommandList commands, ID3D12Resource? sceneColor)
+    private void CopySceneColor(ID3D12GraphicsCommandList commands, ID3D12Resource? sceneColor,
+        bool reflection = false)
     {
-        if (sceneColor == null || _refraction == null) throw new InvalidOperationException();
+        var destination = reflection ? _reflection : _refraction;
+        if (sceneColor == null || destination == null) throw new InvalidOperationException();
         commands.ResourceBarrierTransition(sceneColor, ResourceStates.RenderTarget, ResourceStates.CopySource);
-        commands.ResourceBarrierTransition(_refraction, ResourceStates.PixelShaderResource, ResourceStates.CopyDest);
-        commands.CopyResource(_refraction, sceneColor);
+        commands.ResourceBarrierTransition(destination, ResourceStates.PixelShaderResource, ResourceStates.CopyDest);
+        commands.CopyResource(destination, sceneColor);
         commands.ResourceBarrierTransition(sceneColor, ResourceStates.CopySource, ResourceStates.RenderTarget);
-        commands.ResourceBarrierTransition(_refraction, ResourceStates.CopyDest, ResourceStates.PixelShaderResource);
+        commands.ResourceBarrierTransition(destination, ResourceStates.CopyDest, ResourceStates.PixelShaderResource);
+    }
+
+    private ID3D12PipelineState? ImageDepthState(ID3D12Device device, WallpaperImageDepth depth, bool skin)
+    {
+        if (!depth.Enabled) return null;
+        RequireDepth(device);
+        return DrawState(device, skin ? Pipeline.Skin : Pipeline.Layer, depth.Test, depth.Write);
+    }
+
+    private ID3D12PipelineState DrawState(ID3D12Device device, Pipeline pipeline, bool test, bool write)
+    {
+        var key = (pipeline, test, write);
+        if (!_drawStates.TryGetValue(key, out var state))
+            _drawStates.Add(key, state = CreatePipeline(device, pipeline, test, write));
+        return state;
     }
 
     private ParticleDraw PrepareParticles(ID3D12Device device, Dictionary<WallpaperPixels, int> loaded,
@@ -46,12 +74,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     {
         bool depth = particle.DepthTest || particle.DepthWrite;
         if (particle.Rope != null && (depth || particle.Refract)) throw new InvalidDataException();
-        if (depth)
-        {
-            _particleDevice = device;
-            _particleDepthViews ??= device.CreateDescriptorHeap(new(DescriptorHeapType.DepthStencilView, 1));
-            _dsv = _particleDepthViews.GetCPUDescriptorHandleForHeapStart();
-        }
+        if (depth) RequireDepth(device);
         int normal = -1;
         if (particle.Refract)
         {
@@ -62,48 +85,53 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             particle.Rope != null ? particle.Additive ? Pipeline.RopeAdditive : Pipeline.RopeAlpha
             : particle.Refract ? particle.Additive ? Pipeline.RefractAdditive : Pipeline.RefractAlpha
             : particle.Additive ? Pipeline.ParticleAdditive : Pipeline.ParticleAlpha;
-        var key = (pipeline, particle.DepthTest, particle.DepthWrite);
-        if (!_particleStates.TryGetValue(key, out var state))
-            _particleStates.Add(key, state = CreatePipeline(device, pipeline, particle.DepthTest, particle.DepthWrite));
+        var state = DrawState(device, pipeline, particle.DepthTest, particle.DepthWrite);
         return new(state, depth, particle.Refract, normal, particle.NormalFormat, particle.RefractAmount);
     }
 
-    // The host drains the previous frame before calling Resize. Both resources are shared by
-    // all emitters and kept at the internal render resolution, independent of the source size.
-    private void ResizeParticles(int width, int height)
+    // The host drains the previous frame before calling Resize. These resources are shared by
+    // the entire scene at the internal render resolution, independent of the source size.
+    private void ResizeSceneTargets(int width, int height)
     {
         if (width <= 0 || height <= 0 || (long)width * height > 32L * 1024 * 1024)
             throw new NotSupportedException();
-        var device = _particleDevice!;
-        ID3D12Resource? depth = null, snapshot = null;
+        var device = _targetDevice!;
+        ID3D12Resource? depth = null, snapshot = null, reflection = null;
+        ID3D12Resource Snapshot() => device.CreateCommittedResource(new HeapProperties(HeapType.Default), HeapFlags.None,
+            ResourceDescription.Texture2D(Format.R16G16B16A16_Float, (uint)width, (uint)height, 1, 1),
+            ResourceStates.PixelShaderResource);
         try
         {
-            if (_particleDepthViews != null)
+            if (_sceneDepthViews != null)
                 depth = device.CreateCommittedResource(new HeapProperties(HeapType.Default), HeapFlags.None,
                     ResourceDescription.Texture2D(Format.D32_Float, (uint)width, (uint)height, 1, 1, 1, 0,
                         ResourceFlags.AllowDepthStencil), ResourceStates.DepthWrite, new ClearValue(Format.D32_Float, 1, 0));
-            if (_refractionCount > 0)
-                snapshot = device.CreateCommittedResource(new HeapProperties(HeapType.Default), HeapFlags.None,
-                    ResourceDescription.Texture2D(Format.R16G16B16A16_Float, (uint)width, (uint)height, 1, 1),
-                    ResourceStates.PixelShaderResource);
+            if (_refractionCount > 0) snapshot = Snapshot();
+            if (_reflectionSlot >= 0) reflection = Snapshot();
             if (depth != null) device.CreateDepthStencilView(depth, null, _dsv);
             if (snapshot != null) device.CreateShaderResourceView(snapshot, null,
                 _views.GetCPUDescriptorHandleForHeapStart() + RefractionSlot * _stride);
+            if (reflection != null) device.CreateShaderResourceView(reflection, null,
+                _views.GetCPUDescriptorHandleForHeapStart() + _reflectionSlot * _stride);
         }
         catch
         {
             GpuGraphics.DisposeResource(depth);
             GpuGraphics.DisposeResource(snapshot);
+            GpuGraphics.DisposeResource(reflection);
             throw;
         }
-        GpuGraphics.DisposeResource(_particleDepth);
+        GpuGraphics.DisposeResource(_sceneDepth);
         GpuGraphics.DisposeResource(_refraction);
-        _particleDepth = depth;
+        GpuGraphics.DisposeResource(_reflection);
+        _sceneDepth = depth;
         _refraction = snapshot;
+        _reflection = reflection;
+        _meshes?.Resize(width, height);
     }
 
     private void DrawParticles(ID3D12GraphicsCommandList commands, CpuDescriptorHandle target,
-        ID3D12Resource? sceneColor, GpuDescriptorHandle descriptors, in Layer layer, int first, int count)
+        ID3D12Resource? sceneColor, GpuDescriptorHandle descriptors, in Layer layer, ParticleEmitter emitter, int count)
     {
         var draw = layer.Draw;
         var texture = descriptors + layer.Passes[0].Source * _stride;
@@ -119,20 +147,30 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             commands.SetGraphicsRoot32BitConstants(0, 4, &parameters, 0);
         }
         else commands.SetGraphicsRootDescriptorTable(4, texture);
+        if (!emitter.IsRope)
+        {
+            var projection = _sceneCamera.Projection;
+            // Canvas sprites use height above the camera's local canvas.
+            Vector4 depth = _sceneCamera.IsPerspective
+                ? new(projection.M33, projection.M34, projection.M43, projection.M44)
+                : new(projection.M33, projection.M43, 0, emitter.CanvasDistance);
+            commands.SetGraphicsRoot32BitConstants(0, 4, &depth, 4);
+        }
         if (draw.Depth) commands.OMSetRenderTargets(target, _dsv);
         commands.SetPipelineState(draw.State);
         commands.SetGraphicsRootShaderResourceView(5, _instances!.GPUVirtualAddress +
-            (uint)(first * sizeof(ParticleInstance)));
+            (uint)(emitter.First * sizeof(ParticleInstance)));
         commands.DrawInstanced(4, (uint)count, 0, 0);
         if (draw.Depth) commands.OMSetRenderTargets(target);
     }
 
-    private void DisposeParticleTargets()
+    private void DisposeSceneTargets()
     {
-        foreach (var state in _particleStates.Values) GpuGraphics.DisposeResource(state);
-        GpuGraphics.DisposeResource(_particleDepth);
-        GpuGraphics.DisposeResource(_particleDepthViews);
+        foreach (var state in _drawStates.Values) GpuGraphics.DisposeResource(state);
+        GpuGraphics.DisposeResource(_sceneDepth);
+        GpuGraphics.DisposeResource(_sceneDepthViews);
         GpuGraphics.DisposeResource(_refraction);
-        _particleDevice = null;
+        GpuGraphics.DisposeResource(_reflection);
+        _targetDevice = null;
     }
 }

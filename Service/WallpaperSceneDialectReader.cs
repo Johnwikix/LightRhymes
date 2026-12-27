@@ -29,6 +29,8 @@ internal sealed partial class WallpaperDialectReader
     internal Func<string, int, WallpaperPixels>? SelectMip { get; init; }
     private readonly bool?[] _constantImages = new bool?[10];
     private bool _position, _matrix, _written;
+    internal bool ImageQuad { get; init; }
+    private bool _projectedQuad;
     private int _blockDepth;
     private string Peek => _tokens[_at].Text;
 
@@ -46,7 +48,8 @@ internal sealed partial class WallpaperDialectReader
         Prune();
         Require(_code.Count <= WallpaperDialectHlsl.MaxInstructions, "live operator budget");
         foreach (string key in _options.Keys)
-            Require(_defaults.ContainsKey(key) || _switches.Contains(key), "unrecognized combo");
+            Require(_defaults.ContainsKey(key) || _switches.Contains(key) ||
+                _materialSwitches != null && key == "VERSION" && _options[key] == 2, "unrecognized combo");
         // Retain graph binding indices, including explicit history. Never
         // alias a static mask over a live graph or layer input.
         int used = _samplers | _resolutions;
@@ -78,10 +81,41 @@ internal sealed partial class WallpaperDialectReader
                 i == 1 && layer != null ? layer : texture(key!);
         }
         WallpaperInstruction[] instructions = [.. _code];
+        if (_audioBindings.Count != 0 && !_hasRecurrence) OrderLiterals(instructions);
         int samples = 0;
         try { samples = WallpaperDialectHlsl.SampleCost(instructions); }
         catch (InvalidDataException) { Require(false, "texture instructions or recurrence budget"); }
         return new(instructions, [.. _constants], maps, samples, mask) { Audio = [.. _audioBindings] };
+    }
+
+    // An unrolled spectrum index can intern a numeric literal long before
+    // its first arithmetic use. Emit each literal immediately before that
+    // use to give the same expression the same program identity. Arithmetic
+    // order, operand values and all constant slots remain unchanged.
+    private void OrderLiterals(WallpaperInstruction[] instructions)
+    {
+        int[] ids = new int[instructions.Length];
+        Array.Fill(ids, -1);
+        int next = 0;
+        for (int i = 0; i < _code.Count; i++)
+        {
+            var op = _code[i];
+            if (op.Op == Op.Literal) continue;
+            var current = op with { A = Id(op.A), B = Id(op.B), C = Id(op.C), D = Id(op.D) };
+            ids[i] = next;
+            instructions[next++] = current;
+        }
+        Require(next == instructions.Length, "literal layout");
+
+        int Id(int old)
+        {
+            if (old < 0) return -1;
+            if (ids[old] >= 0) return ids[old];
+            Require(_code[old].Op == Op.Literal, "literal reference");
+            ids[old] = next;
+            instructions[next++] = _code[old];
+            return ids[old];
+        }
     }
 
     private WallpaperPixels LoadMip(int slot, string key)
@@ -114,6 +148,7 @@ internal sealed partial class WallpaperDialectReader
         live[^1] = true;
         for (int i = live.Length - 1; i >= 0; i--)
         {
+            if (_code[i].Op == Op.MeshWrite) live[i] = true;
             if (!live[i]) continue;
             var op = _code[i];
             if (op.A >= 0) live[op.A] = true;
@@ -138,8 +173,13 @@ internal sealed partial class WallpaperDialectReader
             _code[count++] = op with { A = Id(op.A), B = Id(op.B), C = Id(op.C), D = Id(op.D) };
         }
         _code.RemoveRange(count, _code.Count - count);
-        Parameters.RemoveAll(item => (constants & (1UL << item.Slot)) == 0);
-        _audioBindings.RemoveAll(item => (constants & (1UL << item.Slot)) == 0);
+        constants |= _meshVertexConstants;
+        if (_mesh && _vertex) _meshVertexConstants = constants;
+        else
+        {
+            Parameters.RemoveAll(item => (constants & (1UL << item.Slot)) == 0);
+            _audioBindings.RemoveAll(item => (constants & (1UL << item.Slot)) == 0);
+        }
         int Id(int old) => old < 0 ? -1 : ids[old];
     }
 
@@ -181,6 +221,7 @@ internal sealed partial class WallpaperDialectReader
         _globalConstants.Clear();
         _arrays.Clear();
         _matrices.Clear();
+        _matrices2 = null;
         _directions.Clear();
         _called.Clear();
         var globals = new HashSet<string>(StringComparer.Ordinal);
@@ -189,6 +230,9 @@ internal sealed partial class WallpaperDialectReader
         {
             int line = _tokens[_at].Line;
             string qualifier = Peek is "attribute" or "uniform" or "varying" or "const" ? Take() : "";
+            // Desktop shader stages represent precision-qualified GLSL
+            // attributes, varyings and uniforms as 32-bit values.
+            if (qualifier.Length != 0 && Peek is "lowp" or "mediump" or "highp") Take();
             string type = Name();
             int width = Size(type);
             string name = Name();
@@ -213,9 +257,11 @@ internal sealed partial class WallpaperDialectReader
                     Eat(")");
                     main = true;
                     if (!_vertex) _vars.Add("gl_FragColor", new(4));
+                    else if (_mesh) _vars.Add("gl_Position", new(4));
                     Block();
                     ValidateUncalledFunctions();
-                    if (_vertex)
+                    if (_vertex && _mesh) ExportMesh();
+                    else if (_vertex)
                     {
                         Require(_written, "missing position");
                         foreach (var item in _outputs) _links.Add(item.Key, _vars[item.Key]);
@@ -269,6 +315,7 @@ internal sealed partial class WallpaperDialectReader
             switch (qualifier)
             {
                 case "attribute":
+                    if (_mesh) { MeshAttribute(name, type, width); break; }
                     Require(_vertex && (name, type) is ("a_Position", "vec3") or ("a_TexCoord", "vec2"), "vertex layout");
                     if (name == "a_Position") _position = true;
                     else _vars.Add(name, Variable.Full(2, Emit(new(Op.UV)), true));
@@ -288,11 +335,28 @@ internal sealed partial class WallpaperDialectReader
                             _defaultsBySlot[slot] = fallback;
                         }
                     }
+                    else if (_mesh && name is "g_LightsPosition" or "g_LightsColorRadius" && Match("["))
+                    {
+                        int count = ConstantIndex();
+                        Eat("]");
+                        bool position = name == "g_LightsPosition";
+                        Require(width == (position ? 3 : 4) && count is >= 1 and <= 4 &&
+                            !_arrays.ContainsKey(name), "light array layout");
+                        _arrays.Add(name, count);
+                        for (int i = 0; i < count; i++)
+                        {
+                            int input = Emit(new(position ? Op.MeshLightPosition : Op.MeshLightEnergy, Index: i));
+                            _vars.Add(name + "#" + i.ToString(CultureInfo.InvariantCulture), Variable.Full(width, input, true));
+                        }
+                    }
                     else if (type == "float" && Match("["))
                     {
                         AddSpectrum(name, ConstantIndex());
                         Eat("]");
                     }
+                    else if (_mesh && type == "mat4" && name is "g_ModelViewProjectionMatrix" or
+                        "g_ModelMatrix" or "g_ViewProjectionMatrix") { }
+                    else if (_mesh && type == "mat3" && name == "g_ModelMatrix") { }
                     else if (_vertex && type == "mat4" && name == "g_ModelViewProjectionMatrix") _matrix = true;
                     // A matrix declaration in a disabled feature need not be
                     // consumed. Actual matrix reads still require an explicit
@@ -349,6 +413,8 @@ internal sealed partial class WallpaperDialectReader
         int saved = _at;
         var outer = _vars;
         var outerChannels = _spectrumArguments;
+        var outerMatrix = _matrices2;
+        _matrices2 = null;
         _spectrumArguments = new(StringComparer.Ordinal);
         _at = fn.Start;
         _vars = new(StringComparer.Ordinal);
@@ -379,6 +445,7 @@ internal sealed partial class WallpaperDialectReader
         Eat("}");
         _at = saved;
         _vars = outer;
+        _matrices2 = outerMatrix;
         _spectrumArguments = outerChannels;
         _calling.Remove(fn);
         return id;
@@ -431,14 +498,16 @@ internal sealed partial class WallpaperDialectReader
         if (matrix) { Eat(","); Eat("g_ModelViewProjectionMatrix"); Eat(")"); }
         Eat(";");
         _written = true;
+        _projectedQuad = ImageQuad && matrix;
     }
 
     private void Statement()
     {
         if (Match("for")) { Loop(); return; }
         if (Match("if")) { Branch(); return; }
-        if (_vertex && Match("gl_Position")) { Position(); return; }
+        if (_vertex && !_mesh && Match("gl_Position")) { Position(); return; }
         bool constant = Match("const");
+        if (_mesh && Match("mat2")) { Matrix2(); return; }
         if (Match("mat3")) { Matrix(); return; }
         if (Match("uint")) { UnsignedIndex(); return; }
         if (constant && Match("int"))
@@ -457,6 +526,21 @@ internal sealed partial class WallpaperDialectReader
             // promotion, and reject operations that would need dynamic idiv.
             string symbol = Name();
             Eat("=");
+            if (_mesh && Peek is "int" or "CASTI")
+            {
+                // No integer ALU is synthesized. Keep an index-only value
+                // and truncate at the checked spectrum fetch.
+                Take();
+                Eat("(");
+                int index = Expression();
+                Eat(")");
+                Eat(";");
+                Require(_vars.Count < 96 && _width[index] == 1 && !_uniforms.ContainsKey(symbol) &&
+                    !_slots.ContainsKey(symbol) && !SpectrumOf(symbol, out _) &&
+                    !symbol.StartsWith("gl_", StringComparison.Ordinal) &&
+                    _vars.TryAdd(symbol, new(1, index, 1, true, IndexBound: int.MaxValue)), "mesh index declaration");
+                return;
+            }
             int rhs = Expression();
             Eat(";");
             Require(_width[rhs] == 1 && _code[rhs].Op == Op.Step, "dynamic integer initializer");

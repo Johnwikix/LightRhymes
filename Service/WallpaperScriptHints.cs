@@ -8,19 +8,21 @@ namespace WinExSpectrumTest.Service;
 // the actual live exports and subscriptions independently of these hints.
 internal readonly record struct WallpaperScriptHints(string Code, WallpaperScriptCapabilities Inputs, bool Clock)
 {
+    internal bool CursorEvents { get; init; }
+
     internal static WallpaperScriptHints Read(string source)
     {
         if (source.Length is 0 or > 262144) return new("", 0, false);
         var lexer = new Lexer(source);
         lexer.Scan(0);
-        return new(lexer.Code.ToString(), lexer.Inputs, lexer.Clock);
+        return new(lexer.Code.ToString(), lexer.Inputs, lexer.Clock) { CursorEvents = lexer.CursorEvents };
     }
 
     private ref struct Lexer(string text)
     {
         internal readonly StringBuilder Code = new(text.Length);
         internal WallpaperScriptCapabilities Inputs;
-        internal bool Clock;
+        internal bool Clock, CursorEvents;
         private int _at, _export, _animate;
         private bool _canStartPattern = true;
         private WallpaperScriptCapabilities _exported;
@@ -76,6 +78,7 @@ internal readonly record struct WallpaperScriptHints(string Code, WallpaperScrip
                 else if (_export == 3 && c is ',' or '}')
                 {
                     Inputs |= _exported;
+                    CursorEvents |= (_exported & WallpaperScriptCapabilities.Cursor) != 0;
                     _exported = 0;
                     if (c == '}') _export = 0;
                 }
@@ -169,7 +172,12 @@ internal readonly record struct WallpaperScriptHints(string Code, WallpaperScrip
             else if (_export == 1 && word is "function" or "const" or "let" or "var") _export = 2;
             else
             {
-                if (_export == 2) Inputs |= Callback(word);
+                if (_export == 2)
+                {
+                    var events = Callback(word);
+                    Inputs |= events;
+                    CursorEvents |= (events & WallpaperScriptCapabilities.Cursor) != 0;
+                }
                 _export = 0;
             }
             if (Code.Length > 0 && Word(Code[Code.Length - 1])) Code.Append(' ');

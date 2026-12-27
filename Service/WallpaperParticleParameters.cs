@@ -79,11 +79,6 @@ internal sealed partial record WallpaperScene
                 }
             }
             if (particle.Lifetime.Y <= 0 || particle.Size.Y <= 0) throw new InvalidDataException();
-            // Some spawner-only presets use a very long life for stationary points.
-            // They still require a small, fixed pool and a bounded warm-up.
-            if (particle.Lifetime.Y > 600 && (particle.Lifetime.X < 1e10f || particle.Count > 2048 ||
-                Field(root, "operator").ValueKind != JsonValueKind.Array || Field(root, "operator").GetArrayLength() != 0))
-                throw new NotSupportedException();
             return particle;
         }
 
@@ -142,7 +137,7 @@ internal sealed partial record WallpaperScene
                         };
                         break;
                     case "oscillateposition":
-                        p = p with { OscillatePosition = Oscillation(item, 5, 0, 10) };
+                        p = p with { OscillatePosition = Oscillation(item, 5, 0, _cameraTrack == null ? 10 : .5f) };
                         break;
                     case "oscillatealpha":
                         p = p with { OscillateAlpha = Oscillation(item, 10, 0, 1) };

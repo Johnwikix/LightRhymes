@@ -25,7 +25,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     {
         internal readonly WallpaperSkin Source;
         internal readonly int Offset;
-        private readonly Matrix3x2[] _inverseBind, _pose, _deform;
+        private readonly Matrix3x2[] _inverseBind, _deform;
+        private readonly Matrix4x4[] _pose;
         private readonly Vector4[] _vertices;
 
         internal SkinDraw(WallpaperSkin source, int offset)
@@ -33,7 +34,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             Source = source;
             Offset = offset;
             var bones = source.Rig.Bones;
-            _pose = new Matrix3x2[bones.Length];
+            _pose = new Matrix4x4[bones.Length];
             _inverseBind = new Matrix3x2[bones.Length];
             _deform = new Matrix3x2[bones.Length];
             _vertices = new Vector4[source.Rig.Mesh!.Vertices.Length];
@@ -43,7 +44,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         }
 
         internal bool Write(WallpaperScriptPlayer? scripts, double seconds, Vector4* destination,
-            Vector4 rowX, Vector4 rowY, int width, int height, double budget, out double projected)
+            Vector4 rowX, Vector4 rowY, Vector4 rowW, int width, int height, double budget, out double projected)
         {
             projected = 0;
             var skin = Source;
@@ -51,7 +52,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             for (int i = 0; i < _pose.Length; i++)
             {
                 skin.SampleBone(i, scripts, seconds, _pose);
-                _deform[i] = _inverseBind[i] * _pose[i];
+                _deform[i] = _inverseBind[i] * WallpaperSkin.Project(_pose[i]);
             }
             Vector2 normalized = new(1f / skin.Width, -1f / skin.Height);
             for (int i = 0; i < _vertices.Length; i++)
@@ -77,18 +78,38 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 Vector4 a = _vertices[mesh.Indices[i]];
                 Vector4 b = _vertices[mesh.Indices[i + 1]];
                 Vector4 c = _vertices[mesh.Indices[i + 2]];
-                float twiceArea = Math.Abs((b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X));
-                // Include an edge allowance for pixel rounding. A normalized area
-                // limit alone would miss a tiny triangle magnified many times.
-                projected += .5 * twiceArea * determinant + 2 +
-                    dx * (Math.Abs(b.X - a.X) + Math.Abs(c.X - a.X)) +
-                    dy * (Math.Abs(b.Y - a.Y) + Math.Abs(c.Y - a.Y));
+                if (rowW != Vector4.UnitZ)
+                {
+                    Vector2 p = Project(a), q = Project(b), r = Project(c);
+                    if (float.IsFinite(p.X + q.X + r.X + p.Y + q.Y + r.Y))
+                    {
+                        var span = Vector2.Max(p, Vector2.Max(q, r)) - Vector2.Min(p, Vector2.Min(q, r));
+                        projected += Math.Min(width, span.X * .5 * width + 2) * Math.Min(height, span.Y * .5 * height + 2);
+                    }
+                    else projected += (double)width * height;
+                }
+                else
+                {
+                    float twiceArea = Math.Abs((b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X));
+                    // Include an edge allowance for pixel rounding. A normalized area
+                    // limit alone would miss a tiny triangle magnified many times.
+                    projected += .5 * twiceArea * determinant + 2 +
+                        dx * (Math.Abs(b.X - a.X) + Math.Abs(c.X - a.X)) +
+                        dy * (Math.Abs(b.Y - a.Y) + Math.Abs(c.Y - a.Y));
+                }
                 if (!(projected <= budget)) return false;
                 destination[i] = a;
                 destination[i + 1] = b;
                 destination[i + 2] = c;
             }
             return true;
+
+            Vector2 Project(Vector4 vertex)
+            {
+                var p = new Vector4(vertex.X, vertex.Y, 1, 0);
+                float w = Vector4.Dot(rowW, p);
+                return w > 0 ? new Vector2(Vector4.Dot(rowX, p), Vector4.Dot(rowY, p)) / w : new(float.NaN);
+            }
         }
     }
 
@@ -109,13 +130,13 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         _corners = _skinBuffer.Map<Vector4>(0);
     }
 
-    private bool PrepareSkinFrame(SkinDraw skin, ProjectedFilter? filter, Vector4 rowX, Vector4 rowY,
+    private bool PrepareSkinFrame(SkinDraw skin, ProjectedFilter? filter, Vector4 rowX, Vector4 rowY, Vector4 rowW,
         ref Pass[] passes)
     {
         // Check before the first command of the layer, including history writes.
         // A folded mesh can shade the same pixel many times. The viewport
         // reservation already pays for part of its weighted terminal cost.
-        if (!skin.Write(_scripts, _seconds, _corners + skin.Offset, rowX, rowY,
+        if (!skin.Write(_scripts, _seconds, _corners + skin.Offset, rowX, rowY, rowW,
             _size.Width, _size.Height, _skinPixelBudget, out var pixels))
         {
             RejectedSkinFrames++;
@@ -124,7 +145,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         if (filter is { OverBudget: false })
         {
             double extra = Math.Max(0, Math.Ceiling(pixels * filter.Samples) - filter.Reserved);
-            if (extra <= TerminalSampleLimit - TerminalFilters.ProjectedPixels - AdditionalSkinSamples)
+            if (extra <= TerminalSampleLimit - TerminalFilters.ProjectedPixels - AdditionalSkinSamples - _lightingSamples)
                 AdditionalSkinSamples += (long)extra;
             else if (filter.Fallback.Length > 0)
             {

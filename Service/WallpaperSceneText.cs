@@ -13,6 +13,21 @@ internal sealed record WallpaperText(WallpaperScript? Script, WallpaperScript.Va
     internal const int Columns = 16, AsciiRows = 6, Rows = AsciiRows + 64;
     internal const int Capacity = (Rows - AsciiRows) * Columns / 2;
 
+    // Uniform alpha commutes with glyph coverage. A mask or a filter would
+    // need a separate rasterized text surface and its own texture coordinates.
+    internal WallpaperOpacity? Opacity { get; init; }
+
+    internal double OpacityFactor(WallpaperScriptPlayer? player, double seconds)
+    {
+        if (Opacity is not { } opacity) return 1;
+        if (opacity.Visibility is { } visible &&
+            !(visible.Index < 0 || player == null ? visible.Initial : player[visible]).Truth)
+            return 1;
+        if (opacity.Script is { } script)
+            return Math.Clamp(script.Index < 0 || player == null ? script.Initial.X : player[script].X, 0, 1);
+        return opacity.Track?.Sample(seconds) ?? opacity.Alpha;
+    }
+
     internal WallpaperTextFlow Resolve(WallpaperScriptPlayer? player)
     {
         var value = Script is { Index: >= 0 } text && player != null ? player[text] : Initial;
@@ -131,7 +146,7 @@ internal sealed partial record WallpaperScene
                 return null;
             }
             var bindings = BindLayer(item, false);
-            Pose pose = ReadPose(item, out _, dynamicVisibility: Array.Exists(bindings, static b => b.Field == WallpaperField.Visible));
+            var pose = ReadPose(item, out _, dynamicVisibility: Array.Exists(bindings, static b => b.Field == WallpaperField.Visible));
             if (!AdmitPose(node, pose)) return null;
             // The saved preview gives layout dimensions in scene coordinates. Preserve the
             // advance per character, so enabling seconds grows the line around its anchor.
@@ -165,19 +180,23 @@ internal sealed partial record WallpaperScene
             if (sizeScript != null) bindings = [.. bindings, sizeScript];
             if (widthScript != null) bindings = [.. bindings, widthScript];
             int rowLimit = Enabled(item, "limitrows") ? (int)Math.Clamp(Number(Field(item, "maxrows"), 16), 1, 256) : 256;
-            // No package fonts, rich layout or effect stacks are loaded for text layers.
+            // No package fonts or rich layout are loaded for text layers.
             _limitations |= WallpaperSceneLimitations.Font;
-            if (Field(item, "effects") is { ValueKind: JsonValueKind.Array } fx && fx.GetArrayLength() != 0)
+            var opacity = ReadTextOpacity(node);
+            if (opacity == null && Field(item, "effects") is { ValueKind: JsonValueKind.Array } fx && fx.GetArrayLength() != 0)
                 _limitations |= WallpaperSceneLimitations.Effect;
+            var alpha = Field(item, "alpha");
+            double baseline = Math.Clamp(Number(alpha, 1), 0, 1);
             _textLayers++;
-            return new(glyphs, pose.X, canvasHeight - pose.Y, w, h, -pose.Angle * 180 / Math.PI,
-                Math.Clamp(Number(Field(item, "alpha"), 1), 0, 1))
+            return new(glyphs, pose.X, canvasHeight - pose.Y, w, h, -pose.Angle * 180 / Math.PI, baseline)
             {
+                OpacityAnimation = ReadAnimation(alpha, "c0", baseline, 1, 0, opacity: true),
                 Text = new(script, initial, alignX, alignY, _cellWidth, _cellHeight, sizeScript, points,
-                    advance, widthScript, new(widthLimit, rowLimit, Enabled(item, "limituseellipsis"))),
+                    advance, widthScript, new(widthLimit, rowLimit, Enabled(item, "limituseellipsis"))) { Opacity = opacity },
                 Shear = pose.Shear,
+                Plane = new(Enabled(item, "perspective") ? _particleFocalScale : 0, pose.Z),
                 LocalSize = (advance, lineHeight),
-                ParallaxOrigin = pose.Placement.Reference(canvasHeight, false),
+                ParallaxOrigin = pose.Reference(canvasHeight, false),
                 Scripts = bindings,
                 Brightness = brightness,
                 Tint = new Vector3((float)color.X, (float)color.Y, (float)color.Z) * brightness,
@@ -185,6 +204,39 @@ internal sealed partial record WallpaperScene
                 SourceIndex = node.Index,
                 ParallaxDepth = _parallax != null ? ReadDepth(item) : Vector2.Zero
             };
+        }
+
+        private WallpaperOpacity? ReadTextOpacity(WallpaperObjectIr node)
+        {
+            if (node.Effects is not [var effect] ||
+                Field(node.Instance, "effects") is not { ValueKind: JsonValueKind.Array } fx ||
+                fx.GetArrayLength() != 1) return null;
+            bool visible = Value(Field(effect.Instance, "visible")).ValueKind != JsonValueKind.False;
+            bool toggle = Switchable(effect);
+            if (!visible && !toggle) return null;
+            try
+            {
+                effect = ResolvePrograms(effect);
+                if (effect.Graph is not { CanLower: true, History: null, Feedback.Length: 0,
+                        Steps: [{ Shader: "effects/opacity" } step] } ||
+                    step.DeclaredShader == null && InspectShader(step) != ShaderCompatibility.Installed ||
+                    UserTexture(step) != null || !NativeTimeline(step.Material, step.Shader) ||
+                    !NativeTimeline(step.Override, step.Shader)) return null;
+                var mask = new EffectInputs(step).Texture(1);
+                if (mask != null && (!mask.Equals("util/white", StringComparison.OrdinalIgnoreCase) ||
+                    WhiteOverride() != null)) return null;
+                int operation = -1;
+                if (ReadPass(effect, ref operation, nativeOnly: true) is not WallpaperOpacity { Mask: null } opacity)
+                    return null;
+                if (!toggle) return opacity;
+                var gate = BindEffectVisibility(effect, visible);
+                return gate == null && !visible ? null : opacity with { Visibility = gate };
+            }
+            catch (Exception error) when (IsDeclarationError(error))
+            {
+                Report(effect, FailureKind(error), "Invalid text opacity declaration.");
+                return null;
+            }
         }
 
         private WallpaperPixels? GlyphAtlas()

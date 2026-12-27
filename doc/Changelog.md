@@ -2,6 +2,20 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-27 Scene 支持三维相机、模型、光照与多层视频纹理
+
+- `WallpaperSceneCamera*.cs`、`WallpaperSceneProjection.cs` 和 `WallpaperScriptPose.cs` 支持镜头路径、相机抖动、静态自动画布和图片 X/Y 倾斜，保留自动居中图层的脚本绑定，修正多级父子变换、挂点偏移与近面裁剪。
+- `WallpaperSceneMesh*.cs`、`WallpaperSceneDepth.cs` 和 `WallpaperSceneGpuEffect.Mesh*.cs` 绘制部分 MDL 刚性模型、灯光和镜面反射，支持与图片、粒子共享深度及多轴零缩放恢复。
+- `WallpaperSceneGpuEffect.Billboards.cs` 和 `WallpaperSceneGpuEffect.cs` 按遮挡结果绘制相机相对精灵，按项目底色清屏并保留适配画面的黑边。
+- `WallpaperSceneComposition.cs`、`WallpaperSceneImage*.cs` 和 `WallpaperSceneGpuEffect.Image*.cs` 扩展受光图片、屏幕反射、背景混合、直接四边形与全屏合成。
+- `WallpaperSceneDialect*.cs`、`WallpaperShaderWorker` 和 `ShaderCatalog.cs` 支持受限模型程序、图片与克隆材质和混合深度变体，按阶段校验指令与编译结果。
+- `WallpaperSceneAnimation.cs` 和 `WallpaperBuiltinTextures.cs` 支持反向脉冲区间，项目缺少指定渐变遮罩时可读取安装版资源。
+- `WallpaperSceneTargetPlan.cs` 和 `WallpaperSceneGpuEffect.Targets.cs` 按图层复用不同尺寸临时目标的显存，保留原预算，分配失败时回退。
+- `WallpaperScript*.cs`、`Camera.js`、`Host.js` 和 `SceneGraph.js` 接入相机、灯光、模型材质及部分动画控制，修正全屏叠加层的指针命中，销毁控制器时清理监听与定时器。
+- `WallpaperTexture.Video*.cs` 和 `WallpaperSceneGpuEffect.Video.cs` 异步解码包内静音 H.264 纹理，支持脚本调速和定位，保留单层全屏视频入口。
+- `WallpaperParticles.cs` 和 `WallpaperSceneGpuEffect.Particle*.cs` 对齐粒子与相机投影，修正发射上限和位置摆动，支持更多长寿命定点粒子。
+- 八份 `Resources.resw`、中英文 README 和[兼容性说明](design/wallpaper-scene-compatibility.md)同步实验范围与离屏验收边界。
+
 ## 2026-12-27 Scene 接入隔离脚本、作品参数与动态渲染
 
 - `WallpaperScript*.cs`、`Build/WallpaperSceneWorker` 和 `App.xaml.cs` 通过 IPC v5 异步运行隔离的 QuickJS 模块，支持跨层控制、矩阵、定时器、`engine.animate` 与时间轴事件，退出时等待会话收尾。

@@ -23,8 +23,9 @@ internal static unsafe class Program
         try
         {
             var packet = new Span<byte>(view, ShaderCompiler.DialectCapacity);
-            string source = ShaderCompiler.ReadDialectRequest(packet);
-            int count = Compile(source, packet[ShaderCompiler.DialectHeader..]);
+            string source = ShaderCompiler.ReadDialectRequest(packet, out var stage);
+            var target = ShaderCompiler.DialectTarget(stage);
+            int count = Compile(source, target, packet[ShaderCompiler.DialectHeader..]);
             MemoryMarshal.Write(packet[20..], in count);
             return 0;
         }
@@ -46,7 +47,7 @@ internal static unsafe class Program
         if (instance != null) ((delegate* unmanaged[Stdcall]<void**, uint>)(*(void***)instance)[2])(instance);
     }
 
-    private static int Compile(string source, Span<byte> output)
+    private static int Compile(string source, (string Entry, string Profile) shader, Span<byte> output)
     {
         // IDxcCompiler3 and IDxcResult ABI from the same DXC distribution
         // as Rendering/DxcAssets.targets. No subprocess or temporary files.
@@ -65,8 +66,8 @@ internal static unsafe class Program
             if (create(&cls, &iid, &compiler) < 0 || compiler == null) throw new InvalidOperationException();
             byte[] data = Encoding.UTF8.GetBytes(source);
             fixed (byte* p = data)
-            fixed (char* target = "-T", profile = ShaderCompiler.DialectProfile, entry = "-E",
-                ps = ShaderCompiler.DialectEntry, lang = "-HV", version = "2021", optimize = "-O3", strict = "-Gis")
+            fixed (char* target = "-T", profile = shader.Profile, entry = "-E",
+                ps = shader.Entry, lang = "-HV", version = "2021", optimize = "-O3", strict = "-Gis")
             {
                 char** args = stackalloc char*[8] { target, profile, entry, ps, lang, version, optimize, strict };
                 var input = new DxcBuffer { Source = p, Size = (nuint)data.Length, Encoding = 65001 };

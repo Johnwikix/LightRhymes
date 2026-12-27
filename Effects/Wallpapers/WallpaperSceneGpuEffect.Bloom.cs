@@ -11,7 +11,11 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
 {
     private BloomPass? _bloom;
 
-    public void BindSceneColor(ID3D12Resource? sceneColor) => _bloom?.Bind(this, sceneColor);
+    public void BindSceneColor(ID3D12Resource? sceneColor)
+    {
+        _imageReflection?.Bind(this, sceneColor);
+        _bloom?.Bind(this, sceneColor);
+    }
 
     // Only single-buffer direct scenes are eligible. The host replaces its
     // texture even on some same-size reloads. Always refresh the borrowed SRV.
@@ -81,7 +85,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             int width = owner._size.Width, height = owner._size.Height;
             int stride = owner._stride;
             var srv = owner._views.GetGPUDescriptorHandleForHeapStart() + sceneSlot * stride;
-            Vector4* constants = stackalloc Vector4[5];
+            Vector4* constants = stackalloc Vector4[ConstantCount / 4];
+            new Span<Vector4>(constants, ConstantCount / 4).Clear();
+            constants[9] = Vector4.UnitZ;
             constants[0] = new(2, 0, 0, 0);
             constants[1] = new(0, -2, 0, 0);
             constants[2] = new(plan.Tint, 0);
@@ -129,7 +135,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             commands.RSSetViewport(0, 0, width, height, 0, 1);
             commands.RSSetScissorRect(new Vortice.RawRect(x, y, width - x, height - y));
             commands.SetGraphicsRootDescriptorTable(1, source);
-            commands.SetGraphicsRoot32BitConstants(0, 20, constants, 0);
+            commands.SetGraphicsRoot32BitConstants(0, ConstantCount, constants, 0);
             commands.DrawInstanced(4, 1, 0, 0);
         }
 

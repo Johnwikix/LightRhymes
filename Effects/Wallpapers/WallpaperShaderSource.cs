@@ -3,16 +3,20 @@ namespace WinExSpectrumTest.Effects.Wallpapers;
 internal static class WallpaperShaderSource
 {
     internal const string SkinVertex = """
-        cbuffer Layer : register(b0) { float4 rowX, rowY; };
+        cbuffer Layer : register(b0) { float4 rowX, rowY, parameters[6], rowZ, rowW; };
         StructuredBuffer<float4> corners : register(t4);
-        struct Vertex { float4 position : SV_Position; float2 uv : TEXCOORD0; };
+        struct Vertex { float4 position : SV_Position; float2 uv : TEXCOORD0; float2 clipZW : SV_ClipDistance0; };
         Vertex SkinVS(uint id : SV_VertexID)
         {
             float4 corner = corners[id];
             Vertex output;
             output.uv = corner.zw;
             float3 local = float3(corner.xy, 1);
-            output.position = float4(dot(rowX.xyz, local), dot(rowY.xyz, local), 0, 1);
+            output.position = float4(dot(rowX.xyz, local), dot(rowY.xyz, local),
+                dot(rowZ.xyz, local), dot(rowW.xyz, local));
+            float w = output.position.w;
+            output.clipZW = rowW.w > 0 ? float2(w - (rowZ.w < 0 ? 5 : rowZ.w), rowW.w - w)
+                : float2(output.position.z, w - output.position.z);
             return output;
         }
         """;
@@ -20,7 +24,7 @@ internal static class WallpaperShaderSource
     internal const string Code = """
         cbuffer Layer : register(b0)
         {
-            float4 rowX; // clip-space affine row xyz, opacity w
+            float4 rowX; // clip-space row xyz, opacity w
             float4 rowY;
             float4 tint; // RGB tint. w bits: direct load, repeat t0, repeat t1.
             float4 effect; // selector, phase/pulse, mask enabled, phase map enabled
@@ -28,11 +32,13 @@ internal static class WallpaperShaderSource
             float4 low;
             float4 high;
             float4 frame; // Atlas: normalized offset and extent. Source: pixel origin, -width, height.
+            float4 rowZ, rowW;
         };
         Texture2D<float4> image : register(t0);
         Texture2D<float4> mask : register(t1);
         Texture2D<float4> phaseMap : register(t2);
         Texture2D<float4> opacityMap : register(t3);
+        Texture2D<float4> backdrop : register(t5);
         SamplerState linearClamp : register(s0);
         SamplerState linearWrap : register(s1);
 
@@ -40,6 +46,7 @@ internal static class WallpaperShaderSource
         {
             float4 position : SV_Position;
             float2 uv : TEXCOORD0;
+            float2 clipZW : SV_ClipDistance0;
         };
 
         Vertex LayerVS(uint id : SV_VertexID)
@@ -47,7 +54,11 @@ internal static class WallpaperShaderSource
             Vertex output;
             output.uv = float2(id & 1, id >> 1);
             float3 local = float3(output.uv - 0.5, 1);
-            output.position = float4(dot(rowX.xyz, local), dot(rowY.xyz, local), 0, 1);
+            output.position = float4(dot(rowX.xyz, local), dot(rowY.xyz, local),
+                dot(rowZ.xyz, local), dot(rowW.xyz, local));
+            float w = output.position.w;
+            output.clipZW = rowW.w > 0 ? float2(w - (rowZ.w < 0 ? 5 : rowZ.w), rowW.w - w)
+                : float2(output.position.z, w - output.position.z);
             return output;
         }
 
@@ -114,6 +125,14 @@ internal static class WallpaperShaderSource
             if (mode == 7) return a + b - a * b;
             if (mode == 9) return saturate(a + b);
             if (mode == 11) return lerp(2 * a * b, 1 - 2 * (1 - a) * (1 - b), step(0.5, a));
+            if (mode == 12)
+                return a + (2 * b - 1) * lerp(a * (1 - a), sqrt(a) - a, step(0.5, b));
+            if (mode == 14)
+            {
+                float3 burn = saturate(1 - (1 - a) / max(2 * b, 1e-6)) * sign(b);
+                float3 dodge = max(step(1, b), saturate(a / max(2 - 2 * b, 1e-6)));
+                return lerp(burn, dodge, step(0.5, b));
+            }
             if (mode == 22) return max(step(1, a), saturate(b * b / max(1e-6, 1 - a)));
             if (mode >= 26 && mode <= 29)
             {
@@ -401,6 +420,11 @@ internal static class WallpaperShaderSource
             return SampleLayer(input.uv);
         }
 
+        float4 DirectEffectPS(Vertex input) : SV_Target
+        {
+            return ReadImage(input.uv);
+        }
+
         float4 FilterPS(Vertex input) : SV_Target
         {
             return SampleFilter(input.uv);
@@ -409,7 +433,9 @@ internal static class WallpaperShaderSource
         float4 CapturePS(Vertex input) : SV_Target
         {
             float3 local = float3(input.uv - 0.5, 1);
-            float2 uv = float2(dot(local, low.xyz), dot(local, high.xyz)) * float2(0.5, -0.5) + 0.5;
+            float w = dot(local, motion.xyz);
+            if (w <= 0) return 0;
+            float2 uv = float2(dot(local, low.xyz), dot(local, high.xyz)) / w * float2(0.5, -0.5) + 0.5;
             float4 scene = image.SampleLevel(linearClamp, uv, 0);
             float3 c = saturate(scene.rgb / max(scene.a, 1e-6));
             float3 srgb = lerp(c * 12.92, 1.055 * pow(c, 1.0 / 2.4) - 0.055, step(0.0031308, c));
@@ -495,7 +521,7 @@ internal static class WallpaperShaderSource
             float4 x, y; // affine rows xyz, opacity and atlas blend in w
             float4 color; // tint rgb and texture encoding
             float4 first, second;
-            float4 projection; // local UV to world Z, focal length (zero for orthographic)
+            float4 projection; // z row and focal length. Negative selects scene camera view space.
             float4 tangents; // screen projections of normalized particle right/up
         };
         StructuredBuffer<ParticleInstance> particles : register(t4);
@@ -520,7 +546,12 @@ internal static class WallpaperShaderSource
             float z = dot(sprite.projection.xyz, local);
             float focal = sprite.projection.w;
             float2 xy = float2(dot(sprite.x.xyz, local), dot(sprite.y.xyz, local));
-            if (focal > 0)
+            if (focal < 0)
+            {
+                // Use the same view-space Z to clip-space Z,W mapping as the meshes.
+                output.position = float4(xy, z * rowY.xy + rowY.zw);
+            }
+            else if (focal > 0)
             {
                 // Perspective division is performed by the rasterizer, including interpolation
                 // of UVs and clipping at the near plane for tilted quads.
@@ -529,7 +560,7 @@ internal static class WallpaperShaderSource
                 float depth = (w - 5 / focal) * farPlane / (farPlane - 5);
                 output.position = float4(xy, depth, w);
             }
-            else output.position = float4(xy, saturate(0.5 - z / 20000), 1);
+            else output.position = float4(xy, (z - rowY.z) * rowY.x + rowY.y, 1);
             output.tangents = sprite.tangents;
             output.color = sprite.color;
             output.first = sprite.first;
@@ -620,15 +651,167 @@ internal static class WallpaperShaderSource
             return float4(light * alpha, alpha);
         }
 
-        float4 LayerPS(Vertex input) : SV_Target
+        float4 Composite(Vertex input, float3 srgb, float alpha)
+        {
+            uint flags = (uint)rowY.w;
+            [branch] if (flags >= 2u)
+            {
+                // Sample at the rasterized destination, independent of local UV,
+                // atlas crop, depth projection and clipping. The scene starts
+                // opaque. Apply authored alpha once, in the shader's RGB space.
+                float3 base = max(backdrop.Load(int3(input.position.xy, 0)).rgb, 0);
+                float3 under = lerp(base * 12.92, 1.055 * pow(base, 1.0 / 2.4) - 0.055, step(0.0031308, base));
+                float3 rgb = lerp(under, BlendRgb(under, srgb, flags >> 1), alpha);
+                return float4(min(65504, SrgbToLinear(max(rgb, 0))), 1);
+            }
+            return float4(min(65504, SrgbToLinear(srgb)) * alpha, alpha);
+        }
+
+        float4 FinishLayer(Vertex input, float4 texel)
         {
             // Source pixels are premultiplied in sRGB. Tint straight color before linear premultiplication.
-            float4 texel = tint.w == 1 ? image.Load(int3(int2(input.position.xy) + int2(motion.xy), 0)) : SampleLayer(input.uv);
-            if (rowY.w != 0) texel *= opacityMap.Sample(linearClamp, input.uv).r;
+            uint flags = (uint)rowY.w;
+            if ((flags & 1u) != 0) texel *= opacityMap.Sample(linearClamp, input.uv).r;
             float3 srgb = saturate(texel.rgb * tint.rgb / max(texel.a, 1e-6));
-            float3 linearColor = SrgbToLinear(srgb);
-            float alpha = texel.a * rowX.w;
-            return float4(linearColor * alpha, alpha);
+            return Composite(input, srgb, texel.a * rowX.w);
+        }
+
+        float4 LayerPS(Vertex input) : SV_Target
+        {
+            return FinishLayer(input, SampleLayer(input.uv));
+        }
+
+        // Keep direct reads out of the effect dispatcher. On WARP a plain
+        // sample in that large program can return a coordinate or zero.
+        float4 DirectLayerPS(Vertex input) : SV_Target
+        {
+            float4 texel;
+            [branch] if (tint.w == 1)
+                texel = image.Load(int3(int2(input.position.xy) + int2(motion.xy), 0));
+            else texel = ReadImage(input.uv);
+            return FinishLayer(input, texel);
+        }
+        """;
+
+    internal const string LitImage = Code + "\n" + WallpaperMeshShaderSource.LightLayout +
+        "\ncbuffer Scene : register(b1)\n" + WallpaperMeshShaderSource.CameraLayout + "\n" +
+        WallpaperMeshShaderSource.Normalize + "\n" + WallpaperMeshShaderSource.Lighting + "\n" +
+        WallpaperMeshShaderSource.LegacyImage + "\n" + """
+        float4 ReflectionMipPS(Vertex input) : SV_Target
+        {
+            float3 c = max(0, image.SampleLevel(linearClamp, input.uv, 0).rgb);
+            if (effect.x == 0)
+                c = lerp(c * 12.92, 1.055 * pow(c, 1.0 / 2.4) - .055, step(.0031308, c));
+            return float4(c, 1);
+        }
+
+        float4 LitLayerPS(Vertex input) : SV_Target
+        {
+            float4 texel = ReadImage(input.uv);
+            float3 albedo = max(texel.rgb * tint.rgb / max(texel.a, 1e-6), 0);
+            float3 position = high.xyz + (input.uv.x - .5) * motion.xyz + (.5 - input.uv.y) * low.xyz;
+            uint flags = (uint)high.w;
+            float3 n = Unit(cross(motion.xyz, low.xyz));
+            if (flags & 16u) n = -n;
+            if (flags & 64u)
+            {
+                float3 legacy = LegacyImageLight(position, n, albedo, motion.w, low.w, ambientHdr, lights, (int)skyCount.w);
+                return Composite(input, ambientHdr.w ? legacy : saturate(legacy), texel.a * rowX.w);
+            }
+            float3 view = (flags & 32u) ? Unit(eyeTime.xyz - position) : float3(0,0,1);
+            bool reflective = (flags & 128u) != 0;
+            if (reflective)
+            {
+                float2 encoded = phaseMap.SampleLevel(linearClamp, input.uv, 0).rg * 2 - 1;
+                float3 local = Unit(float3(encoded, sqrt(saturate(1 - dot(encoded, encoded)))));
+                float sign = (flags & 16u) ? -1 : 1;
+                float3 tangent = Unit(cross(low.xyz, n)) * sign;
+                float3 bitangent = Unit(cross(n, motion.xyz)) * sign;
+                n = local.x * tangent + local.y * bitangent + local.z * n;
+            }
+            float4 channels = 0;
+            if (flags & 15u) channels = mask.SampleLevel(linearClamp, input.uv, 0);
+            float metal = (flags & 1u) ? channels.r : motion.w;
+            float rough = (flags & 2u) ? channels.g : low.w;
+            float3 light = 0;
+            [loop] for (int i = 0; i < (int)skyCount.w; ++i)
+            {
+                MeshLight source = lights[i];
+                float3 l;
+                float attenuation;
+                float3 energy = Incident(source, position, reflective, l, attenuation);
+                float nl = dot(n, l);
+                if (attenuation <= 0 || nl <= 0) continue;
+                energy *= reflective ? attenuation : pow(attenuation, source.directionExponent.w);
+                light += energy * ShadeSurface(n, view, Unit(view + l), albedo, metal, rough, 1, nl, saturate(nl), false, 0);
+            }
+            float glow = (flags & 8u) ? channels.a : 0;
+            light = max(light, albedo * effect.rgb * (glow * effect.w));
+            float3 color = ambientHdr.rgb * albedo + light;
+            if (ambientHdr.w)
+            {
+                float intensity = length(light);
+                color = saturate(color) + light * (.5 * saturate(intensity - 2) / max(.01, intensity));
+                color *= 1 + effect.rgb * (glow * max(0, effect.w - 1));
+            }
+            if (reflective)
+            {
+                float f = max(.001, dot(n, view));
+                float3 offset = Unit(mul(float4(n,0), viewProjection).xyz);
+                float aspect = viewport.x / viewport.y;
+                float2 uv = input.position.xy * viewport.zw + offset.xy * float2(.6, -.6 * aspect) * (f*f*f*f);
+                float3 previous = 0;
+                [branch] if (flags & 256u)
+                    previous = opacityMap.SampleLevel(linearClamp, uv, rough * effect.y).rgb;
+                float3 reflected = previous * ((1 - f) * effect.x);
+                color += saturate(pow(max(.001, reflected), 2 - metal)) * f;
+            }
+            return Composite(input, ambientHdr.w ? color : saturate(color), texel.a * rowX.w);
+        }
+        """;
+
+    internal const string Canvas = Code + Rendering.ShaderCompiler.CanvasDepthCode + """
+        float4 CanvasDirectLayerPS(Vertex input, out float depth : SV_Depth) : SV_Target
+        {
+            depth = CanvasDepth(input.position, -rowZ.w);
+            return DirectLayerPS(input);
+        }
+
+        float4 CanvasLayerPS(Vertex input, out float depth : SV_Depth) : SV_Target
+        {
+            depth = CanvasDepth(input.position, -rowZ.w);
+            return LayerPS(input);
+        }
+
+        float SpriteDepth(float4 position)
+        {
+            // Sprite vertices divide all four clip components by the focal
+            // distance. Undo that normalization for clip W only.
+            if (rowY.w > 0) position.w *= rowY.w;
+            return CanvasDepth(position, rowY.w);
+        }
+        float4 CanvasParticlePS(ParticleVertex input, out float depth : SV_Depth) : SV_Target
+        {
+            depth = SpriteDepth(input.position);
+            return ParticlePS(input);
+        }
+        float4 CanvasRefractPS(ParticleVertex input, out float depth : SV_Depth) : SV_Target
+        {
+            depth = SpriteDepth(input.position);
+            return RefractPS(input);
+        }
+        float4 CanvasDistanceSpritePS(ParticleVertex input, out float depth : SV_Depth) : SV_Target
+        {
+            depth = SpriteDepth(input.position);
+            return DistanceSpritePS(input);
+        }
+        """;
+
+    internal const string CanvasLit = LitImage + Rendering.ShaderCompiler.CanvasDepthCode + """
+        float4 CanvasLitLayerPS(Vertex input, out float depth : SV_Depth) : SV_Target
+        {
+            depth = CanvasDepth(input.position, -rowZ.w);
+            return LitLayerPS(input);
         }
         """;
 }

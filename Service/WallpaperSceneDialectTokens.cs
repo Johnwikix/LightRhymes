@@ -15,6 +15,7 @@ internal sealed partial class WallpaperDialectReader
     private readonly record struct Condition(bool Outer, bool Taken, bool Else);
     private readonly Dictionary<string, int> _options = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _defaults = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _formatInputs = new(StringComparer.Ordinal);
     private readonly Dictionary<(bool Vertex, int Line), JsonElement> _metadata = [];
     private readonly HashSet<string> _headers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, float> _defines = new(StringComparer.Ordinal);
@@ -25,13 +26,15 @@ internal sealed partial class WallpaperDialectReader
     private readonly Func<string, bool> _header;
     private readonly Func<string, JsonElement> _constant;
     private readonly int _inputMask;
+    private readonly HashSet<string>? _materialSwitches;
     private bool _vertex, _layerBound;
     private bool _common, _blending, _blur, _perspective;
     private int _blendMode;
     private int _at, _depth, _fuel = 16384;
 
     internal WallpaperDialectReader(string?[] textures, int inputMask, Func<string, bool> header,
-        Func<string, JsonElement> constant, JsonElement materialOptions, JsonElement options)
+        Func<string, JsonElement> constant, JsonElement materialOptions, JsonElement options,
+        HashSet<string>? materialSwitches = null)
     {
         Require(textures.Length <= 10 && (uint)inputMask <= 15, "texture binding layout");
         _textures = new string?[10];
@@ -39,6 +42,7 @@ internal sealed partial class WallpaperDialectReader
         _inputMask = inputMask;
         _header = header;
         _constant = constant;
+        _materialSwitches = materialSwitches;
         AddOptions(materialOptions);
         AddOptions(options);
     }
@@ -51,7 +55,12 @@ internal sealed partial class WallpaperDialectReader
         {
             Require(_options.Count < 64 && SwitchName(option.Name) && option.Value.ValueKind == JsonValueKind.Number &&
                 option.Value.TryGetInt32(out _), "integral combo");
-            _options[option.Name] = option.Value.GetInt32();
+            if (_materialSwitches == null) _options[option.Name] = option.Value.GetInt32();
+            else
+            {
+                string key = option.Name.ToUpperInvariant();
+                Require(SwitchName(key) && _options.TryAdd(key, option.Value.GetInt32()), "ambiguous material combo");
+            }
         }
     }
 
@@ -60,6 +69,33 @@ internal sealed partial class WallpaperDialectReader
         if (ok) return;
         Token t = _tokens.Count == 0 ? new("", 1, 1) : _tokens[Math.Min(_at, _tokens.Count - 1)];
         throw new InvalidDataException($"Dialect {(_vertex ? "vertex" : "fragment")} {t.Line}:{t.Column}: {reason}");
+    }
+
+    private static JsonElement Annotation(string json)
+    {
+        var options = new JsonDocumentOptions { MaxDepth = 6, AllowDuplicateProperties = false, AllowTrailingCommas = true };
+        try { return JsonElement.Parse(json, options); }
+        catch (JsonException) when (json.Contains("\"group\"", StringComparison.Ordinal))
+        {
+            // Some editor exports repeat the same UI group label. Do not
+            // tolerate ambiguity in material or binding metadata, even nested.
+            var relaxed = options;
+            relaxed.AllowDuplicateProperties = true;
+            var meta = JsonElement.Parse(json, relaxed);
+            if (meta.ValueKind != JsonValueKind.Object) throw;
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            string? group = null;
+            foreach (var property in meta.EnumerateObject())
+            {
+                if (!names.Add(property.Name) && !(property.NameEquals("group") && group != null &&
+                    property.Value.ValueKind == JsonValueKind.String && property.Value.ValueEquals(group))) throw;
+                if (property.NameEquals("group") && property.Value.ValueKind == JsonValueKind.String)
+                    group = property.Value.GetString();
+                if (property.Value.ValueKind is JsonValueKind.Array or JsonValueKind.Object)
+                    _ = JsonElement.Parse(property.Value.GetRawText(), options);
+            }
+            return meta;
+        }
     }
 
     private void Annotate(string comment, int line, string code)
@@ -71,10 +107,22 @@ internal sealed partial class WallpaperDialectReader
         int start = comment.IndexOf('{');
         if (start < 0) return;
         Require(comment.Length <= 4096 && _metadata.Count < 192, "annotation budget");
-        var meta = JsonElement.Parse(comment[start..], new JsonDocumentOptions
-        { MaxDepth = 6, AllowDuplicateProperties = false, AllowTrailingCommas = true });
+        var meta = Annotation(comment[start..]);
         Require(meta.ValueKind == JsonValueKind.Object, "annotation");
         _metadata.Add((_vertex, line), meta);
+        if (!_mesh && !combo && meta.TryGetProperty("formatcombo", out var format) &&
+            format.ValueKind == JsonValueKind.True)
+        {
+            var declaration = code.Split([' ', '\t', ';'], StringSplitOptions.RemoveEmptyEntries);
+            if (declaration is ["uniform", "sampler2D", var symbol] && TextureSlot(symbol, "", out int index) &&
+                (_inputMask & (1 << index)) == 0 && !(index == 1 && _layerBound) &&
+                (_textures[index] ?? Label(meta, "default")) is { } source)
+            {
+                string option = "TEX" + index + "FORMAT";
+                Require(_formatInputs.TryAdd(option, source) || _formatInputs[option] == source,
+                    "conflicting format input");
+            }
+        }
         if (!meta.TryGetProperty("combo", out var key)) return;
         Require(key.ValueKind == JsonValueKind.String, "combo name");
         string name = key.GetString()!;
@@ -164,6 +212,7 @@ internal sealed partial class WallpaperDialectReader
         _integers.Add("HLSL");
         _integers.Add("HLSL_SM40");
         _common = _blending = _blur = _perspective = false;
+        _meshHeader = false;
         Stack<Condition> frames = new();
         bool active = true;
         for (int n = 0; n < lines.Length; n++)
@@ -202,9 +251,12 @@ internal sealed partial class WallpaperDialectReader
                         break;
                     case "include" when active:
                         Require(arg is "\"common.h\"" or "\"common_blending.h\"" or "\"common_blur.h\"" or
-                            "\"common_perspective.h\"" or "\"common_composite.h\"", "include is not a built-in");
+                            "\"common_perspective.h\"" or "\"common_composite.h\"" ||
+                            arg == (_vertex ? "\"common_vertex.h\"" : "\"common_fragment.h\""),
+                            "include is not a built-in");
                         Require(!_headers.Add(arg) || _header(arg[1..^1]), "include override or missing dependency");
                         _common |= arg == "\"common.h\"";
+                        _meshHeader |= arg is "\"common_fragment.h\"" or "\"common_vertex.h\"";
                         if (arg == "\"common_blending.h\"")
                         {
                             // The helper is specialized when its header is included.
@@ -354,7 +406,8 @@ internal sealed partial class WallpaperDialectReader
 
     // The HLSL preprocessor distinguishes a missing definition from an
     // explicit zero. Do not silently choose a path for unknown host switches.
-    private bool KnownAbsent(string name) => name is "HLSL_SM30" or "VERTICAL" || _inactive.Contains(name);
+    private bool KnownAbsent(string name) => name is "HLSL_SM30" or "VERTICAL" || _inactive.Contains(name) ||
+        _materialSwitches is { Count: <= 64 } && _materialSwitches.Contains(name);
 
     private bool Defined(string name)
     {
@@ -391,6 +444,16 @@ internal sealed partial class WallpaperDialectReader
             if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) ||
                 _options.TryGetValue(s, out n) || _defaults.TryGetValue(s, out n)) return n;
             if (_defines.TryGetValue(s, out float v) && v == (int)v) return (int)v;
+            if (_formatInputs.Count != 0)
+            {
+                if (s == "FORMAT_RG88") return 8;
+                if (s == "FORMAT_R8") return 9;
+                if (_formatInputs.TryGetValue(s, out string? path))
+                {
+                    var pixels = _texture!(path);
+                    return pixels.Channels switch { 1 => 9, 2 => 8, _ => pixels.TextureFormat };
+                }
+            }
             if (KnownAbsent(s)) return 0;
             Require(false, "undeclared switch");
             return 0;

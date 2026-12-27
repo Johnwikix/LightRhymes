@@ -64,10 +64,24 @@ internal sealed partial class WallpaperDialectReader
     private int SpectrumValue(Spectrum channel)
     {
         Eat("[");
-        if (_vars.TryGetValue(Peek, out var dynamic) && dynamic.IndexBound > 0)
+        int source = -1;
+        if (_mesh && Peek is "int" or "CASTI")
         {
-            Require(dynamic.IndexBound <= channel.Count, "spectrum index bound");
             Take();
+            Eat("(");
+            source = Expression();
+            Require(_width[source] == 1, "scalar spectrum index");
+            Eat(")");
+        }
+        else if (_vars.TryGetValue(Peek, out var dynamic) && dynamic.IndexBound > 0)
+        {
+            Require(dynamic.IndexBound <= channel.Count || _mesh && dynamic.IndexBound == int.MaxValue,
+                "spectrum index bound");
+            Take();
+            source = dynamic.Id;
+        }
+        if (source >= 0)
+        {
             Eat("]");
             if (!_spectrumBases.TryGetValue(channel, out int start))
             {
@@ -78,29 +92,30 @@ internal sealed partial class WallpaperDialectReader
                 _spectrumBases.Add(channel, start);
             }
             Op op = channel.Count switch { 16 => Op.Spectrum16, 32 => Op.Spectrum32, _ => Op.Spectrum64 };
-            return Emit(new(op, dynamic.Id, Index: start));
+            return Emit(new(op, source, Index: start));
         }
         int index = ConstantIndex();
         Eat("]");
         Require((uint)index < (uint)channel.Count, "spectrum index out of range");
         int first = index & ~3;
-        int slot = -1;
+        int lane = index & 3;
         foreach (var item in _audioBindings)
             if (item.Resolution == channel.Count && item.Right == channel.Right && item.Start == first)
-            {
-                slot = item.Slot;
-                break;
-            }
-        if (slot < 0) slot = ReserveSpectrum(channel, first);
-        return Part(Emit(new(Op.Constant, Index: slot)), index & 3);
+                return Part(Emit(new(Op.Constant, Index: item.Slot)), (lane - item.FirstLane) & 3);
+        // Rotate a static group so its first referenced band always uses X.
+        // The upload owns the rotation, so different EQ settings can share
+        // one program. Dynamic arrays retain their independent ordered slots.
+        int shift = _mesh ? 0 : lane;
+        int slot = ReserveSpectrum(channel, first, shift);
+        return Part(Emit(new(Op.Constant, Index: slot)), lane - shift);
     }
 
-    private int ReserveSpectrum(Spectrum channel, int first)
+    private int ReserveSpectrum(Spectrum channel, int first, int firstLane = 0)
     {
         Require(_constants.Count < WallpaperDialectHlsl.MaxConstants, "spectrum constant budget");
         int slot = _constants.Count;
         _constants.Add(default);
-        _audioBindings.Add(new(slot, channel.Count, first, channel.Right));
+        _audioBindings.Add(new(slot, channel.Count, first, channel.Right, firstLane));
         _dynamicSlots.Add(slot);
         return slot;
     }

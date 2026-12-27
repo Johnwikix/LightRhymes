@@ -113,12 +113,8 @@ internal static class WallpaperBitmapDecoder
             for (int j = 0; j < layer.Passes.Length; j++)
             {
                 var pass = layer.Passes[j];
-                if (pass is WallpaperSequence sequence)
-                {
-                    for (int k = 0; k < sequence.Operators.Length; k++)
-                        sequence.Operators[k] = await DecodePassAsync(sequence.Operators[k]).ConfigureAwait(false);
-                }
-                else layer.Passes[j] = await DecodePassAsync(pass).ConfigureAwait(false);
+                if (scene.TargetPlan?.Added(pass) != true)
+                    layer.Passes[j] = await DecodeEffectAsync(pass).ConfigureAwait(false);
             }
             var particle = layer.Particle;
             if (particle != null && !ReferenceEquals(particle.Pixels, pixels))
@@ -141,8 +137,38 @@ internal static class WallpaperBitmapDecoder
                 };
             }
         }
+        // Decode additions last. A bad optional mask or excessive aligned
+        // upload footprint cannot invalidate the original decoded graph.
+        if (scene.TargetPlan is { } targets)
+        {
+            try
+            {
+                foreach (var layer in scene.Layers)
+                {
+                    token.ThrowIfCancellationRequested();
+                    for (int j = 0; j < layer.Passes.Length; j++)
+                        if (targets.Added(layer.Passes[j]))
+                            layer.Passes[j] = await DecodeEffectAsync(layer.Passes[j]).ConfigureAwait(false);
+                }
+                scene.ValidateUploads(token);
+                return scene;
+            }
+            catch (Exception error) when (error is InvalidDataException or IOException or ArgumentException or
+                NotSupportedException or System.Runtime.InteropServices.COMException)
+            {
+                scene = scene.WithoutTargetAliases();
+            }
+        }
         if (scene.EmbeddedVideo == null) scene.ValidateUploads(token);
         return scene;
+
+        async ValueTask<WallpaperPass> DecodeEffectAsync(WallpaperPass pass)
+        {
+            if (pass is not WallpaperSequence sequence) return await DecodePassAsync(pass).ConfigureAwait(false);
+            for (int k = 0; k < sequence.Operators.Length; k++)
+                sequence.Operators[k] = await DecodePassAsync(sequence.Operators[k]).ConfigureAwait(false);
+            return pass;
+        }
 
         async ValueTask<WallpaperPass> DecodePassAsync(WallpaperPass pass)
         {
@@ -190,7 +216,8 @@ internal static class WallpaperBitmapDecoder
         if (decoder.FrameCount != 1 || decoder.PixelWidth != source.Width || decoder.PixelHeight != source.Height
             || decoder.PixelWidth is 0 or > 16384 || decoder.PixelHeight is 0 or > 16384)
             throw new InvalidDataException("Wallpaper texture dimensions do not match its image.");
-        var pixels = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
+        var alpha = source.StraightAlpha ? BitmapAlphaMode.Straight : BitmapAlphaMode.Premultiplied;
+        var pixels = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, alpha,
             new BitmapTransform(), ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage)
             .AsTask(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();

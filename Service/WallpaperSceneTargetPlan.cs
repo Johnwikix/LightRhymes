@@ -1,0 +1,254 @@
+using System;
+using System.Collections.Generic;
+
+namespace WinExSpectrumTest.Service;
+
+// Logical targets retain their own size, views and resource states. Each bit
+// reserves a whole layer, including skipped draws and conditional branches.
+internal readonly record struct WallpaperTargetSlot(WallpaperTargetSpec Spec, int Group, UInt128 Layers);
+
+internal sealed record WallpaperTargetPlan(WallpaperTargetSlot[] Slots, WallpaperLayer[] Layers,
+    WallpaperRenderGraph[] Additions)
+{
+    internal bool Added(WallpaperPass pass)
+    {
+        foreach (var graph in Additions)
+            if (ReferenceEquals(graph, pass.Graph)) return true;
+        return false;
+    }
+}
+
+internal sealed partial class WallpaperTargetPool
+{
+    private UInt128 _layer;
+    private readonly UInt128[]? _users;
+
+    // Only the last-priority CPU replay defers charging storage to Pack.
+    // Every ordinary admission keeps the original committed-texture guard.
+    internal WallpaperTargetPool(bool packing) : this()
+    {
+        if (packing) _users = new UInt128[Capacity];
+    }
+
+    internal bool Complete => plan == null || _count == plan.Slots.Length;
+
+    internal void BeginLayer(int layerIndex, bool shareable = true) =>
+        _layer = shareable && (uint)layerIndex < Capacity ? UInt128.One << layerIndex : UInt128.MaxValue;
+
+    private bool CheckLease(int index, WallpaperTargetSpec spec, int write, int lastRead, bool first = false)
+    {
+        UInt128 usage = write == int.MinValue || lastRead == int.MaxValue ? UInt128.MaxValue : _layer;
+        if (_users != null)
+            _users[index] = first ? usage : _users[index] | usage;
+        if (plan == null) return true;
+        if ((uint)index >= (uint)plan.Slots.Length || usage == 0) return false;
+        var slot = plan.Slots[index];
+        return slot.Spec.Width == spec.Width && slot.Spec.Height == spec.Height &&
+            slot.Spec.Format == spec.Format && (slot.Layers & usage) == usage;
+    }
+
+    // Largest first means each physical group's first logical target pays
+    // its maximum storage. Never co-locate different formats or two targets
+    // that participate in the same layer, even if their draw ranges differ.
+    internal WallpaperTargetSlot[]? Pack()
+    {
+        if (_users == null) return null;
+        Span<int> order = stackalloc int[Capacity];
+        for (int i = 0; i < _count; i++)
+        {
+            int j = i;
+            int pixels = _slots[i].Width * _slots[i].Height;
+            while (j > 0 && _slots[order[j - 1]].Width * _slots[order[j - 1]].Height < pixels)
+            {
+                order[j] = order[j - 1];
+                j--;
+            }
+            order[j] = i;
+        }
+
+        var slots = new WallpaperTargetSlot[_count];
+        Span<UInt128> occupied = stackalloc UInt128[Capacity];
+        Span<WallpaperTargetFormat> formats = stackalloc WallpaperTargetFormat[Capacity];
+        int groups = 0, pixelsLeft = PixelLimit, bytesLeft = ByteLimit;
+        foreach (int i in order[.._count])
+        {
+            var item = _slots[i];
+            var spec = new WallpaperTargetSpec(item.Width, item.Height, item.Format);
+            var usage = _users[i];
+            if (usage == 0) return null;
+            int group = 0;
+            while (group < groups && (formats[group] != item.Format || (occupied[group] & usage) != 0)) group++;
+            if (group == groups)
+            {
+                int pixels = item.Width * item.Height;
+                pixelsLeft -= pixels;
+                bytesLeft -= (pixels * spec.BytesPerPixel + 65535) & ~65535;
+                if (pixelsLeft < 0 || bytesLeft < 0) return null;
+                formats[group] = item.Format;
+                occupied[group] = 0;
+                groups++;
+            }
+            occupied[group] |= usage;
+            slots[i] = new(spec, group, usage);
+        }
+        return groups < _count ? slots : null;
+    }
+}
+
+internal sealed partial record WallpaperScene
+{
+    internal WallpaperTargetPlan? TargetPlan { get; init; }
+
+    internal bool VerifyTargetPlan() => TargetPlan is { } plan &&
+        ReferenceEquals(Layers, plan.Layers) && DynamicPlan == null;
+
+    // DecodeShared replaces passes and pixels in-place but retains graph
+    // identity. Remove only the added operations from the decoded arrays.
+    internal WallpaperScene WithoutTargetAliases()
+    {
+        if (TargetPlan is not { } plan) return this;
+        var layers = (WallpaperLayer[])Layers.Clone();
+        for (int i = 0; i < layers.Length; i++)
+        {
+            var layer = layers[i];
+            if (!Array.Exists(layer.Passes, plan.Added)) continue;
+            layers[i] = layer with { Passes = Array.FindAll(layer.Passes, pass => !plan.Added(pass)) };
+        }
+        return this with { Layers = layers, TargetPlan = null };
+    }
+
+    private sealed partial class Loader
+    {
+        // A null anchor denotes a rejected tail. A deferred effect can be
+        // reinserted only while its original successor is still present.
+        private List<(WallpaperEffectIr Effect, WallpaperRenderGraph? Before)>? _storageRetries;
+
+        private void RememberStorageRetry(WallpaperEffectIr effect, WallpaperRenderGraph? before)
+        {
+            if (!_candidateTargets.StorageRejected || _storageRetries?.Count >= WallpaperTargetPool.Capacity ||
+                effect.Graph is not { CanLower: true, History: null, Feedback.Length: 0 } graph ||
+                Switchable(effect) || HasLayerInput(graph)) return;
+            // A deferred multi-pass filter needs a surviving successor so all
+            // of its draws stay local. As a terminal it could claim viewport
+            // samples ahead of an existing masked layer, even while hidden.
+            if (before == null && graph.Steps.Length > 1) return;
+            // A deferred pulse can be rejected after a later tail draw.
+            // Preserve declaration order even when both lack a successor.
+            _storageRetries ??= [];
+            int insert = _storageRetries.Count;
+            for (int i = 0; i < _storageRetries.Count; i++)
+            {
+                var other = _storageRetries[i].Effect;
+                if (other.LayerIndex != effect.LayerIndex) continue;
+                if (other.Index == effect.Index) return;
+                if (other.Index < effect.Index) continue;
+                insert = i;
+                break;
+            }
+            _storageRetries.Insert(insert, (effect, before));
+        }
+
+        private static bool CanShareTargets(WallpaperLayer layer)
+        {
+            if (layer is not { Source: WallpaperLayerSource.Image, Particle: null, Text: null,
+                Lighting: null, Skin: null, Rig: null, Quad: null, Pixels.Video: null }) return false;
+            foreach (var pass in layer.Passes)
+            {
+                if (pass is not { Visibility: null, Graph: { History: null, Feedback.Length: 0 } graph } ||
+                    HasLayerInput(graph) || ProjectedRecurrence(layer, pass, layer.Passes.Length == 1)) return false;
+                foreach (var step in graph.Steps)
+                    if (step.LayerTexture != null) return false;
+            }
+            return true;
+        }
+
+        private static bool LocalInputs(WallpaperPass pass)
+        {
+            if (pass is WallpaperSequence sequence)
+                return Array.TrueForAll(sequence.Operators, LocalInputs);
+            if (pass is not WallpaperDialect program) return true;
+            if (program.Program == null || program.HasDynamicInputs || program.LitInput) return false;
+            foreach (var op in program.Instructions)
+                if (op.Op is WallpaperOpcode.ProjectLayer or WallpaperOpcode.ProjectedXY or
+                    WallpaperOpcode.Screen or WallpaperOpcode.Ddx or WallpaperOpcode.Ddy or
+                    WallpaperOpcode.Pointer or WallpaperOpcode.PreviousPointer or WallpaperOpcode.Parallax or
+                    WallpaperOpcode.Repeat) return false;
+            return true;
+        }
+
+        // Run after all layers, programs, scripting and templates have had
+        // first claim. Add only static native work. Replaying the entire list
+        // keeps the original sample, work, graph and draw limits in force.
+        private WallpaperTargetSlot[]? RetryStorage(List<WallpaperLayer> layers, out WallpaperRenderGraph[] additions)
+        {
+            additions = [];
+            if (_storageRetries == null || _dynamicPlan != null || _videoSize != null ||
+                layers.Count > WallpaperTargetPool.Capacity || !FitsWithCandidate(layers, null))
+                return null;
+
+            _targets = new(packing: true);
+            _candidateTargets = new(packing: true);
+            List<WallpaperRenderGraph> added = [];
+            WallpaperTargetSlot[]? slots = null;
+            foreach (var (effect, before) in _storageRetries)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                int index = layers.FindIndex(layer => layer.SourceIndex == effect.LayerIndex);
+                if (index < 0) continue;
+                var layer = layers[index];
+                var passes = layer.Passes;
+                if (passes.Length is 0 or >= 12 || !CanShareTargets(layer) ||
+                    layer.ImageDepth.Enabled || layer.ColorBlendMode != 0 || layer.AdditionalComposition ||
+                    passes[^1].TerminalMask || !Array.TrueForAll(passes, LocalInputs)) continue;
+                int insert = before == null ? passes.Length : Array.FindIndex(passes, p => ReferenceEquals(p.Graph, before));
+                if (insert < 0) continue;
+                // An appended draw changes the terminal's target format.
+                // A translated terminal needs a ready native substitute in
+                // case the device cannot create its intermediate pipeline.
+                if (insert == passes.Length)
+                {
+                    var terminal = passes[^1] is WallpaperSequence sequence ? sequence.Operators[^1] : passes[^1];
+                    if (terminal is WallpaperDialect { NativeFallback: null }) continue;
+                }
+                var checkpoint = TextureCheckpoint();
+                var previousOwner = _scriptOwner;
+                bool retained = false;
+                try
+                {
+                    _scriptOwner = _namedLayers.At(effect.LayerIndex);
+                    if (Array.Exists(effect.Graph!.Steps, step => step.LayerTexture != null ||
+                        UserTexture(step) != null || Animated(step.Material) || Animated(step.Override))) continue;
+                    int operation = -1;
+                    if (ReadPass(effect, ref operation, nativeOnly: true) is not { } pass ||
+                        _bindings != checkpoint.Bindings || _remainingFrames != checkpoint.Frames) continue;
+                    // Mark this insertion independently of any reused IR.
+                    var graph = effect.Graph with { };
+                    layers[index] = layer with
+                    {
+                        Passes = [.. passes.AsSpan(0, insert), pass with { Graph = graph }, .. passes.AsSpan(insert)]
+                    };
+                    if (!FitsWithCandidate(layers, null, packing: true) || _targets.Pack() is not { } packed) continue;
+                    slots = packed;
+                    added.Add(graph);
+                    retained = true;
+                }
+                catch (Exception error) when (IsDeclarationError(error))
+                {
+                    // Optional inputs can disappear between the first read
+                    // and this retry. Keep the original rejection diagnostic.
+                }
+                finally
+                {
+                    _scriptOwner = previousOwner;
+                    if (!retained)
+                    {
+                        layers[index] = layer;
+                        ReleaseTextures(checkpoint);
+                    }
+                }
+            }
+            additions = [.. added];
+            return slots;
+        }
+    }
+}

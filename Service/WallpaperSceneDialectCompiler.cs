@@ -33,10 +33,10 @@ internal static partial class WallpaperDialectCompiler
         }
 
         internal static Program Create(WallpaperInstruction[] instructions, int constants, int textures,
-            int samples, byte[] fingerprint, CancellationToken cancellation)
+            int samples, byte[] fingerprint, CancellationToken cancellation, WallpaperDialectStage stage)
         {
-            var data = Launch(instructions, constants, textures, samples, fingerprint, cancellation);
-            ValidateContainer(data);
+            var data = Launch(instructions, constants, textures, samples, fingerprint, cancellation, stage);
+            ValidateContainer(data, stage);
             return new(Convert.ToHexString(fingerprint), data);
         }
     }
@@ -48,11 +48,11 @@ internal static partial class WallpaperDialectCompiler
     private static int _generation;
 
     internal static Program Compile(WallpaperInstruction[] instructions, int constantCount, int textureMask,
-        int samples, CancellationToken cancellation)
+        int samples, CancellationToken cancellation, WallpaperDialectStage stage = WallpaperDialectStage.Image)
     {
         cancellation.ThrowIfCancellationRequested();
-        string source = ShaderCompiler.DialectSource(instructions, constantCount, textureMask, samples);
-        byte[] fingerprint = ShaderCompiler.DialectFingerprint(source);
+        string source = ShaderCompiler.DialectSource(instructions, constantCount, textureMask, samples, stage);
+        byte[] fingerprint = ShaderCompiler.DialectFingerprint(source, stage);
         string key = Convert.ToHexString(fingerprint);
         Gate.Wait(cancellation);
         try
@@ -66,7 +66,7 @@ internal static partial class WallpaperDialectCompiler
                 _generation = generation;
             }
             if (Cache.TryGetValue(key, out var cached)) return cached;
-            var program = Program.Create(instructions, constantCount, textureMask, samples, fingerprint, cancellation);
+            var program = Program.Create(instructions, constantCount, textureMask, samples, fingerprint, cancellation, stage);
             cancellation.ThrowIfCancellationRequested();
             if (Generation != generation) throw new StaleGenerationException();
             if (Order.Count == CacheLimit) Cache.Remove(Order.Dequeue());
@@ -99,9 +99,9 @@ internal static partial class WallpaperDialectCompiler
         catch { file.Dispose(); throw; }
     }
 
-    // Require a pixel shader model 6.0 container, not a library, compute
-    // shader or shader-supplied root signature. DXC validation stays enabled.
-    internal static void ValidateContainer(ReadOnlySpan<byte> bytes)
+    // Require the selected graphics stage at shader model 6.0. Reject
+    // shader-supplied root signatures. DXC validation stays enabled.
+    internal static void ValidateContainer(ReadOnlySpan<byte> bytes, WallpaperDialectStage stage = WallpaperDialectStage.Image)
     {
         const int prefix = 32;
         static uint Read(ReadOnlySpan<byte> data, int offset) =>
@@ -122,7 +122,8 @@ internal static partial class WallpaperDialectCompiler
             if (size > part.Length - 8 || part[..4].SequenceEqual("RTS0"u8)) throw new InvalidDataException();
             end = (int)(offset + size + 8);
             if (!part[..4].SequenceEqual("DXIL"u8)) continue;
-            if (program || size < 24 || Read(part, 8) != 0x60 || Read(part, 12) != size / 4 ||
+            uint kind = stage == WallpaperDialectStage.MeshVertex ? 0x10060u : 0x60u;
+            if (program || size < 24 || Read(part, 8) != kind || Read(part, 12) != size / 4 ||
                 !part[16..20].SequenceEqual("DXIL"u8)) throw new InvalidDataException();
             program = true;
         }
@@ -130,7 +131,7 @@ internal static partial class WallpaperDialectCompiler
     }
 
     private static unsafe byte[] Launch(WallpaperInstruction[] instructions, int constantCount, int textureMask,
-        int samples, byte[] fingerprint, CancellationToken cancellation)
+        int samples, byte[] fingerprint, CancellationToken cancellation, WallpaperDialectStage stage)
     {
         string directory = Path.Combine(AppContext.BaseDirectory, "DXC");
         if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
@@ -150,7 +151,9 @@ internal static partial class WallpaperDialectCompiler
         {
             var packet = new Span<byte>(address, ShaderCompiler.DialectCapacity);
             var fields = MemoryMarshal.Cast<byte, int>(packet[..32]);
-            fields[0] = ShaderCompiler.DialectVersion;
+            int version = ShaderCompiler.ProtocolVersion(stage);
+            fields[0] = version;
+            fields[6] = (int)stage;
             fields[1] = instructions.Length;
             fields[2] = constantCount;
             fields[3] = textureMask;
@@ -160,7 +163,7 @@ internal static partial class WallpaperDialectCompiler
             Native.Run(directory, executable, mapping, cancellation);
             int count = fields[5];
             if (count is < 64 or > ShaderCompiler.DialectCapacity - ShaderCompiler.DialectHeader ||
-                fields[0] != ShaderCompiler.DialectVersion || !fingerprint.AsSpan().SequenceEqual(packet[32..64]))
+                fields[0] != version || fields[6] != (int)stage || !fingerprint.AsSpan().SequenceEqual(packet[32..64]))
                 throw new InvalidDataException();
             return packet.Slice(ShaderCompiler.DialectHeader, count).ToArray();
         }

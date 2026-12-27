@@ -1,0 +1,561 @@
+using WinExSpectrumTest.Rendering;
+
+namespace WinExSpectrumTest.Effects.Wallpapers;
+
+// Fixed input contract shared by the asset renderer and the shader precompiler.
+// Scene textures are straight RGBA. Convert only the completed source to the
+// host's linear premultiplied FP16 convention, after testing coverage.
+internal static partial class WallpaperMeshShaderSource
+{
+    // Identical layout for the model and image views of the render worker's
+    // per-camera upload. Only the root register differs.
+    internal const string LightLayout = """
+        struct MeshLight
+        {
+            float4 positionType;
+            float4 radianceRadius;
+            float4 directionExponent;
+            float4 cones;
+        };
+        """;
+    internal const string CameraLayout = """
+        {
+            row_major float4x4 viewProjection;
+            float4 eyeTime;
+            float4 viewport;
+            float4 ambientHdr;
+            float4 skyCount;
+            MeshLight lights[16];
+            uint maxCoverage;
+            float delta;
+            float coverageScale;
+            float padding;
+        };
+        """;
+
+    internal const string Normalize = """
+        float3 Unit(float3 v)
+        {
+            return v * rsqrt(max(dot(v,v), 1e-18));
+        }
+        """;
+
+    internal const string Lighting = """
+        float3 Incident(MeshLight source, float3 position, bool legacy, out float3 l, out float attenuation)
+        {
+            bool directional = source.positionType.w == 2;
+            float3 delta = source.positionType.xyz - position;
+            if (source.positionType.w == 3)
+            {
+                float3 segment = source.directionExponent.xyz - source.positionType.xyz;
+                float t = saturate(-dot(delta, segment) / max(1e-12, dot(segment, segment)));
+                delta += t * segment;
+            }
+            l = directional ? -source.directionExponent.xyz : Unit(delta);
+            float distanceRatio = directional ? 0 : length(delta) / max(1e-6, source.radianceRadius.w);
+            attenuation = saturate(1 - distanceRatio);
+            if (!directional && legacy)
+                attenuation = rcp(max(1e-6, distanceRatio * distanceRatio));
+            if (attenuation <= 0) return 0;
+            float3 energy = source.radianceRadius.rgb;
+            if (source.positionType.w == 1)
+            {
+                float cone = dot(-l, source.directionExponent.xyz);
+                float range = max(1e-6, source.cones.x - source.cones.y);
+                float weight = saturate((cone - source.cones.y) / range);
+                energy *= weight * weight * (3 - 2 * weight);
+            }
+            return energy;
+        }
+
+        float3 ShadeSurface(float3 n, float3 v, float3 h, float3 base, float metal, float rough, float3 gloss,
+            float nl, float3 weight, bool rim, float2 rimControl)
+        {
+            float nv = saturate(dot(n,v)), nh = saturate(dot(n,h));
+            float alpha4 = max(1e-6, rough * rough * rough * rough);
+            float nh2 = nh * nh;
+            float denominator = (1 - nh2) + nh2 * alpha4;
+            float distribution = alpha4 * .318309886 / (denominator * denominator);
+            float k = (rough + 1) * (rough + 1) * .125;
+            float2 d = max(float2(nl, nv), .001);
+            float2 visibility = d / lerp(d, 1, k);
+            float3 fresnel = lerp(lerp(.04, base, metal), 1, pow(max(.001, 1 - saturate(dot(h,v))), 5));
+            float3 highlight = gloss * fresnel * (distribution * visibility.x * visibility.y);
+            if (rim)
+            {
+                float edge = pow(saturate(1 - nv), rimControl.y) * rimControl.x * weight.x;
+                weight = max(weight, edge);
+                metal -= saturate(edge);
+            }
+            highlight /= max(.001, 4 * weight * nv);
+            return (base * (1 - metal) * (1 - fresnel) * .318309886 + highlight) * weight;
+        }
+        """;
+
+    // genericimage2 receives four legacy point slots. The original upload
+    // packs the fourth RGB across three W components after multiplying by
+    // radius squared. Our validated slots already contain color * intensity.
+    internal const string LegacyImage = """
+        float3 LegacyImageLight(float3 position, float3 normal, float3 albedo, float metal, float rough,
+            float4 ambient, MeshLight lamps[16], int count)
+        {
+            const float3 view = float3(0,0,1);
+            float3 sum = 0;
+            [loop] for (int i = 0; i < min(count, 4); ++i)
+            {
+                float3 toLight = lamps[i].positionType.xyz - position;
+                float distance2 = max(1e-8, dot(toLight, toLight));
+                float3 l = toLight * rsqrt(distance2);
+                float nl = saturate(dot(normal, l));
+                float4 radiance = lamps[i].radianceRadius;
+                sum += ShadeSurface(normal, view, Unit(view + l), albedo, metal, rough, 1, nl, nl, false, 0)
+                    * radiance.rgb * (radiance.w * radiance.w / distance2);
+            }
+            float3 color = max(.001, ambient.rgb) * albedo + sum;
+            if (!ambient.w) return color;
+            float energy = length(sum);
+            return saturate(color) + sum * (.5 * saturate(energy - 2) / max(.01, energy));
+        }
+        """;
+
+    internal const string Interface = LightLayout + "\ncbuffer Scene : register(b0)\n" + CameraLayout + "\n" + """
+        cbuffer Model : register(b1)
+        {
+            row_major float4x4 world;
+            row_major float4x4 normalMatrix;
+            float4 tint;
+            float4 surface; // metallic, roughness, half-Lambert, brightness
+            uint features;
+            uint addressMask;
+            float determinantSign;
+            float cutoff;
+            float4 emissive;
+            float4 frontTint;
+            float4 backTint;
+            float4 specular;
+            float4 rimScroll;
+        };
+        struct MeshInput
+        {
+            float3 position : POSITION;
+            float3 normal : NORMAL;
+            float4 tangent : TANGENT;
+            float2 uv : TEXCOORD0;
+            float4 color : COLOR;
+            float2 uv1 : TEXCOORD1;
+        };
+        Texture2D<float4> tex0 : register(t0);
+        Texture2D<float4> tex1 : register(t1);
+        Texture2D<float4> tex2 : register(t2);
+        Texture2D<float4> tex3 : register(t3);
+        SamplerState linearClamp : register(s0);
+        SamplerState linearWrap : register(s1);
+        float4 SampleMap(Texture2D<float4> tex, float2 uv, uint bit)
+        {
+            if (!all(isfinite(uv))) return 0;
+            if ((addressMask & bit) != 0) return tex.SampleLevel(linearClamp, uv, 0);
+            return tex.SampleLevel(linearWrap, uv, 0);
+        }
+
+        """ + "\n" + Normalize + "\n" + """
+        float3 FromSrgb(float3 c)
+        {
+            c = max(0, c);
+            return lerp(c / 12.92, pow((c + .055) / 1.055, 2.4), step(.04045, c));
+        }
+        float4 EncodeMesh(float4 color)
+        {
+            if (!all(isfinite(color))) discard;
+            clip(color.a - cutoff);
+            float alpha = (features & 1) ? 1 : saturate(color.a);
+            float3 rgb = FromSrgb(ambientHdr.w ? color.rgb : saturate(color.rgb));
+            return float4(min(65504, rgb) * alpha, alpha);
+        }
+        """;
+
+    internal const string Varyings = """
+        struct MeshVaryings
+        {
+            float4 position : SV_Position;
+            float4 varying0 : TEXCOORD0;
+            float4 varying1 : TEXCOORD1;
+            float4 varying2 : TEXCOORD2;
+            float4 varying3 : TEXCOORD3;
+            float4 varying4 : TEXCOORD4;
+            float4 varying5 : TEXCOORD5;
+            float4 varying6 : TEXCOORD6;
+            float4 varying7 : TEXCOORD7;
+        };
+        """;
+
+    private const string Parameters = Interface + "\n" + Varyings + "\n" + """
+        cbuffer Uniforms : register(b2)
+        {
+            float4 Constants[48];
+            float4 resolution0, resolution1, resolution2, resolution3;
+        };
+        #define time eyeTime.w
+        #define screenSize float3(viewport.xy, viewport.x * viewport.w)
+        """;
+
+    private const string Samples = """
+        float4 ReadModelMap(Texture2D<float4> tex, float2 uv, uint bit)
+        {
+            if ((addressMask & (bit << 8)) == 0) return SampleMap(tex, uv, bit);
+            // The reflected view is captured in the host's linear FP16 target.
+            // Scene programs sample it with the same encoding as their albedo.
+            if (!all(isfinite(uv))) return 0;
+            float4 pixel = tex.SampleLevel(linearClamp, float2(uv.x, 1 - uv.y), 0);
+            float3 rgb = max(pixel.rgb, 0);
+            pixel.rgb = lerp(rgb * 12.92, 1.055 * pow(rgb, 1.0/2.4) - .055, step(.0031308, rgb));
+            return pixel;
+        }
+        float4 Sample0(float2 uv) { return ReadModelMap(tex0, uv, 1); }
+        float4 Sample1(float2 uv) { return ReadModelMap(tex1, uv, 2); }
+        float4 Sample2(float2 uv) { return ReadModelMap(tex2, uv, 4); }
+        float4 Sample3(float2 uv) { return ReadModelMap(tex3, uv, 8); }
+        Texture2D<float4> mip4 : register(t4);
+        Texture2D<float4> mip5 : register(t8);
+        float4 Sample4(float2 uv) { return SampleMap(mip4, uv, 16); }
+        float4 Sample5(float2 uv) { return SampleMap(mip5, uv, 32); }
+        """;
+
+    // Only the trusted IR emitter supplies the function body in either process.
+    internal static string ModelVertexSource(string body) => Parameters + "\n" + """
+        MeshVaryings MeshVS(MeshInput input)
+        {
+            MeshVaryings result = (MeshVaryings)0;
+        """ + "\n" + body + "\nreturn result;\n}\n";
+
+    internal static string ModelPixelSource(string body) => Parameters + "\n" + Samples + "\n" + """
+        float4 MeshPS(MeshVaryings input) : SV_Target
+        {
+        """ + "\n" + body + "\n}\n";
+
+    internal static string VertexIdentity() => ModelVertexSource("""
+        result.position = mul(mul(float4(input.position, 1), world), viewProjection);
+        result.varying0.xy = input.uv;
+        """);
+
+    internal static string PixelIdentity() =>
+        ModelPixelSource("return EncodeMesh(Sample0(input.varying0.xy));");
+
+    // A translated vertex program can move an arbitrarily small source triangle
+    // over the whole viewport. Bound the *resulting* coverage before rasterization.
+    internal const string Guard = Interface + "\n" + Varyings + "\n" + """
+        RWByteAddressBuffer covered : register(u0);
+
+        bool Charge(uint offset, uint units, uint limit)
+        {
+            if (!units) return true;
+            uint previous;
+            covered.InterlockedAdd(offset, units, previous);
+            return previous + units <= limit;
+        }
+
+        // Near-plane and screen-edge straddlers are common on sky domes and
+        // grids. Charging every such triangle as an entire screen drops valid
+        // geometry. A triangle clipped against five planes has at most 8 edges.
+        float PlaneDistance(float4 pos, int side)
+        {
+            if (side == 0) return pos.z;
+            if (side == 1) return pos.w + pos.x;
+            if (side == 2) return pos.w - pos.x;
+            if (side == 3) return pos.w + pos.y;
+            return pos.w - pos.y;
+        }
+        float ClippedCoverage(float4 a, float4 b, float4 c)
+        {
+            float4 source[8], clipped[8];
+            source[0] = a;
+            source[1] = b;
+            source[2] = c;
+            int count = 3;
+            [loop] for (int side = 0; side < 5; ++side)
+            {
+                float4 start = source[count - 1];
+                float distance = PlaneDistance(start, side);
+                int next = 0;
+                [loop] for (int i = 0; i < count; ++i)
+                {
+                    float4 end = source[i];
+                    float d = PlaneDistance(end, side);
+                    if ((d < 0) != (distance < 0))
+                    {
+                        if (next >= 8) return 1;
+                        clipped[next++] = lerp(start, end, distance / (distance - d));
+                    }
+                    if (d >= 0)
+                    {
+                        if (next >= 8) return 1;
+                        clipped[next++] = end;
+                    }
+                    start = end;
+                    distance = d;
+                }
+                if (next < 3) return 0;
+                [loop] for (int j = 0; j < next; ++j) source[j] = clipped[j];
+                count = next;
+            }
+            if (source[count - 1].w < 1e-6) return 1;
+            float2 p = .5 * source[count - 1].xy / source[count - 1].w;
+            float signedArea = 0;
+            float2 extent = 0;
+            [loop] for (int k = 0; k < count; ++k)
+            {
+                if (source[k].w < 1e-6) return 1;
+                float2 q = .5 * source[k].xy / source[k].w;
+                signedArea += p.x * q.y - q.x * p.y;
+                extent += abs(q - p);
+                p = q;
+            }
+            float cost = .5 * abs(signedArea) + dot(extent, viewport.wz) + 2 * viewport.z * viewport.w;
+            return isfinite(cost) ? saturate(cost) : 1;
+        }
+
+        [maxvertexcount(3)]
+        void MeshGuard(triangle MeshVaryings face[3], inout TriangleStream<MeshVaryings> output)
+        {
+            float4 a = face[0].position, b = face[1].position, c = face[2].position;
+            if (!all(isfinite(a)) || !all(isfinite(b)) || !all(isfinite(c))) return;
+            if (all(a == b) || all(b == c) || all(c == a)) return;
+            if (max(max(a.z, b.z), c.z) < 0 || min(min(a.z-a.w, b.z-b.w), c.z-c.w) > 0) return;
+            if (any(max(max(abs(a), abs(b)), abs(c)) > 1e15)) return;
+            float4 planes = max(max(a.xyxy * float4(1,1,-1,-1) + a.w,
+                                    b.xyxy * float4(1,1,-1,-1) + b.w),
+                                    c.xyxy * float4(1,1,-1,-1) + c.w);
+            if (any(planes < 0)) return;
+            float cost = 1;
+            float4 inner = min(min(a.xyxy * float4(1,1,-1,-1) + a.w,
+                                   b.xyxy * float4(1,1,-1,-1) + b.w),
+                                   c.xyxy * float4(1,1,-1,-1) + c.w);
+            if (any(inner < 0) || min(min(a.w,b.w),c.w) < 1e-6)
+            {
+                cost = ClippedCoverage(a,b,c);
+                if (cost == 0) return;
+            }
+            else
+            {
+                float2 p = a.xy / a.w;
+                float2 u = (b.xy / b.w - p) * .5;
+                float2 v = (c.xy / c.w - p) * .5;
+                float edges = dot(abs(u) + abs(v), viewport.wz) + 2 * viewport.z * viewport.w;
+                float area = .5 * abs(u.x * v.y - u.y * v.x) + edges;
+                if (isfinite(area)) cost = saturate(area);
+            }
+            // At most 2^21 triangles including reflections. Each lower bound
+            // admits <= 24 screens plus one rounding unit per triangle. Thus
+            // even counting all rejected charges the three totals are bounded
+            // by 2^31, (24+2048)*2^20 and (24+2)*2^27+2^21 respectively.
+            // Only the last counter rounds up. No retry loop or 64-bit atomics.
+            float units = cost * coverageScale;
+            if (!Charge(0, (uint)units >> 17, maxCoverage >> 17)) return;
+            if (!Charge(4, (uint)units >> 7, maxCoverage >> 7)) return;
+            if (!Charge(8, max(1u, (uint)ceil(units)), maxCoverage)) return;
+            output.Append(face[0]);
+            output.Append(face[1]);
+            output.Append(face[2]);
+        }
+        """;
+
+    internal const string BillboardQuery = Interface + "\n" + """
+        float4 BillboardQueryVS(float3 local : POSITION) : SV_Position
+        {
+            float4 clip = mul(mul(float4(local, 1), world), viewProjection);
+            // Camera-relative visibility is tested just inside the far plane.
+            clip.z = .999 * clip.w;
+            return clip;
+        }
+        """;
+
+    internal const string Code = Interface + "\n" + Lighting + "\n" + """
+        // Matches MeshFeatures in the renderer.
+        static const uint Albedo = 2, Lit = 4, NormalMap = 8, NormalRG = 16, NormalBC = 32;
+        static const uint Lightmap = 64, AlphaDetail = 128, Pbr = 256, MaskTint = 512;
+        static const uint VertexColor = 1024, DoubleLighting = 2048, Chroma = 4096;
+        static const uint MetallicMap = 8192, RoughMap = 16384, GlowMap = 32768;
+        static const uint Rim = 65536, Reflection = 131072, ReflectionMap = 262144;
+        static const uint Gradient = 524288, GrayGradient = 1048576, PigmentNoise = 2097152, LegacyPbr = 4194304;
+        Texture2D<float4> shadingRamp : register(t4);
+        Texture2D<float4> pigmentMap : register(t8);
+
+        struct MeshOutput
+        {
+            float4 position : SV_Position;
+            float4 uv : TEXCOORD0;
+            float3 worldPosition : TEXCOORD1;
+            float3 normal : TEXCOORD2;
+            float3 tangent : TEXCOORD3;
+            float4 color : TEXCOORD4;
+            float3 ambient : TEXCOORD5;
+            float3 bitangent : TEXCOORD6;
+        };
+
+        MeshOutput MeshVS(MeshInput vertex)
+        {
+            MeshOutput o;
+            float4 position = mul(float4(vertex.position, 1), world);
+            o.position = mul(position, viewProjection);
+            o.worldPosition = position.xyz;
+            o.uv = float4(vertex.uv + rimScroll.zw * eyeTime.w, vertex.uv1);
+            float3x3 basis = (features & Pbr) ? (float3x3)normalMatrix : (float3x3)world;
+            o.normal = Unit(mul(vertex.normal, basis));
+            o.tangent = Unit(mul(vertex.tangent.xyz, basis));
+            float3 bitangent = cross(vertex.normal, vertex.tangent.xyz) * vertex.tangent.w;
+            o.bitangent = Unit(mul(bitangent, basis));
+            o.color = vertex.color;
+            o.ambient = lerp(skyCount.rgb, ambientHdr.rgb, o.normal.y * .5 + .5);
+            return o;
+        }
+
+        float3 SurfaceNormal(MeshOutput p)
+        {
+            float3 n = Unit(p.normal);
+            if (!(features & NormalMap)) return n;
+
+            float4 map = SampleMap(tex1, p.uv.xy, 2);
+            float2 slope = ((features & NormalRG) ? map.rg : map.ag) * 2 - 1;
+            if (features & NormalBC) slope.y += .035;
+            return Unit(p.tangent * slope.x + p.bitangent * slope.y +
+                p.normal * sqrt(saturate(1 - dot(slope, slope))));
+        }
+
+        // GGX normal distribution, Schlick Fresnel and separable Smith masking.
+        float3 PbrLight(float3 n, float3 v, float3 l, float3 base, float metal, float rough, float3 gloss)
+        {
+            float3 h = Unit(v + l);
+            float nl = dot(n,l);
+            if (features & DoubleLighting) nl = abs(nl);
+            float3 weight = saturate(nl);
+            if (features & Gradient)
+            {
+                weight = shadingRamp.SampleLevel(linearClamp, float2(nl * .5 + .5, 0), 0).rgb;
+                if (features & GrayGradient) weight = weight.rrr;
+            }
+            else if (nl <= 0) return 0;
+            return ShadeSurface(n, v, h, base, metal, rough, gloss, nl, weight, (features & Rim) != 0, rimScroll.xy);
+        }
+
+        float3 LegacyLight(float3 n, float3 v, float3 l, float3 base, float attenuation)
+        {
+            float metal = surface.x, rough = surface.y;
+            float exponent = lerp(400, 250, metal) * (1.01 - rough);
+            float strength = (1 - rough * .9) * (.5 + .5 * metal);
+            float spec = pow(saturate(dot(n, Unit(l + v))), exponent) * strength;
+            float nl = dot(n,l);
+            float diffuse = saturate(lerp(nl, .5 * nl + .5, surface.z));
+            float edge = (1 - saturate(dot(n,v))) * pow(saturate(nl * .5 + .5), .25);
+            diffuse += 2 * metal * pow(edge, 6 - 2 * metal);
+            return attenuation * (base * diffuse * attenuation + spec);
+        }
+
+        float4 MeshPS(MeshOutput p) : SV_Target
+        {
+            float4 albedo = (features & Albedo) ? SampleMap(tex0, p.uv.xy, 1) : 1;
+            if (features & VertexColor) albedo.a *= p.color.a;
+            float mask = albedo.a;
+            float3 n = SurfaceNormal(p);
+            float3 v = Unit(eyeTime.xyz - p.worldPosition);
+            float viewDot = saturate(dot(n, v));
+            float3 gloss = specular.rgb;
+            if (features & AlphaDetail) albedo.rgb *= 2 * SampleMap(tex0, p.uv.xy * 3, 1).a;
+            if (features & MaskTint)
+            {
+                float value = max(albedo.r, max(albedo.g, albedo.b));
+                albedo.rgb = lerp(albedo.rgb, tint.rgb * value, mask);
+                albedo.a = 1;
+            }
+            else if (!(features & Chroma)) albedo.rgb *= tint.rgb;
+            if (features & Chroma)
+            {
+                float amount = (features & MaskTint) ? mask : 1;
+                float slope = (features & MaskTint) ? pow(viewDot, frontTint.w) : viewDot;
+                albedo.rgb *= lerp(1, lerp(backTint.rgb, frontTint.rgb, slope), amount);
+                gloss = lerp(1, gloss, amount);
+            }
+            albedo.a *= tint.a;
+            clip(albedo.a - cutoff);
+
+            float4 maps = 1;
+            if (features & (MetallicMap | RoughMap | GlowMap | ReflectionMap))
+                maps = SampleMap(tex2, p.uv.xy, 4);
+            float metal = (features & MetallicMap) ? maps.r : surface.x;
+            float rough = (features & RoughMap) ? maps.g : surface.y;
+            float3 ambient = (features & Lit) ? p.ambient : 1;
+            if (features & VertexColor) ambient = p.color.rgb;
+            float3 illumination = 0;
+            if (features & Lit)
+            {
+                [loop] for (int index = 0; index < (int)skyCount.w; ++index)
+                {
+                    MeshLight source = lights[index];
+                    float3 l;
+                    float attenuation;
+                    float3 energy = Incident(source, p.worldPosition, (features & LegacyPbr) != 0, l, attenuation);
+                    if (attenuation <= 0) continue;
+                    if (index == 0 && (features & Lightmap))
+                    {
+                        energy *= (features & NormalMap) ? SampleMap(tex2, p.uv.zw, 4).rgb :
+                            SampleMap(tex1, p.uv.zw, 2).rgb;
+                    }
+                    if (features & Pbr)
+                    {
+                        energy *= (features & LegacyPbr) ? attenuation : pow(attenuation, source.directionExponent.w);
+                        illumination += PbrLight(n, v, l, albedo.rgb, metal, rough, gloss) * energy;
+                    }
+                    else illumination += LegacyLight(n, v, l, albedo.rgb, attenuation) * energy;
+                }
+            }
+
+            if (features & GlowMap)
+                illumination = max(illumination, albedo.rgb * emissive.rgb * (maps.a * emissive.w));
+            if ((features & PigmentNoise) && backTint.w != 0)
+            {
+                uint width, height;
+                pigmentMap.GetDimensions(width, height);
+                float2 uv = p.position.xy / float2(width, height);
+                float3 noise = pigmentMap.SampleLevel(linearWrap, uv, 0).rgb * 2 - 1;
+                float phase = dot(reflect(noise, v), n) * length(eyeTime.xyz - p.worldPosition);
+                float pigment = abs(sin(9 * phase));
+                illumination += (pigment * pigment * pigment - .25) * backTint.w *
+                    dot(illumination, float3(.299, .587, .114));
+            }
+            float3 rgb = ambient * albedo.rgb + illumination;
+            if ((features & Pbr) && ambientHdr.w)
+            {
+                float intensity = length(illumination);
+                rgb = saturate(rgb) + illumination * (.5 * saturate(intensity - 2) / max(.01, intensity));
+            }
+            if (features & Reflection)
+            {
+                float2 uv = p.position.xy * viewport.zw;
+                float2 distortion = n.xy * float2(.01, -.01);
+                float amount = .35;
+                if (features & Pbr)
+                {
+                    float3 projected = Unit(mul(n, (float3x3)viewProjection));
+                    distortion = projected.xy * float2(1.5, -1.5 * viewport.x * viewport.w) * pow(viewDot, 4);
+                    float2 fade = smoothstep(-.3, 0, min(uv + distortion, 1 - uv - distortion));
+                    amount = (1 - viewDot) * specular.w * fade.x * fade.y;
+                    if (features & ReflectionMap) amount *= maps.b;
+                }
+                float3 reflected = max(0, tex3.SampleLevel(linearClamp, uv + distortion, 0).rgb);
+                reflected = lerp(12.92 * reflected, 1.055 * pow(reflected, 1.0/2.4) - .055, step(.0031308, reflected));
+                rgb += (features & Pbr) ? saturate(pow(max(.001, amount * reflected), 2 - metal)) : amount * reflected;
+            }
+            if (ambientHdr.w && (features & GlowMap) && (features & (Lit | Reflection)))
+                rgb *= 1 + emissive.rgb * (maps.a * max(0, emissive.w - 1));
+            if (ambientHdr.w || !(features & Pbr)) rgb *= surface.w;
+            return EncodeMesh(float4(rgb, albedo.a));
+        }
+        """;
+
+    internal const string CanvasCode = Code + ShaderCompiler.CanvasDepthCode + """
+        float4 CanvasMeshPS(MeshOutput p, out float depth : SV_Depth) : SV_Target
+        {
+            depth = CanvasDepth(p.position, padding);
+            return MeshPS(p);
+        }
+        """;
+}
+

@@ -18,7 +18,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     internal int UnavailableTemplates { get; private set; }
     internal int MaskedTemplateFallbacks { get; private set; }
 
-    private readonly record struct TemplateMetrics(Vector2 Cell, Vector2 AdvancePerPoint, int Samples = 1, int Scratch = 0);
+    private readonly record struct TemplateMetrics(Vector2 Cell, Vector2 AdvancePerPoint, int Samples = 1, int Scratch = 0,
+        WallpaperScriptPose? Parent = null, WallpaperJoint? Attachment = null);
 
     // The worker publishes a validated permutation of *declarations*. Some
     // declarations have no draws, others have a whole ordered particle family.
@@ -103,6 +104,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     UnavailableTemplates++;
                 }
             }
+            BindImagePipelines(device, passes, template.ImageDepth, skin: false);
             ParticleDraw draw = default;
             if (template.Particle is { } particle)
             {
@@ -122,9 +124,13 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             }
             _templates[i] = new(0, 0, 0, 0, 0, 1, null, null, null, null, Vector4.One,
                 p.Width, p.Height, p.Atlas, passes, default,
-                null, [], 1, null, new(p.X, p.Y, -p.Width, p.Height), draw, null, null, 0, null, false);
-            if (template.Kind == WallpaperTemplateKind.Text)
-                _metrics[i] = new(template.Cell, template.AdvancePerPoint);
+                null, [], template.Brightness, null, new(p.X, p.Y, -p.Width, p.Height), draw, null, null, 0, null, false,
+                ImageDepth: ImageDepthState(device, template.ImageDepth, false), Video: _images[slot].Video);
+            _metrics[i] = _metrics[i] with
+            {
+                Cell = template.Cell, AdvancePerPoint = template.AdvancePerPoint,
+                Parent = template.Parent, Attachment = template.Attachment
+            };
         }
     }
 
@@ -136,7 +142,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         metrics = default;
         var shader = template.Shader!;
         if (_uniformCount >= WallpaperTargetPool.Capacity ||
-            TryDialectPipeline(device, shader, Vortice.DXGI.Format.R16G16B16A16_Float, false) is not { } pipeline)
+            TryDialectPipeline(device, shader, Vortice.DXGI.Format.R16G16B16A16_Float, false, template.ImageDepth)
+                is not { } pipeline)
             return null;
         int w = template.Pixels.Atlas?.Width ?? template.Pixels.Width;
         int h = template.Pixels.Atlas?.Height ?? template.Pixels.Height;
@@ -156,7 +163,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             if ((long)w * h > 1024 * 1024 || targets.TryRentTemplate(new(w, h)) is not { } target)
                 return null;
             scratch = w * h;
-            source = source with { Output = target, TargetPipeline = TargetPipeline(device, source.Program, target.Spec.Format) };
+            source = source with { Output = target };
             bindings[0] = new(target.Slot, target.Spec);
         }
         var draw = BuildPass(device, loaded, bindings[0].Slot, shader, null, (float)w / h);
@@ -226,31 +233,47 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     }
 
     // Bound projected fill, shader sample count and local mask rasterization.
-    private bool ProjectDynamic(in WallpaperDynamicLayer item, in TemplateMetrics metrics,
-        double scale, ref double area, ref long scratch, out double x, out double y, out double w, out double h)
+    private bool ProjectDynamic(in WallpaperDynamicLayer item, in TemplateMetrics metrics, bool imageDepth,
+        double scale, ref double area, ref long scratch, out double x, out double y, out double w, out double h,
+        out WallpaperProjectedQuad? quad, out WallpaperScriptPose.Placement pose)
     {
+        quad = null;
         bool text = metrics.Cell.X > 0;
         var size = text ? metrics.AdvancePerPoint * item.PointSize : item.Size;
-        w = (double)item.Scale.X * size.X;
-        h = (double)item.Scale.Y * size.Y;
-        x = item.Origin.X;
-        y = _height - (double)item.Origin.Y;
-        if (!item.Visible || item.Alpha <= 0 || w == 0 || h == 0 || text && item.Text.TextLength == 0) return false;
-        if (!text && item.Anchor != Vector2.Zero)
+        double angle = item.Angles.Z * (Math.PI / 180);
+        var tilt = new Vector2(item.Angles.X, item.Angles.Y) * (MathF.PI / 180);
+        pose = metrics.Parent is { } parent
+            ? parent.ChildBasis(_scripts, _seconds, metrics.Attachment).Append(item.Origin.X, item.Origin.Y,
+                item.Scale.X, item.Scale.Y, angle, item.Visible, item.Origin.Z, item.Scale.Z, tilt)
+            : new(item.Origin.X, item.Origin.Y, item.Scale.X, item.Scale.Y, angle, item.Visible)
+                { Z = item.Origin.Z, ScaleZ = item.Scale.Z, Tilt = tilt };
+        w = pose.ScaleX * size.X;
+        h = pose.ScaleY * size.Y;
+        x = pose.X;
+        y = _height - pose.Y;
+        if (!pose.Visible || item.Alpha <= 0 || w == 0 || h == 0 || text && item.Text.TextLength == 0) return false;
+        if (pose.Spatial || _sceneCamera.IsPerspective || _cameraFrame != null || imageDepth)
         {
-            var pose = new WallpaperScriptPose.Placement(x, item.Origin.Y, w, h, item.Angles.Z * (Math.PI / 180), true);
-            (x, y) = pose.Transform(item.Anchor.X, item.Anchor.Y);
+            quad = WallpaperProjectedQuad.Create(pose.World, size.X, size.Y, item.Anchor,
+                item.Perspective ? _overrideCamera : _sceneCamera);
+            if (!quad.Value.Valid) return false;
+        }
+        else if (!text && item.Anchor != Vector2.Zero)
+        {
+            (x, y) = pose.Transform(size.X * item.Anchor.X, size.Y * item.Anchor.Y);
             y = _height - y;
         }
-        if (item.Perspective && !new WallpaperImagePlane(_dynamicFocalScale, item.Origin.Z)
-                .Project(_width, _height, _fit ? _height : _size.Height / scale, ref x, ref y, ref w, ref h))
+        var plane = new WallpaperImagePlane(item.Perspective ? _dynamicFocalScale : 0, pose.Z);
+        if (!quad.HasValue && plane.NeedsProjection &&
+            !plane.Project(_width, _height, _fit ? _height : _size.Height / scale, ref x, ref y, ref w, ref h))
             return false;
         double factor = scale * _zoom;
-        double pixels = (Math.Abs(w) * factor + 2) * (Math.Abs(h) * factor + 2);
+        double pixels = quad?.PixelBound(_size.Width, _size.Height) ??
+            (Math.Abs(w) * factor + 2) * (Math.Abs(h) * factor + 2);
         if (text) pixels *= metrics.Cell.X * metrics.Cell.Y * item.Text.TextLength;
         double cost = Math.Min(text ? item.Text.TextLength : 1, pixels / ((double)_size.Width * _size.Height));
         cost *= Math.Max(1, metrics.Samples);
-        if (cost > area || scratch < metrics.Scratch)
+        if (!(cost <= area) || scratch < metrics.Scratch)
         {
             DynamicBudgetSkips++;
             return false;

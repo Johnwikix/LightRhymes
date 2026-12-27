@@ -198,6 +198,18 @@ internal sealed partial class WallpaperScript
                 Need(")");
                 if (name == null) throw Unsupported();
                 var configured = Get(_properties, name);
+                if (option == "addCheckbox" && Get(configured, "user") is { ValueKind: JsonValueKind.Object } condition &&
+                    Get(condition, "name") is { ValueKind: JsonValueKind.String } nameValue &&
+                    Get(condition, "condition") is { ValueKind: JsonValueKind.String } expected &&
+                    Get(_defaults, nameValue.GetString()!) is { ValueKind: JsonValueKind.Object } comboDefinition &&
+                    Get(comboDefinition, "type") is { ValueKind: JsonValueKind.String } comboType &&
+                    comboType.ValueEquals("combo") && Get(comboDefinition, "value") is { ValueKind: JsonValueKind.String } selected)
+                {
+                    UserNames.Add(nameValue.GetString()!);
+                    if (!_options.TryAdd(name, Number(selected.ValueEquals(expected.GetString()) ? 1 : 0)))
+                        throw Unsupported();
+                    continue;
+                }
                 if (Get(configured, "user") is { ValueKind: JsonValueKind.String } user &&
                     Get(_defaults, user.GetString()!) is { ValueKind: JsonValueKind.Object } linked)
                 {

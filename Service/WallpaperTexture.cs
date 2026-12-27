@@ -19,19 +19,26 @@ internal sealed record WallpaperPixels(int Width, int Height, byte[] Data, bool 
     // Resolution uniforms still describe the base level of the source TEX.
     internal (int Width, int Height)? MipSource { get; init; }
     internal int Channels { get; init; } = 4;
-    // A single DXT1 atlas page may be uploaded verbatim as BC1. Storage is
-    // eight bytes per 4x4 block. Alpha is either opaque or transparent black.
+    // BC1 atlas pages and straight-alpha BC1/BC3 model materials can
+    // preserve their native 4x4 blocks all the way to GPU upload.
     internal bool BlockCompressed { get; init; }
+    internal bool AlphaBlocks { get; init; }
+    internal bool OpaqueBlocks { get; init; }
+    internal int BlockBytes { get; init; } = 8;
+    internal bool StraightAlpha { get; init; }
+    internal int TextureFlags { get; init; }
+    internal int TextureFormat { get; init; }
     internal bool GlyphCoverage { get; init; }
     internal WallpaperAtlas? Atlas { get; init; }
     internal WallpaperStreamPlan? Stream { get; init; }
+    internal WallpaperVideo? Video { get; init; }
 
     // Only the primary image can use cropped UVs. Preserve every nonzero component,
     // including hidden RGB, and one transparent texel for bilinear clamping at each cut.
     internal WallpaperPixels Trim(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (Encoded || Channels != 4 || BlockCompressed || Atlas != null || Stream != null ||
+        if (Encoded || Channels != 4 || BlockCompressed || Atlas != null || Stream != null || Video != null ||
             StoredWidth != Width || StoredHeight != Height) return this;
         if (Data.Length != (long)Width * Height * 4) throw new InvalidDataException();
         var pixels = MemoryMarshal.Cast<byte, uint>(Data.AsSpan());
@@ -112,6 +119,19 @@ internal static partial class WallpaperTexture
     private const int Dxt5 = 4, Dxt1 = 7, Rg88 = 8, R8 = 9;
     private const int Raw = -1, Jpeg = 2, Png = 13;
 
+    // Check the sampler contract of the installed fallback. Decode still
+    // validates dimensions, byte counts and compression under the caller's budget.
+    internal static bool IsStaticMask(ReadOnlySpan<byte> data)
+    {
+        if (data.Length < 87 || !data.StartsWith("TEXV0005\0TEXI0001\0"u8) ||
+            !data[46..55].SequenceEqual("TEXB0003\0"u8)) return false;
+        var fields = data[18..46];
+        if (ReadInt(ref fields) != R8 || ReadInt(ref fields) != 2 || !fields[..8].SequenceEqual(fields[8..16]))
+            return false;
+        fields = data[55..];
+        return ReadInt(ref fields) == 1 && ReadInt(ref fields) == Raw && ReadInt(ref fields) == 1;
+    }
+
     // 仅由已确认唯一全画幅图层的场景入口调用。普通纹理解码不能将任意 TEX 当作视频播放。
     internal static bool TryGetVideo(ReadOnlySpan<byte> data, int width, int height, out byte[]? video)
     {
@@ -136,7 +156,7 @@ internal static partial class WallpaperTexture
     }
 
     internal static WallpaperPixels Decode(ReadOnlySpan<byte> data, int maxPixels, CancellationToken cancellation,
-        bool straightAlpha = false, bool blockCompressed = false, int mip = 0)
+        bool straightAlpha = false, bool blockCompressed = false, int mip = 0, bool retainOpaque = false)
     {
         cancellation.ThrowIfCancellationRequested();
         if (mip != 0 && (mip is < 1 or > 14 || !data.StartsWith("TEXV"u8)))
@@ -168,7 +188,8 @@ internal static partial class WallpaperTexture
         if (!data[46..53].SequenceEqual("TEXB000"u8) || data[54] != 0)
             throw new InvalidDataException("Invalid TEX container.");
         int version = data[53] - '0';
-        if (mip != 0 && (version == 1 || flags != 0 || width != storageWidth || height != storageHeight))
+        if (mip != 0 && (version == 1 || flags != 0 && !(straightAlpha && blockCompressed && flags == 2) ||
+            width != storageWidth || height != storageHeight))
             throw new NotSupportedException("Explicit mip requires an unpadded static TEX.");
         if (version == 1)
         {
@@ -188,7 +209,7 @@ internal static partial class WallpaperTexture
         {
             if (pages != 1 || codec != Raw)
                 throw new NotSupportedException("Explicit mip requires a single raw TEX page.");
-            return DecodeMip(data, format, width, height, mip, straightAlpha, cancellation);
+            return DecodeMip(data, format, width, height, mip, straightAlpha, straightAlpha && blockCompressed, cancellation);
         }
         if ((flags & SpriteSheet) != 0 && codec == Raw)
             return DecodeAtlas(data, pages, format, maxPixels, cancellation, straightAlpha,
@@ -234,8 +255,56 @@ internal static partial class WallpaperTexture
             throw new NotSupportedException("Embedded video textures are unsupported.");
         if (storageWidth > Math.Max(8, width * 2) || storageHeight > Math.Max(8, height * 2))
             throw new InvalidDataException("Excessive TEX padding.");
+        if ((straightAlpha || retainOpaque && atlas == null) && blockCompressed && format is Dxt1 or Dxt5 && width == storageWidth &&
+            height == storageHeight && (width | height) % 4 == 0)
+        {
+            if (size != PixelBytes(format, width, height))
+                throw new InvalidDataException("Incorrect block-compressed model texture length.");
+            byte[] blocks = compression != 0 ? Unpack(data, size, cancellation) : data.ToArray();
+            // The image path expects premultiplied data. A verified opaque BC
+            // source has identical straight and premultiplied RGB. Keep the
+            // original GPU blocks in mixed scenes to leave space for models.
+            if (!straightAlpha && !IsOpaque(blocks, format, cancellation))
+                return DecodePixels(blocks, format, width, height, width, height, false, size, cancellation,
+                    compactMask: true);
+            return new(width, height, blocks, false)
+            {
+                BlockCompressed = true,
+                BlockBytes = format == Dxt1 ? 8 : 16,
+                OpaqueBlocks = !straightAlpha,
+                StraightAlpha = straightAlpha
+            };
+        }
         return DecodePixels(data, format, storageWidth, storageHeight, width, height, compression == 1, size, cancellation,
             compactMask: true, straightAlpha: straightAlpha);
+    }
+
+    private static bool IsOpaque(ReadOnlySpan<byte> blocks, int format, CancellationToken cancellation)
+    {
+        int stride = format == Dxt1 ? 8 : 16;
+        for (int i = 0; i < blocks.Length; i += stride)
+        {
+            if ((i & 65535) == 0) cancellation.ThrowIfCancellationRequested();
+            var block = blocks[i..];
+            if (format == Dxt1)
+            {
+                if (BinaryPrimitives.ReadUInt16LittleEndian(block) > BinaryPrimitives.ReadUInt16LittleEndian(block[2..]))
+                    continue;
+                uint selectors = BinaryPrimitives.ReadUInt32LittleEndian(block[4..]);
+                if ((selectors & selectors >> 1 & 0x55555555u) != 0) return false;
+                continue;
+            }
+
+            // BC3 alpha selectors 0 and 1 are endpoints. Selectors 2..5
+            // interpolate both endpoints. In six-alpha mode 7 means 255.
+            int accepted = (block[0] == 255 ? 1 : 0) | (block[1] == 255 ? 2 : 0);
+            if (accepted == 3) accepted |= 0x3c;
+            if (block[0] <= block[1]) accepted |= 0x80;
+            ulong codes = BinaryPrimitives.ReadUInt64LittleEndian(block) >> 16;
+            for (int j = 0; j < 16; j++, codes >>= 3)
+                if ((accepted & (1 << (int)(codes & 7))) == 0) return false;
+        }
+        return true;
     }
 
     // TEXB0001 stores just width, height and byte count per mip. Verify the whole
@@ -271,7 +340,7 @@ internal static partial class WallpaperTexture
     // Validate the entire chain before allocating only the requested level.
     // The base size has already passed both the storage and logical pixel caps.
     private static WallpaperPixels DecodeMip(ReadOnlySpan<byte> data, int format, int width, int height,
-        int mip, bool straightAlpha, CancellationToken cancellation)
+        int mip, bool straightAlpha, bool keepBlocks, CancellationToken cancellation)
     {
         int count = ReadInt(ref data);
         if (count <= mip || count > 1 + BitOperations.Log2((uint)Math.Max(width, height)))
@@ -305,6 +374,16 @@ internal static partial class WallpaperTexture
         }
         if (!data.IsEmpty) throw new InvalidDataException("Unexpected TEX mip data.");
         int levelWidth = Math.Max(1, width >> mip), levelHeight = Math.Max(1, height >> mip);
+        if (keepBlocks && format is Dxt1 or Dxt5 && (levelWidth | levelHeight) % 4 == 0)
+        {
+            return new(levelWidth, levelHeight, compressed ? Unpack(payload, selected, cancellation) : payload.ToArray(), false)
+            {
+                MipSource = (width, height),
+                StraightAlpha = true,
+                BlockCompressed = true,
+                BlockBytes = format == Dxt1 ? 8 : 16
+            };
+        }
         return DecodePixels(payload, format, levelWidth, levelHeight, levelWidth, levelHeight, compressed,
             selected, cancellation, compactMask: true, straightAlpha: straightAlpha) with { MipSource = (width, height) };
     }

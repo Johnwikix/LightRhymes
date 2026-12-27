@@ -55,7 +55,14 @@ internal sealed partial record WallpaperParticle(WallpaperPixels Pixels, int Cou
     internal int Burst { get; init; }
     internal float Duration { get; init; }
     internal double EventWarmup { get; init; }
-    internal bool EmitEveryFrame { get; init; }
+    internal bool LimitOnePerFrame { get; init; }
+    // Static points retain only birth attributes. Count still bounds all GPU writes.
+    internal int StationaryCount { get; init; }
+    internal bool StationaryBurst => Rate == 0 && Burst > 0 && Lifetime.X == Lifetime.Y &&
+        Rope == null && TrailLength == 0 && Gravity == default && RadialSpeed == default &&
+        VelocityMin == default && VelocityMax == default && TurbulentVelocity == null &&
+        AngularVelocity == default && AngularForce == 0 && SpinMin == default && SpinMax == default &&
+        TiltForce == default && Attraction == null && Turbulence == null && Vortex == null;
     internal double FocalScale { get; init; }
     internal double OriginZ { get; init; }
     internal double ScaleZ { get; init; } = 1;

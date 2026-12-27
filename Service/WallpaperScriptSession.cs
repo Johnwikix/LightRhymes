@@ -78,7 +78,7 @@ internal sealed class WallpaperScriptSession
     private readonly WallpaperScript[] _programs;
     private readonly Frame[] _frames = new Frame[QueueLength];
     private readonly int _boneCount;
-    private readonly Matrix3x2[] _model;
+    private readonly Matrix4x4[] _model;
     private readonly uint _id;
     private long _submitted, _completed, _retired;
     private volatile bool _stopping, _stopped, _overflow;
@@ -163,7 +163,7 @@ internal sealed class WallpaperScriptSession
             largest = Math.Max(largest, count);
         }
         if (_boneCount > 2048) throw new InvalidDataException();
-        _model = largest == 0 ? [] : new Matrix3x2[largest];
+        _model = largest == 0 ? [] : new Matrix4x4[largest];
         int slots = 0;
         foreach (var script in programs)
             if (script.Field == WallpaperField.Text) slots++;
@@ -334,7 +334,7 @@ internal sealed class WallpaperScriptSession
             {
                 var local = skin.SampleBone(i, player, seconds, _model);
                 Store(target, local);
-                Store(target[6..], _model[i]);
+                Store(target[6..], WallpaperSkin.Project(_model[i]));
                 target = target[12..];
             }
         }
@@ -678,6 +678,22 @@ internal sealed class WallpaperScriptSession
             else if (size != _programs[i].Initial.Size) throw new InvalidDataException();
             if (_programs[i].Field == WallpaperField.ParticlePlayback)
                 _ = WallpaperParticlePlayback.Read(value.X, value.Y, value.Z);
+            if (_programs[i].VideoDuration is > 0 and var duration)
+            {
+                if (!(value.X >= 0 && value.X <= duration &&
+                    value.Y is >= 0 and <= WallpaperVideoReader.Stopped && value.Y == (int)value.Y &&
+                    (value.Y != WallpaperVideoReader.Stopped || value.X == 0 || value.X == duration)))
+                    throw new InvalidDataException();
+            }
+            if (_programs[i].AnimationBank is { } bank)
+            {
+                // A dynamic layer selects from the loader's immutable clip
+                // table. Validate the index and transport before publication.
+                if (!(value.Y >= 0 && value.Y < bank.Length && value.Y == (int)value.Y &&
+                    value.X >= 0 && value.X <= bank[(int)value.Y].Duration + 1e-6 &&
+                    value.Z is >= 0 and <= 1 && value.W is 0 or 1 or 2))
+                    throw new InvalidDataException();
+            }
             values[i] = value;
         }
         InvalidSlot = -1;

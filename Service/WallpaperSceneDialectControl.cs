@@ -85,7 +85,13 @@ internal sealed partial class WallpaperDialectReader
                 // Inactive fragment declarations need no matching output.
                 // Any read requires the producer's definite assignment mask.
                 if (!_links.TryGetValue(key, out var link)) link = new(size);
-                Require(link.Width == size, "varying mismatch");
+                // Legacy image fragments sometimes declare a wider UV than
+                // their vertex producer. Only the written lanes can be read.
+                // Keep the original register width and definite-assignment
+                // bits so a whole-vector read or any extra lane still fails.
+                Require(link.Width == size || !_mesh && link.Width >= 2 && link.Width < size && size <= 4,
+                    "varying mismatch");
+                link = link with { Width = size };
                 _vars.Add(key, link with { ReadOnly = true });
             }
         }

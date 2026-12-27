@@ -24,17 +24,27 @@ internal readonly record struct WallpaperUploadLayout(int RowBytes, int Rows, ui
             pixels.Y > pixels.Height - height)
             throw new InvalidDataException("Invalid wallpaper texture extent.");
 
-        // BC1 stores eight bytes per 4x4 block. The copy footprint still uses
+        // BC1/BC4 and BC3 use 8 and 16 bytes per 4x4 block. The footprint still uses
         // the texel dimensions, but staging pitch and row count use blocks.
-        bool bc1 = pixels.BlockCompressed;
-        if (bc1 && (pixels.Atlas == null || width != pixels.Width || height != pixels.Height ||
-            (width | height) % 4 != 0))
-            throw new InvalidDataException("Invalid BC1 atlas extent.");
-        if (!bc1 && pixels.Channels is not (1 or 2 or 4))
+        bool blocks = pixels.BlockCompressed;
+        if (pixels.AlphaBlocks && (!blocks || !pixels.StraightAlpha || pixels.BlockBytes != 8 ||
+            pixels.TextureFormat != 4 || (pixels.TextureFlags >> 20 & 15) != 8 || pixels.Channels != 4))
+            throw new InvalidDataException("Invalid alpha block layout.");
+        if (blocks && (pixels.BlockBytes is not (8 or 16) ||
+            (pixels.StraightAlpha || pixels.OpaqueBlocks ? pixels.Atlas != null : pixels.Atlas == null || pixels.BlockBytes != 8) ||
+            width != pixels.Width || height != pixels.Height || (width | height) % 4 != 0))
+            throw new InvalidDataException("Invalid block-compressed texture extent.");
+        if (!blocks && pixels.Channels is not (1 or 2 or 4))
             throw new InvalidDataException("Unsupported wallpaper texture format.");
-        int rowBytes = bc1 ? width / 4 * 8 : width * pixels.Channels;
-        int rows = bc1 ? height / 4 : height;
-        if (pixels.Data.Length != rowBytes * rows)
+        int rowBytes = blocks ? width / 4 * pixels.BlockBytes : width * pixels.Channels;
+        int rows = blocks ? height / 4 : height;
+        if (pixels.Video is { } clip)
+        {
+            if (clip.Width != width || clip.Height != height || width != pixels.Width || height != pixels.Height ||
+                pixels.Channels != 4 || blocks || pixels.Data.Length != 0 || pixels.Atlas != null || pixels.Stream != null)
+                throw new InvalidDataException("Unexpected wallpaper video layout.");
+        }
+        else if (pixels.Data.Length != rowBytes * rows)
             throw new InvalidDataException("Unexpected wallpaper texture length.");
         return new(rowBytes, rows, (uint)((rowBytes + 255) & ~255));
     }
@@ -56,6 +66,8 @@ internal sealed partial record WallpaperScene
             cancellation.ThrowIfCancellationRequested();
             sourceId = layer.SourceId;
             Admit(layer.Pixels);
+            Admit(layer.Lighting?.Mask);
+            Admit(layer.Lighting?.ReflectionNormal);
             if (layer.Particle is { Refract: true } particle) Admit(particle.Normal);
             foreach (var pass in layer.Passes)
             {
@@ -76,6 +88,14 @@ internal sealed partial record WallpaperScene
                 Admit(template.Opacity?.Mask);
                 if (template.Shader != null) AdmitPass(template.Shader);
             }
+        }
+
+        foreach (var mesh in Meshes)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            sourceId = mesh.SourceId;
+            foreach (var part in mesh.Parts)
+                foreach (var pixels in part.Material.Textures) Admit(pixels);
         }
 
         void AdmitPass(WallpaperPass pass)
@@ -110,7 +130,9 @@ internal sealed partial record WallpaperScene
 
     // A clone may bind a source, an opacity mask and three private shader textures.
     internal int ImageCapacity => WallpaperUploadLayout.ImageCapacity(Layers.Length) +
-        5 * (DynamicPlan?.Templates.Length ?? 0);
+        5 * (DynamicPlan?.Templates.Length ?? 0) + (Meshes.Length != 0 ||
+            Array.Exists(Layers, static layer => layer.Lighting is { Mask: not null } or { ReflectionNormal: not null })
+            ? WallpaperMesh.MaxTextures : 0);
 
     private WallpaperSceneUnsupportedException UploadLimit(int? sourceId, string reason)
     {

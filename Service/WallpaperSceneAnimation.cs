@@ -53,8 +53,13 @@ internal sealed partial record WallpaperScene
                 if (Switchable(effect)) return false;
                 if (effect.Graph is not { CanLower: true, Steps: [{ Shader: "effects/opacity" } step] }) return false;
                 if (effect.Graph.Feedback.Length != 0 || InspectShader(step) != ShaderCompatibility.Installed) return false;
-                var alpha = new EffectInputs(step).Constant("alpha");
-                if (!WritesMaterial("alpha") && alpha.ValueKind == JsonValueKind.Number && Number(alpha, 1) == 0) hidden = true;
+                var (source, name) = new EffectInputs(step).Find("alpha");
+                // A mapped property can replace a zero material default. Only
+                // an explicit instance literal still proves zero in this case.
+                if (MappedValues(step) && !source.Equals(Field(step.Override, "constantshadervalues"))) continue;
+                var alpha = Field(source, name);
+                if (!WritesMaterial("alpha", name) && alpha.ValueKind == JsonValueKind.Number && Number(alpha, 1) == 0)
+                    hidden = true;
             }
             return hidden;
         }
@@ -78,13 +83,18 @@ internal sealed partial record WallpaperScene
                 try
                 {
                     effect = ResolvePrograms(effect);
-                    if (toggle && (requireComplete || effect.Graph is not { CanLower: true, History: null, Feedback.Length: 0 }))
+                    // A linked local image is unresolved until its producer has
+                    // been validated. It can still carry a bypass controller if
+                    // that validation leaves an ordinary, stateless draw.
+                    if (toggle && (requireComplete && effects.Length != 1 ||
+                        effect.Graph is not { History: null, Feedback.Length: 0 } graph ||
+                        !graph.CanLower && !HasLayerInput(graph)))
                     {
                         Report(effect, WallpaperSceneLimitations.Script,
-                            "Cannot bypass a composite, persistent or unresolved graph. Keeping saved visibility.");
+                            "Cannot bypass a partial composite, persistent or unresolved graph. Keeping saved visibility.");
                         toggle = false;
                     }
-                    if (hidden)
+                    if (hidden && !(requireComplete && toggle))
                     {
                         if (toggle) DeferHiddenEffect(effect, passes);
                         continue;
@@ -101,7 +111,9 @@ internal sealed partial record WallpaperScene
                         if (requireComplete || RequiresOutput(effect)) return null;
                         continue;
                     }
-                    pass = pass with { Graph = effect.Graph, Visibility = toggle ? BindEffectVisibility(effect, true) : null };
+                    var visibility = toggle ? BindEffectVisibility(effect, !hidden) : null;
+                    if (hidden && visibility == null) return null;
+                    pass = pass with { Graph = effect.Graph, Visibility = visibility };
                     if (pass is WallpaperOpacity { Visibility: null } alpha && !requireComplete && effect.Graph.Feedback.Length == 0)
                     {
                         if (FoldOpacity(passes, alpha))
@@ -138,7 +150,7 @@ internal sealed partial record WallpaperScene
                         ReleaseTextures(beforeBindings);
                         if (ReadPass(effect, ref operation, nativeOnly: true) is { } alternative)
                         {
-                            pass = alternative with { Graph = effect.Graph, Visibility = toggle ? BindEffectVisibility(effect, true) : null };
+                            pass = alternative with { Graph = effect.Graph, Visibility = visibility };
                             fits = ReservePass(pass, passes.Count, width, height, requireComplete);
                             if (fits) Report(effect, WallpaperSceneLimitations.Material,
                                 "Using the complete native approximation to meet the draw budget.");
@@ -154,6 +166,7 @@ internal sealed partial record WallpaperScene
                         foreach (var tail in effects.AsSpan(index + 1))
                             if (Value(Field(tail.Instance, "visible")).ValueKind != JsonValueKind.False &&
                                 RequiresOutput(tail)) return null;
+                        RememberStorageRetry(effect, before: null);
                         break;
                     }
                     passes.Add(pass);
@@ -181,7 +194,7 @@ internal sealed partial record WallpaperScene
             (WallpaperSequence or WallpaperBlend or WallpaperBlur or WallpaperGlitterPrepare or
                 WallpaperGlitterCombine or WallpaperDialect or DeferredPass);
 
-        private static bool SupportedBlend(int mode) => mode is 0 or 1 or 2 or 6 or 7 or 9 or 11 or 22 or >= 26 and <= 32;
+        private static bool SupportedBlend(int mode) => mode is 0 or 1 or 2 or 6 or 7 or 9 or 11 or 12 or 14 or 22 or >= 26 and <= 32;
 
         private static bool FoldOpacity(List<WallpaperPass> passes, WallpaperOpacity current)
         {
@@ -336,9 +349,10 @@ internal sealed partial record WallpaperScene
                         ellipse ? Param(values, "angle", 0) : 0, values.Combo("REPEAT", 1) != 0);
                 case "effects/shake":
                     var friction = Pair(values, "friction", Vector2.One);
-                    if (friction.X <= 0 || friction.Y <= 0) return null;
+                    if (friction.X <= 0 || friction.Y <= 0 ||
+                        !TryBounds(values, descending: false, out var shakeBounds)) return null;
                     return new WallpaperShake(Mask(values, 1) ?? throw new InvalidDataException(), Param(values, "speed", 1),
-                        Math.Clamp(Param(values, "strength", .1), 0, 1), friction, Bounds(values),
+                        Math.Clamp(Param(values, "strength", .1), 0, 1), friction, shakeBounds,
                         (int)Math.Clamp(values.Combo("DIRECTION"), 0, 2))
                     {
                         TimeOffset = Mask(values, 2),
@@ -348,11 +362,11 @@ internal sealed partial record WallpaperScene
                 case "effects/pulse":
                     double noise = Math.Max(0, Param(values, "noiseamount", 0));
                     int pulseMode = values.Combo("BLENDMODE", 9);
-                    if (!SupportedBlend(pulseMode)) return null;
+                    if (!SupportedBlend(pulseMode) || !TryBounds(values, descending: true, out var pulseBounds)) return null;
                     return new WallpaperPulse(Mask(values, 2), Param(values, "speed", 3),
                         Param(values, "phase", 0),
                         Math.Clamp(Param(values, "amount", 1), 0, 2),
-                        Bounds(values), Math.Clamp(Param(values, "power", 1), .001, 4),
+                        pulseBounds, Math.Clamp(Param(values, "power", 1), .001, 4),
                         Color(values, "tintlow", "ui_editor_properties_tint_low"),
                         Color(values, "tinthigh", "ui_editor_properties_tint_high"),
                         values.Combo("PULSEALPHA") == 1, values.Combo("PULSECOLOR", 1) == 1)
@@ -446,11 +460,13 @@ internal sealed partial record WallpaperScene
             return new((float)pair.X, (float)pair.Y);
         }
 
-        private static Vector2 Bounds(EffectInputs values)
+        private static bool TryBounds(EffectInputs values, bool descending, out Vector2 bounds)
         {
-            var bounds = Pair(values, "bounds", Vector2.UnitY);
-            if (bounds.Y - bounds.X < 1e-6f) throw new InvalidDataException();
-            return bounds;
+            // Pulse evaluates a signed smoothstep. Keep the authored order and
+            // reject a degenerate threshold pair before looking up any mask.
+            bounds = Pair(values, "bounds", Vector2.UnitY);
+            float range = bounds.Y - bounds.X;
+            return float.IsFinite(range) && (descending ? Math.Abs(range) : range) >= 1e-6f;
         }
 
         private static double Param(EffectInputs values, string key, double fallback) =>
@@ -460,34 +476,54 @@ internal sealed partial record WallpaperScene
         private WallpaperAnimation? ReadAnimation(JsonElement property, string channel, double baseline,
             double scale, double offset, bool opacity = false, bool allowPaused = false)
         {
+            TryReadAnimation(property, channel, baseline, scale, offset, opacity, allowPaused,
+                checkMotion: false, out var track);
+            return track;
+        }
+
+        // A singular rest pose may depend on a track that LinkPoses has not
+        // bound yet. Inspect those keys under the same rules without reserving
+        // frames twice or creating a second key buffer.
+        private bool TryReadAnimation(JsonElement property, string channel, double baseline,
+            double scale, double offset, bool opacity, bool allowPaused, bool checkMotion, out WallpaperAnimation? track)
+        {
+            track = null;
             var animation = Field(property, "animation");
             var keys = Field(animation, channel);
             if (keys.ValueKind != JsonValueKind.Array || keys.GetArrayLength() is < 2 or > 512 ||
-                keys.GetArrayLength() > _remainingFrames) return null;
+                !checkMotion && keys.GetArrayLength() > _remainingFrames) return false;
             var options = Field(animation, "options");
             double fps = Number(Field(options, "fps"));
             double length = Number(Field(options, "length"));
             string mode = Text(options, "mode");
             if (fps is < .01 or > 1000 || length < 1 || length / fps > 86400 ||
-                mode is not ("loop" or "mirror" or "single") || !allowPaused && Enabled(options, "startpaused")) return null;
+                mode is not ("loop" or "mirror" or "single") || !allowPaused && Enabled(options, "startpaused")) return false;
             if (Enabled(animation, "relative")) offset = baseline;
-            List<WallpaperKeyframe> frames = new(keys.GetArrayLength());
+            List<WallpaperKeyframe>? frames = checkMotion ? null : new(keys.GetArrayLength());
+            bool moves = false;
+            int count = 0;
+            TimeSpan previous = default;
             foreach (var key in keys.EnumerateArray())
             {
                 double frame = Number(Field(key, "frame"), -1);
                 if (frame < 0 || frame > length) continue;
                 double value = Number(Field(key, "value"), double.NaN) * scale + offset;
-                if (!(Math.Abs(value) <= 1_000_000)) return null;
+                if (!(Math.Abs(value) <= 1_000_000)) return false;
                 TimeSpan time = TimeSpan.FromSeconds(frame / fps);
-                if (frames.Count > 0 && time <= frames[^1].Time) return null;
-                frames.Add(new(time, opacity ? Math.Clamp(value, 0, 1) : value));
+                if (count > 0 && time <= previous) return false;
+                count++;
+                previous = time;
+                moves |= value != baseline;
+                frames?.Add(new(time, opacity ? Math.Clamp(value, 0, 1) : value));
             }
-            if (frames.Count < 2) return null;
+            if (count < 2) return false;
+            if (frames == null) return moves;
             TimeSpan duration = TimeSpan.FromSeconds(length / fps);
             if (mode == "loop" && frames[^1].Time < duration && frames.Count < _remainingFrames &&
                 Enabled(options, "wraploop")) frames.Add(new(duration, frames[0].Value));
             _remainingFrames -= frames.Count;
-            return new(duration, mode != "single", mode == "mirror", [.. frames]);
+            track = new(duration, mode != "single", mode == "mirror", [.. frames]);
+            return true;
         }
     }
 }

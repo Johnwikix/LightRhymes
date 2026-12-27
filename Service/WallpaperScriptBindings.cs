@@ -19,6 +19,10 @@ internal sealed partial class WallpaperScript
     internal bool ReceivesMedia { get; private set; }
     internal bool ReceivesThumbnail { get; private set; }
     internal bool ReceivesButton { get; private set; }
+    internal bool CursorEvents { get; set; }
+    internal int CameraChannel { get; set; } = -1;
+    internal double VideoDuration { get; set; }
+    internal WallpaperRigClip[]? AnimationBank { get; set; }
 
     internal void InspectEvents(WallpaperScriptCapabilities inputs)
     {
@@ -170,7 +174,7 @@ internal sealed partial record WallpaperScene
             var text = Field(property, "script");
             if (text.ValueKind != JsonValueKind.String && supplied == null &&
                 NeedsWriteSlot(_scriptOwner, property, field))
-                supplied = InitialField(property, field);
+                supplied = InitialField(_scriptOwner, property, field);
             if (text.ValueKind != JsonValueKind.String && supplied == null) return null;
             if (_bindings <= 0)
             {
@@ -197,7 +201,8 @@ internal sealed partial record WallpaperScene
             {
                 var initial = supplied ?? WallpaperScript.InitialFor(property, field);
                 if (!initial.Valid || field is not (WallpaperField.Material or WallpaperField.Text or
-                    WallpaperField.AnimationLayer or WallpaperField.TextureAnimation or WallpaperField.ParticlePlayback) &&
+                    WallpaperField.AnimationLayer or WallpaperField.TextureAnimation or WallpaperField.ParticlePlayback or
+                    WallpaperField.General) &&
                     initial.Size != (field is WallpaperField.Angles or WallpaperField.Origin or WallpaperField.Scale
                         or WallpaperField.Color or WallpaperField.ParticleColor ? 3 : 1)) return null;
                 script = new(field, initial, Hints(source), WallpaperScriptLayers.Id(_scriptOwner), track, startPaused);
@@ -225,7 +230,9 @@ internal sealed partial record WallpaperScene
                     foreach (var option in options.EnumerateObject())
                         if (Text(option.Value, "user") == "schemecolor") plan.ScriptReadsSchemeColor = true;
             }
-            script.InspectEvents(Hints(source).Inputs);
+            var hints = Hints(source);
+            script.InspectEvents(hints.Inputs);
+            script.CursorEvents = hints.CursorEvents;
             _bindings--;
             _instructions -= script.Cost;
             return script;
@@ -292,9 +299,11 @@ internal sealed partial record WallpaperScene
             }
         }
 
-        private WallpaperScript[] CollectScripts(List<WallpaperLayer> layers, int total)
+        private WallpaperScript[] CollectScripts(List<WallpaperLayer> layers, int total,
+            WallpaperMesh[] meshes, WallpaperLight[] lights)
         {
             List<WallpaperScript> programs = [];
+            BindCameras(programs);
             _sceneBloom?.Collect(programs);
             foreach (var layer in layers)
             {
@@ -317,6 +326,11 @@ internal sealed partial record WallpaperScene
                         supplied: new(0)) is { } atlas) layer.Scripts = [.. layer.Scripts, atlas];
                 }
                 programs.AddRange(layer.Scripts);
+                if (layer.Text?.Opacity is { } opacity)
+                {
+                    if (opacity.Visibility != null) programs.Add(opacity.Visibility);
+                    if (opacity.Script != null) programs.Add(opacity.Script);
+                }
                 foreach (var pass in layer.Passes)
                 {
                     if (pass.Visibility != null) programs.Add(pass.Visibility);
@@ -327,16 +341,15 @@ internal sealed partial record WallpaperScene
                     else Collect(pass);
                 }
             }
-            LinkPoses(layers, programs);
-            foreach (var area in _hoverAreas)
-                if (!programs.Contains(area) && area.Supplies(programs)) programs.Add(area);
+            LinkPoses(layers, programs, meshes, lights);
             if (!_sceneHasScripts) return LinkModules(programs, total, layers);
             Dictionary<JsonElement, WallpaperScript.Region> regions = [];
             foreach (var layer in layers)
             {
                 if (layer.Particle != null) continue;
                 var region = new WallpaperScript.Region(layer.CenterX, layer.CenterY, layer.Width, layer.Height,
-                    layer.Rotation, layer.ParallaxDepth, layer.Layout, layer.Shear, layer.ParallaxOrigin, layer.Plane, layer.Text);
+                    layer.Rotation, layer.ParallaxDepth, layer.Layout, layer.Shear, layer.ParallaxOrigin, layer.Plane, layer.Text,
+                    Fullscreen: layer.Source == WallpaperLayerSource.Fullscreen ? layer.Scripts : null);
                 if (layer.SourceId is int sourceId && _namedLayers.ById(sourceId) is { ValueKind: JsonValueKind.Object } item)
                     regions.TryAdd(item, region);
                 foreach (var binding in layer.Scripts)

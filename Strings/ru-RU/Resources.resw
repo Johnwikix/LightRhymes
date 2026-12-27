@@ -978,7 +978,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoBrowse.Content" xml:space="preserve"><value>Выбрать файл</value></data>
   <data name="VideoLibrary.Header" xml:space="preserve"><value>Мастерская Wallpaper Engine</value></data>
   <data name="VideoRescan.Content" xml:space="preserve"><value>Найти заново</value></data>
-  <data name="VideoCompatibility.Text" xml:space="preserve"><value>В списке только Video и Scene, оба без звука. Web не поддерживается. В Scene экспериментально поддерживаются 2D-слои, анимация и SceneScript. При необходимости активные сцены могут читать метаданные медиа и спектр звука. Щелчки получают только разблокированные виджеты. Сложные скрипты, 3D-модели и некоторые эффекты могут отсутствовать или отличаться от оригинала.</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>В списке только Video и Scene, оба без звука. Веб-проекты и приложения не запускаются. В Scene экспериментально поддерживаются 2D-слои, 3D-модели, видеотекстуры и SceneScript. Некоторые материалы, анимации или скрипты могут отсутствовать или отличаться от оригинала. При необходимости активные сцены могут читать метаданные медиа и спектр звука. Щелчки получают только разблокированные виджеты.</value></data>
   <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>Название или ID в Мастерской</value></data>
   <data name="VideoAll.Content" xml:space="preserve"><value>Все типы</value></data>
   <data name="VideoOnly.Content" xml:space="preserve"><value>Видео</value></data>

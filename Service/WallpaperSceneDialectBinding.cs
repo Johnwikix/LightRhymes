@@ -98,7 +98,8 @@ internal sealed partial record WallpaperScene
                     !Empty(Field(item.Value, "script"))) return true;
             return false;
         }
-        private WallpaperDialect? TryDialect(WallpaperEffectIr effect, WallpaperRenderStep step)
+        private WallpaperDialect? TryDialect(WallpaperEffectIr effect, WallpaperRenderStep step,
+            bool imageMaterial = false, bool imageQuad = false)
         {
             if (!allowDialect)
             {
@@ -133,17 +134,31 @@ internal sealed partial record WallpaperScene
             bool accepted = false;
             try
             {
+                var mapped = ProjectMaterialValues(step);
+                var switches = imageMaterial ? ImageSwitches(step.Shader, textures[1] == null && mask == 1) : null;
                 var reader = new WallpaperDialectReader(textures, mask,
-                    name => SameHeader(name, step.Scope) && (name != "common_composite.h" ||
+                    name => SameHeader(name, step.Scope) &&
+                        (name != "common_fragment.h" || SameHeader("common_normal.h", step.Scope)) &&
+                        (name != "common_composite.h" ||
                         SameHeader("common.h", step.Scope) && SameHeader("common_blending.h", step.Scope)),
-                    key => values.Constant(key), Field(step.Material, "combos"), Field(step.Override, "combos"))
+                    Constant, Field(step.Material, "combos"), Field(step.Override, "combos"), switches)
                 {
+                    ImageQuad = imageQuad,
                     SelectMip = StaticMip,
                     IsScriptTarget = _materialWrites.Count == 0 ? null :
                         key => WritesMaterial(key, values.Find(key).Name)
                 };
-                var shader = reader.Parse(vertex, fragment, StaticMap, step.LayerTexture);
+                // Auxiliary material channels (e.g. packed normals) are
+                // straight data even where alpha is zero. Reuse the bounded,
+                // uncropped material texture path also used for meshes.
+                var shader = reader.Parse(vertex, fragment, imageQuad || mapped != null
+                    ? key => MeshTexture(key) : StaticMap, step.LayerTexture);
                 shader = BindParameters(effect, step, reader, shader);
+                if (mapped != null && properties.Plan is { } plan)
+                    foreach (var parameter in reader.Parameters)
+                        if (mapped.TryGetValue(MeshLabel(parameter.Key), out var entry) &&
+                            parameter.Value.Equals(entry.Value))
+                            plan.StaticKeys.Add(entry.Name);
                 _usesParallaxUniform |= Array.Exists(shader.Instructions,
                     static op => op.Op == WallpaperOpcode.Parallax);
                 if (reader.MissingPointerState)
@@ -151,6 +166,23 @@ internal sealed partial record WallpaperScene
                         "Pointer buttons unavailable. Treating buttons as released.", step.OperationIndex);
                 accepted = true;
                 return shader;
+
+                JsonElement Constant(string key)
+                {
+                    if (mapped == null || !mapped.TryGetValue(MeshLabel(key), out var entry))
+                        return values.Constant(key);
+                    var (source, name) = values.Find(key);
+                    var prior = Field(source, name);
+                    // Instance overrides, including bound scripts and tracks,
+                    // take precedence over the material's project mapping.
+                    if (source.ValueKind != JsonValueKind.Undefined &&
+                        source.Equals(Field(step.Override, "constantshadervalues"))) return prior;
+                    if (!Empty(Field(prior, "script")) || !Empty(Field(prior, "animation")) || WritesMaterial(key, name))
+                        throw new InvalidDataException("Dialect ambiguous material controller.");
+                    if (entry.Value.ValueKind is not (JsonValueKind.Number or JsonValueKind.String))
+                        throw new InvalidDataException("Dialect missing user parameter.");
+                    return entry.Value;
+                }
             }
             catch (Exception ex) when (IsDeclarationError(ex) || ex is ArgumentException)
             {
@@ -192,7 +224,7 @@ internal sealed partial record WallpaperScene
                 if (code.AsSpan().SequenceEqual(shader.Instructions)) { known = true; break; }
             if (!known)
             {
-                if (_dialectPrograms.Count >= WallpaperDialectHlsl.MaxPrograms)
+                if (_dialectPrograms.Count + _litPrograms.Count >= WallpaperDialectHlsl.MaxPrograms)
                 {
                     Report(effect, WallpaperSceneLimitations.Budget, "Dialect program budget exceeded.", operation);
                     return null;

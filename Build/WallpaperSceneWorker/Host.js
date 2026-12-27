@@ -1,6 +1,6 @@
 // The only ambient state shared across independently compiled modules is this
 // scene's API. No path, arbitrary import, native function or IPC handle is exposed.
-(function (data, inputBuffer, outputBuffer, createGraph, matrices, createTweens) {
+(function (data, inputBuffer, outputBuffer, createGraph, matrices, createTweens, createCameras) {
     'use strict';
     const frame = new Float64Array(inputBuffer);
     const output = new Float64Array(outputBuffer);
@@ -33,6 +33,7 @@
     const clamp = (a, lo, hi) => Math.min(Math.max(a, lo), hi);
     let current = null, started = false, elapsed = 0;
     const scripts = [], timers = new Set(), audio = new Map(), animations = [];
+    const localTimelines = [];
     const targets = new WeakMap();
     const status = (slot, bits) => { output[8 + 6 * bindings.length + slot.index] |= bits; };
     const unsupported = (flag = 1) => { output[2] |= flag; };
@@ -210,18 +211,14 @@
         const local = planar(joint.local).multiply(value);
         return joint.parent < 0 ? local : boneMatrix(rig, rig.bones[joint.parent], true).multiply(local);
     }
-    function worldMatrix(layer, joint, angleQuery = false) {
+    function worldMatrix(layer, joint, angleQuery = false, prototype) {
         let value = new Mat4();
         for (let depth = 0; layer && depth < 32; ++depth) {
-            const entry = data.layers[originals.indexOf(layer)];
+            const entry = depth === 0 && prototype ? prototype : data.layers[originals.indexOf(layer)];
             if (joint) value = attach(entry, joint, value);
             const {origin:p, scale:s, angles:r} = layer;
-            if (r.x !== 0 || r.y !== 0 || (angleQuery && (s.x <= 0 || s.y <= 0))) unsupported();
-            const a = r.z * Math.PI / 180, c = Math.cos(a), t = Math.sin(a);
-            const m = planar([c*s.x,t*s.x,-t*s.y,c*s.y,p.x,p.y]);
-            m.m[10] = s.z;
-            m.m[14] = p.z;
-            value = m.multiply(value);
+            if (angleQuery && (s.x <= 0 || s.y <= 0 || s.z <= 0)) unsupported();
+            value = Mat4.compose(p, r, s).multiply(value);
             layer = layer.getParent();
             joint = undefined;
             if (layer && entry?.attachment) {
@@ -233,7 +230,14 @@
     }
     function attachmentAngles(layer, joint) {
         if (!joint && !layer.getParent()) return layer.angles;
-        const [a,b,,,c,d] = worldMatrix(layer, joint, true).m;
+        const world = worldMatrix(layer, joint, true);
+        const [a,b,az,,c,d,cz,,fx,fy] = world.m;
+        if (az || cz || fx || fy) {
+            const euler = world.extractEuler();
+            if (finite(euler.x) && finite(euler.y) && finite(euler.z)) return euler;
+            unsupported();
+            return layer.angles;
+        }
         const width = Math.hypot(a,b), height = Math.hypot(c,d);
         // Use the planar Z angle from Mat4.decompose. Mark a reflected,
         // sheared or singular basis as approximate but keep a usable Vec3.
@@ -245,7 +249,11 @@
     const vectors = [null, null, Vec2, Vec3, Vec4];
     function markWritten(object, key) {
         const slots = targets.get(object)?.get(key);
-        if (slots) for (const slot of slots) status(slot, 32);
+        if (slots) for (const slot of slots) {
+            if (slot.sampling) continue;
+            if (slot.localPose) slot.poseWritten = true;
+            status(slot, 32);
+        }
     }
     function field(object, key, width, value, normalize) {
         let stored;
@@ -311,6 +319,7 @@
                     if ((first ? travelled < -1e-10 : travelled <= 1e-10) || direction * (t - to) > 1e-10)
                         continue;
                     for (const recipient of listeners) {
+                        if (recipient.destroyed || recipient.failed) continue;
                         if (eventBudget <= 0) { unsupported(2); return; }
                         eventBudget--;
                         invoke(recipient, 'animationEvent', { name: marker.name, frame: marker.frame }, true);
@@ -320,12 +329,25 @@
             if (cycles > 64) unsupported(2);
         };
     }
+    // An ended callback can register its successor. Retain the listener
+    // order for this dispatch and reclaim stale slots before charging the cap.
+    function subscribeEnded(events, callback) {
+        if (!current || typeof callback !== 'function') throw new TypeError('Invalid ended callback.');
+        if (current.destroyed) return events;
+        if (events.length >= 32) {
+            events = events.filter(e => !e.slot.failed && !e.slot.destroyed);
+            if (events.length >= 32) throw new RangeError('Ended callback limit.');
+        }
+        events.push({ slot: current, callback });
+        return events;
+    }
     function timeline(slot, clip = false) {
         const { duration, fps, paused, tracks, loop, mirror, name } = slot;
-        const events = [];
+        let events = [];
         const dispatch = slot.markers?.length ? timelineMarkers(slot) : null;
         let first = true;
         let time = 0, rate = clip ? clamp(slot.value[1], -256, 256) : 1, running = !paused;
+        let sampled = false;
         function position() { return mirror && time > duration ? 2 * duration - time : time; }
         function apply() {
             if (clip) return;
@@ -343,39 +365,62 @@
             get rate() { return rate; },
             set rate(v) {
                 if (!finite(v)) return;
+                slot.localPose = false;
                 rate = clamp(v, -256, 256);
                 if (clip) markWritten(handle, 'rate');
             },
             play() {
                 if (!duration) { unsupported(2); return; }
+                slot.localPose = false;
                 if (!loop && time >= duration && rate >= 0) { time = 0; first = true; apply(); }
                 running = true;
             },
-            stop() { running = false; time = 0; first = true; apply(); },
-            pause() { running = false; },
+            stop() { slot.localPose = false; running = false; time = 0; first = true; apply(); },
+            pause() { slot.localPose = false; running = false; },
             isPlaying() { return running; },
             setFrame(n) {
                 if (!duration) { unsupported(2); return; }
-                if (finite(n)) { time = clamp(n / fps, 0, duration); first = false; apply(); }
+                if (finite(n)) {
+                    slot.localPose = false;
+                    time = clamp(n / fps, 0, duration);
+                    first = false;
+                    apply();
+                }
             },
             getFrame() { return position() * fps; }
         };
         if (clip) {
             if (!duration) { running = false; unsupported(2); }
-            handle.name = slot.clipName;
+            field(handle, 'name', -1, slot.clipName);
+            field(handle, 'additive', 0, slot.additive ?? false);
             handle.addEndedCallback = function (fn) {
-                if (!current || typeof fn !== 'function') throw new TypeError('Invalid animation callback.');
-                if (events.length >= 32) throw new RangeError('Animation callback limit.');
-                events.push({ slot: current, callback: fn });
+                if (!removed.has(handle)) events = subscribeEnded(events, fn);
             };
             field(handle, 'visible', 0, slot.value[3]);
             field(handle, 'blend', 1, slot.value[2], v => clamp(v, 0, 1));
             slot.owner = handle;
-            slot.sample = () => new Vec4(position(), rate, handle.blend, +handle.visible);
+            slot.sample = () => new Vec4(position(), rate, handle.blend,
+                removed.has(handle) || !handle.visible ? 0 : handle.additive ? 2 : 1);
+            clipInfo.set(handle, slot);
         }
         Object.freeze(handle);
-        animations.push({ owner: slot.owner, key: slot.key, aliases: slot.aliases, handle, advance(dt) {
-            if (!running) return;
+        // An unmodified pose belongs to the renderer's clock. Expose this
+        // frame to readers without sending a stale value back next frame.
+        if (slot.localPose) localTimelines.push(() => {
+            if (!slot.localPose) return;
+            const period = mirror ? 2 * duration : duration;
+            time = loop ? frame[0] % period : Math.min(duration, frame[0]);
+            running = loop || time < duration;
+            sampled = true;
+            slot.sampling = true;
+            try { apply(); } finally { slot.sampling = false; }
+        });
+        animations.push({ owner: slot.owner, key: slot.key, aliases: slot.aliases, handle,
+        advance(dt) {
+            // Playback control may be taken over from update(). The current
+            // interval was already sampled before the script ran.
+            if (sampled) { sampled = false; return; }
+            if (!running || removed.has(handle)) return;
             const previous = time;
             let next = time + dt * rate;
             if (dispatch && loop) {
@@ -383,10 +428,10 @@
                 if (Math.abs(next - boundary) < 1e-10) next = boundary;
             }
             time = next;
-            const ended = rate > 0 && time >= duration || rate < 0 && time <= 0;
+            const period = mirror ? 2 * duration : duration;
+            const ended = rate > 0 && time >= period || rate < 0 && time <= 0;
             if (loop) {
-                const length = mirror ? 2 * duration : duration;
-                if (time < 0 || time >= length) time = ((time % length) + length) % length;
+                if (time < 0 || time >= period) time = ((time % period) + period) % period;
             } else if (ended) {
                 time = clamp(time, 0, duration);
                 running = false;
@@ -400,14 +445,17 @@
                 dispatch(previous, loop ? next : time, starting);
             }
             if (ended) {
-                const count = events.length;
-                for (let i = 0; i < count; ++i) invoke(events[i].slot, events[i].callback);
+                const listeners = events, count = listeners.length;
+                for (let i = 0; i < count && !removed.has(handle); ++i)
+                    invoke(listeners[i].slot, listeners[i].callback);
+                if (slot.once) destroyClip(slot.layer, handle);
             }
         }});
         return handle;
     }
     function findAnimation(owner, name) {
-        const match = animations.find(a => (!owner || owner === a.owner || owner.instance === a.owner) &&
+        const match = animations.find(a => !removed.has(a.handle) &&
+            (!owner || owner === a.owner || owner.instance === a.owner) &&
             (name === undefined ? current?.key === a.key : name === a.key || a.aliases?.includes(name) || name === a.handle.name));
         if (!match) unsupported(2);
         return match?.handle ?? null;
@@ -418,8 +466,114 @@
     }
     const newObject = (id, name) => ({ id, name, getAnimation(key) { return findAnimation(this, key); } });
     const clips = data.layers.map(() => []);
+    const clipInfo = new WeakMap();
+    const runtimeClips = data.layers.map(() => []);
+    let retiredClips = false, createdClips = 0;
+    function destroyClip(index, key) {
+        const list = clips[index];
+        const handle = typeof key === 'object' ? key : find(list, key);
+        const pos = list.indexOf(handle);
+        if (!handle || pos < 0) return false;
+        list.splice(pos, 1);
+        const active = runtimeClips[index];
+        const runtime = active.indexOf(handle);
+        if (runtime >= 0) active.splice(runtime, 1);
+        handle.stop();
+        owners.delete(handle);
+        retiredClips = true;
+        removeScripts(handle);
+        return true;
+    }
+    function createClip(index, animation, config, once) {
+        const layer = data.layers[index];
+        const options = typeof animation === 'object' && animation ? animation : config ?? {};
+        const key = options.animation ?? animation;
+        const bank = layer.animationBank;
+        if (!bank || runtimeClips[index].length >= layer.animationSlots || createdClips >= 128 ||
+            options.blendin || options.blendout) { unsupported(2); return null; }
+        let selected = bank.findIndex(entry => entry.name === key);
+        if (selected < 0) selected = bank.findIndex(entry => entry.id === key || String(entry.id) === key);
+        if (selected < 0) { unsupported(2); return null; }
+        const entry = bank[selected];
+        const rate = Number(options.rate ?? 1), blend = Number(options.blend ?? 1);
+        if (!finite(rate) || !finite(blend)) return null;
+        if (layer.animationHostOnly) unsupported(128);
+        ++createdClips;
+        const slot = {
+            layer: index, selected, once, clipName: String(options.name ?? entry.name).slice(0, 256),
+            key: 'visible', paused: !!options.startpaused, additive: !!options.additive,
+            duration: entry.duration, fps: entry.fps, loop: !once && entry.mode !== 'single',
+            mirror: !once && entry.mode === 'mirror',
+            value: [0, rate, blend, options.visible ?? true]
+        };
+        const handle = timeline(slot, true);
+        owners.set(handle, index);
+        clips[index].push(handle);
+        runtimeClips[index].push(handle);
+        return handle;
+    }
     const overrides = data.layers.map(() => newObject(0, 'instanceoverride'));
     const textures = new Map();
+    // An opaque binding index identifies a pre-admitted texture. Only its
+    // clock crosses the worker boundary, never a filename or media buffer.
+    const videos = new Map();
+    function videoTimeline(slot) {
+        const duration = slot.videoDuration;
+        let events = [];
+        // Reserve 2^24 for a terminal sample (WallpaperVideoReader.Stopped).
+        // A repeating transport can also visit zero on every other frame.
+        const stopped = 1 << 24;
+        let seconds = 0, running = true, rate = 1, loop = true, epoch = 0, terminal = false;
+        function seek(time) {
+            if (time !== seconds) epoch = (epoch + 1) & (stopped - 1);
+            seconds = time;
+            terminal = false;
+        }
+        const handle = Object.freeze({
+            duration,
+            get rate() { return rate; },
+            set rate(n) { if (finite(n)) rate = clamp(n, 0, 16); },
+            get loop() { return loop; },
+            set loop(value) { loop = !!value; },
+            play() {
+                if (!running && seconds >= duration) seek(0);
+                terminal = false;
+                running = true;
+            },
+            pause() { running = false; },
+            stop() { running = false; seek(0); terminal = true; },
+            isPlaying() { return running; },
+            getCurrentTime() { return seconds; },
+            setCurrentTime(n) { if (finite(n)) seek(clamp(n, 0, duration)); },
+            addEndedCallback(callback) {
+                events = subscribeEnded(events, callback);
+            }
+        });
+        videos.set(slot.index, { handle, advance(dt) {
+            if (!running || !(dt > 0) || !rate) return;
+            seconds += dt * rate;
+            if (seconds + 1e-10 < duration) return;
+            const loops = loop ? Math.floor((seconds + 1e-10) / duration) : 1;
+            if (loop) seek(Math.max(0, seconds - loops * duration));
+            else { seconds = duration; running = false; terminal = true; }
+            const listeners = events, count = listeners.length;
+            if (!count) return;
+            for (let n = 0; n < loops; ++n) {
+                let delivered = false;
+                for (let i = 0; i < count; ++i) {
+                    const recipient = listeners[i];
+                    if (recipient.slot.destroyed || recipient.slot.failed) continue;
+                    if (eventBudget <= 0) { unsupported(2); return; }
+                    eventBudget--;
+                    delivered = true;
+                    invoke(recipient.slot, recipient.callback);
+                }
+                if (!delivered) break;
+            }
+        }});
+        slot.sample = () => new Vec2(seconds, terminal ? stopped : epoch);
+    }
+    function videoTexture(index) { return videos.get(index)?.handle ?? null; }
     function textureTimeline(slot) {
         const ends = slot.atlas, count = ends.length, duration = ends[count - 1];
         let seconds = 0, running = true, rate = 1;
@@ -556,7 +710,21 @@
         instanceColors.set(instance, sample);
         return sample;
     }
+    const modelMaterials = new Map();
     const layers = data.layers.map((layer, index) => {
+        if (layer.modelMaterials) {
+            const materials = new Map();
+            for (const [key, properties] of Object.entries(layer.modelMaterials)) {
+                const material = newObject(+key, '');
+                owners.set(material, index);
+                for (const [name, value] of Object.entries(properties)) {
+                    if (Object.hasOwn(material, name)) continue;
+                    field(material, name, Array.isArray(value) ? value.length : 1, value);
+                }
+                materials.set(+key, material);
+            }
+            modelMaterials.set(index, materials);
+        }
         const effects = layer.effects.map(fx => {
             const materials = fx.materials.map((material, i) => {
                 const object = newObject(i, material.name ?? '');
@@ -589,6 +757,9 @@
             getEffectCount() { return effects.length; },
             getAnimationLayer(i) { return find(clips[index], i); },
             getAnimationLayerCount() { return clips[index].length; },
+            createAnimationLayer(animation, config) { return createClip(index, animation, config, false); },
+            playSingleAnimation(animation, config) { return createClip(index, animation, config, true); },
+            destroyAnimationLayer(key) { return destroyClip(index, key); },
             getTextureAnimation() {
                 if (!textures.has(index) && layer.animatedTexture !== false) unsupported(2);
                 return textures.get(index) ?? null;
@@ -613,11 +784,11 @@
             },
             getTransformMatrix() { return worldMatrix(object); }
         });
-        // Only admitted image pixels or a bound hidden atlas prove that this
-        // is a non-video image. Keep unresolved sources visible in diagnostics.
+        // Keep unresolved sources visible in diagnostics. Admitted still
+        // images and atlases have no video controller and return null.
         if (layer.animatedTexture !== undefined) object.getVideoTexture = () => {
             if (layer.animatedTexture === null && !textures.has(index)) unsupported();
-            return null;
+            return videoTexture(layer.video);
         };
         for (const [key, value] of Object.entries(layer.fields)) {
             const width = Array.isArray(value) ? value.length : typeof value === 'boolean' ? 0 :
@@ -637,13 +808,17 @@
             if (sound) soundTransport(originals[i], sound, byId, parent);
         });
     }
+    function destroySlot(slot) {
+        if (slot.destroyed) return;
+        // Mark before dispatch. A destructor can remove its own parent.
+        slot.destroyed = true;
+        invoke(slot, 'destroy');
+    }
     function removeScripts(object) {
         removed.add(object);
         sounds.delete(object);
         for (const slot of scripts) {
-            if (slot.layerObject !== object || slot.destroyed) continue;
-            invoke(slot, 'destroy');
-            slot.destroyed = true;
+            if (slot.layerObject === object || slot.owner === object) destroySlot(slot);
         }
         for (const timer of timers)
             if (timer.slot.destroyed) timers.delete(timer);
@@ -669,18 +844,26 @@
         return () => new Vec3(epoch, state, requested);
     }
     const graph = createGraph(data, layers, output, field, () => current, unsupported, removeScripts,
-        particlePlayback, particleInstance);
-    const thisScene = Object.freeze({
+        particlePlayback, particleInstance, worldMatrix, videoTexture);
+    const sceneApi = {
         ...graph.api,
         getLayer(i) { return find(layers, i); },
         getLayerCount() { return layers.length; },
         enumerateLayers() { return layers.slice(); },
         getLayerIndex(layer) { return layers.indexOf(typeof layer === 'object' ? layer : find(layers, layer)); },
         getAnimation(name) { return findAnimation(null, name); }
-    });
+    };
     // General properties share one owner. They never contribute a layer to
     // enumeration, hit testing or the render order.
     const general = { ...data.general, getAnimation(key) { return findAnimation(this, key); } };
+    const cameras = createCameras(data.camera, layers, general, sceneApi, Vec3, field, worldMatrix, unsupported);
+    const thisScene = Object.freeze(sceneApi);
+    const cameraListeners = new Map();
+    function emitCameraEvent(camera, event) {
+        const listeners = cameraListeners.get(camera);
+        if (listeners) for (const slot of listeners) invoke(slot, 'cameraEvent', event, true);
+    }
+    const animationOffsets = data.layers.map(() => 0);
     for (const [index, slot] of bindings.entries()) {
         if (slot.width < 0) slot.textIndex = nextText++;
         slot.index = index;
@@ -688,6 +871,27 @@
         const effect = slot.effect >= 0 ? slot.layerObject.getEffect(slot.effect) : null;
         slot.owner = slot.layer === -1 ? general :
             slot.pass >= 0 ? effect?.getMaterial(slot.pass) : effect ?? slot.layerObject;
+        if (slot.meshPart !== undefined) slot.owner = modelMaterials.get(slot.layer)?.get(slot.meshPart);
+        if (slot.animationSlot) {
+            const order = animationOffsets[slot.layer]++;
+            slot.sample = () => {
+                const handle = runtimeClips[slot.layer][order];
+                if (!handle) return new Vec4();
+                const animation = clipInfo.get(handle);
+                const state = animation.sample();
+                status(slot, 32);
+                return new Vec4(state.x, animation.selected, state.z, state.w);
+            };
+            continue;
+        }
+        if (slot.cameraChannel !== undefined) {
+            slot.sample = () => cameras.sample(slot.cameraChannel);
+            continue;
+        }
+        if (slot.videoDuration !== undefined) {
+            videoTimeline(slot);
+            continue;
+        }
         if (slot.override) slot.owner = overrides[slot.layer];
         // The transport is projected before its optional scalar modules.
         // All three setters feed the same packed state sampled after update.
@@ -706,10 +910,11 @@
         }
         // A material's old label and its uniform name share the backing
         // accessor, including writes from another layer and timeline samples.
-        const alias = slot.pass >= 0 ? slot.alias : undefined;
+        const alias = slot.pass >= 0 || slot.meshPart !== undefined ? slot.alias : undefined;
         const key = alias && Object.hasOwn(slot.owner, alias) && !Object.hasOwn(slot.owner, slot.key)
             ? alias : slot.key;
-        if (slot.owner === general || !Object.hasOwn(slot.owner, key))
+        if (!Object.hasOwn(slot.owner, key) || slot.owner === general &&
+            !Object.getOwnPropertyDescriptor(general, key).get)
             field(slot.owner, key, slot.width, slot.value);
         if (alias) {
             // Keep the pass's exact two spellings and their editor labels.
@@ -801,9 +1006,14 @@
         function add(config, convert) {
             if (++count > 128 || typeof config.name !== 'string') throw new RangeError('Property limit.');
             const item = Object.hasOwn(settings, config.name) ? settings[config.name] : undefined;
-            if (item?.user && Object.hasOwn(userProperties, item.user)) {
+            const binding = item?.user;
+            if (convert === Boolean && typeof binding?.name === 'string' && typeof binding.condition === 'string' &&
+                Object.hasOwn(data.properties, binding.name) && data.properties[binding.name].type === 'combo') {
                 Object.defineProperty(result, config.name, { enumerable: true,
-                    get() { return convert(userProperties[item.user]); } });
+                    get() { return userProperties[binding.name] === binding.condition; } });
+            } else if (typeof binding === 'string' && Object.hasOwn(userProperties, binding)) {
+                Object.defineProperty(result, config.name, { enumerable: true,
+                    get() { return convert(userProperties[binding]); } });
             } else {
                 Object.defineProperty(result, config.name, { enumerable: true, writable: true,
                     value: convert(item?.value ?? item ?? config.value) });
@@ -822,6 +1032,7 @@
     }
     function schedule(callback, delay, repeat) {
         if (!started || !current || typeof callback !== 'function') throw new TypeError('Timer outside an event.');
+        if (current.destroyed) return noop;
         if (timers.size >= 256) throw new RangeError('Timer limit.');
         if (!finite(delay) || (repeat && delay <= 0)) return null;
         const timer = { callback, slot: current, delay: Math.max(0, delay), due: elapsed + Math.max(0, delay), repeat };
@@ -926,6 +1137,8 @@
     const globals = {
         engine, input, thisScene, Vec2, Vec3, Vec4, Mat3, Mat4, localStorage, Date: SceneDate, IScene: graph.IScene,
         IEngineAnimationOptions: tweens.options,
+        ICamera: cameras.ICamera, CameraEvent: cameras.CameraEvent,
+        ILightLayer: Object.freeze({ TYPE_POINT: 'lpoint', TYPE_SPOT: 'lspot', TYPE_TUBE: 'ltube', TYPE_DIRECTIONAL: 'ldirectional' }),
         ISoundLayer,
         AnimationEvent: Object.freeze({ LIFECYCLE_ENTER: 'enter', LIFECYCLE_EXIT: 'exit' }),
         MediaPlaybackEvent: Object.freeze({ PLAYBACK_STOPPED: 0, PLAYBACK_PLAYING: 1, PLAYBACK_PAUSED: 2 })
@@ -968,12 +1181,22 @@
         current = null;
         if (!module) { fail(slot, 1, error); return; }
         slot.module = module;
+        if (removed.has(slot.layerObject) || removed.has(slot.owner)) {
+            destroySlot(slot);
+            return;
+        }
         if (typeof module.animationEvent === 'function' && slot.layerObject) {
             let listeners = eventListeners.get(slot.layerObject);
             if (!listeners) eventListeners.set(slot.layerObject, listeners = []);
             listeners.push(slot);
         }
-        if (typeof module.cameraEvent === 'function') unsupported(2);
+        if (typeof module.cameraEvent === 'function') {
+            if (cameras.has?.(slot.layerObject)) {
+                let listeners = cameraListeners.get(slot.layerObject);
+                if (!listeners) cameraListeners.set(slot.layerObject, listeners = []);
+                listeners.push(slot);
+            } else unsupported(2);
+        }
         if (typeof module.mediaPropertiesChanged === 'function') slot.requests |= 1 | 32;
         if (typeof module.mediaThumbnailChanged === 'function') slot.requests |= 1 | 2;
         if (typeof module.mediaStatusChanged === 'function' || typeof module.mediaPropertiesChanged === 'function' ||
@@ -987,22 +1210,22 @@
         if (!slot.failed) scripts.push(slot);
     }
     function invoke(slot, event, arg, write = false) {
-        if (slot.failed || slot.destroyed) return;
+        if (slot.failed || slot.destroyed && event !== 'destroy') return;
         const previous = current;
         current = slot;
         try {
             const fn = typeof event === 'string' ? slot.module[event] : event;
             if (typeof fn !== 'function') return;
             status(slot, event === 'init' ? 2 : event === 'update' ? 4 : event === 'applyUserProperties' ? 8 : 16);
-            const value = event === 'animationEvent' ? fn(arg, slot.owner[slot.key]) :
+            const value = event === 'animationEvent' || event === 'cameraEvent' ? fn(arg, slot.owner[slot.key]) :
                 fn(write ? slot.owner[slot.key] : arg);
-            if (write && value !== undefined) slot.owner[slot.key] = value;
+            if (write && !slot.destroyed && value !== undefined) slot.owner[slot.key] = value;
         } catch (error) { fail(slot, 3, error); }
         finally { current = previous; }
     }
     let oldX, oldY, oldWidth, oldHeight, pressed = false, lastMedia, mediaEnabled;
     function pointer(slot) {
-        if (!slot.layerObject || !(frame[19] & 16)) return;
+        if (!slot.layerObject || slot.failed || slot.destroyed || !(frame[19] & 16)) return;
         const i = 2048 + 3 * slot.index;
         const over = frame[i] > 0;
         const uv = new Vec2(frame[i + 1], frame[i + 2]);
@@ -1032,19 +1255,20 @@
         }
         if (!frame[12]) {
             lastMedia = undefined;
-            if (scripts.some(s => Object.keys(s.module).some(k => k.startsWith('media')))) unsupported(8);
+            if (scripts.some(s => !s.destroyed && !s.failed && (s.requests & 1))) unsupported(8);
             return;
         }
         const state = frame[13], position = frame[14], duration = frame[15], revision = frame[16];
         const title = readText(20), artist = readText(276), albumTitle = readText(532);
         for (const slot of scripts) {
+            if (slot.destroyed || slot.failed) continue;
             if (lastMedia?.title !== title || lastMedia.artist !== artist || lastMedia.albumTitle !== albumTitle)
                 invoke(slot, 'mediaPropertiesChanged', { title, artist, albumTitle,
                     subTitle: '', contentType: '', albumArtist: '', genres: '' });
             if (lastMedia?.state !== state) invoke(slot, 'mediaPlaybackChanged', { state });
             if (lastMedia?.position !== position || lastMedia.duration !== duration)
                 invoke(slot, 'mediaTimelineChanged', { position, duration });
-            if (slot.module.mediaThumbnailChanged && lastMedia?.revision !== revision) {
+            if (!slot.destroyed && slot.module.mediaThumbnailChanged && lastMedia?.revision !== revision) {
                 const hasThumbnail = !!frame[17];
                 const color = i => hasThumbnail ? new Vec3(frame[i], frame[i + 1], frame[i + 2]) : new Vec3();
                 if (revision && !hasThumbnail) unsupported(16);
@@ -1059,6 +1283,10 @@
     function exportValue(slot) {
         const offset = 8 + 6 * slot.index;
         output[offset] = 0;
+        if (slot.localPose) {
+            if (!slot.poseWritten) return;
+            slot.poseWritten = false;
+        }
         // A failed visibility callback cannot invalidate another module's
         // play/seek/rate/blend changes on the same clip.
         if (slot.failed && !(slot.clip !== undefined && slot.sample)) return;
@@ -1083,6 +1311,7 @@
     function tick() {
         frameReady = true;
         eventBudget = 256;
+        for (const sampleLocal of localTimelines) sampleLocal();
         for (const advance of sounds.values()) advance(frame[1]);
         elapsed += frame[1] * 1000;
         for (const buffers of audio.values()) updateAudio(buffers);
@@ -1108,18 +1337,29 @@
         oldY = frame[9];
         pressed = frame[11] > 0;
         for (const slot of scripts) invoke(slot, 'update', null, true);
-        for (const animation of animations) animation.advance(frame[1]);
+        for (const video of videos.values()) video.advance(frame[1]);
+        // An ended callback may create its successor. Its clock begins at
+        // the transition, so it must not consume this same interval twice.
+        const count = animations.length;
+        for (let i = 0; i < count; ++i) animations[i].advance(frame[1]);
+        if (retiredClips) {
+            for (let i = animations.length - 1; i >= 0; --i)
+                if (removed.has(animations[i].handle)) animations.splice(i, 1);
+            retiredClips = false;
+        }
+        createdClips = 0;
         // Deleted layers, failed bindings and shorter values must not leave
         // old media metadata or property input in the next snapshot.
         characters.fill(0);
         graph.publish(writeText);
+        cameras.update?.(frame[1], emitCameraEvent);
         for (const slot of bindings) exportValue(slot);
         output[5] = 0;
         for (const slot of scripts)
             if (!slot.failed && !slot.destroyed) output[5] |= slot.requests;
     }
     function close() {
-        for (const slot of scripts) invoke(slot, 'destroy');
+        for (const slot of scripts) destroySlot(slot);
         timers.clear();
     }
     return [prepare, install, tick, close];

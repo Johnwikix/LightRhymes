@@ -12,5 +12,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../Service/WallpaperSceneDialectHlsl.cs;../../Service/WallpaperSceneDialectShader.cs" />
+    <Compile Include="../../Service/WallpaperSceneMeshShader.cs" />
   </ItemGroup>
 </Project>

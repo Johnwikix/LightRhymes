@@ -978,7 +978,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoBrowse.Content" xml:space="preserve"><value>ファイルを選択</value></data>
   <data name="VideoLibrary.Header" xml:space="preserve"><value>Wallpaper Engine ワークショップ</value></data>
   <data name="VideoRescan.Content" xml:space="preserve"><value>再スキャン</value></data>
-  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Video と Scene のみを表示し、どちらも無音です。Web には対応していません。Scene は 2D レイヤー、アニメーション、SceneScript に試験的に対応しています。実行中のシーンは必要に応じてメディア情報と音声スペクトルを読み取ります。クリックを受け取るのはロック解除中のウィジェットのみです。複雑なスクリプト、3D モデル、一部のエフェクトは再現できない場合があります。</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Video と Scene のみを表示し、どちらも無音です。Web やアプリのプロジェクトは実行しません。Scene は 2D レイヤー、3D モデル、動画テクスチャ、SceneScript に試験的に対応しています。一部のマテリアル、アニメーション、スクリプトは再現できない場合があります。実行中のシーンは必要に応じてメディア情報と音声スペクトルを読み取ります。クリックを受け取るのはロック解除中のウィジェットのみです。</value></data>
   <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>タイトルまたはワークショップ ID で検索</value></data>
   <data name="VideoAll.Content" xml:space="preserve"><value>すべて</value></data>
   <data name="VideoOnly.Content" xml:space="preserve"><value>動画</value></data>

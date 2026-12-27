@@ -22,6 +22,7 @@ internal sealed partial class WallpaperScenePackage : IDisposable
     private (string Path, WallpaperPixels Pixels)? _stream;
     internal bool BudgetExceeded { get; private set; }
     internal string ContainerVersion { get; private set; } = "loose";
+    internal bool IsPackage => _package != null;
 
     internal WallpaperScenePackage(string folder, string scene, CancellationToken cancellation)
     {

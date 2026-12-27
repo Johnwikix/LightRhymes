@@ -154,10 +154,12 @@ internal sealed partial record WallpaperScene
                 // lifetime and absence of overrides. Copy has no shader or draw state.
                 if (step.Kind == WallpaperOperationKind.Copy) continue;
                 operation = step.OperationIndex;
-                if (!SupportedState(step.Material) || !SupportedState(step.Override)) return null;
+                if (!SupportedState(step.Material) || !SupportedState(step.Override) ||
+                    !Empty(Field(step.Override, "usershadervalues"))) return null;
                 // A generic feedback texture holds shader data, even for RGBA8.
                 // Native color operators expect premultiplied image storage.
-                bool native = graph.Feedback.Length == 0 && SupportedRouting(graph, step) && SupportedInputs(step) &&
+                bool native = graph.Feedback.Length == 0 && Empty(Field(step.Material, "usershadervalues")) &&
+                    SupportedRouting(graph, step) && SupportedInputs(step) &&
                     SupportedOptions(step.Override, step.Shader) && SupportedOptions(step.Material, step.Shader, step.Override);
                 bool dynamicTexture = UserTexture(step) != null;
                 bool animated = dynamicTexture || Animated(step.Material) || Animated(step.Override);
@@ -166,13 +168,14 @@ internal sealed partial record WallpaperScene
                         "Dynamic texture unavailable. Using the declared static texture.", operation);
                 var compatibility = native ? InspectShader(step) : ShaderCompatibility.Incompatible;
                 nativeFallback &= native && compatibility != ShaderCompatibility.Incompatible;
-                if (dynamicTexture && (!native || compatibility == ShaderCompatibility.Incompatible))
+                if (dynamicTexture && step.LayerTexture == null && new EffectInputs(step).Texture(1) == null &&
+                    (!native || compatibility == ShaderCompatibility.Incompatible))
                 {
                     Report(effect, WallpaperSceneLimitations.Material, "Dynamic texture requires a native binding.", operation);
                     return null;
                 }
                 if (nativeOnly && (!native || compatibility == ShaderCompatibility.Incompatible)) return null;
-                if (!nativeOnly && animated && !dynamicTexture &&
+                if (!nativeOnly && animated &&
                     (!native || compatibility == ShaderCompatibility.Incompatible ||
                      !NativeTimeline(step.Material, step.Shader) || !NativeTimeline(step.Override, step.Shader)))
                 {
@@ -352,7 +355,11 @@ internal sealed partial record WallpaperScene
             if (Empty(bindings)) bindings = material;
             else if (!Empty(material)) throw new NotSupportedException();
             if (Empty(bindings)) return null;
-            if (step.Shader is not ("effects/blend" or "effects/blendgradient") || step.Inputs.Length != 1 ||
+            // The static image in slot 1 belongs to the material, including
+            // packaged blend variants. Never treat a user property or system
+            // binding name as an asset name.
+            var shader = step.Shader.AsSpan(step.Shader.LastIndexOf('/') + 1);
+            if (!(shader is "blend" or "blendgradient") || step.Inputs.Length != 1 ||
                 bindings.ValueKind != JsonValueKind.Array || bindings.GetArrayLength() != 2 ||
                 bindings[0].ValueKind != JsonValueKind.Null)
                 throw new NotSupportedException();
@@ -375,8 +382,7 @@ internal sealed partial record WallpaperScene
 
         private static bool SupportedState(JsonElement source) =>
             State(source, "blending", "normal") && State(source, "cullmode", "nocull") &&
-            State(source, "depthtest", "disabled") && State(source, "depthwrite", "disabled") &&
-            Empty(Field(source, "usershadervalues"));
+            State(source, "depthtest", "disabled") && State(source, "depthwrite", "disabled");
 
         private static bool State(JsonElement source, string name, string expected)
         {

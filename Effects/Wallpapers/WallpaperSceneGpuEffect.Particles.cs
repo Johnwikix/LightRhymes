@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Numerics;
 using WinExSpectrumTest.Service;
 
@@ -28,10 +29,18 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             internal Vector2 Tilt, TiltSpeed;
         }
 
+        // No death queue, velocity integration or per-frame pool compaction.
+        // Keep the birth pose even for points outside the current viewport.
+        private readonly record struct StationarySprite(Vector3 Position, Vector3 Color, Vector2 Tilt,
+            float Width, float Alpha, float Rotation, float Random, Vector2 InitialWave);
+        private readonly StationarySprite[]? _stationary;
+
         private double _focalLength;
+        internal float CanvasDistance => (float)_focalLength;
         private Vector2 _cameraShift;
         internal void SetCameraShift(Vector2 shift) => _cameraShift = new(shift.X, -shift.Y);
-        internal void SetProjection(double verticalSpan) => _focalLength = verticalSpan * _projectionScale;
+        internal void SetProjection(double verticalSpan, double overrideScale = 0) =>
+            _focalLength = verticalSpan * (_projectionScale > 0 && overrideScale > 0 ? overrideScale : _projectionScale);
 
         // Rope edges are already positioned in world space before this divide.
         private double Project(float z)
@@ -67,13 +76,21 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         {
             First = first;
             _seed = unchecked((uint)(index + 1) * 2654435761u);
-            _pool = new Sprite[config.Count];
+            if (config.StationaryCount > 0)
+            {
+                if (dynamicRate || config.Parent >= 0 || !config.StationaryBurst ||
+                    config.StationaryCount > Math.Min(config.Burst, 2 * config.Count) ||
+                    sizeof(StationarySprite) * 2 > sizeof(Sprite)) throw new InvalidDataException();
+                _pool = [];
+                _stationary = new StationarySprite[config.StationaryCount];
+            }
+            else _pool = new Sprite[config.Count];
             _dynamicRate = dynamicRate;
             _originZ = (float)config.OriginZ;
             _scaleZ = (float)config.ScaleZ;
             _tilt = config.Tilt;
             _projectionScale = config.FocalScale;
-            if (config.Parent < 0 && (dynamicRate || config.EmitEveryFrame ||
+            if (_stationary == null && config.Parent < 0 && (dynamicRate || config.LimitOnePerFrame ||
                 config.Count < config.Burst + Math.Ceiling(config.Rate * config.Controls.Count * config.Lifetime.Y)))
                 _deaths = new(config.Count);
             // Keep atlas metadata but release the original CPU pixel array after initialization.
@@ -182,6 +199,23 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
 
         private void Advance(double now, Vector3 cursor, double rateMultiplier)
         {
+            if (_stationary != null)
+            {
+                if (now >= _config.Lifetime.Y) _active = 0;
+                else if (_active == 0 && now > 0)
+                {
+                    for (int i = 0; i < _stationary.Length; i++)
+                    {
+                        var s = Create(i, 0);
+                        if (WorldSpace) PlaceInWorld(ref s);
+                        var initial = _config.OscillatePosition is { } wave ? PositionWave(wave, 0, s.Random) : default;
+                        _stationary[i] = new(s.Position, s.Color, s.Tilt, s.Width, s.Alpha, s.Rotation, s.Random, initial);
+                    }
+                    _active = _stationary.Length;
+                }
+                _lastTime = now;
+                return;
+            }
             if (now <= _lastTime)
             {
                 if (_pendingEmission > 0) EmitRequested(now);
@@ -257,16 +291,17 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             double previous = _emissions;
             _emissions = _dynamicRate ? previous + (now - _lastTime) * rate : now * rate;
             long newest = (long)Math.Floor(_emissions);
-            bool force = _config.EmitEveryFrame && rate > 0 && newest == (long)Math.Floor(previous);
             long oldest = Math.Max((long)Math.Floor(previous), newest - WallpaperScene.ParticleBirthLimit(_pool.Length));
             if (_deaths == null) oldest = Math.Max(oldest, (long)Math.Floor(Math.Max(0, first - _eventWindow) * rate));
-            if (force) newest++;
+            // Bit 1 limits the continuous stream only. The startup burst above
+            // remains intact, and a slow emitter may skip a frame entirely.
+            if (_config.LimitOnePerFrame) oldest = Math.Max(oldest, newest - 1);
             for (long emission = oldest; emission < newest; emission++)
             {
-                double birth = force ? now : _dynamicRate
+                double birth = _dynamicRate
                     ? _lastTime + (emission + 1 - previous) / rate
                     : (emission + 1) / rate;
-                long sequence = _config.EmitEveryFrame ? _lastBirth++ : emission + _config.Burst;
+                long sequence = _config.LimitOnePerFrame ? _lastBirth++ + _config.Burst : emission + _config.Burst;
                 // Test the cap at the time of birth, not at the end of the current frame.
                 // An expired particle can still have prevented a birth between two render calls.
                 if (_deaths != null)
@@ -339,6 +374,16 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             return Range(wave.Scale, random * (.5f + .5f * MathF.Sin(t)));
         }
 
+        // X and Z share one phase. The Y time offset is randomized before
+        // frequency scaling. Evaluate directly from age to avoid drift or a
+        // replay loop after a pause, even at high frequencies and long lives.
+        private static Vector2 PositionWave(in ParticleOscillation wave, double age, float random)
+        {
+            double t = age + Range(wave.Phase, random);
+            double frequency = Range(wave.Frequency, random);
+            return new((float)Math.Sin(t * frequency), (float)Math.Sin((t + Math.Tau * random) * frequency));
+        }
+
         private void Frames(WallpaperAtlas? atlas, float age, float fraction, float random,
             out Vector4 current, out Vector4 next, out float blend)
         {
@@ -363,6 +408,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             _controls = controls;
             // Playback rate advances the entire simulation. Emission count
             // integrates over that clock, and changing either never rewinds it.
+            // A new epoch explicitly resets both clocks in Restart.
+            elapsed = Math.Max(elapsed, _elapsed);
             double seconds = _parent?._lastTime ??
                 (controls.Rate == 1 && _lastTime == _elapsed + p.StartTime
                     ? elapsed + p.StartTime
@@ -374,9 +421,22 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 return WriteRope(buffer, seconds, clipX, clipY, opacity, ref budget);
             double aspect = (double)(layer.Atlas?.Height ?? layer.PixelHeight) / (layer.Atlas?.Width ?? layer.PixelWidth);
             int visible = 0;
-            for (int i = 0; i < _active; i++)
+            Sprite point = default;
+            point.Life = p.Lifetime.Y;
+            for (int i = 0; i < _active && visible < p.Count; i++)
             {
-                ref readonly var sprite = ref _pool[i];
+                if (_stationary != null)
+                {
+                    ref readonly var sample = ref _stationary[i];
+                    point.Position = sample.Position;
+                    point.Color = sample.Color;
+                    point.Tilt = sample.Tilt;
+                    point.Width = sample.Width;
+                    point.Alpha = sample.Alpha;
+                    point.Rotation = sample.Rotation;
+                    point.Random = sample.Random;
+                }
+                ref readonly var sprite = ref (_stationary == null ? ref _pool[i] : ref point);
                 float age = (float)(seconds - sprite.Birth);
                 float fraction = age / sprite.Life;
                 double fade = fraction < p.FadeIn ? fraction / p.FadeIn :
@@ -393,11 +453,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 Vector3 position = sprite.Position;
                 if (p.OscillatePosition is { } wave)
                 {
-                    float frequency = Range(wave.Frequency, sprite.Random);
-                    float phase = Range(wave.Phase, sprite.Random) * frequency;
-                    var (u, v) = MathF.SinCos(phase + age * frequency);
-                    var (u0, v0) = MathF.SinCos(phase);
-                    position += new Vector3(u - u0, v - v0, u0 - u) * wave.Mask * Range(wave.Scale, sprite.Random);
+                    Vector2 initial = _stationary == null ? PositionWave(wave, 0, sprite.Random) : _stationary[i].InitialWave;
+                    var delta = PositionWave(wave, seconds - sprite.Birth, sprite.Random) - initial;
+                    position += new Vector3(delta, delta.X) * wave.Mask * Range(wave.Scale, sprite.Random);
                 }
                 if (!ProjectSprite(sprite, position, size, aspect, clipX, -clipY, out var instance, ref budget)) continue;
                 Vector3 color = sprite.Color;

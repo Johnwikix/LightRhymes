@@ -21,6 +21,11 @@ internal sealed partial class WallpaperDialectReader
             !_directions.Contains(symbol),
             "matrix name");
         Eat("=");
+        if (_mesh && _vertex && _meshHeader && Match("BuildTangentSpace"))
+        {
+            TangentSpace(symbol);
+            return;
+        }
         if (Match("CAST3X3"))
         {
             const string inverse = "g_EffectTextureProjectionMatrixInverse";

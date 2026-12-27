@@ -978,7 +978,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoBrowse.Content" xml:space="preserve"><value>Datei wählen</value></data>
   <data name="VideoLibrary.Header" xml:space="preserve"><value>Wallpaper Engine Workshop</value></data>
   <data name="VideoRescan.Content" xml:space="preserve"><value>Neu suchen</value></data>
-  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Nur Video und Scene werden angezeigt, beide ohne Ton. Web wird nicht unterstützt. Scene unterstützt 2D-Ebenen, Animationen und SceneScript experimentell. Aktive Szenen können bei Bedarf Medienmetadaten und das Audiospektrum lesen. Nur entsperrte Widgets empfangen Klicks. Komplexe Skripte, 3D-Modelle und manche Effekte können fehlen oder abweichen.</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Nur Video und Scene werden angezeigt, beide ohne Ton. Web- und Anwendungsprojekte werden nicht ausgeführt. Scene unterstützt 2D-Ebenen, 3D-Modelle, Videotexturen und SceneScript experimentell. Manche Materialien, Animationen oder Skripte können fehlen oder abweichen. Aktive Szenen können bei Bedarf Medienmetadaten und das Audiospektrum lesen. Nur entsperrte Widgets empfangen Klicks.</value></data>
   <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>Titel oder Workshop-ID suchen</value></data>
   <data name="VideoAll.Content" xml:space="preserve"><value>Alle Typen</value></data>
   <data name="VideoOnly.Content" xml:space="preserve"><value>Videos</value></data>

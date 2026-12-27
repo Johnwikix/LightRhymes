@@ -55,13 +55,13 @@ internal sealed partial record WallpaperScene
     {
         private double _zoom = 1;
 
-        private WallpaperParallax? ReadParallax(JsonElement root, JsonElement general, JsonElement projection)
+        private WallpaperParallax? ReadParallax(JsonElement root, JsonElement general)
         {
             double zoom = Number(Field(general, "zoom"), 1);
             // Orthographic scenes without a path reset the editor's eye/center/up
             // when loading. The scene-wide zoom is a separate runtime setting.
             var paths = Field(Field(root, "camera"), "paths");
-            if (!(zoom is >= .01 and <= 100) || Enabled(projection, "auto") ||
+            if (!(zoom is >= .01 and <= 100) ||
                 paths.ValueKind == JsonValueKind.Array && paths.GetArrayLength() != 0)
             {
                 _limitations |= WallpaperSceneLimitations.Camera;

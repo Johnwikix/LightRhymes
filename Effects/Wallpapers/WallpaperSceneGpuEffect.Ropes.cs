@@ -244,16 +244,21 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
 
         private Vector4 Edge(Vector3 point, Vector2 width, Vector2 scaleToClip)
         {
+            var axis = new Vector3(width, 0);
             if (!WorldSpace)
             {
                 point = Vector3.Transform(point, _model);
-                var normal = Vector3.TransformNormal(new Vector3(width, 0), _model);
-                width = new(normal.X, normal.Y);
+                axis = Vector3.TransformNormal(axis, _model);
+            }
+            if (_transformCanvas)
+            {
+                point = ToCamera(point);
+                axis = Vector3.TransformNormal(axis, _view.View);
             }
             float scale = (float)Project(point.Z);
             if (scale <= 0) return new(float.NaN);
             var center = (new Vector2(point.X, point.Y) + _cameraShift) * scaleToClip;
-            var offset = width * scaleToClip;
+            var offset = new Vector2(axis.X, axis.Y) * scaleToClip;
             return new Vector4(center, offset.X, offset.Y) * scale;
         }
 

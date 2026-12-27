@@ -12,9 +12,37 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         // motion outside the model so a world-space emission never bakes in parallax.
         private Matrix4x4 _model = Matrix4x4.Identity;
         private Matrix4x4 _inverse = Matrix4x4.Identity;
+        private Matrix4x4? _world;
+        private WallpaperSceneCamera _view;
+        private Vector3 _canvasOrigin;
+        private Vector3 _viewOffset;
+        private bool _worldCamera;
+        private bool _transformCanvas;
         private Vector3 _right, _up, _forward;
         private ParticleVortex? _vortex;
         private bool WorldSpace => (_config.Flags & 1) != 0;
+
+        internal void SetSceneCamera(in WallpaperSceneCamera camera, in WallpaperSceneCamera overrideCamera,
+            int width, int height, bool transformCanvas)
+        {
+            _worldCamera = camera.IsPerspective;
+            _transformCanvas = transformCanvas && !_worldCamera;
+            _view = _transformCanvas && _focalLength > 0 ? overrideCamera : camera;
+            var origin = new Vector3(width * .5f, height * .5f, 0);
+            _canvasOrigin = _worldCamera ? origin : default;
+            if (_transformCanvas)
+                _viewOffset = origin - _view.CameraPosition;
+        }
+
+        private Vector3 ToCamera(Vector3 center)
+        {
+            // Canvas particles use centered XY and divide by (1 - z / focal).
+            // Subtract the actual eye before rotation. Only the depth encoding
+            // needs the reference distance added back in view space.
+            var point = Vector3.TransformNormal(center + _viewOffset, _view.View);
+            point.Z += (float)_focalLength;
+            return point;
+        }
 
         // Like X/Y, the emitter's remaining local axes are frame state. Keep
         // them separate from camera perspective and already born world points.
@@ -25,6 +53,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             _originZ = (float)pose.Z;
             _scaleZ = (float)pose.ScaleZ;
             _tilt = pose.Tilt;
+            _world = pose.World;
             return true;
         }
 
@@ -35,11 +64,18 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             var turn = new Matrix4x4(c, -s, 0, 0, s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
             turn.M21 += (float)layer.Shear * c;
             turn.M22 -= (float)layer.Shear * s;
-            var model = Matrix4x4.CreateScale((float)layer.Width, (float)layer.Height, _scaleZ);
-            if (_tilt != default)
-                model *= Matrix4x4.CreateRotationX(_tilt.X) * Matrix4x4.CreateRotationY(_tilt.Y);
-            model *= turn;
-            model.Translation = new((float)x - _cameraShift.X, (float)-y - _cameraShift.Y, _originZ);
+            Matrix4x4 model;
+            if (_world is { } world)
+                model = world;
+            else
+            {
+                model = Matrix4x4.CreateScale((float)layer.Width, (float)layer.Height, _scaleZ);
+                if (_tilt != default)
+                    model *= Matrix4x4.CreateRotationX(_tilt.X) * Matrix4x4.CreateRotationY(_tilt.Y);
+                model *= turn;
+            }
+            if (!_worldCamera || !_world.HasValue)
+                model.Translation = new Vector3((float)x - _cameraShift.X, (float)-y - _cameraShift.Y, _originZ) + _canvasOrigin;
             _model = model;
             _vortex = p.Vortex;
             if (_vortex is { } vortex && WorldSpace)
@@ -58,7 +94,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             if (WorldSpace) model = Matrix4x4.Identity;
             var axis = p.Axis;
             var up = Vector3.UnitY;
-            var forward = Vector3.UnitZ;
+            var forward = _worldCamera ? -_view.Forward : Vector3.UnitZ;
             switch (p.Orientation)
             {
                 case ParticleOrientation.Fixed:
@@ -77,7 +113,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     forward = Vector3.Cross(lateral, up);
                     break;
                 default:
-                    if (!p.LockOrientation)
+                    if (_worldCamera)
+                    {
+                        var view = _view.View;
+                        up = new(view.M12, view.M22, view.M32);
+                    }
+                    else if (!p.LockOrientation)
                     {
                         up = Vector3.TransformNormal(up, model);
                         up.Z = 0;
@@ -136,7 +177,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 float speed = sprite.Velocity.Length();
                 if (!(speed > 1e-6f)) return false;
                 up = sprite.Velocity / speed;
-                var eye = _focalLength == 0 ? -Vector3.UnitZ : center - new Vector3(0, 0, (float)_focalLength);
+                var eye = _worldCamera ? center - _view.CameraPosition :
+                    _transformCanvas ? (_focalLength > 0 ? center + _viewOffset : _view.Forward) :
+                    _focalLength == 0 ? -Vector3.UnitZ : center - new Vector3(0, 0, (float)_focalLength);
                 if (!WorldSpace) eye = Vector3.TransformNormal(eye, _inverse);
                 right = UnitOr(Vector3.Cross(eye, up), Vector3.Zero);
                 aspect *= Math.Min(speed * p.TrailLength, p.TrailMaxLength);
@@ -146,6 +189,20 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             {
                 right = Vector3.TransformNormal(right, _model);
                 up = Vector3.TransformNormal(up, _model);
+            }
+            if (_worldCamera)
+            {
+                center = Vector3.Transform(center, _view.View);
+                right = Vector3.TransformNormal(right, _view.View);
+                up = Vector3.TransformNormal(up, _view.View);
+                clipX = _view.Projection.M11;
+                clipY = _view.Projection.M22;
+            }
+            else if (_transformCanvas)
+            {
+                center = ToCamera(center);
+                right = Vector3.TransformNormal(right, _view.View);
+                up = Vector3.TransformNormal(up, _view.View);
             }
             if (p.Refract)
             {
@@ -158,7 +215,17 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             double ax = a.X * clipX, bx = b.X * clipX, x = center.X * clipX;
             double ay = a.Y * clipY, by = b.Y * clipY, y = center.Y * clipY;
             double w = 1, aw = 0, bw = 0, nearest = 1, farthest = 1;
-            if (_focalLength > 0)
+            if (_worldCamera)
+            {
+                w = -center.Z;
+                aw = -a.Z;
+                bw = -b.Z;
+                double extent = .5 * (Math.Abs(aw) + Math.Abs(bw));
+                nearest = Math.Max(_view.Near, w - extent);
+                farthest = Math.Min(_view.Far, w + extent);
+                if (!(nearest <= farthest)) return false;
+            }
+            else if (_focalLength > 0)
             {
                 w = 1 - center.Z / _focalLength;
                 aw = -a.Z / _focalLength;
@@ -167,6 +234,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 nearest = Math.Max(5 / _focalLength, w - extent);
                 farthest = Math.Min(Math.Max(15000, _focalLength + 1000) / _focalLength, w + extent);
                 if (!(nearest <= farthest)) return false;
+            }
+            else if (_view.Far > 0)
+            {
+                double distance = -center.Z;
+                double extent = .5 * (Math.Abs(a.Z) + Math.Abs(b.Z));
+                if (distance + extent < _view.Near || distance - extent > _view.Far) return false;
             }
             if (Math.Abs(x) > farthest + .5 * (Math.Abs(ax) + Math.Abs(bx)) ||
                 Math.Abs(y) > farthest + .5 * (Math.Abs(ay) + Math.Abs(by))) return false;
@@ -181,7 +254,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             budget -= area;
             instance.X = new((float)ax, (float)bx, (float)x, 0);
             instance.Y = new((float)ay, (float)by, (float)y, 0);
-            instance.Projection = new(a.Z, b.Z, center.Z, (float)_focalLength);
+            instance.Projection = new(a.Z, b.Z, center.Z, _worldCamera ? -1 : (float)_focalLength);
             return true;
         }
     }

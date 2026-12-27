@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using WinExSpectrumTest.Service;
+using WinExSpectrumTest.Effects.Wallpapers;
 
 namespace WinExSpectrumTest.Rendering;
 
@@ -13,47 +14,152 @@ internal static partial class ShaderCompiler
 {
     internal const string DialectEntry = "DialectPS";
     internal const string DialectVertex = """
-        cbuffer Layer : register(b0) { float4 rowX, rowY; };
-        struct Vertex { float4 position : SV_Position; float2 uv : TEXCOORD0; };
+        cbuffer Layer : register(b0) { float4 rowX, rowY, parameters[6], rowZ, rowW; };
+        struct Vertex { float4 position : SV_Position; float2 uv : TEXCOORD0; float2 clipZW : SV_ClipDistance0; };
         Vertex DialectVS(uint id : SV_VertexID)
         {
             Vertex output;
             output.uv = float2(id & 1, id >> 1);
             float3 local = float3(output.uv - 0.5, 1);
-            output.position = float4(dot(rowX.xyz, local), dot(rowY.xyz, local), 0, 1);
+            output.position = float4(dot(rowX.xyz, local), dot(rowY.xyz, local),
+                dot(rowZ.xyz, local), dot(rowW.xyz, local));
+            float w = output.position.w;
+            output.clipZW = rowW.w > 0 ? float2(w - (rowZ.w < 0 ? 5 : rowZ.w), rowW.w - w)
+                : float2(output.position.z, w - output.position.z);
             return output;
         }
         """;
     internal const string DialectProfile = "ps_6_0";
-    internal const int DialectVersion = 6;
-    internal const int DialectRootVectors = 10;
+    internal const int DialectVersion = 8;
+    internal const int MeshDialectVersion = 0x4D530001;
+    internal const int LitImageVersion = 0x4C490002;
+    internal const int CanvasDepthVersion = 0x43440002;
+    internal const int DialectRootVectors = 13;
     internal const int DialectHeader = 64;
     internal const int DialectCapacity = 256 * 1024;
     internal const int DialectUniformSize = 1024;
     internal static int DialectGeneration = 0;
 
-    internal static string DialectIdentity() => DialectSource(
-        [new(WallpaperOpcode.UV), new(WallpaperOpcode.Sample, 0)], 0, 1, 1);
+    internal static int ProtocolVersion(WallpaperDialectStage stage) => stage switch
+    {
+        WallpaperDialectStage.Image => DialectVersion,
+        WallpaperDialectStage.LitImage => LitImageVersion,
+        WallpaperDialectStage.CanvasImage or WallpaperDialectStage.CanvasMeshPixel => CanvasDepthVersion,
+        WallpaperDialectStage.MeshVertex or WallpaperDialectStage.MeshPixel => MeshDialectVersion,
+        _ => throw new InvalidDataException()
+    };
 
-    internal static string DialectSource(WallpaperInstruction[] ops, int constants, int textures, int samples) =>
-        Prelude + WallpaperDialectHlsl.Emit(ops, constants, textures, samples) + Epilogue;
+    internal static string DialectIdentity(WallpaperDialectStage stage = WallpaperDialectStage.Image) => DialectSource(
+        [new(WallpaperOpcode.UV), new(WallpaperOpcode.Sample, 0)], 0, 1, 1, stage);
 
-    internal static byte[] DialectFingerprint(string source) =>
-        SHA256.HashData(Encoding.UTF8.GetBytes("wallpaper/6/dxc-1.9.2609.5/-O3/-Gis/-HV2021/" +
-            DialectEntry + "/" + DialectProfile + "\n" + source));
+    internal static string DialectSource(WallpaperInstruction[] ops, int constants, int textures, int samples,
+        WallpaperDialectStage stage = WallpaperDialectStage.Image)
+    {
+        bool lit = stage == WallpaperDialectStage.LitImage;
+        if (lit && !WallpaperDialectHlsl.CanLightInput(ops)) throw new InvalidDataException();
+        var language = stage switch
+        {
+            WallpaperDialectStage.LitImage or WallpaperDialectStage.CanvasImage => WallpaperDialectStage.Image,
+            WallpaperDialectStage.CanvasMeshPixel => WallpaperDialectStage.MeshPixel,
+            _ => stage
+        };
+        string body = WallpaperDialectHlsl.Emit(ops, constants, textures, samples, language);
+        return stage switch
+        {
+            WallpaperDialectStage.Image => Prelude + ImageFunctions + PlainRead + SecondaryReads + body + Epilogue,
+            WallpaperDialectStage.LitImage => Prelude + LightCoordinates + ImageFunctions + LitRead + SecondaryReads + body + Epilogue,
+            WallpaperDialectStage.MeshVertex => WallpaperMeshShaderSource.ModelVertexSource(body),
+            WallpaperDialectStage.MeshPixel => WallpaperMeshShaderSource.ModelPixelSource(body),
+            WallpaperDialectStage.CanvasImage => Prelude + ImageFunctions + PlainRead + SecondaryReads + body +
+                Epilogue + CanvasDepthCode + CanvasImagePixel,
+            WallpaperDialectStage.CanvasMeshPixel => WallpaperMeshShaderSource.ModelPixelSource(body) +
+                CanvasDepthCode + CanvasMeshPixel,
+            _ => throw new InvalidDataException()
+        };
+    }
+
+    internal static (string Entry, string Profile) DialectTarget(WallpaperDialectStage stage) => stage switch
+    {
+        WallpaperDialectStage.Image or WallpaperDialectStage.LitImage => (DialectEntry, DialectProfile),
+        WallpaperDialectStage.MeshVertex => ("MeshVS", "vs_6_0"),
+        WallpaperDialectStage.MeshPixel => ("MeshPS", "ps_6_0"),
+        WallpaperDialectStage.CanvasImage => ("CanvasDialectPS", DialectProfile),
+        WallpaperDialectStage.CanvasMeshPixel => ("CanvasMeshPS", DialectProfile),
+        _ => throw new InvalidDataException()
+    };
+
+    internal static byte[] DialectFingerprint(string source, WallpaperDialectStage stage = WallpaperDialectStage.Image)
+    {
+        var (entry, profile) = DialectTarget(stage);
+        string prefix = stage switch
+        {
+            WallpaperDialectStage.Image => "wallpaper/8",
+            WallpaperDialectStage.LitImage => "wallpaper/lit-image/2",
+            WallpaperDialectStage.CanvasImage => "wallpaper/canvas-image/2",
+            WallpaperDialectStage.CanvasMeshPixel => "wallpaper/canvas-mesh/2",
+            _ => "wallpaper/mesh/1"
+        };
+        return SHA256.HashData(Encoding.UTF8.GetBytes(prefix + "/dxc-1.9.2609.5/-O3/-Gis/-HV2021/" +
+            entry + "/" + profile + "\n" + source));
+    }
 
     // A fixed anonymous section is the entire protocol. Both sides reconstruct
     // the source independently, including the ABI version and compiler flags.
-    internal static string ReadDialectRequest(ReadOnlySpan<byte> packet)
+    internal static string ReadDialectRequest(ReadOnlySpan<byte> packet) => ReadDialectRequest(packet, out _);
+
+    internal static string ReadDialectRequest(ReadOnlySpan<byte> packet, out WallpaperDialectStage stage)
     {
+        if (packet.Length < DialectHeader) throw new InvalidDataException();
         var fields = MemoryMarshal.Cast<byte, int>(packet[..32]);
-        if (fields[0] != DialectVersion || fields[1] is <= 0 or > WallpaperDialectHlsl.MaxInstructions ||
-            fields[5] != 0 || fields[6] != 0 || fields[7] != 0) throw new InvalidDataException();
-        var ops = MemoryMarshal.Cast<byte, WallpaperInstruction>(packet[DialectHeader..])[..fields[1]].ToArray();
-        string source = DialectSource(ops, fields[2], fields[3], fields[4]);
-        if (!packet[32..DialectHeader].SequenceEqual(DialectFingerprint(source))) throw new InvalidDataException();
+        stage = (WallpaperDialectStage)fields[6];
+        if (fields[0] != ProtocolVersion(stage) ||
+            fields[1] <= 0 || fields[1] > (stage == WallpaperDialectStage.MeshVertex
+                ? WallpaperDialectHlsl.MaxVertexInstructions : WallpaperDialectHlsl.MaxInstructions) ||
+            fields[5] != 0 || fields[7] != 0) throw new InvalidDataException();
+        var instructions = MemoryMarshal.Cast<byte, WallpaperInstruction>(packet[DialectHeader..]);
+        if (instructions.Length < fields[1]) throw new InvalidDataException();
+        string source = DialectSource(instructions[..fields[1]].ToArray(), fields[2], fields[3], fields[4], stage);
+        if (!packet[32..DialectHeader].SequenceEqual(DialectFingerprint(source, stage))) throw new InvalidDataException();
         return source;
     }
+
+    internal static string CanvasMeshIdentity() =>
+        WallpaperMeshShaderSource.PixelIdentity() + CanvasDepthCode + CanvasMeshPixel;
+
+    // Keep per-camera clipping, XY and perspective interpolation intact. In
+    // D3D pixel shaders SV_Position.w is the interpolated clip W for perspective
+    // primitives. Measure from the same (possibly rotated) canvas as the
+    // orthographic eye, whose clip interval is -2000..2000. Reserve the
+    // middle half of the D32 range for this interval. Perspective surfaces
+    // can extend past either end. Use a smooth monotone continuation there
+    // to keep them ordered without losing precision near the canvas.
+    internal const string CanvasDepthCode = "\n" + """
+        float CanvasDepth(float4 position, float focal)
+        {
+            if (focal <= 0) return 0.25 + 0.5 * position.z;
+            float d = (position.w - focal) / 2000;
+            if (abs(d) <= 1) return 0.5 + 0.25 * d;
+            float tail = 0.25 / abs(d);
+            return d < 0 ? tail : 1 - tail;
+        }
+        """ + "\n";
+
+    private const string CanvasImagePixel = """
+        float4 CanvasDialectPS(float4 position : SV_Position, float2 uv : TEXCOORD0,
+            out float depth : SV_Depth) : SV_Target
+        {
+            depth = CanvasDepth(position, -rowZ.w);
+            return DialectPS(position, uv);
+        }
+        """;
+
+    private const string CanvasMeshPixel = """
+        float4 CanvasMeshPS(MeshVaryings input, out float depth : SV_Depth) : SV_Target
+        {
+            depth = CanvasDepth(input.position, padding);
+            return MeshPS(input);
+        }
+        """;
 
     private const string Prelude = """
         cbuffer Layer : register(b0)
@@ -68,13 +174,19 @@ internal static partial class ShaderCompiler
             float2 parallax;
             float reserved;
             float4 frame;
-            float4 inverseX, inverseY;
+            float4 rowZ, rowW;
+            float4 inverseX, inverseY, inverseW;
         };
         cbuffer Uniforms : register(b1)
         {
             float4 Constants[48];
             float4 resolution0, resolution1, resolution2, resolution3;
             float4 crop[4];
+        """ + "\n";
+
+    private const string LightCoordinates = "    float4 lightOrigin, lightX, lightY, sourceTint;\n";
+
+    private const string ImageFunctions = """
         };
         Texture2D<float4> tex0 : register(t0);
         Texture2D<float4> tex1 : register(t1);
@@ -85,7 +197,25 @@ internal static partial class ShaderCompiler
 
         float4 ProjectLayer(float4 clip)
         {
-            return float4(dot(inverseX, clip), dot(inverseY, clip), 0, clip.w);
+            return float4(dot(inverseX, clip), dot(inverseY, clip), 0, dot(inverseW, clip));
+        }
+
+        float2 ProjectCorner(float2 corner)
+        {
+            float3 p = float3(corner - 0.5, 1);
+            return float2(dot(rowX.xyz, p), dot(rowY.xyz, p)) / dot(rowW.xyz, p);
+        }
+
+        // Divide at the four strip vertices, then interpolate by the same
+        // perspective-correct weights as the unit quad's texture coordinates.
+        float2 ProjectedXY(float2 uv)
+        {
+            bool upper = uv.x + uv.y > 1;
+            float2 a = ProjectCorner(float2(1, 0));
+            float2 b = ProjectCorner(float2(0, 1));
+            float2 c = ProjectCorner(upper ? float2(1, 1) : float2(0, 0));
+            float2 w = upper ? 1 - uv.yx : uv;
+            return c + w.x * (a - c) + w.y * (b - c);
         }
 
         // Hue and saturation in [0,1]. Derive hue from the dominant
@@ -151,7 +281,27 @@ internal static partial class ShaderCompiler
             if ((rawMask & bit) != 0) return p;
             return float4(p.rgb / max(p.a, 1e-6), p.a);
         }
-        float4 Sample0(float2 uv) { return ReadSlot(tex0, 0, uv); }
+        """ + "\n";
+
+    private const string PlainRead = "float4 Sample0(float2 uv) { return ReadSlot(tex0, 0, uv); }\n";
+    private const string LitRead = WallpaperMeshShaderSource.LightLayout + "\nstruct SceneLighting\n" +
+        WallpaperMeshShaderSource.CameraLayout + "\nConstantBuffer<SceneLighting> sceneLighting : register(b2);\n" +
+        WallpaperMeshShaderSource.Normalize + "\n" + WallpaperMeshShaderSource.Lighting + "\n" +
+        WallpaperMeshShaderSource.LegacyImage + "\n" + """
+        float4 Sample0(float2 uv)
+        {
+            float4 pixel = ReadSlot(tex0, 0, uv);
+            if (lightOrigin.w == 0 || !all(isfinite(uv))) return pixel;
+            float2 halfTexel = .5 / max(resolution0.xy, 1);
+            float2 local = clamp(uv, halfTexel, 1 - halfTexel) - .5;
+            float3 position = lightOrigin.xyz + local.x * lightX.xyz - local.y * lightY.xyz;
+            float3 normal = Unit(cross(lightX.xyz, lightY.xyz)) * lightOrigin.w;
+            pixel.rgb = LegacyImageLight(position, normal, pixel.rgb * sourceTint.rgb, lightX.w, lightY.w,
+                sceneLighting.ambientHdr, sceneLighting.lights, (int)sceneLighting.skyCount.w);
+            return pixel;
+        }
+        """ + "\n";
+    private const string SecondaryReads = """
         float4 Sample1(float2 uv) { return ReadSlot(tex1, 1, uv); }
         float4 Sample2(float2 uv) { return ReadSlot(tex2, 2, uv); }
         float4 Sample3(float2 uv) { return ReadSlot(tex3, 3, uv); }
@@ -170,6 +320,7 @@ internal static partial class ShaderCompiler
             float3 v = saturate(color.rgb * tint.rgb);
             float3 linearColor = lerp(v / 12.92, pow((v + 0.055) / 1.055, 2.4), step(0.04045, v));
             float alpha = saturate(color.a) * rowX.w;
+            [branch] if (rowY.w == 1) alpha *= tex3.SampleLevel(linearClamp, uv, 0).r;
             return float4(linearColor * alpha, alpha);
         }
         """;

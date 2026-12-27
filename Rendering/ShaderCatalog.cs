@@ -17,13 +17,33 @@ internal static class ShaderCatalog
         Pair(ColorOutputShaderSource.Source, "VS", "Encode", "PrepareAA", "EncodePrepared", "CompositeGenerationOverlay");
         compile(ColorOutputShaderSource.Fxaa(), "EncodeAA", "ps_5_0");
         Pair(SmaaShaderSource.Load(), "VS", "Edges", "Weights", "Blend");
-        Pair(WallpaperShaderSource.Code, "LayerVS", "LayerPS", "EffectPS", "RayPS", "FilterPS", "CapturePS", "BloomPS");
+        Pair(WallpaperShaderSource.Code, "LayerVS", "DirectLayerPS", "DirectEffectPS", "LayerPS", "EffectPS",
+            "RayPS", "FilterPS", "CapturePS", "BloomPS");
+        compile(WallpaperShaderSource.LitImage, "LitLayerPS", "ps_5_0");
+        compile(WallpaperShaderSource.LitImage, "ReflectionMipPS", "ps_5_0");
+        compile(WallpaperShaderSource.Canvas, "CanvasLayerPS", "ps_5_0");
+        compile(WallpaperShaderSource.Canvas, "CanvasDirectLayerPS", "ps_5_0");
+        compile(WallpaperShaderSource.CanvasLit, "CanvasLitLayerPS", "ps_5_0");
+        compile(WallpaperShaderSource.Canvas, "CanvasParticlePS", "ps_5_0");
+        compile(WallpaperShaderSource.Canvas, "CanvasRefractPS", "ps_5_0");
+        compile(WallpaperShaderSource.Canvas, "CanvasDistanceSpritePS", "ps_5_0");
+        compile(ShaderCompiler.DialectIdentity(Service.WallpaperDialectStage.CanvasImage),
+            "CanvasDialectPS", ShaderCompiler.DialectProfile);
         Pair(WallpaperShaderSource.Code, "ParticleVS", "ParticlePS", "RefractPS", "DistanceSpritePS");
         Pair(WallpaperShaderSource.Code, "RopeVS", "RopePS");
+        Pair(WallpaperMeshShaderSource.Code, "MeshVS", "MeshPS");
+        compile(WallpaperMeshShaderSource.BillboardQuery, "BillboardQueryVS", "vs_5_0");
+        compile(WallpaperMeshShaderSource.CanvasCode, "CanvasMeshPS", "ps_5_0");
+        compile(WallpaperMeshShaderSource.Guard, "MeshGuard", "gs_6_0");
+        compile(WallpaperMeshShaderSource.VertexIdentity(), "MeshVS", "vs_6_0");
+        compile(WallpaperMeshShaderSource.PixelIdentity(), "MeshPS", "ps_6_0");
+        compile(ShaderCompiler.CanvasMeshIdentity(), "CanvasMeshPS", "ps_6_0");
         compile(WallpaperShaderSource.SkinVertex, "SkinVS", "vs_5_0");
         compile(WallpaperShaderSource.SkinVertex, "SkinVS", "vs_6_0");
         compile(ShaderCompiler.DialectVertex, "DialectVS", "vs_6_0");
         compile(ShaderCompiler.DialectIdentity(), ShaderCompiler.DialectEntry, ShaderCompiler.DialectProfile);
+        compile(ShaderCompiler.DialectIdentity(Service.WallpaperDialectStage.LitImage),
+            ShaderCompiler.DialectEntry, ShaderCompiler.DialectProfile);
         Pair(SonicTerrainSource.Code, "TerrainVS", "TerrainPS", "TerrainTemporalPS");
         Pair(SonicTerrainSource.Code, "ParticleVS", "ParticlePS");
         Pair(FoliaShaderLibrary.Background("Stage"), "Fullscreen", "PS", "CopyPS", "TemporalPS", "VignettePS", "LatentCompositePS", "BackgroundSnapshotPS", "BackgroundBlendPS");

@@ -22,21 +22,53 @@ internal sealed partial record WallpaperRig(WallpaperJoint[] Bones, WallpaperJoi
     internal static WallpaperRig Read(ReadOnlySpan<byte> data)
     {
         var reader = new Reader(data);
-        reader.Match("MDLV0023\0"u8);
-        // One skinned vertex stream. Advance over the material reference, bounds,
-        // vertex/index payloads and draw ranges without inspecting their contents.
+        int version = reader.StartsWith("MDLV0013\0"u8) ? 13 :
+            reader.StartsWith("MDLV0014\0"u8) ? 14 :
+            reader.StartsWith("MDLV0016\0"u8) ? 16 :
+            reader.StartsWith("MDLV0019\0"u8) ? 19 :
+            reader.StartsWith("MDLV0023\0"u8) ? 23 : throw new InvalidDataException();
+        reader.Skip(9);
+        // One skinned draw. Geometry is validated after the skeleton is known.
         if (reader.Int() != 0x01800009 || reader.Int() != 1 || reader.Int() != 1)
             throw new InvalidDataException();
         reader.Text(2048);
-        reader.Skip(28);
-        if (reader.Int() != 0x0180000f) throw new InvalidDataException();
-        var vertices = reader.Array(80);
+        int stride = version <= 16 ? 52 : 80;
+        if (version <= 14)
+        {
+            if (reader.Int() != 0) throw new InvalidDataException();
+        }
+        else if (version == 16)
+        {
+            if (reader.Int() != 4 || reader.Int() != 0x01800009) throw new InvalidDataException();
+        }
+        else
+        {
+            reader.Skip(28);
+            if (reader.Int() != 0x0180000f) throw new InvalidDataException();
+        }
+        var vertices = reader.Array(stride);
         var indices = reader.Array(6);
-        if (reader.Short() != 256) throw new InvalidDataException();
-        var ranges = reader.Array(16);
-        if (reader.Int() != 0) throw new InvalidDataException();
+        ReadOnlySpan<byte> ranges = default, original = default;
+        if (version == 23)
+        {
+            int streams = reader.Byte();
+            if (streams == 1)
+            {
+                if (reader.Int() != 1) throw new InvalidDataException();
+                original = reader.Array(12);
+                if (original.Length / 12 != vertices.Length / stride) throw new InvalidDataException();
+            }
+            if (streams > 1 || reader.Byte() != 1) throw new InvalidDataException();
+            ranges = reader.Array(16);
+            if (reader.Int() != 0) throw new InvalidDataException();
+        }
 
-        var skeleton = reader.Section("MDLS0004\0"u8);
+        var skeleton = reader.Section(version switch
+        {
+            13 => "MDLS0001\0"u8,
+            23 => "MDLS0004\0"u8,
+            _ => "MDLS0002\0"u8
+        });
         int count = skeleton.Int();
         if (count is <= 0 or > 512) throw new InvalidDataException();
         var bones = new WallpaperJoint[count];
@@ -54,17 +86,33 @@ internal sealed partial record WallpaperRig(WallpaperJoint[] Bones, WallpaperJoi
             skeleton.Text(4096);
         }
         // This variant has only the fixed per-bone bounds and index tables.
-        if (skeleton.Remaining != 14 + 84 * count) throw new InvalidDataException();
+        int tail = version switch
+        {
+            13 => 0,
+            23 => 14 + 84 * count,
+            _ => 13 + 80 * count + (skeleton.StartsWith("\0\0\u0001"u8) ? 64 * count : 0)
+        };
+        if (skeleton.Remaining != tail) throw new InvalidDataException();
 
-        var points = reader.StartsWith("MDAT0001\0"u8)
+        var points = version == 23 && reader.StartsWith("MDAT0001\0"u8)
             ? ReadAttachments(reader.Section("MDAT0001\0"u8), bones) : [];
-        if (points.Length == 0 && !reader.StartsWith("MDLA0006\0"u8)) throw new InvalidDataException();
+        ReadOnlySpan<byte> animation = version switch
+        {
+            13 => "MDLA0001\0"u8,
+            14 => "MDLA0002\0"u8,
+            16 => "MDLA0003\0"u8,
+            19 => "MDLA0005\0"u8,
+            _ => "MDLA0006\0"u8
+        };
+        if (points.Length == 0 && !reader.StartsWith(animation)) throw new InvalidDataException();
         var rig = new WallpaperRig(bones, points);
         if (reader.Remaining == 0) return rig;
         try
         {
-            var clips = ReadClips(reader.Section("MDLA0006\0"u8), bones.Length);
-            var mesh = ReadMesh(vertices, indices, ranges, bones.Length);
+            var clips = ReadClips(reader.Section(animation), bones.Length, version);
+            var mesh = ReadMesh(vertices, indices, ranges, bones.Length, stride);
+            if (!original.IsEmpty)
+                ValidateEditedBind(reader.Section("MDLE0002\0"u8), original, bones, mesh);
             return rig with { Clips = clips, Mesh = mesh };
         }
         catch (InvalidDataException)
@@ -103,7 +151,7 @@ internal sealed partial record WallpaperRig(WallpaperJoint[] Bones, WallpaperJoi
         return new(name, parent, local, model);
     }
 
-    private ref struct Reader(ReadOnlySpan<byte> data)
+    internal ref struct Reader(ReadOnlySpan<byte> data)
     {
         private ReadOnlySpan<byte> _input = data;
         private int _offset;
@@ -133,6 +181,7 @@ internal sealed partial record WallpaperRig(WallpaperJoint[] Bones, WallpaperJoi
 
         internal int Int() => BinaryPrimitives.ReadInt32LittleEndian(Take(4));
         internal int Short() => BinaryPrimitives.ReadUInt16LittleEndian(Take(2));
+        internal int Byte() => Take(1)[0];
         internal void Skip(int length) => Take(length);
         internal bool ArrayIsNonzero(int length) => Take(length).ContainsAnyExcept((byte)0);
 
@@ -190,6 +239,15 @@ internal sealed partial record WallpaperScene
                     !TryLoad(owner))
                     Report(node, WallpaperSceneLimitations.Timeline,
                         "Unavailable or unsupported puppet. Using static image geometry.");
+                if (node.Id is int id && _rigs.TryGetValue(id, out var loaded))
+                {
+                    if (Array.Exists(loaded.Clips, static clip => clip.Spatial))
+                        Report(node, WallpaperSceneLimitations.Timeline,
+                            "Spatial bones are projected onto the image plane after hierarchy composition.");
+                    if (Array.Exists(loaded.Clips, static clip => clip.AuxiliaryChannels))
+                        Report(node, WallpaperSceneLimitations.Timeline,
+                            "Additional per-bone scalar curves are unavailable. Only transforms are sampled.");
+                }
             }
             foreach (var node in objects)
             {

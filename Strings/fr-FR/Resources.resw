@@ -978,7 +978,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoBrowse.Content" xml:space="preserve"><value>Choisir un fichier</value></data>
   <data name="VideoLibrary.Header" xml:space="preserve"><value>Workshop de Wallpaper Engine</value></data>
   <data name="VideoRescan.Content" xml:space="preserve"><value>Relancer la recherche</value></data>
-  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Seuls Video et Scene sont affichés, sans son. Web n’est pas pris en charge. La prise en charge des calques 2D, des animations et de SceneScript est expérimentale. Les scènes actives peuvent lire les métadonnées multimédias et le spectre audio au besoin. Seuls les widgets déverrouillés reçoivent les clics. Les scripts complexes, les modèles 3D et certains effets peuvent manquer ou différer.</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Seuls les projets Video et Scene sont affichés, sans son. Les projets Web et les applications ne sont pas exécutés. Scene prend en charge à titre expérimental les calques 2D, les modèles 3D, les textures vidéo et SceneScript. Certains matériaux, animations ou scripts peuvent manquer ou différer. Les scènes actives peuvent lire les métadonnées multimédias et le spectre audio au besoin. Seuls les widgets déverrouillés reçoivent les clics.</value></data>
   <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>Rechercher un titre ou un ID Workshop</value></data>
   <data name="VideoAll.Content" xml:space="preserve"><value>Tous les types</value></data>
   <data name="VideoOnly.Content" xml:space="preserve"><value>Vidéos</value></data>

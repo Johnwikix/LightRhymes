@@ -17,8 +17,13 @@ internal enum WallpaperOpcode
     Mix, SmoothStep, Clamp, Abs, Sin, Cos, Tan, Asin, Acos, Atan,
     Exp, Exp2, Log, Log2, Sqrt, Rsqrt, Length, Normalize, Floor, Ceil,
     Round, Frac, Saturate, Sign, FrameTime, Pointer, PreviousPointer, Screen, ProjectLayer,
-    Spectrum16, Spectrum32, Spectrum64, Parallax, RgbToHsl, HslToRgb, RgbToHsv, HsvToRgb, Repeat, Carry
+    Spectrum16, Spectrum32, Spectrum64, Parallax, RgbToHsl, HslToRgb, RgbToHsv, HsvToRgb, Repeat, Carry,
+    MeshPosition, MeshNormal, MeshTangent, MeshColor, MeshUv, MeshUv1, MeshWrite, MeshRead,
+    MeshWorld, MeshViewProjection, MeshMvp, MeshDirection, MeshEye, MeshTexel, MeshAmbient, MeshSky,
+    Ddx, Ddy, MeshLightPosition, MeshLightEnergy, ProjectedXY
 }
+
+internal enum WallpaperDialectStage { Image, MeshVertex, MeshPixel, LitImage, CanvasImage, CanvasMeshPixel }
 
 internal readonly record struct WallpaperInstruction(WallpaperOpcode Op, int A = -1, int B = -1,
     int C = -1, int D = -1, int Index = 0, float Value = 0);
@@ -26,6 +31,7 @@ internal readonly record struct WallpaperInstruction(WallpaperOpcode Op, int A =
 internal static class WallpaperDialectHlsl
 {
     internal const int MaxInstructions = 192;
+    internal const int MaxVertexInstructions = 384;
     internal const int MaxConstants = 48;
     internal const int MaxSamples = 12;
     internal const int MaxIterations = 64;
@@ -33,22 +39,48 @@ internal static class WallpaperDialectHlsl
     internal const int MaxPrograms = 8;
     internal const int Boolean = 5;
 
-    internal static string Emit(WallpaperInstruction[] instructions, int constantCount, int textureMask, int samples)
+    // Only a single, unconditional read from the source photograph may
+    // incorporate lighting. No loop, derivative walk or additional light reads.
+    internal static bool CanLightInput(ReadOnlySpan<WallpaperInstruction> instructions)
     {
-        if (instructions.Length is 0 or > MaxInstructions || (uint)constantCount > MaxConstants ||
-            (uint)textureMask > 15 || samples != SampleCost(instructions)) throw new InvalidDataException();
+        int reads = 0;
+        foreach (var op in instructions)
+        {
+            if (op.Op == Op.Repeat) return false;
+            if (op.Op == Op.Sample && op.Index == 0) reads++;
+        }
+        return reads == 1;
+    }
+
+    internal static string Emit(WallpaperInstruction[] instructions, int constantCount, int textureMask, int samples,
+        WallpaperDialectStage stage = WallpaperDialectStage.Image)
+    {
+        if ((uint)constantCount > MaxConstants || (uint)textureMask > (stage == WallpaperDialectStage.Image ? 15 : 63) ||
+            samples != SampleCost(instructions, stage)) throw new InvalidDataException();
         Span<int> widths = stackalloc int[instructions.Length];
         for (int i = 0; i < instructions.Length; i++)
-            widths[i] = Check(instructions[i], widths[..i], constantCount, textureMask);
+            widths[i] = Check(instructions[i], widths[..i], constantCount, textureMask, stage);
         var traversal = DepthTraversal(instructions);
         var text = new StringBuilder();
         int conversions = 0;
+        int projections = 0;
+        int written = 0;
         for (int i = 0; i < instructions.Length; i++)
         {
             var op = instructions[i];
             int width = widths[i];
+            if (op.Op == Op.MeshWrite)
+            {
+                int bit = 1 << op.Index;
+                if ((written & bit) != 0 || i == instructions.Length - 1) throw new InvalidDataException();
+                written |= bit;
+                text.Append("result.varying").Append(Digit(op.Index)).Append('.').Append("xyzw", 0, widths[op.A])
+                    .Append('=').Append(Reg(op.A)).Append(";\n");
+                continue;
+            }
             if (op.Op is >= WallpaperOpcode.RgbToHsl and <= WallpaperOpcode.HsvToRgb && ++conversions > 4)
                 throw new InvalidDataException();
+            if (op.Op == Op.ProjectedXY && ++projections > 1) throw new InvalidDataException();
             string type = width switch { Boolean => "bool", 1 => "float", _ => "float" + Digit(width) };
             if (op.Op == WallpaperOpcode.Repeat)
             {
@@ -101,16 +133,40 @@ internal static class WallpaperDialectHlsl
                         break;
                     case WallpaperOpcode.Constant: text.Append("Constants[").Append(Digit(op.Index)).Append(']'); break;
                     case WallpaperOpcode.Spectrum16 or WallpaperOpcode.Spectrum32 or WallpaperOpcode.Spectrum64:
+                        // Vertex UVs can reach either endpoint. Match integer
+                        // truncation and return silence outside the declared
+                        // channel. j is independently bounded above.
+                        if (stage != WallpaperDialectStage.Image)
+                            text.Append(a).Append(">-1.0f&&").Append(a).Append('<').Append(Digit(size)).Append(".0f?");
                         text.Append("Constants[").Append(Digit(op.Index)).Append("u+(j").Append(Digit(i))
                             .Append(">>2)][j").Append(Digit(i)).Append("&3u]");
+                        if (stage != WallpaperDialectStage.Image) text.Append(":0.0f");
                         break;
                     case WallpaperOpcode.Time: text.Append("time"); break;
+                    case Op.MeshPosition: text.Append("input.position"); break;
+                    case Op.MeshNormal: text.Append("input.normal"); break;
+                    case Op.MeshTangent: text.Append("input.tangent"); break;
+                    case Op.MeshColor: text.Append("input.color"); break;
+                    case Op.MeshUv: text.Append("input.uv"); break;
+                    case Op.MeshUv1: text.Append("input.uv1"); break;
+                    case Op.MeshRead: text.Append("input.varying").Append(Digit(op.Index)); break;
+                    case Op.MeshWorld: text.Append("mul(").Append(a).Append(",world)"); break;
+                    case Op.MeshDirection: text.Append("mul(").Append(a).Append(",(float3x3)world)"); break;
+                    case Op.MeshViewProjection: text.Append("mul(").Append(a).Append(",viewProjection)"); break;
+                    case Op.MeshMvp: text.Append("mul(mul(").Append(a).Append(",world),viewProjection)"); break;
+                    case Op.MeshEye: text.Append("eyeTime.xyz"); break;
+                    case Op.MeshTexel: text.Append("viewport.zw"); break;
+                    case Op.MeshAmbient: text.Append("ambientHdr.xyz"); break;
+                    case Op.MeshSky: text.Append("skyCount.xyz"); break;
+                    case Op.MeshLightPosition: text.Append("lights[").Append(Digit(op.Index)).Append("].positionType.xyz"); break;
+                    case Op.MeshLightEnergy: text.Append("lights[").Append(Digit(op.Index)).Append("].radianceRadius"); break;
                     case WallpaperOpcode.FrameTime: text.Append("delta"); break;
                     case WallpaperOpcode.Pointer: text.Append("pointer"); break;
                     case WallpaperOpcode.Parallax: text.Append("parallax"); break;
                     case WallpaperOpcode.PreviousPointer: text.Append("lastPointer"); break;
                     case WallpaperOpcode.Screen: text.Append("screenSize"); break;
                     case WallpaperOpcode.UV: text.Append("uv"); break;
+                    case WallpaperOpcode.ProjectedXY: text.Append("ProjectedXY(uv)"); break;
                     case WallpaperOpcode.Resolution: text.Append("resolution").Append(Digit(op.Index)); break;
                     case WallpaperOpcode.Sample: text.Append("Sample").Append(Digit(op.Index)).Append('(').Append(a).Append(')'); break;
                     case WallpaperOpcode.Swizzle:
@@ -124,6 +180,8 @@ internal static class WallpaperDialectHlsl
                         string name = op.Op switch
                         {
                             WallpaperOpcode.Construct => type,
+                            Op.Ddx => "ddx",
+                            Op.Ddy => "ddy",
                             WallpaperOpcode.Mix => "lerp",
                             WallpaperOpcode.Min => "min",
                             WallpaperOpcode.Max => "max",
@@ -175,6 +233,10 @@ internal static class WallpaperDialectHlsl
             text.Append(";\n");
         }
         if (widths[^1] != 4) throw new InvalidDataException();
+        if (stage == WallpaperDialectStage.MeshVertex)
+            return text.Append("result.position=").Append(Reg(widths.Length - 1)).Append(';').ToString();
+        if (stage == WallpaperDialectStage.MeshPixel)
+            return text.Append("return EncodeMesh(").Append(Reg(widths.Length - 1)).Append(");").ToString();
         return text.Append("return ").Append(Reg(widths.Length - 1)).Append(';').ToString();
 
         static string Digit(int n) => n.ToString(CultureInfo.InvariantCulture);
@@ -304,9 +366,11 @@ internal static class WallpaperDialectHlsl
     // A recurrence is one flat, statically capped region with a single
     // dependent read and a single state vector. No nested regions, expensive
     // functions, or references to temporaries outside their scope.
-    internal static int SampleCost(ReadOnlySpan<WallpaperInstruction> code)
+    internal static int SampleCost(ReadOnlySpan<WallpaperInstruction> code,
+        WallpaperDialectStage stage = WallpaperDialectStage.Image)
     {
-        if (code.Length is 0 or > MaxInstructions) throw new InvalidDataException();
+        if (code.Length == 0 || code.Length > (stage == WallpaperDialectStage.MeshVertex ?
+            MaxVertexInstructions : MaxInstructions)) throw new InvalidDataException();
         int first = -1, last = -1, samples = 0, reads = 0;
         for (int i = 0; i < code.Length; i++)
         {
@@ -395,19 +459,48 @@ internal static class WallpaperDialectHlsl
 
     // Recompute all types at both ends. Index carries a slot or a packed
     // swizzle (length in the high byte, 2-bit components starting at bit 0).
-    internal static int Check(WallpaperInstruction op, ReadOnlySpan<int> widths, int constants, int textures)
+    internal static int Check(WallpaperInstruction op, ReadOnlySpan<int> widths, int constants, int textures,
+        WallpaperDialectStage stage = WallpaperDialectStage.Image)
     {
         int a = Width(op.A, widths), b = Width(op.B, widths), c = Width(op.C, widths), d = Width(op.D, widths);
         if (a == 0 && b != 0 || b == 0 && c != 0 || c == 0 && d != 0 ||
             op.Op != WallpaperOpcode.Literal && op.Value != 0 ||
             op.Op is not (WallpaperOpcode.Constant or WallpaperOpcode.Sample or WallpaperOpcode.Resolution or
-                WallpaperOpcode.Swizzle or WallpaperOpcode.Repeat) && op.Index != 0 && SpectrumSize(op.Op) == 0)
+                WallpaperOpcode.Swizzle or WallpaperOpcode.Repeat or Op.MeshRead or Op.MeshWrite or
+                Op.MeshLightPosition or Op.MeshLightEnergy) &&
+            op.Index != 0 && SpectrumSize(op.Op) == 0)
             throw new InvalidDataException();
         int n = d != 0 ? 4 : c != 0 ? 3 : b != 0 ? 2 : a != 0 ? 1 : 0;
         bool numbers = Math.Max(Math.Max(a, b), Math.Max(c, d)) < Boolean;
+        if (stage != WallpaperDialectStage.Image)
+        {
+            bool vertex = stage == WallpaperDialectStage.MeshVertex;
+            if (!vertex && stage != WallpaperDialectStage.MeshPixel ||
+                vertex && op.Op == Op.Sample || op.Op is Op.Repeat or Op.Carry or Op.ProjectLayer or
+                    Op.UV or Op.Pointer or Op.PreviousPointer or Op.Parallax or >= Op.RgbToHsl and <= Op.HsvToRgb)
+                throw new InvalidDataException();
+            switch (op.Op)
+            {
+                case Op.MeshPosition or Op.MeshNormal when vertex && n == 0: return 3;
+                case Op.MeshTangent or Op.MeshColor when vertex && n == 0: return 4;
+                case Op.MeshUv or Op.MeshUv1 when vertex && n == 0: return 2;
+                case Op.MeshRead when !vertex && n == 0 && (uint)op.Index < 8: return 4;
+                // A write is an export, never a register that can be read.
+                case Op.MeshWrite when vertex && n == 1 && numbers && (uint)op.Index < 8: return 0;
+                case Op.MeshWorld or Op.MeshViewProjection or Op.MeshMvp when n == 1 && a == 4: return 4;
+                case Op.MeshDirection when n == 1 && a == 3: return 3;
+                case Op.MeshEye or Op.MeshAmbient or Op.MeshSky when n == 0: return 3;
+                case Op.MeshTexel when n == 0: return 2;
+                case Op.MeshLightPosition when n == 0 && (uint)op.Index < 4: return 3;
+                case Op.MeshLightEnergy when n == 0 && (uint)op.Index < 4: return 4;
+                case Op.Ddx or Op.Ddy when !vertex && n == 1 && numbers: return a;
+                case Op.Sample when n == 1 && a == 2 && (uint)op.Index < 6 && (textures & 1 << op.Index) != 0: return 4;
+            }
+        }
         switch (op.Op)
         {
             case WallpaperOpcode.Repeat when n == 1 && numbers && op.Index is >= 1 and <= MaxIterations: return a;
+            case Op.Ddx or Op.Ddy when stage == WallpaperDialectStage.Image && n == 1 && numbers: return a;
             case WallpaperOpcode.Carry when n == 3 && a < Boolean && b == Boolean && a == c: return a;
             case WallpaperOpcode.Literal when n == 0 && Math.Abs(op.Value) <= 1e10f: return 1;
             case WallpaperOpcode.Constant when n == 0 && (uint)op.Index < constants: return 4;
@@ -417,6 +510,7 @@ internal static class WallpaperDialectHlsl
             case WallpaperOpcode.UV or WallpaperOpcode.Pointer or WallpaperOpcode.PreviousPointer or
                 WallpaperOpcode.Parallax when n == 0: return 2;
             case WallpaperOpcode.Screen when n == 0: return 3;
+            case WallpaperOpcode.ProjectedXY when stage == WallpaperDialectStage.Image && n == 0: return 2;
             case WallpaperOpcode.ProjectLayer when n == 1 && a == 4: return 4;
             case >= WallpaperOpcode.RgbToHsl and <= WallpaperOpcode.HsvToRgb when n == 1 && a == 3: return 3;
             case WallpaperOpcode.Resolution when n == 0:
@@ -451,6 +545,6 @@ internal static class WallpaperDialectHlsl
         throw new InvalidDataException();
 
         static int Width(int id, ReadOnlySpan<int> types) =>
-            id == -1 ? 0 : (uint)id < (uint)types.Length ? types[id] : throw new InvalidDataException();
+            id == -1 ? 0 : (uint)id < (uint)types.Length && types[id] != 0 ? types[id] : throw new InvalidDataException();
     }
 }

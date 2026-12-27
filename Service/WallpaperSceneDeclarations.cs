@@ -47,7 +47,7 @@ internal sealed partial record WallpaperScene
         private void Report(WallpaperObjectIr item, WallpaperSceneLimitations limitation, string reason,
             bool skipped = false)
         {
-            Record(item.Index, item.Id, -1, item.Model?.Model.Path ?? "", limitation, reason,
+            Record(item.Index, item.Id, -1, item.Mesh?.Path ?? item.Model?.Model.Path ?? "", limitation, reason,
                 stage: skipped ? WallpaperDiagnosticStage.LayerSkipped : WallpaperDiagnosticStage.Lowering);
         }
 
@@ -82,7 +82,15 @@ internal sealed partial record WallpaperScene
                     }
                 }
                 var effects = ReadEffects(index, id, Field(item, "effects"));
-                layers[index] = new(index, id, parentId, item, model, effects);
+                string mesh = Text(item, "model");
+                string sprite = Text(item, "sprite");
+                var skin = Value(Field(item, "skin"));
+                layers[index] = new(index, id, parentId, item, model, effects)
+                {
+                    Mesh = mesh.Length != 0 ? new(mesh, skin.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+                        ? 0 : skin.ValueKind == JsonValueKind.Number && skin.TryGetInt32(out int slot) ? slot : -1)
+                        : sprite.Length != 0 && image.Length == 0 ? new(sprite, 0, Sprite: true) : null
+                };
                 index++;
             }
             GraphCompiler.LinkSharedTargets(layers);
@@ -262,13 +270,15 @@ internal sealed partial record WallpaperScene
             var textures = Field(pass, "textures");
             string? primary = textures.ValueKind == JsonValueKind.Array && textures.GetArrayLength() > 0 &&
                 textures[0].ValueKind == JsonValueKind.String ? textures[0].GetString() : null;
+            string test = Text(pass, "depthtest"), write = Text(pass, "depthwrite");
+            var depth = new WallpaperImageDepth(test == "enabled", write == "enabled");
             bool standard = Text(pass, "blending") is "translucent" or "normal" or "" &&
                 Text(pass, "cullmode") is "" or "nocull" &&
-                Text(pass, "depthtest") is "" or "disabled" && Text(pass, "depthwrite") is "" or "disabled";
+                test is "" or "disabled" or "enabled" && write is "" or "disabled" or "enabled";
             if (Enabled(model.Data, "passthrough"))
             {
                 bool full = Enabled(model.Data, "fullscreen");
-                if (!standard || shader != (full ? "passthrough" : "composelayer") ||
+                if (!standard || depth.Enabled || shader != (full ? "passthrough" : "composelayer") ||
                     primary != "_rt_FullFrameBuffer" || textures.GetArrayLength() != 1)
                     return new(model, material, null, null, Issue: WallpaperSceneLimitations.Material,
                         Reason: "Unknown background composition contract.");
@@ -276,21 +286,32 @@ internal sealed partial record WallpaperScene
                     full ? WallpaperLayerSource.Fullscreen : WallpaperLayerSource.Compose);
             }
             if (shader == "flat" && standard && primary == null && Enabled(model.Data, "solidlayer"))
-                return new(model, material, GraphCompiler.Source(shader, pass), null);
+                return new(model, material, GraphCompiler.Source(shader, pass), null) { ImageDepth = depth };
             if (standard && primary == "util/white" && Enabled(model.Data, "solidlayer") &&
                 material.Origin == WallpaperAssetOrigin.Installation && WhiteOverride() == null)
-                return new(model, material, GraphCompiler.Source("flat"), null);
+                return new(model, material, GraphCompiler.Source("flat"), null) { ImageDepth = depth };
+            if (standard && !depth.Enabled && primary == "_rt_FullFrameBuffer" &&
+                Enabled(model.Data, "fullscreen") && State(pass, "blending", "normal") &&
+                Empty(Field(pass, "usertextures")))
+                return new(model, material, GraphCompiler.Source("passthrough"), null, WallpaperLayerSource.Fullscreen)
+                    { ImageProgram = GraphCompiler.Source(shader, pass) };
             if (string.IsNullOrEmpty(primary) || primary.StartsWith("_rt_", StringComparison.Ordinal))
                 return new(model, material, null, null, Issue: WallpaperSceneLimitations.Material,
                     Reason: "Missing image input or unresolved scene target.");
             string source = WallpaperScenePackage.Normalize(primary);
+            bool independent = standard && !depth.Enabled && Empty(Field(pass, "usertextures"));
             var combos = Field(pass, "combos");
+            if (standard && shader is "genericimage2" or "genericimage3" or "genericimage4" &&
+                LitImageContract(shader, pass, textures, combos))
+                return new(model, material, GraphCompiler.Source(shader, pass), source)
+                    { Lighting = true, ImageDepth = depth };
             if (combos.ValueKind == JsonValueKind.Object)
             {
                 foreach (var combo in combos.EnumerateObject())
                 {
                     if (combo.Value.ValueKind != JsonValueKind.Number || !combo.Value.TryGetInt32(out int value) ||
-                        (combo.Name.ToUpperInvariant(), value) is not (("VERSION", 2) or ("SPRITESHEET", 0 or 1)))
+                        (combo.Name.ToUpperInvariant(), value) is not (("VERSION", 2) or ("SPRITESHEET", 0 or 1) or
+                            ("LIGHTING" or "REFLECTION", 0)))
                         standard = false;
                 }
             }
@@ -316,8 +337,12 @@ internal sealed partial record WallpaperScene
                 return new(model, material, GraphCompiler.Source("genericimage"), source,
                     Issue: WallpaperSceneLimitations.Material,
                     Reason: "Unsupported image variant or shader override. Showing only its base texture.")
-                    { TextureBinding = binding };
-            return new(model, material, GraphCompiler.Source(shader, pass), source) { TextureBinding = binding };
+                    {
+                        TextureBinding = binding,
+                        ImageProgram = independent && !generic ? GraphCompiler.Source(shader, pass) : null
+                    };
+            return new(model, material, GraphCompiler.Source(shader, pass), source)
+                { TextureBinding = binding, ImageDepth = depth };
         }
     }
 }

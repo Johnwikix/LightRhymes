@@ -15,7 +15,12 @@ internal sealed record WallpaperSceneIr(string Entry, string ContainerVersion, J
     JsonElement Declaration, WallpaperObjectIr[] Objects);
 
 internal sealed record WallpaperObjectIr(int Index, int? Id, int? ParentId, JsonElement Instance,
-    WallpaperModelIr? Model, WallpaperEffectIr[] Effects);
+    WallpaperModelIr? Model, WallpaperEffectIr[] Effects)
+{
+    internal WallpaperMeshIr? Mesh { get; init; }
+}
+
+internal sealed record WallpaperMeshIr(string Path, int Skin, bool Sprite = false);
 
 internal readonly record struct WallpaperMaterialPassIr(int Index, string Shader, JsonElement Data);
 
@@ -31,6 +36,9 @@ internal sealed record WallpaperModelIr(WallpaperDeclaration Model, WallpaperMat
     WallpaperSceneLimitations Issue = WallpaperSceneLimitations.None, string? Reason = null)
 {
     internal WallpaperTextureBinding? TextureBinding { get; init; }
+    internal WallpaperImageDepth ImageDepth { get; init; }
+    internal bool Lighting { get; init; }
+    internal WallpaperRenderGraph? ImageProgram { get; init; }
 }
 
 internal enum WallpaperOperationKind { Draw, Copy, Swap, Unknown }

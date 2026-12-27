@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
 using System.Text.Json;
@@ -9,6 +10,46 @@ internal sealed partial record WallpaperScene
 {
     private sealed partial class Loader
     {
+        // Small bursts finish first, then larger ones split the unclaimed
+        // slots. Keep painter order and the original 12/16-screen fill limits.
+        private void CompleteStationaryBursts(List<WallpaperLayer> layers, double width, double height)
+        {
+            List<(int Index, int Extra, double Area)>? requests = null;
+            for (int i = 0; i < layers.Count; i++)
+            {
+                var layer = layers[i];
+                if (layer.Particle is not { StationaryCount: > 0 } p) continue;
+                double area = ParticleArea(p, width, height, layer.Width, layer.Height);
+                (requests ??= []).Add((i, p.StationaryCount - p.Count, area));
+            }
+            if (requests == null) return;
+            requests.Sort(static (a, b) => a.Extra != b.Extra ? a.Extra.CompareTo(b.Extra) : a.Index.CompareTo(b.Index));
+            int left = requests.Count;
+            foreach (var (index, extra, area) in requests)
+            {
+                var layer = layers[index];
+                var p = layer.Particle!;
+                int add = Math.Min(extra, _remainingParticles / left);
+                if (area > 0)
+                {
+                    double fill = Math.Min(12 - area * p.Count, _remainingParticleArea / left);
+                    add = (int)Math.Min(add, Math.Max(0, Math.Floor(fill / area)));
+                }
+                left--;
+                _remainingParticles -= add;
+                _remainingParticleArea -= area * add;
+                int capacity = p.Count + add;
+                // Each compact point costs less than half a simulated particle.
+                // Visibility is evaluated every frame against the live camera.
+                int retained = Math.Min(p.StationaryCount, capacity * 2);
+                if (capacity < p.StationaryCount)
+                    Record(layer.SourceIndex, layer.SourceId, -1, "", WallpaperSceneLimitations.Budget,
+                        $"Stationary particles: {retained}/{p.StationaryCount} retained, {capacity} visible slots.",
+                        stage: WallpaperDiagnosticStage.Lowering);
+                layers[index] = layer with { Particle = p with { Count = capacity, StationaryCount = retained } };
+            }
+        }
+
         private WallpaperParticle? ReadParticle(JsonElement item, bool dynamicRate = false, ChildLink? child = null,
             string? registeredPath = null)
         {
@@ -29,10 +70,13 @@ internal sealed partial record WallpaperScene
                 Scalar(source, "delay", 0) != 0 || Scalar(source, "cone", 0) != 0)
                 throw new NotSupportedException();
             bool triggered = child != null && child.Trigger != ParticleTrigger.Static;
-            float duration = Scalar(source, "duration", 0, 0, 600);
+            float rate = Scalar(source, "rate", 10, 0, 100_000);
             float instantaneous = Scalar(source, "instantaneous", 0, 0, 100_000);
             if ((int)instantaneous != instantaneous)
                 throw new NotSupportedException();
+            // Duration stops the rate stream, never expires the initial burst.
+            bool singleBurst = rate == 0 && instantaneous > 0 && !triggered;
+            float duration = Scalar(source, "duration", 0, 0, singleBurst ? 86_400 : 600);
 
             var overrides = Field(item, "instanceoverride");
             if (!Empty(overrides))
@@ -71,7 +115,7 @@ internal sealed partial record WallpaperScene
             string kind = Text(renderer, "name");
             bool rope = kind is "rope" or "ropetrail";
             float emitterFlags = Scalar(source, "flags", 0);
-            if (emitterFlags != 0 && !(rope && emitterFlags == 2)) throw new NotSupportedException();
+            if (emitterFlags is not (0 or 2) || triggered && emitterFlags != 0) throw new NotSupportedException();
             float renderFlags = Scalar(renderer, "flags", 0);
             if (kind is not ("" or "sprite" or "spritetrail" or "rope" or "ropetrail") ||
                 renderFlags is not (0 or 1)) throw new NotSupportedException();
@@ -87,8 +131,8 @@ internal sealed partial record WallpaperScene
             if (axis.LengthSquared() < 1e-10f) throw new InvalidDataException();
 
             float count = Scalar(root, "maxcount", float.NaN, 0, 1_000_000);
-            float rate = Scalar(source, "rate", 10, 0, 100_000);
             var controls = ParticleControls(overrides);
+            if (count != MathF.Truncate(count)) throw new InvalidDataException();
             if (count < 1 || rate == 0 && instantaneous == 0 && !_queriesParticles) return null;
             if (rope && (triggered || instantaneous != 0 || duration != 0))
                 throw new NotSupportedException();
@@ -126,7 +170,7 @@ internal sealed partial record WallpaperScene
                 Flags = (int)flags,
                 Burst = (int)instantaneous,
                 Duration = duration,
-                EmitEveryFrame = emitterFlags == 2,
+                LimitOnePerFrame = emitterFlags == 2,
                 Animation = mode,
                 Rope = rope ? ReadRope(renderer, root, overrides) : null,
                 SequenceMultiplier = Scalar(root, "sequencemultiplier", 1, 0, 100),
@@ -134,16 +178,28 @@ internal sealed partial record WallpaperScene
                 TrailMaxLength = kind == "spritetrail" ? Scalar(renderer, "maxlength", 10, 0, 1000) : 0,
                 Box = box,
                 Origin = ParticleVector(source, "origin"),
-                Directions = ParticleVector(source, "directions", new(1, 1, 0)),
+                // Sphere defaults to a flattened volume in both scene types.
+                // Only the box enables the depth axis in a 3D project by default.
+                Directions = ParticleVector(source, "directions", box && _cameraTrack != null ? Vector3.One : new(1, 1, 0)),
                 Sign = ParticleVector(source, "sign"),
                 MinDistance = box ? ParticleVector(source, "distancemin") : new(Scalar(source, "distancemin", 0, 0)),
-                MaxDistance = box ? ParticleVector(source, "distancemax", new(256, 256, 0))
-                    : new(Scalar(source, "distancemax", 256, 0)),
+                MaxDistance = box ? ParticleVector(source, "distancemax", _cameraTrack == null ? new(256, 256, 0) : Vector3.One)
+                    : new(Scalar(source, "distancemax", _cameraTrack == null ? 256 : 1, 0)),
                 RadialSpeed = Pair(source, "speedmin", "speedmax", 0, 0) * speed
             };
             particle = ReadInitializers(root, particle, lifetime, speed);
             if (particle.Size.Y * controls.Size > 65536) throw new InvalidDataException();
             particle = ReadOperators(root, particle);
+            // Long runs are safe only when no force integration or dependent
+            // emission needs replay. Retain legacy fixed-pool spawner presets.
+            if (particle.Lifetime.Y > 600)
+            {
+                bool spawner = particle.Lifetime.X >= 1e10f && particle.Count <= 2048 &&
+                    Field(root, "operator").GetArrayLength() == 0;
+                bool independent = child == null && registeredPath == null && !HasChildren(root);
+                if (!spawner && !(independent && particle.StationaryBurst && particle.Lifetime.Y <= 86_400))
+                    throw new NotSupportedException();
+            }
             // A long pre-roll can skip expired births only for an independent
             // constant-rate emitter. Keep the existing birth and substep limits.
             if (startTime > 120 && (child != null || registeredPath != null || !Empty(Field(root, "children")) ||
@@ -152,6 +208,12 @@ internal sealed partial record WallpaperScene
                 throw new NotSupportedException();
             ReadChildLinks(path, Field(root, "children"));
             return particle;
+        }
+
+        private static bool HasChildren(JsonElement root)
+        {
+            var children = Field(root, "children");
+            return !Empty(children) && (children.ValueKind != JsonValueKind.Array || children.GetArrayLength() > 0);
         }
 
         private static bool Empty(JsonElement field) => field.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null;

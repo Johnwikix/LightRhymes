@@ -32,10 +32,19 @@ internal enum WallpaperSceneLimitations
     Font = 256
 }
 
+internal readonly record struct WallpaperImageDepth(bool Test, bool Write)
+{
+    internal bool Enabled => Test || Write;
+}
+
 internal sealed record WallpaperLayer(WallpaperPixels Pixels, double CenterX, double CenterY,
     double Width, double Height, double Rotation, double Opacity)
 {
     internal WallpaperLayerSource Source { get; init; }
+    internal int ColorBlendMode { get; init; }
+    internal Vector2[]? Quad { get; init; }
+    internal bool AdditionalComposition { get; init; }
+    internal WallpaperImageLighting? Lighting { get; init; }
     internal WallpaperRenderGraph? SourceGraph { get; init; }
     internal int SourceWidth { get; init; }
     internal int SourceHeight { get; init; }
@@ -48,6 +57,7 @@ internal sealed record WallpaperLayer(WallpaperPixels Pixels, double CenterX, do
     internal Vector2 ParallaxDepth { get; init; } = Vector2.One;
     internal Vector2? ParallaxOrigin { get; init; }
     internal WallpaperImagePlane Plane { get; init; }
+    internal WallpaperImageDepth ImageDepth { get; init; }
     internal double Shear { get; init; }
     internal WallpaperParticle? Particle { get; init; }
     internal WallpaperText? Text { get; init; }

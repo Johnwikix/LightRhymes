@@ -8,21 +8,35 @@ namespace WinExSpectrumTest.Service;
 /// <summary>Optional maps below a local installation's materials directory.</summary>
 internal static class WallpaperBuiltinTextures
 {
+    // This clamped single-channel map is an effect input, not a default
+    // for model materials. Keep it out of the shared logical-name lookup.
+    internal static byte[]? ReadBlendGradient(CancellationToken cancellation)
+    {
+        var bytes = ReadInstalled("assets/materials/gradient/blend_gradient.tex", cancellation);
+        return bytes != null && WallpaperTexture.IsStaticMask(bytes) ? bytes : null;
+    }
+
     internal static byte[]? Read(string key, CancellationToken cancellation)
     {
         string? relative = key switch
         {
             "util/noise" => "assets/materials/util/noise.tex",
+            "gradient/gradient_toon_smooth" => "assets/materials/gradient/gradient_toon_smooth.tex",
+            "gradient/gradient_iridescent" => "assets/materials/gradient/gradient_iridescent.tex",
             "util/black" => "assets/materials/util/black.tex",
             "util/noflow" => "assets/materials/util/noflow.tex",
             "util/white" => "assets/materials/util/white.tex",
             "util/flatnormal" => "assets/materials/util/flatnormal.tex",
             "util/clouds_256" => "assets/materials/util/clouds_256.tex",
             "util/perlin_256" => "assets/materials/util/perlin_256.tex",
-            _ when IsParticleMap(key) => "assets/materials/" + key + ".tex",
+            _ when IsSpriteMap(key) => "assets/materials/" + key + ".tex",
             _ => null
         };
-        if (relative == null) return null;
+        return relative == null ? null : ReadInstalled(relative, cancellation);
+    }
+
+    private static byte[]? ReadInstalled(string relative, CancellationToken cancellation)
+    {
         cancellation.ThrowIfCancellationRequested();
         foreach (string root in WallpaperLibrary.InstallationDirectories(cancellation))
         {
@@ -45,9 +59,10 @@ internal static class WallpaperBuiltinTextures
         return null;
     }
 
-    private static bool IsParticleMap(string key)
+    private static bool IsSpriteMap(string key)
     {
-        if (key.Length > 128 || !key.StartsWith("particle/", StringComparison.Ordinal)) return false;
+        if (key.Length > 128 || !(key.StartsWith("particle/", StringComparison.Ordinal) ||
+            key.StartsWith("sprites/", StringComparison.Ordinal))) return false;
         foreach (var range in key.AsSpan().Split('/'))
         {
             var segment = key.AsSpan(range);
