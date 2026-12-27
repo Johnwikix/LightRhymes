@@ -33,19 +33,38 @@ internal static class WallpaperBitmapDecoder
                 for (int j = 0; j < layer.Passes.Length; j++)
                 {
                     var pass = layer.Passes[j];
-                    layer.Passes[j] = pass with
+                    if (pass is WallpaperSequence sequence)
                     {
-                        Mask = pass.Mask == null ? null : await DecodeSharedAsync(pass.Mask).ConfigureAwait(false),
-                        TimeOffset = pass.TimeOffset == null ? null : await DecodeSharedAsync(pass.TimeOffset).ConfigureAwait(false),
-                        OpacityMask = pass.OpacityMask == null ? null : await DecodeSharedAsync(pass.OpacityMask).ConfigureAwait(false)
-                    };
+                        for (int k = 0; k < sequence.Operators.Length; k++)
+                            sequence.Operators[k] = await DecodePassAsync(sequence.Operators[k]).ConfigureAwait(false);
+                    }
+                    else layer.Passes[j] = await DecodePassAsync(pass).ConfigureAwait(false);
                 }
                 var particle = layer.Particle;
                 if (particle != null && !ReferenceEquals(particle.Pixels, pixels))
                     particle = particle with { Pixels = pixels };
                 scene.Layers[i] = layer with { Pixels = pixels, Particle = particle };
             }
+            if (scene.EmbeddedVideo == null) scene.ValidateUploads(token);
             return scene;
+
+            async ValueTask<WallpaperPass> DecodePassAsync(WallpaperPass pass)
+            {
+                if (pass is WallpaperBlend blend && (blend.Overlay?.Encoded == true || blend.Gradient?.Encoded == true))
+                    pass = blend with
+                    {
+                        Overlay = blend.Overlay == null ? null : await DecodeSharedAsync(blend.Overlay).ConfigureAwait(false),
+                        Gradient = blend.Gradient == null ? null : await DecodeSharedAsync(blend.Gradient).ConfigureAwait(false)
+                    };
+                if (pass.Mask?.Encoded != true && pass.TimeOffset?.Encoded != true &&
+                    pass.OpacityMask?.Encoded != true) return pass;
+                return pass with
+                {
+                    Mask = pass.Mask == null ? null : await DecodeSharedAsync(pass.Mask).ConfigureAwait(false),
+                    TimeOffset = pass.TimeOffset == null ? null : await DecodeSharedAsync(pass.TimeOffset).ConfigureAwait(false),
+                    OpacityMask = pass.OpacityMask == null ? null : await DecodeSharedAsync(pass.OpacityMask).ConfigureAwait(false)
+                };
+            }
 
             async ValueTask<WallpaperPixels> DecodeSharedAsync(WallpaperPixels source)
             {

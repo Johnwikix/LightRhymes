@@ -1,0 +1,102 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+
+namespace WinExSpectrumTest.Service;
+
+// A single 2D subresource uploaded at offset zero. Count the whole staging buffer
+// allocated by the renderer, including padding on the last row.
+internal readonly record struct WallpaperUploadLayout(int RowBytes, int Rows, uint Pitch)
+{
+    internal const long ByteLimit = 256L * 1024 * 1024;
+    internal long Bytes => (long)Pitch * Rows;
+
+    // One source per layer, up to three additional samplers per draw and eight
+    // particle normal maps. Render targets have their own descriptor range.
+    internal static int ImageCapacity(int layers) => layers + WallpaperTargetPool.Capacity * 3 + 8;
+
+    internal static WallpaperUploadLayout For(WallpaperPixels pixels)
+    {
+        int width = pixels.StoredWidth, height = pixels.StoredHeight;
+        if (pixels.Encoded || pixels.Width is <= 0 or > 16384 || pixels.Height is <= 0 or > 16384 ||
+            width <= 0 || height <= 0 || pixels.X < 0 || pixels.Y < 0 || pixels.X > pixels.Width - width ||
+            pixels.Y > pixels.Height - height)
+            throw new InvalidDataException("Invalid wallpaper texture extent.");
+
+        // BC1 stores eight bytes per 4x4 block. The copy footprint still uses
+        // the texel dimensions, but staging pitch and row count use blocks.
+        bool bc1 = pixels.BlockCompressed;
+        if (bc1 && (pixels.Atlas == null || width != pixels.Width || height != pixels.Height ||
+            (width | height) % 4 != 0))
+            throw new InvalidDataException("Invalid BC1 atlas extent.");
+        if (!bc1 && pixels.Channels is not (1 or 2 or 4))
+            throw new InvalidDataException("Unsupported wallpaper texture format.");
+        int rowBytes = bc1 ? width / 4 * 8 : width * pixels.Channels;
+        int rows = bc1 ? height / 4 : height;
+        if (pixels.Data.Length != rowBytes * rows)
+            throw new InvalidDataException("Unexpected wallpaper texture length.");
+        return new(rowBytes, rows, (uint)((rowBytes + 255) & ~255));
+    }
+}
+
+internal sealed partial record WallpaperScene
+{
+    // Admission runs after decoding, cropping and graph lowering. This is the
+    // first point where shared inputs have their final upload identity and size.
+    internal void ValidateUploads(CancellationToken cancellation)
+    {
+        var seen = new HashSet<WallpaperPixels>(ReferenceEqualityComparer.Instance);
+        long remaining = WallpaperUploadLayout.ByteLimit;
+        int capacity = WallpaperUploadLayout.ImageCapacity(Layers.Length);
+        bool streaming = false;
+        foreach (var layer in Layers)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            Admit(layer.Pixels);
+            if (layer.Particle is { Refract: true } particle) Admit(particle.Normal);
+            foreach (var pass in layer.Passes)
+            {
+                if (pass is WallpaperSequence sequence)
+                {
+                    foreach (var op in sequence.Operators) AdmitPass(op);
+                }
+                else AdmitPass(pass);
+            }
+
+            void AdmitPass(WallpaperPass pass)
+            {
+                Admit(pass.Mask);
+                Admit(pass.TimeOffset);
+                Admit(pass.OpacityMask);
+                if (pass is WallpaperBlend blend)
+                {
+                    Admit(blend.Overlay);
+                    Admit(blend.Gradient);
+                }
+            }
+
+            void Admit(WallpaperPixels? pixels)
+            {
+                if (pixels == null || !seen.Add(pixels)) return;
+                remaining -= WallpaperUploadLayout.For(pixels).Bytes;
+                if (remaining < 0) throw UploadLimit(layer.SourceId, "Texture uploads exceed 256 MiB after row alignment.");
+                if (seen.Count > capacity) throw UploadLimit(layer.SourceId, "Texture descriptor limit exceeded.");
+                if (pixels.Stream == null) return;
+                if (streaming) throw UploadLimit(layer.SourceId, "Multiple streaming textures require separate uploads.");
+                streaming = true;
+            }
+        }
+    }
+
+    private WallpaperSceneUnsupportedException UploadLimit(int? sourceId, string reason)
+    {
+        // Keep the cause of rejection even if earlier diagnostics filled the list.
+        int kept = Math.Min(WallpaperSceneUnsupportedException.DiagnosticLimit - 1, Diagnostics.Length);
+        var diagnostics = new WallpaperDiagnostic[kept + 1];
+        Diagnostics.AsSpan(0, kept).CopyTo(diagnostics);
+        diagnostics[kept] = new(-1, -1, "", WallpaperSceneLimitations.Budget, reason, -1,
+            sourceId, WallpaperDiagnosticStage.Lowering);
+        return new(diagnostics, OmittedDiagnostics + Diagnostics.Length - kept, reason);
+    }
+}

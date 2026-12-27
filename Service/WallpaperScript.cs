@@ -3,7 +3,7 @@ using System.Numerics;
 
 namespace WinExSpectrumTest.Service;
 
-internal enum WallpaperField { Visible, Alpha, Color, Origin, Scale, Angles, Opacity, Rate, WaveStrength, Text }
+internal enum WallpaperField { Visible, Alpha, Color, Origin, Scale, Angles, Opacity, Rate, WaveStrength, Text, BlendMultiply }
 
 // A frame borrows a published spectrum only until evaluation returns.
 internal readonly ref struct WallpaperScriptFrame(double seconds, double delta, DateTime local,
@@ -56,7 +56,8 @@ internal sealed partial class WallpaperScript
         Add, Subtract, Multiply, Divide, Modulo, Equal, Different, Less, Greater, AtMost, AtLeast, And, Or, Select,
         Sin, Cos, Abs, Floor, Ceil, Round, Sqrt, Pow, Min, Max, Clamp, Smooth, Mix,
         Clock, Runtime, Delta, Canvas, Screen, Cursor, Date, Hour, Minute, Second, Millisecond, Day, Weekday, Month, Year,
-        Average, VectorMath, ReadLayer, ReadShared, WriteShared, Now, LocalDate, CalendarDate, Slice, TextIndex, Branch, Jump, Return
+        Average, VectorMath, ReadLayer, ReadShared, WriteShared, Now, LocalDate, CalendarDate, Slice, TextIndex, Branch, Jump, Return,
+        Play, Pause, Stop
     }
 
     private readonly record struct Instruction(Op Code, int Result, int A, int B, int C, int D);
@@ -64,6 +65,8 @@ internal sealed partial class WallpaperScript
     private readonly Value[] _registers;
     private readonly Instruction[] _code;
     private readonly Section _globals, _init, _apply, _update;
+    private readonly WallpaperAnimation? _track;
+    private readonly bool _startPaused;
     internal readonly WallpaperField Field;
     internal readonly bool Audio, Cursor, Clock;
     internal Value Initial => _registers[0];
@@ -72,6 +75,8 @@ internal sealed partial class WallpaperScript
     private WallpaperScript(Compiler compiler)
     {
         Field = compiler.Field;
+        _track = compiler.Track;
+        _startPaused = compiler.StartPaused;
         _owner = compiler.OwnerId;
         _references = [.. compiler.References];
         _dependencies = new int[_references.Length];
@@ -95,6 +100,8 @@ internal sealed partial class WallpaperScript
     {
         private readonly Value[] _registers = (Value[])program._registers.Clone();
         private bool _hovered;
+        private bool _playing = !program._startPaused;
+        private double _position;
         internal Value Current { get; private set; } = program.Initial;
 
         internal void Initialize(in WallpaperScriptFrame frame)
@@ -103,7 +110,21 @@ internal sealed partial class WallpaperScript
             Execute(program._init, frame);
         }
         internal void Apply(in WallpaperScriptFrame frame) => Execute(program._apply, frame);
-        internal void Advance(in WallpaperScriptFrame frame) => Execute(program._update, frame);
+        internal void Advance(in WallpaperScriptFrame frame)
+        {
+            Execute(program._update, frame);
+            if (program._track is not { } track) return;
+            if (_playing && frame.Delta > 0)
+            {
+                _position += frame.Delta;
+                if (!track.Loop && _position >= track.Duration.TotalSeconds)
+                {
+                    _position = track.Duration.TotalSeconds;
+                    _playing = false;
+                }
+            }
+            Current = new(track.Sample(_position));
+        }
 
         internal void Dispatch(WallpaperScriptPlayer player, in WallpaperScriptFrame frame)
         {
@@ -121,6 +142,13 @@ internal sealed partial class WallpaperScript
             for (int i = section.Start; i < section.End; i++)
             {
                 ref readonly var op = ref program._code[i];
+                if (op.Code is Op.Play or Op.Pause or Op.Stop)
+                {
+                    if (op.Code == Op.Stop || op.Code == Op.Play && program._track is { Loop: false } once &&
+                        _position >= once.Duration.TotalSeconds) _position = 0;
+                    _playing = op.Code == Op.Play;
+                    continue;
+                }
                 Value a = r[op.A];
                 if (op.Code == Op.WriteShared)
                 {

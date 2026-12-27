@@ -9,10 +9,12 @@ internal sealed partial class WallpaperScript
     internal int Cost => _code.Length;
 
     internal static WallpaperScript? Compile(string source, WallpaperField field, JsonElement property,
-        JsonElement owner, JsonElement defaults, IReadOnlyDictionary<string, JsonElement> namedLayers)
+        JsonElement owner, JsonElement defaults, IReadOnlyDictionary<string, JsonElement> namedLayers,
+        WallpaperAnimation? track = null, bool startPaused = false)
     {
         if (source.Length is 0 or > 8192 || property.ValueKind != JsonValueKind.Object ||
-            property.TryGetProperty("animation", out _)) return null;
+            (property.TryGetProperty("animation", out var animation) && animation.ValueKind != JsonValueKind.Null)
+                != (track != null)) return null;
         property.TryGetProperty("scriptproperties", out var options);
         try
         {
@@ -29,7 +31,11 @@ internal sealed partial class WallpaperScript
                 or WallpaperField.Angles or WallpaperField.Color ? 3 : 1)) return null;
             // The scene format stores radians. SceneScript exposes layer angles in degrees.
             if (field == WallpaperField.Angles) initial = initial.Degrees();
-            return new Compiler(source, field, initial, owner, options, defaults, namedLayers).Parse();
+            return new Compiler(source, field, initial, owner, options, defaults, namedLayers)
+            {
+                Track = track,
+                StartPaused = startPaused
+            }.Parse();
         }
         catch (NotSupportedException) { return null; }
     }
@@ -62,7 +68,8 @@ internal sealed partial record WallpaperScene
             return count;
         }
 
-        private WallpaperScript? Bind(JsonElement property, WallpaperField field)
+        private WallpaperScript? Bind(JsonElement property, WallpaperField field,
+            WallpaperAnimation? track = null, bool startPaused = false)
         {
             if (Field(property, "script") is not { ValueKind: JsonValueKind.String } text) return null;
             if (_bindings <= 0 || _instructions <= 0 || _scriptBytes <= 0)
@@ -72,7 +79,8 @@ internal sealed partial record WallpaperScene
             }
             string source = text.GetString()!;
             _scriptBytes -= source.Length * 2;
-            var script = WallpaperScript.Compile(source, field, property, _scriptOwner, _defaults, _namedLayers);
+            var script = WallpaperScript.Compile(source, field, property, _scriptOwner, _defaults, _namedLayers,
+                track, startPaused);
             if (script == null) return null;
             if (script.Cost > _instructions)
             {
@@ -112,14 +120,19 @@ internal sealed partial record WallpaperScene
 
         private WallpaperScript[] CollectScripts(List<WallpaperLayer> layers, int total)
         {
-            if (total == 0) return [];
+            if (total == 0 && !_hasMaterialScripts) return [];
             List<WallpaperScript> programs = [];
             foreach (var layer in layers)
             {
                 programs.AddRange(layer.Scripts);
                 foreach (var pass in layer.Passes)
-                    if (pass is WallpaperOpacity { Script: { } script }) programs.Add(script);
-                    else if (pass is WallpaperWaves { StrengthScript: { } strength }) programs.Add(strength);
+                {
+                    if (pass is WallpaperSequence sequence)
+                    {
+                        foreach (var op in sequence.Operators) Collect(op);
+                    }
+                    else Collect(pass);
+                }
             }
             LinkPoses(layers, programs);
             foreach (var area in _hoverAreas)
@@ -134,8 +147,16 @@ internal sealed partial record WallpaperScene
                             layer.Rotation, layer.ParallaxDepth, layer.Layout);
             }
             var ordered = WallpaperScript.Link(programs);
-            if (ordered.Length < total) _limitations |= WallpaperSceneLimitations.Script;
+            if (ordered.Length < total || ordered.Length < programs.Count)
+                _limitations |= WallpaperSceneLimitations.Script;
             return ordered;
+
+            void Collect(WallpaperPass pass)
+            {
+                if (pass is WallpaperOpacity { Script: { } script }) programs.Add(script);
+                else if (pass is WallpaperWaves { StrengthScript: { } strength }) programs.Add(strength);
+                else if (pass is WallpaperBlend { MultiplyScript: { } multiply }) programs.Add(multiply);
+            }
         }
     }
 }

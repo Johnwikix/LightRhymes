@@ -25,6 +25,8 @@ internal sealed partial class WallpaperScript
         private int _resolution, _position, _depth;
         private bool _function;
         internal readonly WallpaperField Field;
+        internal WallpaperAnimation? Track { get; init; }
+        internal bool StartPaused { get; init; }
         internal readonly List<Value> Registers = [];
         internal readonly List<Instruction> Code = [];
         internal Section Globals, Init, Apply, Update;
@@ -217,8 +219,14 @@ internal sealed partial class WallpaperScript
             Globals = new(0, Code.Count);
             if (Field == WallpaperField.Text && (!Clock || Audio || Cursor || References.Count != 0 ||
                 SharedNames.Count != 0 || !Code.Exists(i => i.Code == Op.Return))) throw Unsupported();
-            if (!Code.Exists(i => i.Code is Op.Return or Op.WriteShared || i.Result == 1 && i.Code is Op.Copy or Op.Set))
-                throw Unsupported();
+            bool writesValue = Code.Exists(i => i.Code == Op.Return || i.Result == 1 && i.Code is Op.Copy or Op.Set);
+            if (Track != null)
+            {
+                // An animation controller owns the scalar. Mixing it with direct
+                // writes needs a separate precedence contract.
+                if (writesValue || !Code.Exists(i => i.Code is Op.Play or Op.Pause or Op.Stop)) throw Unsupported();
+            }
+            else if (!writesValue && !Code.Exists(i => i.Code == Op.WriteShared)) throw Unsupported();
             return new(this);
         }
 
@@ -327,6 +335,22 @@ internal sealed partial class WallpaperScript
                 else Patch(branch);
             }
             else if (Token is "let" or "const" or "var") Declare();
+            else if (Track != null && Match("thisObject"))
+            {
+                if (_inCursor || _locals.ContainsKey("thisObject") || _globals.ContainsKey("thisObject") ||
+                    _changed == "thisObject") throw Unsupported();
+                Need("."); Need("getAnimation"); Need("("); Need(")"); Need(".");
+                var command = Name() switch
+                {
+                    "play" => Op.Play,
+                    "pause" => Op.Pause,
+                    "stop" => Op.Stop,
+                    _ => throw Unsupported()
+                };
+                Need("("); Need(")");
+                Emit(command, destination: 0);
+                EndStatement();
+            }
             else if (Match("return"))
             {
                 if (_inCursor || _changed != null || _lineBreaks.Contains(_position)) throw Unsupported();

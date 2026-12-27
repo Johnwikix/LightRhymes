@@ -2,6 +2,23 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-27 扩展 Scene 渲染图的目标规格与采样
+
+- `WallpaperSceneIr.cs` 和 `WallpaperSceneGraph.cs` 统一解析固定尺寸、等比限幅和相对缩放，区分图层颜色与命名目标，校验复制和独占历史的尺寸与格式。
+- `WallpaperSceneBudget.cs` 和 `WallpaperSceneGpuEffect*.cs` 共用实际目标规格，按尺寸与格式复用纹理，增加 R8、RG8 管线及按输入槽选择的重复采样。
+- `WallpaperSceneMaterials.cs`、`WallpaperSceneAnimation.cs`、`WallpaperScenePrograms.cs` 和 `WallpaperShaderSource.cs` 验证单通道与双通道输入，接入闪光纹理生成与合成。未定义的非独占历史仍拒绝执行。
+
+## 2026-12-27 Scene 加载与 D3D12 绘制改用通用场景声明和渲染图
+
+- `WallpaperScene*.cs`、`WallpaperBuiltinTextures.cs` 统一解析项目与内置资源、模型、材质和效果实例，按声明编排输入槽、局部合成、复制和目标生存期，保留按层和操作定位的加载诊断。
+- `WallpaperPropertyBindings.cs`、`WallpaperSceneMaterials.cs`、`WallpaperScenePrograms.cs` 和 `WallpaperScript*.cs` 共用项目默认值，按步骤解析参数、程序别名和受限标量轨道。普通图像和混合效果中的动态媒体或用户纹理只能用静态输入近似。
+- `WallpaperSceneAnimation.cs` 在必要透明度或材质声明缺失时跳过依赖层，避免画出未遮罩的前景。
+- `WallpaperSceneMaterials.cs` 和 `WallpaperScenePackage.cs` 在显式关闭遮罩时忽略残留贴图，图层加载回滚后允许其他图层复用同一流式图集。
+- `WallpaperSceneBudget.cs` 和 `WallpaperSceneLayerInputs.cs` 支持静态隐藏层供图，拒绝图层时回滚绘制与纹理预算，保留基础链后再试排可选滤镜。
+- `WallpaperSceneUpload.cs`、`WallpaperBitmapDecoder.cs` 和 `WallpaperSceneGpuEffect.cs` 共用纹理上传布局，按实际行对齐和共享纹理预检预算，避免超限场景反复重建设备。
+- `WallpaperSceneGpuEffect*.cs`、`WallpaperShaderSource.cs` 和 `ShaderCatalog.cs` 按图复用目标，接入背景快照、模糊、混合与独占的上一帧历史，按物理投影限制末步滤镜，更新管线缓存版本。
+- [兼容性设计与验证边界](design/wallpaper-scene-compatibility.md)记录支持范围和静态互操作依据。未知程序仍需补充受控实现，未验证原版逐像素一致性。
+
 ## 2026-12-26 修复复杂 Scene 图层丢失，扩展粒子材质、空间运动和文字脚本
 
 - `WallpaperTexture*.cs`、`WallpaperScene*.cs`、`WallpaperBitmapDecoder.cs` 和 `WallpaperSceneGpuEffect.cs` 逐张解码并裁去静态主图的全透明边缘，紧凑存储 R8、RG88 遮罩并直接上传部分 BC1 图集，保留逻辑尺寸和采样边界，修复工坊 2825644221 等场景因贴图预算丢失前景的问题。

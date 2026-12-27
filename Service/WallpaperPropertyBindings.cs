@@ -9,29 +9,37 @@ using System.Threading;
 namespace WinExSpectrumTest.Service;
 
 /// <summary>Resolve declarative project defaults without evaluating expressions or executing SceneScript.</summary>
-internal static class WallpaperPropertyBindings
+internal sealed class WallpaperPropertyBindings
 {
     private readonly record struct Definition(string Type, JsonElement Value);
+    private readonly Dictionary<string, Definition> _definitions = new(StringComparer.Ordinal);
 
-    internal static JsonDocument? Resolve(JsonElement scene, JsonElement project, CancellationToken cancellation)
+    internal WallpaperPropertyBindings(JsonElement project)
     {
-        cancellation.ThrowIfCancellationRequested();
         var properties = Field(Field(project, "general"), "properties");
-        if (properties.ValueKind != JsonValueKind.Object) return null;
-        var definitions = new Dictionary<string, Definition>(StringComparer.Ordinal);
+        if (properties.ValueKind != JsonValueKind.Object) return;
         foreach (var property in properties.EnumerateObject())
         {
-            if (definitions.Count == 4096) return null;
+            if (_definitions.Count == 4096)
+            {
+                _definitions.Clear();
+                return;
+            }
             if (property.Name is not { Length: > 0 and <= 256 } name) continue;
             var value = Field(property.Value, "value");
             string? type = Text(Field(property.Value, "type"));
             if (type is not ("bool" or "combo" or "slider" or "color")) continue;
             if (value.ValueKind == JsonValueKind.String && value.GetString()!.Length > 256) continue;
-            definitions[name] = new(type, value);
+            _definitions[name] = new(type, value);
         }
+    }
+
+    internal JsonDocument? Resolve(JsonElement scene, CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
         // Most projects either have no bindings or already store the same values in the scene.
         // Only create a second document when a value changes, preserving the other fields.
-        if (definitions.Count == 0 || !Visit(scene, null)) return null;
+        if (_definitions.Count == 0 || !Visit(scene, null)) return null;
         var buffer = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
         {
@@ -59,7 +67,7 @@ internal static class WallpaperPropertyBindings
                 return false;
             }
 
-            var updated = ResolveValue(element, definitions, isAlpha);
+            var updated = ResolveValue(element, _definitions, isAlpha);
             if (updated.ValueKind != JsonValueKind.Undefined && writer == null) return true;
             writer?.WriteStartObject();
             foreach (var item in element.EnumerateObject())
@@ -96,7 +104,8 @@ internal static class WallpaperPropertyBindings
     private static JsonElement ResolveValue(JsonElement element, Dictionary<string, Definition> definitions, bool isAlpha)
     {
         if (!element.TryGetProperty("user", out var binding) || !element.TryGetProperty("value", out var fallback)
-            || element.TryGetProperty("script", out _) || element.TryGetProperty("animation", out _)) return default;
+            || Field(element, "script").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null)
+            || Field(element, "animation").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null)) return default;
         string? name = Text(binding) ?? Text(Field(binding, "name"));
         if (name == null || !definitions.TryGetValue(name, out var property)) return default;
         var (type, value) = property;

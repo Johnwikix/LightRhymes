@@ -17,7 +17,7 @@ internal static class ShaderCatalog
         Pair(ColorOutputShaderSource.Source, "VS", "Encode", "PrepareAA", "EncodePrepared", "CompositeGenerationOverlay");
         compile(ColorOutputShaderSource.Fxaa(), "EncodeAA", "ps_5_0");
         Pair(SmaaShaderSource.Load(), "VS", "Edges", "Weights", "Blend");
-        Pair(WallpaperShaderSource.Code, "LayerVS", "LayerPS", "EffectPS", "RayPS");
+        Pair(WallpaperShaderSource.Code, "LayerVS", "LayerPS", "EffectPS", "RayPS", "FilterPS", "CapturePS");
         Pair(WallpaperShaderSource.Code, "ParticleVS", "ParticlePS", "RefractPS");
         Pair(WallpaperShaderSource.Code, "RopeVS", "RopePS");
         Pair(SonicTerrainSource.Code, "TerrainVS", "TerrainPS", "TerrainTemporalPS");

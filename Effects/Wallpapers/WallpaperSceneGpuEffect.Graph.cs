@@ -1,0 +1,406 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Numerics;
+using Vortice.Direct3D12;
+using WinExSpectrumTest.Service;
+
+namespace WinExSpectrumTest.Effects.Wallpapers;
+
+internal sealed unsafe partial class WallpaperSceneGpuEffect
+{
+    // Logical IDs are local to a graph. Slots identify stable SRVs on the render worker.
+    private readonly record struct Input(int Slot, WallpaperTargetSpec Spec, bool Original = false)
+    {
+        internal int Width => Spec.Width;
+        internal int Height => Spec.Height;
+    }
+
+    private sealed class TargetPool(WallpaperSceneGpuEffect owner, ID3D12Device device)
+    {
+        internal const int Capacity = WallpaperTargetPool.Capacity;
+        private readonly WallpaperTargetPool _placement = new();
+        private readonly List<Target> _entries = [];
+        internal int DrawIndex { get; set; }
+
+        internal Target Rent(WallpaperTargetSpec spec, int lastRead)
+        {
+            int slot = _placement.Rent(spec, DrawIndex, lastRead);
+            return Resolve(slot, spec);
+        }
+
+        internal Target ReserveHistory(int width, int height) =>
+            Resolve(_placement.ReserveHistory(width, height), new(width, height));
+
+        private Target Resolve(int slot, WallpaperTargetSpec spec)
+        {
+            if (slot < 0) throw new InvalidDataException("Render target budget exceeded.");
+            // No placed-resource aliasing: reuse the same committed texture and views.
+            if (slot == _entries.Count) _entries.Add(owner.CreateTarget(device, spec));
+            return _entries[slot] with { Spec = spec };
+        }
+    }
+
+    // Intermediate work is bounded in source texels by the loader. A terminal
+    // kernel runs in LayerPS, at the physical render resolution instead. Choose
+    // its complete graph or a safe alternative only when the projection changes.
+    private sealed class ProjectedFilter(Pass[] fallback, bool dynamicScale)
+    {
+        internal readonly Pass[] Fallback = fallback;
+        internal readonly bool DynamicScale = dynamicScale;
+        internal bool OverBudget;
+    }
+
+    internal readonly record struct FilterBudget(long ProjectedPixels, int OmittedGraphs, int OmittedLayers);
+    internal FilterBudget TerminalFilters { get; private set; }
+
+    private void SelectTerminalFilters(int width, int height)
+    {
+        const long limit = 64L * 1024 * 1024;
+        long used = 0;
+        int omitted = 0, skipped = 0;
+        double sx = (double)width / _width, sy = (double)height / _height;
+        double scale = _fit ? Math.Min(sx, sy) : Math.Max(sx, sy);
+        foreach (ref readonly var layer in _layers.AsSpan())
+        {
+            if (layer.Filter is not { } filter) continue;
+            // A pixel square projected onto either local axis spans at most sqrt(2)
+            // pixels. Two pixels of padding cover rotation and subpixel rounding.
+            // A scripted size can change each frame, so reserve the whole viewport.
+            double w = Math.Abs(layer.Width) * scale, h = Math.Abs(layer.Height) * scale;
+            double screen = (double)width * height;
+            double pixels = filter.DynamicScale ? screen :
+                Math.Min(screen, (Math.Ceiling(w) + 2) * (Math.Ceiling(h) + 2));
+            filter.OverBudget = !(w > 0 && h > 0 && double.IsFinite(w) && double.IsFinite(h) &&
+                pixels > 0 && pixels <= limit - used);
+            if (!filter.OverBudget) used += (long)pixels;
+            else if (filter.Fallback.Length == 0) skipped++;
+            else omitted++;
+        }
+        TerminalFilters = new(used, omitted, skipped);
+    }
+
+    private ProjectedFilter PrepareFilter(ID3D12Device device, Dictionary<WallpaperPixels, int> loaded,
+        WallpaperLayer layer, WallpaperPass pass, Input input, int prefixLength, float aspect)
+    {
+        // Never expose a partial composite, history update, alpha mask or cutout.
+        // For plain smoothing, display the complete upstream chain at its own UV.
+        Pass[] fallback = [];
+        if (layer.Source == WallpaperLayerSource.Image && pass.Graph?.History == null &&
+            !pass.TerminalMask && pass.OpacityMask == null && (pass is WallpaperSequence sequence
+                ? Array.TrueForAll(sequence.Operators, static op => op is WallpaperBlur { Composite: 0, Mask: null })
+                : pass is WallpaperBlur { Composite: 0, Mask: null }))
+        {
+            fallback = new Pass[prefixLength + 1];
+            fallback[^1] = BuildPass(device, loaded, input.Slot, null, null, aspect)
+                with { ReadOriginal = input.Original };
+        }
+        return new(fallback, layer.Layout != null || Array.Exists(layer.Scripts,
+            static script => script.Field == WallpaperField.Scale));
+    }
+
+    private Pass[] BuildLayerPlan(ID3D12Device device, Dictionary<WallpaperPixels, int> loaded,
+        TargetPool pool, WallpaperLayer layer, int image, out ProjectedFilter? filter)
+    {
+        filter = null;
+        bool capture = layer.Source != WallpaperLayerSource.Image;
+        int width = capture ? layer.SourceWidth : layer.Pixels.Atlas?.Width ?? layer.Pixels.Width;
+        int height = capture ? layer.SourceHeight : layer.Pixels.Atlas?.Height ?? layer.Pixels.Height;
+        float aspect = (float)width / height;
+        var full = new WallpaperTargetSpec(width, height);
+        var input = new Input(image, full, true);
+        if (layer.SourceGraph is { } source)
+        {
+            // A plain sample can be fused into the first draw without rasterizing a
+            // second copy. A background source must first materialize the local quad.
+            if (!source.CanLower || source.Steps is not [{ Output: 1, Kind: WallpaperOperationKind.Draw,
+                Inputs: [{ Slot: 0, Resource: 0, Kind: WallpaperInputKind.Resource }] }])
+                throw new InvalidDataException("Unsupported layer source graph.");
+            bool supported = source.Steps[0].Shader switch
+            {
+                "composelayer" => layer.Source == WallpaperLayerSource.Compose,
+                "passthrough" => layer.Source == WallpaperLayerSource.Fullscreen,
+                "flat" or "genericimage" or "genericimage2" or "genericimage3" or "genericimage4" => !capture,
+                _ => false
+            };
+            if (!supported) throw new InvalidDataException("Layer source contract mismatch.");
+        }
+        if (!capture && layer.Passes.Length == 0)
+            return [BuildPass(device, loaded, image, null, null, aspect) with { ReadOriginal = true }];
+        if (layer.Particle != null || layer.Text != null || layer.Passes.Length is 0 or > 12)
+            throw new InvalidDataException("Unsupported layer plan.");
+
+        int count = capture ? 1 : 0;
+        foreach (var pass in layer.Passes) count += pass.Graph?.Steps.Length ?? 1;
+        if (count is <= 0 or > TargetPool.Capacity + 1) throw new InvalidDataException();
+        var draws = new Pass[count];
+        int offset = 0;
+        if (capture)
+        {
+            RequireSceneColor(device);
+            var output = pool.Rent(full, LastReadByNextEffect(0));
+            draws[offset++] = BuildPass(device, loaded, RefractionSlot, null, output, aspect) with
+            {
+                Program = Pipeline.Capture
+            };
+            input = new(output.Slot, full);
+            pool.DrawIndex++;
+        }
+
+        Span<Input> resources = stackalloc Input[TargetPool.Capacity + 1];
+        for (int index = 0; index < layer.Passes.Length; index++)
+        {
+            var pass = layer.Passes[index];
+            var graph = pass.Graph;
+            if (graph == null)
+            {
+                // Programmatically constructed, single-operation layers can omit IR.
+                if (pass is WallpaperGodRays or WallpaperBlur or WallpaperSequence or WallpaperCopy or
+                    WallpaperAccumulation or WallpaperGlitterCombine or WallpaperBlend { Overlay: null })
+                    throw new InvalidDataException("Missing effect graph.");
+                var output = Destination(index + 1);
+                draws[offset++] = BuildPass(device, loaded, input.Slot, pass, output, aspect)
+                    with { ReadOriginal = input.Original };
+                if (output is { } next) input = new(next.Slot, full);
+                pool.DrawIndex++;
+                continue;
+            }
+            var operators = (pass as WallpaperSequence)?.Operators;
+            if (!graph.CanLower || graph.Steps.Length == 0 || graph.Resources.Length != graph.Steps.Length + 1 ||
+                (operators != null && operators.Length != graph.Steps.Length) ||
+                graph.Resources.Length > resources.Length) throw new InvalidDataException("Invalid resource table.");
+            resources[0] = input;
+            var firstDraw = pool.DrawIndex;
+            History? history = null;
+            if (graph.History is { } temporal)
+            {
+                if ((uint)temporal.ReadStep >= (uint)graph.Steps.Length ||
+                    temporal.WrittenResource <= temporal.ReadStep + 1 ||
+                    temporal.WrittenResource >= graph.Steps.Length ||
+                    !graph.Resources[temporal.WrittenResource].Unique ||
+                    graph.Resources[temporal.WrittenResource].Name != temporal.Name ||
+                    operators?[temporal.ReadStep] is not WallpaperAccumulation)
+                    throw new InvalidDataException("Invalid temporal resource.");
+                history = new(pool.ReserveHistory(width, height));
+                (_histories ??= []).Add(history);
+            }
+            for (int i = 0; i < graph.Steps.Length; i++, pool.DrawIndex++)
+            {
+                var step = graph.Steps[i];
+                var operation = operators?[i] ?? pass;
+                if (step.Output != i + 1 || step.Inputs.Length is 0 or > 2 ||
+                    step.Kind != (operation is WallpaperCopy ? WallpaperOperationKind.Copy : WallpaperOperationKind.Draw))
+                    throw new InvalidDataException("Invalid render operation.");
+                var declaration = graph.Resources[step.Output];
+                if (!declaration.TryResolve(width, height, out var spec) ||
+                    declaration.LastRead < i || declaration.LastRead >= graph.Steps.Length)
+                    throw new InvalidDataException("Unsupported intermediate resource.");
+                bool final = i == graph.Steps.Length - 1;
+                if (final && spec != full)
+                    throw new InvalidDataException("The last draw must use the full layer dimensions.");
+                if (declaration.Unique && (history == null || step.Output != graph.History!.Value.WrittenResource ||
+                    step.Kind != WallpaperOperationKind.Copy || !declaration.FullColorHistory || final))
+                    throw new InvalidDataException("Invalid history write.");
+                Target? output = declaration.Unique ? history!.Target : final ? Destination(index + 1) :
+                    pool.Rent(spec, firstDraw + declaration.LastRead);
+                foreach (var binding in step.Inputs)
+                {
+                    if (binding is { Slot: 1, Kind: WallpaperInputKind.History } && operation is WallpaperAccumulation &&
+                        history != null && graph.History is { } historyInfo &&
+                        historyInfo.ReadStep == i && binding.Symbol == historyInfo.Name)
+                        continue;
+                    if (binding.Kind != WallpaperInputKind.Resource || (uint)binding.Resource >= (uint)step.Output ||
+                        graph.Resources[binding.Resource].LastRead < i ||
+                        output?.Slot == resources[binding.Resource].Slot)
+                        throw new InvalidDataException("Invalid resource lifetime or feedback.");
+                    if (resources[binding.Resource].Spec.Format != WallpaperTargetFormat.Rgba8 &&
+                        (operation, binding.Slot) is not (WallpaperCopy or WallpaperSample, 0)
+                            and not (WallpaperBlur { Precise: false }, 0)
+                            and not (WallpaperGlitterCombine, 1))
+                        throw new InvalidDataException("Incompatible channel layout.");
+                }
+                if (step.Inputs[0].Slot != 0) throw new InvalidDataException("No primary input.");
+                var primary = resources[step.Inputs[0].Resource];
+                var draw = BuildPass(device, loaded, primary.Slot, operation, output,
+                    (float)primary.Width / primary.Height)
+                    with { ReadOriginal = primary.Original };
+                if (operation is WallpaperCopy)
+                {
+                    if (final || output == null || step.Inputs.Length != 1 || step.Inputs[0].Resource <= 0 ||
+                        primary.Width != spec.Width || primary.Height != spec.Height ||
+                        primary.Spec.Format != spec.Format)
+                        throw new InvalidDataException("Invalid texture copy.");
+                    draw = draw with { Program = Pipeline.Copy, History = declaration.Unique ? history : null };
+                }
+                else if (operation is WallpaperAccumulation accumulation)
+                {
+                    if (history == null || step.Inputs is not [_, { Kind: WallpaperInputKind.History }])
+                        throw new InvalidDataException("No history source.");
+                    draw = draw with
+                    {
+                        Effect = new(19, 0, accumulation.Mask != null ? 1 : 0, 0),
+                        Motion = new(accumulation.Rate, 0, 0, 0),
+                        PhaseMap = draw.Mask, Mask = history.Target.Slot, History = history
+                    };
+                }
+                else if (operation is WallpaperGlitterCombine)
+                {
+                    if (step.Inputs is not [_, { Slot: 1, Kind: WallpaperInputKind.Resource, Resource: > 0 }])
+                        throw new InvalidDataException("Expected a spark map.");
+                    draw = draw with { PhaseMap = draw.Mask, Mask = resources[step.Inputs[1].Resource].Slot };
+                }
+                else if (operation is WallpaperBlend { Overlay: null })
+                {
+                    if (step.Inputs is not [_, { Slot: 1, Kind: WallpaperInputKind.Resource, Resource: > 0 }])
+                        throw new InvalidDataException("Invalid second graph input.");
+                    draw = draw with { Mask = resources[step.Inputs[1].Resource].Slot };
+                }
+                else if (operation is WallpaperGodRays or WallpaperBlur)
+                {
+                    if (step.Inputs.Length == 2)
+                    {
+                        var original = resources[step.Inputs[1].Resource];
+                        draw = Combine(draw, primary, original, operation, step.Inputs[1].Slot);
+                    }
+                    else
+                    {
+                        if (final && operation is WallpaperGodRays)
+                            throw new InvalidDataException("Missing light composition input.");
+                        draw = BuildFilter(draw, primary, operation, step);
+                    }
+                }
+                else if (step.Inputs.Length != 1)
+                    throw new InvalidDataException("Unsupported material graph.");
+                if (output == null && (draw.Program == Pipeline.Filter ||
+                    operation is WallpaperBlur { Precise: true }))
+                    filter = PrepareFilter(device, loaded, layer, pass, input, offset - i, aspect);
+                // After the operation has normalized logical inputs onto physical
+                // t0/t1, bind each view's address mode independently. A copy moves
+                // texels only, so the destination keeps its own sampler policy.
+                int addressFlags = 0;
+                foreach (var binding in step.Inputs)
+                {
+                    if (binding.Kind != WallpaperInputKind.Resource) continue;
+                    var bound = resources[binding.Resource];
+                    if (!bound.Spec.Repeat) continue;
+                    if (bound.Slot == draw.Source) addressFlags |= 2;
+                    if (bound.Slot == draw.Mask) addressFlags |= 4;
+                }
+                draws[offset++] = draw with { AddressFlags = addressFlags };
+                if (output is { } target)
+                    resources[step.Output] = new(target.Slot, target.Spec);
+            }
+            input = resources[graph.Steps.Length];
+        }
+        foreach (ref var draw in draws.AsSpan())
+        {
+            if (draw.Output is not { } target || draw.Program == Pipeline.Copy) continue;
+            draw = draw with { TargetPipeline = TargetPipeline(device, draw.Program, target.Spec.Format) };
+        }
+        if (filter != null && filter.Fallback.Length > 1)
+            draws.AsSpan(0, filter.Fallback.Length - 1).CopyTo(filter.Fallback);
+        return draws;
+
+        int LastReadByNextEffect(int next) =>
+            pool.DrawIndex + 1 + (layer.Passes[next].Graph?.Resources[0].LastRead ?? 0);
+
+        Target? Destination(int next) => next == layer.Passes.Length ? null :
+            pool.Rent(full, LastReadByNextEffect(next));
+    }
+
+    private sealed class History(Target target)
+    {
+        internal readonly Target Target = target;
+        internal bool Valid;
+        internal bool Pending;
+    }
+
+    private List<History>? _histories;
+    private bool _advanceHistory;
+
+    private void CompleteHistory(bool success, bool reset = false)
+    {
+        if (_histories == null) return;
+        foreach (var history in _histories)
+        {
+            if (history.Pending || reset) history.Valid = success;
+            history.Pending = false;
+        }
+    }
+
+    private void RecordCopy(ID3D12GraphicsCommandList commands, in Pass pass)
+    {
+        if (!_advanceHistory && pass.History is { Valid: true }) return;
+        var source = _scratch[pass.Source - _images.Length];
+        var destination = pass.Output!.Value.Texture;
+        commands.ResourceBarrierTransition(source, ResourceStates.PixelShaderResource, ResourceStates.CopySource);
+        commands.ResourceBarrierTransition(destination, ResourceStates.PixelShaderResource, ResourceStates.CopyDest);
+        commands.CopyResource(destination, source);
+        commands.ResourceBarrierTransition(source, ResourceStates.CopySource, ResourceStates.PixelShaderResource);
+        commands.ResourceBarrierTransition(destination, ResourceStates.CopyDest, ResourceStates.PixelShaderResource);
+        if (pass.History != null) pass.History.Pending = true;
+    }
+
+    private static Pass BuildFilter(Pass draw, Input input, WallpaperPass pass,
+        WallpaperRenderStep step)
+    {
+        // CPU lowering has already checked the shader family, combos and stage order.
+        // Resource routing comes from the graph, independently of the kernel.
+        if (pass is WallpaperGodRays rays)
+        {
+            draw = draw with { Program = Pipeline.Rays };
+            if (step.Shader == "effects/godrays_downsample2") return draw with
+            {
+                Effect = new(12, 0, draw.Effect.Z, draw.Effect.W),
+                Motion = new((float)rays.Threshold, (float)rays.Scale, (float)rays.Amount, (float)rays.Smoothness)
+            };
+            if (step.Shader == "effects/godrays_cast") return draw with
+            {
+                Effect = new(13, 0, rays.Samples, 0),
+                Motion = new(rays.Origin, (float)rays.Length, rays.Directional ? 1 : 0),
+                Low = new(rays.Color, (float)(3 * rays.Intensity / rays.Samples))
+            };
+            if (step.Shader != "effects/godrays_gaussian") throw new InvalidDataException();
+            bool vertical = WallpaperScene.IsVertical(step);
+            return draw with
+            {
+                Effect = new(14, 0, vertical ? rays.VerticalKernel : rays.HorizontalKernel, 0),
+                Motion = vertical ? new(0, rays.Blur.Y / input.Height, 0, 0) : new(rays.Blur.X / input.Width, 0, 0, 0)
+            };
+        }
+        var blur = (WallpaperBlur)pass;
+        draw = draw with { Program = Pipeline.Filter };
+        if (step.Shader == "effects/blur_downsample4")
+            return draw with { Effect = new(16, 0, 0, 0), Motion = new(1f / input.Width, 1f / input.Height, 0, 0) };
+        if (step.Shader is not ("effects/blur_gaussian" or "effects/blur_precise_gaussian"))
+            throw new InvalidDataException();
+        bool y = WallpaperScene.IsVertical(step);
+        return draw with
+        {
+            Effect = new(17, 0, y ? blur.VerticalKernel : blur.HorizontalKernel, input.Original ? 1 : 0),
+            Motion = y ? new(0, blur.Blur.Y / input.Height, 0, 0) : new(blur.Blur.X / input.Width, 0, 0, 0)
+        };
+    }
+
+    private static Pass Combine(Pass draw, Input filtered, Input original, WallpaperPass pass, int originalSlot)
+    {
+        if (pass is WallpaperGodRays rays && originalSlot == 1)
+            return draw with
+            {
+                Source = original.Slot, Mask = filtered.Slot, ReadOriginal = original.Original,
+                Effect = new(11, 0, 1, 0), Motion = new(rays.Mode, 0, 0, 0)
+            };
+        if (pass is not WallpaperBlur blur || originalSlot != (blur.Precise ? 1 : 2))
+            throw new InvalidDataException("Unsupported composition input.");
+        // Normalize precise and reduced variants to t0=filtered, t1=original, t2=mask.
+        return draw with
+        {
+            Mask = original.Slot, PhaseMap = draw.Mask, ReadOriginal = original.Original,
+            Effect = new(15, 0, blur.Precise ? blur.VerticalKernel : -1, blur.Mask != null ? 1 : 0),
+            Motion = new(0, blur.Blur.Y / filtered.Height, blur.Mode, blur.Composite),
+            Low = new(blur.Color, blur.Alpha),
+            High = new(blur.Offset.X / filtered.Width, blur.Offset.Y / filtered.Height,
+                blur.BlurAlpha ? 1 : 0, blur.Monochrome ? 1 : 0)
+        };
+    }
+}

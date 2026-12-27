@@ -5,10 +5,16 @@ namespace WinExSpectrumTest.Service;
 
 internal sealed partial record WallpaperScene(int Width, int Height, WallpaperLayer[] Layers)
 {
+    // Cold-path declarations live until the GPU worker has consumed this scene.
+    internal WallpaperSceneIr? Ir { get; init; }
+    internal WallpaperDiagnostic[] Diagnostics { get; init; } = [];
+    internal int OmittedDiagnostics { get; init; }
     internal WallpaperSceneLimitations Limitations { get; init; }
     internal byte[]? EmbeddedVideo { get; init; }
     internal WallpaperParallax? Parallax { get; init; }
 }
+
+internal enum WallpaperLayerSource { Image, Compose, Fullscreen }
 
 [Flags]
 internal enum WallpaperSceneLimitations
@@ -28,6 +34,10 @@ internal enum WallpaperSceneLimitations
 internal sealed record WallpaperLayer(WallpaperPixels Pixels, double CenterX, double CenterY,
     double Width, double Height, double Rotation, double Opacity)
 {
+    internal WallpaperLayerSource Source { get; init; }
+    internal WallpaperRenderGraph? SourceGraph { get; init; }
+    internal int SourceWidth { get; init; }
+    internal int SourceHeight { get; init; }
     internal WallpaperAnimation? RotationAnimation { get; init; }
     internal WallpaperAnimation? OpacityAnimation { get; init; }
     internal WallpaperAnimation? TranslateXAnimation { get; init; }
@@ -46,6 +56,7 @@ internal sealed record WallpaperLayer(WallpaperPixels Pixels, double CenterX, do
 
 internal abstract record WallpaperPass(WallpaperPixels? Mask, double Speed)
 {
+    internal WallpaperRenderGraph? Graph { get; init; }
     internal WallpaperPixels? TimeOffset { get; init; }
     internal WallpaperPixels? OpacityMask { get; init; }
     internal bool TerminalMask { get; init; }
@@ -55,6 +66,7 @@ internal sealed record WallpaperWaves(WallpaperPixels? Mask, double Direction, d
     double Strength, double Exponent = 1) : WallpaperPass(Mask, Speed)
 {
     internal WallpaperScript? StrengthScript { get; init; }
+    internal WallpaperAnimation? StrengthTrack { get; init; }
     internal WallpaperSecondaryWave? Secondary { get; init; }
 }
 

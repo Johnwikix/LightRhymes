@@ -8,7 +8,7 @@ using System.Threading;
 namespace WinExSpectrumTest.Service;
 
 /// <summary>One project-local asset source. PKG entries are read in place and cannot refer to loose files.</summary>
-internal sealed class WallpaperScenePackage : IDisposable
+internal sealed partial class WallpaperScenePackage : IDisposable
 {
     private const int MiB = 1024 * 1024;
     private readonly Dictionary<string, (uint Offset, uint Size)> _entries = new(StringComparer.OrdinalIgnoreCase);
@@ -19,7 +19,9 @@ internal sealed class WallpaperScenePackage : IDisposable
     private int _metadataRemaining = 16 * MiB;
     private int _texturesRemaining = 256 * MiB;
     private bool _triedStream;
+    private (string Path, WallpaperPixels Pixels)? _stream;
     internal bool BudgetExceeded { get; private set; }
+    internal string ContainerVersion { get; private set; } = "loose";
 
     internal WallpaperScenePackage(string folder, string scene, CancellationToken cancellation)
     {
@@ -48,6 +50,7 @@ internal sealed class WallpaperScenePackage : IDisposable
         stream.ReadExactly(version);
         if (!version.StartsWith("PKGV"u8) || version[4..].ContainsAnyExceptInRange((byte)'0', (byte)'9'))
             throw new InvalidDataException();
+        ContainerVersion = Encoding.ASCII.GetString(version);
 
         int count = reader.ReadInt32();
         if (count is <= 0 or > 16384) throw new InvalidDataException();
@@ -82,10 +85,24 @@ internal sealed class WallpaperScenePackage : IDisposable
         foreach (var range in path.AsSpan().Split('/'))
         {
             ReadOnlySpan<char> part = path.AsSpan(range);
-            if (++depth > 32 || part.IsEmpty || part[^1] is ' ' or '.' || part.IndexOfAny(InvalidNameChars) >= 0)
+            if (++depth > 32 || part.IsEmpty || part[^1] is ' ' or '.' ||
+                part.IndexOfAny(InvalidNameChars) >= 0 || IsDeviceName(part))
                 throw new InvalidDataException();
         }
         return path;
+    }
+
+    private static bool IsDeviceName(ReadOnlySpan<char> part)
+    {
+        int dot = part.IndexOf('.');
+        if (dot >= 0) part = part[..dot].TrimEnd(' ');
+        return part.Equals("CON", StringComparison.OrdinalIgnoreCase) ||
+            part.Equals("PRN", StringComparison.OrdinalIgnoreCase) ||
+            part.Equals("AUX", StringComparison.OrdinalIgnoreCase) ||
+            part.Equals("NUL", StringComparison.OrdinalIgnoreCase) ||
+            (part.Length == 4 && "0123456789¹²³".Contains(part[3]) &&
+             (part.StartsWith("COM", StringComparison.OrdinalIgnoreCase) ||
+              part.StartsWith("LPT", StringComparison.OrdinalIgnoreCase)));
     }
 
     internal bool Contains(string name)
@@ -99,10 +116,15 @@ internal sealed class WallpaperScenePackage : IDisposable
         if (!name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException();
         byte[]? data = Read(name, scene ? 8 * MiB : 512 * 1024, ref _metadataRemaining);
         if (data == null) return null;
+        return ParseJson(data);
+    }
+
+    private static JsonDocument ParseJson(byte[] data)
+    {
         int bom = data.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? 3 : 0;
         return JsonDocument.Parse(data.AsMemory(bom), new JsonDocumentOptions
         {
-            AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip
+            AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip, AllowDuplicateProperties = false
         });
     }
 
@@ -110,15 +132,22 @@ internal sealed class WallpaperScenePackage : IDisposable
 
     internal WallpaperPixels? TryReadStream(string name, int remainingPixels)
     {
-        if (_triedStream || _package == null || !name.EndsWith(".tex", StringComparison.OrdinalIgnoreCase) ||
-            !_entries.TryGetValue(Normalize(name), out var entry) || entry.Size < 8 * MiB) return null;
+        if (_package == null || !name.EndsWith(".tex", StringComparison.OrdinalIgnoreCase)) return null;
         _cancellation.ThrowIfCancellationRequested();
+        string path = Normalize(name);
+        // A rejected layer releases its texture reservation. Keep its validated
+        // seek plan local to this load so a later owner can reserve it again.
+        if (_stream is { } cached)
+            return path.Equals(cached.Path, StringComparison.OrdinalIgnoreCase) &&
+                (long)cached.Pixels.Width * cached.Pixels.Height <= remainingPixels ? cached.Pixels : null;
+        if (_triedStream || !_entries.TryGetValue(path, out var entry) || entry.Size < 8 * MiB) return null;
         _package.Position = _dataStart + entry.Offset;
         // Charge even a malformed payload if validation has started. Different names in an
         // untrusted package may point to the same compressed bytes. A cheap miss is free.
         _triedStream = true;
         var pixels = WallpaperStreamPlan.TryCreate(_package, entry.Size, remainingPixels, _cancellation);
         if (pixels == null) _triedStream = false;
+        else _stream = (path, pixels);
         return pixels;
     }
 
@@ -158,5 +187,9 @@ internal sealed class WallpaperScenePackage : IDisposable
         return data;
     }
 
-    public void Dispose() => _package?.Dispose();
+    public void Dispose()
+    {
+        _stream = null;
+        _package?.Dispose();
+    }
 }

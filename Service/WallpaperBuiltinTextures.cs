@@ -14,8 +14,10 @@ internal static class WallpaperBuiltinTextures
         {
             "util/noise" => "assets/materials/util/noise.tex",
             "util/black" => "assets/materials/util/black.tex",
+            "util/white" => "assets/materials/util/white.tex",
             "util/flatnormal" => "assets/materials/util/flatnormal.tex",
             "util/clouds_256" => "assets/materials/util/clouds_256.tex",
+            "util/perlin_256" => "assets/materials/util/perlin_256.tex",
             _ when IsParticleMap(key) => "assets/materials/" + key + ".tex",
             _ => null
         };
@@ -54,7 +56,7 @@ internal static class WallpaperBuiltinTextures
         return true;
     }
 
-    private static bool IsLocalInstallation(string root)
+    internal static bool IsLocalInstallation(string root)
     {
         if (!WallpaperLibrary.IsLocalPath(root) || new DriveInfo(root).DriveType is not (DriveType.Fixed or DriveType.Removable))
             return false;

@@ -17,17 +17,15 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
 {
     private const Format PixelFormat = Format.B8G8R8A8_UNorm;
     private const int ConstantCount = 32;
-    private const Format ScratchFormat = Format.R8G8B8A8_UNorm;
     private WallpaperScene? _source = scene;
     private readonly int _width = scene.Width;
     private readonly int _height = scene.Height;
     private readonly WallpaperCamera? _camera = scene.Parallax?.CreateCamera(pointer, scene.Width, scene.Height);
     private readonly Layer[] _layers = new Layer[scene.Layers.Length];
-    private readonly Image[] _images = new Image[scene.Layers.Length + 128 * 3 + 8];
+    private readonly Image[] _images = new Image[WallpaperUploadLayout.ImageCapacity(scene.Layers.Length)];
     private readonly List<ID3D12Resource> _scratch = [];
     private ID3D12DescriptorHeap? _rtvs;
-    private ID3D12PipelineState? _intermediate;
-    private ID3D12PipelineState? _rays;
+    private readonly Dictionary<(Pipeline, WallpaperTargetFormat), ID3D12PipelineState> _targetPipelines = [];
     private ID3D12Resource? _instances;
     private ParticleInstance* _mappedInstances;
     private bool _particleNeedsCursor;
@@ -61,12 +59,14 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
         double Opacity, WallpaperAnimation? Rotate, WallpaperAnimation? Fade, WallpaperAnimation? MoveX,
         WallpaperAnimation? MoveY, Vector4 Tint, int PixelWidth, int PixelHeight, WallpaperAtlas? Atlas, Pass[] Passes,
         Vector2 Depth, ParticleEmitter? Emitter, WallpaperScript[] Scripts, float Brightness, WallpaperScriptLayout? Layout,
-        Vector4 Crop, ParticleDraw Draw, WallpaperText? Text);
+        Vector4 Crop, ParticleDraw Draw, WallpaperText? Text, ProjectedFilter? Filter);
 
-    private readonly record struct Target(ID3D12Resource Texture, int Slot, CpuDescriptorHandle Handle, int Width, int Height);
+    private readonly record struct Target(ID3D12Resource Texture, int Slot, CpuDescriptorHandle Handle, WallpaperTargetSpec Spec);
     private readonly record struct Pass(int Source, int Mask, int PhaseMap, int OpacityMap, Target? Output,
         Vector4 Effect, Vector4 Motion, Vector4 Low, Vector4 High, double Speed, Vector2 PulseBounds, Vector3 Pulse,
-        WallpaperAnimation? Track, bool TerminalMask, WallpaperScript? Script);
+        WallpaperAnimation? Track, bool TerminalMask, WallpaperScript? Script,
+        Pipeline Program = Pipeline.Intermediate, bool ReadOriginal = false, History? History = null,
+        float AddressFlags = 0, ID3D12PipelineState? TargetPipeline = null);
 
     private static RootParameter1 TextureRegister(uint register) =>
         new(new RootDescriptorTable1([new DescriptorRange1(DescriptorRangeType.ShaderResourceView,
@@ -89,9 +89,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
         _pipeline = CreatePipeline(device, Pipeline.Layer);
         const DescriptorHeapType heap = DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView;
         _stride = (int)device.GetDescriptorHandleIncrementSize(heap);
-        _views = device.CreateDescriptorHeap(new(heap, (uint)_images.Length + 129, DescriptorHeapFlags.ShaderVisible));
+        _views = device.CreateDescriptorHeap(new(heap, (uint)_images.Length + TargetPool.Capacity + 1, DescriptorHeapFlags.ShaderVisible));
         var loaded = new Dictionary<WallpaperPixels, int>(ReferenceEqualityComparer.Instance);
-        var targets = new Dictionary<(int, int, int), Target>();
+        var targets = new TargetPool(this, device);
         int capacity = 0, particles = 0, ropes = 0;
         for (int i = 0; i < _layers.Length; i++)
         {
@@ -127,42 +127,14 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
                 }
                 particleDraw = PrepareParticles(device, loaded, particle);
             }
-            int width = layer.Pixels.Atlas?.Width ?? layer.Pixels.Width;
-            int height = layer.Pixels.Atlas?.Height ?? layer.Pixels.Height;
-            int draws = Math.Max(1, layer.Passes.Length);
-            foreach (var pass in layer.Passes)
-                if (pass is WallpaperGodRays) draws += 4;
-            var passes = new Pass[draws];
-            int nextDraw = 0;
-            for (int j = 0; j < Math.Max(1, layer.Passes.Length); j++)
-            {
-                Target? output = null;
-                if (j < layer.Passes.Length - 1)
-                {
-                    // Consecutive passes alternate two targets. Layers of equal size can reuse the same pair.
-                    output = GetTarget(width, height, j & 1);
-                }
-                var source = layer.Passes.Length == 0 ? null : layer.Passes[j];
-                var draw = BuildPass(device, loaded, image, source, output, (float)width / height);
-                if (source is WallpaperGodRays rays)
-                {
-                    _rays ??= CreatePipeline(device, Pipeline.Rays);
-                    // Preserve the full-size input while a separate half-resolution pair accumulates rays.
-                    int halfWidth = Math.Max(1, width / 2), halfHeight = Math.Max(1, height / 2);
-                    BuildRays(passes.AsSpan(nextDraw, 5), draw, rays,
-                        GetTarget(halfWidth, halfHeight, 2), GetTarget(halfWidth, halfHeight, 3), j == 0);
-                    nextDraw += 5;
-                }
-                else passes[nextDraw++] = draw;
-                if (output is { } next) image = next.Slot;
-            }
+            var passes = BuildLayerPlan(device, loaded, targets, layer, image, out var filter);
             var pixels = layer.Pixels;
             Vector4 crop = new(pixels.X, pixels.Y, -pixels.Width, pixels.Height);
             _layers[i] = new(layer.CenterX, layer.CenterY, layer.Width, layer.Height, layer.Rotation,
                 layer.Opacity, layer.RotationAnimation, layer.OpacityAnimation, layer.TranslateXAnimation,
                 layer.TranslateYAnimation, new(layer.Tint, 0), layer.Pixels.Width, layer.Pixels.Height, layer.Pixels.Atlas,
                 passes, layer.ParallaxDepth, emitter, layer.Scripts, layer.Brightness, layer.Layout, crop, particleDraw,
-                layer.Text);
+                layer.Text, filter);
         }
         if (capacity > 0)
         {
@@ -171,52 +143,33 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
             _mappedInstances = _instances.Map<ParticleInstance>(0);
         }
         _source = null;
-
-        Target GetTarget(int width, int height, int index)
-        {
-            var key = (width, height, index);
-            if (!targets.TryGetValue(key, out var target))
-                targets[key] = target = CreateTarget(device, width, height);
-            return target;
-        }
     }
 
-    private static void BuildRays(Span<Pass> draws, Pass original, WallpaperGodRays rays, Target a, Target b, bool first)
-    {
-        draws[0] = original with
-        {
-            Output = a,
-            Effect = new(12, 0, original.Effect.Z, original.Effect.W),
-            Motion = new((float)rays.Threshold, (float)rays.Scale, (float)rays.Amount, (float)rays.Smoothness)
-        };
-        draws[1] = original with
-        {
-            Source = a.Slot, Output = b, Effect = new(13, 0, rays.Samples, 0),
-            Motion = new(rays.Origin, (float)rays.Length, rays.Directional ? 1 : 0),
-            Low = new(rays.Color, (float)(3 * rays.Intensity / rays.Samples))
-        };
-        draws[2] = original with
-        {
-            Source = b.Slot, Output = a, Effect = new(14, 0, rays.HorizontalKernel, 0),
-            Motion = new(rays.Blur.X / a.Width, 0, 0, 0)
-        };
-        draws[3] = original with
-        {
-            Source = a.Slot, Output = b, Effect = new(14, 0, rays.VerticalKernel, 0),
-            Motion = new(0, rays.Blur.Y / b.Height, 0, 0)
-        };
-        draws[4] = original with
-        {
-            Mask = b.Slot, Effect = new(11, 0, 1, first ? 1 : 0), Motion = new(rays.Mode, 0, 0, 0)
-        };
-    }
-
-    private enum Pipeline { Layer, Intermediate, Rays, ParticleAlpha, ParticleAdditive, RopeAlpha, RopeAdditive,
+    private enum Pipeline { Layer, Intermediate, Rays, Filter, Capture, Copy, ParticleAlpha, ParticleAdditive, RopeAlpha, RopeAdditive,
         RefractAlpha, RefractAdditive }
 
-    private ID3D12PipelineState CreatePipeline(ID3D12Device device, Pipeline pipeline, bool test = false, bool write = false)
+    private static Format StorageFormat(WallpaperTargetFormat format) => format switch
     {
-        bool intermediate = pipeline is Pipeline.Intermediate or Pipeline.Rays;
+        WallpaperTargetFormat.R8 => Format.R8_UNorm,
+        WallpaperTargetFormat.Rg8 => Format.R8G8_UNorm,
+        WallpaperTargetFormat.Rgba8 => Format.R8G8B8A8_UNorm,
+        _ => throw new InvalidDataException("Unsupported render target format.")
+    };
+
+    private ID3D12PipelineState TargetPipeline(ID3D12Device device, Pipeline pipeline, WallpaperTargetFormat format)
+    {
+        if (!_targetPipelines.TryGetValue((pipeline, format), out var state))
+        {
+            state = CreatePipeline(device, pipeline, format: StorageFormat(format));
+            _targetPipelines.Add((pipeline, format), state);
+        }
+        return state;
+    }
+
+    private ID3D12PipelineState CreatePipeline(ID3D12Device device, Pipeline pipeline, bool test = false,
+        bool write = false, Format format = Format.R16G16B16A16_Float)
+    {
+        bool intermediate = pipeline is Pipeline.Intermediate or Pipeline.Rays or Pipeline.Filter or Pipeline.Capture;
         var (entry, key) = pipeline switch
         {
             Pipeline.RefractAdditive => ("RefractPS", "WallpaperScene/refract-additive-v1"),
@@ -225,10 +178,13 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
             Pipeline.RopeAlpha => ("RopePS", "WallpaperScene/rope-alpha-v2"),
             Pipeline.ParticleAdditive => ("ParticlePS", "WallpaperScene/particle-additive-v2"),
             Pipeline.ParticleAlpha => ("ParticlePS", "WallpaperScene/particle-alpha-v2"),
-            Pipeline.Rays => ("RayPS", "WallpaperScene/rays-rgba8-v3"),
-            Pipeline.Intermediate => ("EffectPS", "WallpaperScene/effect-rgba8-v7"),
-            _ => ("LayerPS", "WallpaperScene/linear-premultiplied-v7")
+            Pipeline.Rays => ("RayPS", "WallpaperScene/rays-v5"),
+            Pipeline.Filter => ("FilterPS", "WallpaperScene/filter-v2"),
+            Pipeline.Capture => ("CapturePS", "WallpaperScene/capture-v2"),
+            Pipeline.Intermediate => ("EffectPS", "WallpaperScene/effect-v10"),
+            _ => ("LayerPS", "WallpaperScene/linear-premultiplied-v10")
         };
+        if (intermediate) key += "/rt-" + (int)format;
         if (test || write) key += test ? write ? "/depth-test-write" : "/depth-test" : "/depth-write";
         return GpuPipelineCache.Create(device, new GraphicsPipelineStateDescription
         {
@@ -242,7 +198,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
             }, "vs_5_0"),
             PixelShader = ShaderCompiler.Compile(WallpaperShaderSource.Code, entry, "ps_5_0"),
             PrimitiveTopologyType = PrimitiveTopologyType.Triangle,
-            RenderTargetFormats = [intermediate ? ScratchFormat : Format.R16G16B16A16_Float],
+            RenderTargetFormats = [format],
             SampleDescription = new SampleDescription(1, 0),
             SampleMask = uint.MaxValue,
             BlendState = intermediate ? BlendDescription.Opaque :
@@ -262,21 +218,20 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
         }, key);
     }
 
-    private Target CreateTarget(ID3D12Device device, int width, int height)
+    private Target CreateTarget(ID3D12Device device, WallpaperTargetSpec spec)
     {
-        _intermediate ??= CreatePipeline(device, Pipeline.Intermediate);
-        _rtvs ??= device.CreateDescriptorHeap(new(DescriptorHeapType.RenderTargetView, 128));
+        _rtvs ??= device.CreateDescriptorHeap(new(DescriptorHeapType.RenderTargetView, TargetPool.Capacity));
         int index = _scratch.Count;
         int slot = _images.Length + index;
         int stride = (int)device.GetDescriptorHandleIncrementSize(DescriptorHeapType.RenderTargetView);
         var handle = _rtvs.GetCPUDescriptorHandleForHeapStart() + index * stride;
         var resource = device.CreateCommittedResource(new HeapProperties(HeapType.Default), HeapFlags.None,
-            ResourceDescription.Texture2D(ScratchFormat, (uint)width, (uint)height, 1, 1, 1, 0,
+            ResourceDescription.Texture2D(StorageFormat(spec.Format), (uint)spec.Width, (uint)spec.Height, 1, 1, 1, 0,
                 ResourceFlags.AllowRenderTarget), ResourceStates.PixelShaderResource);
         _scratch.Add(resource);
         device.CreateRenderTargetView(resource, null, handle);
         device.CreateShaderResourceView(resource, null, _views.GetCPUDescriptorHandleForHeapStart() + slot * _stride);
-        return new(resource, slot, handle, width, height);
+        return new(resource, slot, handle, spec);
     }
 
     private Pass BuildPass(ID3D12Device device, Dictionary<WallpaperPixels, int> loaded, int source,
@@ -285,6 +240,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
         int mask = pass?.Mask == null ? source : Upload(device, loaded, pass.Mask);
         int time = pass?.TimeOffset == null ? source : Upload(device, loaded, pass.TimeOffset);
         int opacity = pass?.OpacityMask == null ? source : Upload(device, loaded, pass.OpacityMask);
+        // LayerPS consumes a folded terminal mask at the output UV. Only an
+        // operator's own third mask belongs in its local sampling calculation.
+        float localOpacityMask = pass is { OpacityMask: not null, TerminalMask: false } ? 1 : 0;
         Vector4 effect = new(0, 0, pass?.Mask == null ? 0 : 1, pass?.TimeOffset == null ? 0 : 1);
         Vector4 motion = default, low = default, high = default;
         Vector2 bounds = default;
@@ -292,8 +250,31 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
         WallpaperAnimation? track = null;
         switch (pass)
         {
+            case WallpaperGlitterPrepare noise:
+                if (noise.TimeOffset == null || !(noise.Density is > 0 and <= 1))
+                    throw new InvalidDataException("Missing noise map or invalid spark density.");
+                effect = new(20, 0, 0, 0);
+                motion.X = noise.Density * noise.Density;
+                break;
+            case WallpaperGlitterCombine glitter:
+                effect.X = 21;
+                motion = new(aspect * glitter.Scale, glitter.Scale, glitter.Mode, glitter.Alpha);
+                low = new(glitter.Color, 0);
+                break;
+            case WallpaperBlend blend:
+                int overlay = blend.Overlay == null ? source : Upload(device, loaded, blend.Overlay);
+                int gradient = blend.Gradient == null ? source : Upload(device, loaded, blend.Gradient);
+                var overlayPixels = blend.Overlay;
+                return new(source, overlay, gradient, mask, output,
+                    new(18, 0, blend.Mask == null ? 0 : 1, blend.Gradient == null ? 0 : 1),
+                    new(blend.Multiply, 0, blend.Mode, blend.WriteAlpha ? 1 : 0),
+                    new(blend.GradientScale, 0, 0, 0),
+                    overlayPixels == null ? default :
+                        new(overlayPixels.X, overlayPixels.Y, -overlayPixels.Width, overlayPixels.Height),
+                    0, default, default, blend.MultiplyTrack, false, blend.MultiplyScript);
             case WallpaperWaves wave:
                 effect.X = 1;
+                track = wave.StrengthTrack;
                 var (sin, cos) = Math.SinCos(wave.Direction);
                 motion = new((float)-sin, (float)cos, (float)wave.Scale, (float)wave.Exponent);
                 low.W = (float)(wave.Strength * wave.Strength);
@@ -308,7 +289,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
             case WallpaperShake shake:
                 effect.X = 2;
                 motion = new(shake.Friction, shake.Bounds.X, shake.Bounds.Y);
-                low = new(shake.Direction, shake.OpacityMask == null || shake.TerminalMask ? 0 : 1,
+                low = new(shake.Direction, localOpacityMask,
                     shake.Noise ? 1 : 0, (float)(shake.Strength * shake.Strength));
                 break;
             case WallpaperPulse p:
@@ -321,7 +302,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
                 break;
             case WallpaperOpacity alpha:
                 effect.X = 4;
-                motion = new((float)alpha.Alpha, alpha.OpacityMask == null ? 0 : 1, 0, 0);
+                motion = new((float)alpha.Alpha, localOpacityMask, 0, 0);
                 track = alpha.Track;
                 break;
             case WallpaperTint tint:
@@ -363,6 +344,10 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
                 high = new((float)(spin.Size - spin.Feather), (float)(spin.Size + spin.Feather + .00001),
                     spin.Repeat ? 1 : 0, (float)(spin.Phase * Math.Tau));
                 break;
+            case null or WallpaperSample or WallpaperCopy or WallpaperAccumulation or WallpaperGodRays or WallpaperBlur:
+                break; // Graph-specific instructions receive their bindings in BuildLayerPlan.
+            default:
+                throw new InvalidDataException("Unsupported wallpaper operation.");
         }
         return new(source, mask, time, opacity, output, effect, motion, low, high, pass?.Speed ?? 0, bounds, pulse, track,
             pass?.TerminalMask ?? false, (pass as WallpaperOpacity)?.Script ?? (pass as WallpaperWaves)?.StrengthScript);
@@ -381,26 +366,17 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
             4 => PixelFormat,
             _ => throw new InvalidDataException()
         };
-        if (pixels.Encoded || pixels.Width is <= 0 or > 16384 || pixels.Height is <= 0 or > 16384 ||
-            width <= 0 || height <= 0 || pixels.X < 0 || pixels.Y < 0 || pixels.X > pixels.Width - width ||
-            pixels.Y > pixels.Height - height)
-            throw new InvalidDataException();
-        // A BC1 upload row spans four texel rows. D3D12's footprint retains the logical
-        // texture dimensions, but pitch, source spans and staging allocation use blocks.
-        if (bc1 && (pixels.Atlas == null || width != pixels.Width || height != pixels.Height ||
-            (width | height) % 4 != 0)) throw new InvalidDataException();
-        int rowBytes = bc1 ? width / 4 * 8 : width * pixels.Channels;
-        int rows = bc1 ? height / 4 : height;
-        if (pixels.Data.Length != rowBytes * rows) throw new InvalidDataException();
-        uint pitch = (uint)((rowBytes + 255) & ~255);
-        _uploadBytes += (long)pitch * rows;
-        if (_uploadBytes > 256L * 1024 * 1024) throw new InvalidDataException();
+        var layout = WallpaperUploadLayout.For(pixels);
+        var (rowBytes, rows, pitch) = layout;
+        _uploadBytes += layout.Bytes;
+        if (_uploadBytes > WallpaperUploadLayout.ByteLimit) throw new InvalidDataException();
 
+        if (_imageCount >= _images.Length) throw new InvalidDataException();
         int slot = _imageCount++;
         ref Image image = ref _images[slot];
         image.Layout = new() { Footprint = new(format, (uint)width, (uint)height, 1, pitch) };
         image.Upload = device.CreateCommittedResource(new HeapProperties(HeapType.Upload), HeapFlags.None,
-            ResourceDescription.Buffer(pitch * (ulong)rows), ResourceStates.GenericRead);
+            ResourceDescription.Buffer((ulong)layout.Bytes), ResourceStates.GenericRead);
         byte* mapped = image.Upload.Map<byte>(0);
         try
         {
@@ -429,16 +405,23 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
 
     public void Resize(in GpuRenderSize size)
     {
+        if (_size != size) CompleteHistory(false, reset: true);
         if ((_size.Width != size.Width || _size.Height != size.Height) && _particleDevice != null)
             ResizeParticles(size.Width, size.Height);
         _size = size;
+        SelectTerminalFilters(size.Width, size.Height);
     }
 
     public void PrepareFrame(double elapsedSeconds, int detail)
     {
-        _fit = detail == 1;
+        if (_fit != (detail == 1))
+        {
+            _fit = detail == 1;
+            SelectTerminalFilters(_size.Width, _size.Height);
+        }
         _camera?.Advance(elapsedSeconds, _size.OutputWidth, _size.OutputHeight, _fit);
         if (!(elapsedSeconds > 0 && double.IsFinite(elapsedSeconds))) elapsedSeconds = 0;
+        _advanceHistory = elapsedSeconds > 0;
         _seconds += elapsedSeconds;
         var output = new Vector2(_size.OutputWidth, _size.OutputHeight);
         bool inside = false;
@@ -466,7 +449,10 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
     public void RecordScene(ID3D12GraphicsCommandList commands, CpuDescriptorHandle target, ID3D12Resource? sceneColor)
     {
         if (_refractionCount != 0 && sceneColor == null)
-            throw new NotSupportedException("Refractive particles require access to the current scene color.");
+            throw new NotSupportedException("Scene color is required for layer capture or particle refraction.");
+        // BeginCommands has already drained the previous submission. A pending copy
+        // without a completion notice belongs to a failed or skipped presentation.
+        CompleteHistory(false);
         if (!_copied)
         {
             for (int i = 0; i < _imageCount; i++)
@@ -502,6 +488,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
         Vector4* constants = stackalloc Vector4[8];
         foreach (ref readonly var layer in _layers.AsSpan())
         {
+            var passes = layer.Filter is { OverBudget: true } filter ? filter.Fallback : layer.Passes;
+            if (passes.Length == 0) continue;
             double opacity = layer.Fade?.Sample(_seconds) ?? layer.Opacity;
             double x = layer.X + (layer.MoveX?.Sample(_seconds) ?? 0);
             double y = layer.Y + (layer.MoveY?.Sample(_seconds) ?? 0);
@@ -540,7 +528,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
                         break;
                 }
             }
-            if (!visible || opacity <= 0 || !(Math.Abs(w) is > 0 and <= 1e8 && Math.Abs(h) is > 0 and <= 1e8))
+            if (!visible || !(opacity > 0 && double.IsFinite(opacity) && double.IsFinite(x) && double.IsFinite(y) &&
+                double.IsFinite(angle) && Math.Abs(w) is > 0 and <= 1e8 && Math.Abs(h) is > 0 and <= 1e8))
                 continue;
             var shift = _camera?.Offset((float)x, (float)y, layer.Depth) ?? Vector2.Zero;
             x += shift.X - _width * .5;
@@ -567,18 +556,24 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
                 commands.SetPipelineState(_pipeline);
                 continue;
             }
-            // Geometry and effects always use the original canvas. Only reads of the original
-            // texture need to translate to the retained rectangle or selected atlas frame.
-            constants[7] = layer.Atlas?.FrameAt(_seconds) ?? layer.Crop;
-            foreach (ref readonly var pass in layer.Passes.AsSpan())
+            var frameUv = layer.Atlas?.FrameAt(_seconds) ?? layer.Crop;
+            foreach (ref readonly var pass in passes.AsSpan())
             {
+                if (pass.Program == Pipeline.Copy)
+                {
+                    RecordCopy(commands, pass);
+                    continue;
+                }
+                // A later draw can still read the original input alongside a reduced target.
+                constants[7] = pass.ReadOriginal ? frameUv : default;
                 if (pass.Output is { } output)
                 {
+                    if (pass.Program == Pipeline.Capture) CopySceneColor(commands, sceneColor);
                     commands.ResourceBarrierTransition(output.Texture, ResourceStates.PixelShaderResource, ResourceStates.RenderTarget);
                     commands.OMSetRenderTargets(output.Handle);
-                    commands.RSSetViewport(0, 0, output.Width, output.Height, 0, 1);
-                    commands.RSSetScissorRect(output.Width, output.Height);
-                    commands.SetPipelineState(pass.Effect.X >= 12 ? _rays! : _intermediate!);
+                    commands.RSSetViewport(0, 0, output.Spec.Width, output.Spec.Height, 0, 1);
+                    commands.RSSetScissorRect(output.Spec.Width, output.Spec.Height);
+                    commands.SetPipelineState(pass.TargetPipeline!);
                     constants[0] = new(2, 0, 0, 1);
                     constants[1] = new(0, -2, 0, 0);
                     drawingScene = false;
@@ -599,12 +594,21 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
                         (float)(clipY * y), pass.TerminalMask ? 1 : 0);
                 }
                 constants[2] = tint;
+                constants[2].W = pass.AddressFlags;
                 constants[3] = pass.Effect;
                 constants[4] = pass.Motion;
                 constants[5] = pass.Low;
                 constants[6] = pass.High;
                 // Avoid interpolated UV error at native resolution, including odd-sized atlas frames.
-                if (pass.Effect.X == 0 && x == 0 && y == 0 && angle == 0 &&
+                if (pass.Program == Pipeline.Capture)
+                {
+                    // The local quad is the same one used when compositing the layer back.
+                    constants[5] = new((float)(clipX * cos * w), (float)(-clipX * sin * h),
+                        (float)(clipX * x), 0);
+                    constants[6] = new((float)(clipY * sin * w), (float)(clipY * cos * h),
+                        (float)(clipY * y), 0);
+                }
+                else if (pass.ReadOriginal && pass.Effect.X == 0 && x == 0 && y == 0 && angle == 0 &&
                     scale * w == width && scale * h == height)
                 {
                     var frame = constants[7];
@@ -638,8 +642,19 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
                 else if (pass.Effect.X == 6) phase += pass.Low.X;
                 else if (pass.Effect.X == 7) phase %= 1;
                 else if (pass.Effect.X == 8) phase = _seconds;
-                else if (pass.Effect.X == 11 && pass.Effect.W != 0)
-                    constants[7] = layer.Atlas?.FrameAt(_seconds) ?? layer.Crop;
+                else if (pass.Effect.X == 18)
+                {
+                    if (pass.Track != null) constants[4].X = (float)pass.Track.Sample(_seconds);
+                    else if (pass.Script is { Index: >= 0 } multiply)
+                        constants[4].X = (float)Math.Clamp(_scripts![multiply].X, 0, 1);
+                }
+                else if (pass.Effect.X == 20) phase = (phase * pass.Motion.X) % 1;
+                else if (pass.History is { } history)
+                {
+                    // First use and resize seed with the current image. Paused frames
+                    // retain the committed image and do not advance the recurrence.
+                    phase = !history.Valid ? 1 : _advanceHistory ? 0 : -1;
+                }
                 else if (pass.Effect.X == 10)
                 {
                     var (s, c) = Math.SinCos(phase + pass.High.W);
@@ -648,9 +663,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
                 }
                 else if (pass.Effect.X == 1)
                 {
-                    if (pass.Script is { Index: >= 0 } strength)
+                    if (pass.Track != null || pass.Script is { Index: >= 0 })
                     {
-                        double wave = Math.Clamp(_scripts![strength].X, 0, 1);
+                        double wave = Math.Clamp(pass.Track?.Sample(_seconds) ?? _scripts![pass.Script!].X, 0, 1);
                         constants[5].W = (float)(wave * wave);
                     }
                     phase %= Math.Tau;
@@ -659,7 +674,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
                 else if (pass.Effect.X == 2 && pass.Low.Z == 0) phase %= Math.Tau;
                 constants[3].Y = (float)phase;
                 commands.SetGraphicsRootDescriptorTable(1, descriptors + pass.Source * _stride);
-                commands.SetGraphicsRootDescriptorTable(2, descriptors + pass.Mask * _stride);
+                int mask = pass.History is { Valid: false } ? pass.Source : pass.Mask;
+                commands.SetGraphicsRootDescriptorTable(2, descriptors + mask * _stride);
                 commands.SetGraphicsRootDescriptorTable(3, descriptors + pass.PhaseMap * _stride);
                 commands.SetGraphicsRootDescriptorTable(4, descriptors + pass.OpacityMap * _stride);
                 if (layer.Text is { } text)
@@ -668,7 +684,6 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
                     continue;
                 }
                 commands.SetGraphicsRoot32BitConstants(0, ConstantCount, constants, 0);
-                constants[7] = Vector4.Zero;
                 commands.DrawInstanced(4, 1, 0, 0);
                 if (pass.Output is { } written)
                     commands.ResourceBarrierTransition(written.Texture, ResourceStates.RenderTarget, ResourceStates.PixelShaderResource);
@@ -714,10 +729,11 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
 
     public void OnGpuFrameCompleted()
     {
+        CompleteHistory(true);
         if (_copied && !_releasedUploads) ReleaseUploads();
     }
 
-    public void OnGpuFrameFailed(Exception error) { } // The host tears down the failed device.
+    public void OnGpuFrameFailed(Exception error) => CompleteHistory(false, reset: true);
 
     private void ReleaseUploads()
     {
@@ -739,8 +755,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
         for (int i = 0; i < _imageCount; i++) GpuGraphics.DisposeResource(_images[i].Texture);
         foreach (var resource in _scratch) GpuGraphics.DisposeResource(resource);
         GpuGraphics.DisposeResource(_rtvs);
-        GpuGraphics.DisposeResource(_intermediate);
-        GpuGraphics.DisposeResource(_rays);
+        foreach (var state in _targetPipelines.Values) GpuGraphics.DisposeResource(state);
+        _targetPipelines.Clear();
         if (_mappedInstances != null)
         {
             _instances!.Unmap(0);

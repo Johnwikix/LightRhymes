@@ -21,7 +21,25 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     private CpuDescriptorHandle _dsv;
     private ID3D12Resource? _refraction;
     private int _refractionCount;
-    private int RefractionSlot => _images.Length + 128;
+    private int RefractionSlot => _images.Length + TargetPool.Capacity;
+
+    // A single FP16 snapshot is shared by all consumers. Copies and draws are ordered
+    // on the same graphics queue; no effect can retain it past its own draw sequence.
+    private void RequireSceneColor(ID3D12Device device)
+    {
+        if (++_refractionCount > 8) throw new InvalidDataException();
+        _particleDevice = device;
+    }
+
+    private void CopySceneColor(ID3D12GraphicsCommandList commands, ID3D12Resource? sceneColor)
+    {
+        if (sceneColor == null || _refraction == null) throw new InvalidOperationException();
+        commands.ResourceBarrierTransition(sceneColor, ResourceStates.RenderTarget, ResourceStates.CopySource);
+        commands.ResourceBarrierTransition(_refraction, ResourceStates.PixelShaderResource, ResourceStates.CopyDest);
+        commands.CopyResource(_refraction, sceneColor);
+        commands.ResourceBarrierTransition(sceneColor, ResourceStates.CopySource, ResourceStates.RenderTarget);
+        commands.ResourceBarrierTransition(_refraction, ResourceStates.CopyDest, ResourceStates.PixelShaderResource);
+    }
 
     private ParticleDraw PrepareParticles(ID3D12Device device, Dictionary<WallpaperPixels, int> loaded,
         WallpaperParticle particle)
@@ -37,8 +55,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         int normal = -1;
         if (particle.Refract)
         {
-            if (++_refractionCount > 8) throw new InvalidDataException();
-            _particleDevice = device;
+            RequireSceneColor(device);
             if (particle.Normal != null) normal = Upload(device, loaded, particle.Normal);
         }
         Pipeline pipeline = particle.Rope != null ? particle.Additive ? Pipeline.RopeAdditive : Pipeline.RopeAlpha
@@ -94,13 +111,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         commands.SetGraphicsRootDescriptorTable(3, texture);
         if (draw.Refract)
         {
-            if (sceneColor == null || _refraction == null) throw new InvalidOperationException();
-            // Snapshot at the layer boundary. A sprite never samples a resource bound for writing.
-            commands.ResourceBarrierTransition(sceneColor, ResourceStates.RenderTarget, ResourceStates.CopySource);
-            commands.ResourceBarrierTransition(_refraction, ResourceStates.PixelShaderResource, ResourceStates.CopyDest);
-            commands.CopyResource(_refraction, sceneColor);
-            commands.ResourceBarrierTransition(sceneColor, ResourceStates.CopySource, ResourceStates.RenderTarget);
-            commands.ResourceBarrierTransition(_refraction, ResourceStates.CopyDest, ResourceStates.PixelShaderResource);
+            CopySceneColor(commands, sceneColor);
             commands.SetGraphicsRootDescriptorTable(4, descriptors + RefractionSlot * _stride);
             Vector4 parameters = new(1f / _size.Width, 1f / _size.Height, draw.Amount,
                 draw.Normal < 0 ? -1 : draw.NormalFormat);

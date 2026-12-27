@@ -7,7 +7,7 @@ internal static class WallpaperShaderSource
         {
             float4 rowX; // clip-space affine row xyz, opacity w
             float4 rowY;
-            float4 tint;
+            float4 tint; // RGB tint. w bits: direct load, repeat t0, repeat t1.
             float4 effect; // selector, phase/pulse, mask enabled, phase map enabled
             float4 motion;
             float4 low;
@@ -36,27 +36,47 @@ internal static class WallpaperShaderSource
             return output;
         }
 
-        float4 ReadImage(float2 uv)
+        float2 MappedUv(float2 uv, Texture2D<float4> tex, float4 rect)
         {
-            if (frame.z > 0)
+            if (rect.z > 0)
             {
                 uint width, height;
-                image.GetDimensions(width, height);
+                tex.GetDimensions(width, height);
                 float2 margin = 0.5 / float2(width, height);
-                uv = frame.xy + clamp(uv * frame.zw, margin, frame.zw - margin);
+                uv = rect.xy + clamp(uv * rect.zw, margin, rect.zw - margin);
             }
-            else if (frame.z < 0)
+            else if (rect.z < 0)
             {
                 // The crop keeps one transparent guard texel at every cut edge. Clamping
                 // those edges reconstructs the removed transparent area for bilinear reads.
                 uint width, height;
-                image.GetDimensions(width, height);
+                tex.GetDimensions(width, height);
                 // Match the D3D subtexel grid before changing coordinate systems. Otherwise
                 // the same point in a cropped and a full texture can round to opposite taps.
-                precise float2 logical = uv * float2(-frame.z, frame.w);
-                uv = (round(logical * 256) / 256 - frame.xy) / float2(width, height);
+                precise float2 logical = uv * float2(-rect.z, rect.w);
+                uv = (round(logical * 256) / 256 - rect.xy) / float2(width, height);
             }
-            return image.Sample(linearClamp, uv);
+            return uv;
+        }
+
+        // Every logical view has its own sampler, even when successive versions
+        // reuse the same committed texture. Native R/RG views read missing RGB
+        // channels as zero and missing alpha as one.
+        float4 Primary(float2 uv)
+        {
+            [branch] if (((uint)tint.w & 2u) != 0) return image.SampleLevel(linearWrap, uv, 0);
+            return image.SampleLevel(linearClamp, uv, 0);
+        }
+
+        float4 Secondary(float2 uv)
+        {
+            [branch] if (((uint)tint.w & 4u) != 0) return mask.SampleLevel(linearWrap, uv, 0);
+            return mask.SampleLevel(linearClamp, uv, 0);
+        }
+
+        float4 ReadImage(float2 uv)
+        {
+            return Primary(MappedUv(uv, image, frame));
         }
 
         float3 HslComponents(float3 rgb)
@@ -121,10 +141,115 @@ internal static class WallpaperShaderSource
             return position * axis.x + float2(-position.y, position.x) * axis.y;
         }
 
+        float4 BlurTap(float2 uv, float distance)
+        {
+            float2 tap = uv + distance * motion.xy;
+            if (effect.x == 17 && effect.w != 0) tap = MappedUv(tap, image, frame);
+            return Primary(tap);
+        }
+
+        float4 Gaussian(float2 uv)
+        {
+            // Adjacent Gaussian taps are combined into linear samples at their weighted centers.
+            if (effect.z == 2)
+                return (BlurTap(uv, -1) + BlurTap(uv, 1) + 2 * BlurTap(uv, 0)) * 0.25;
+            if (effect.z == 1)
+                return BlurTap(uv, -3) * 0.07130343 + BlurTap(uv, -1.4091999) * 0.32139335 +
+                    BlurTap(uv, 0.46943378) * 0.40448566 + BlurTap(uv, 2.3515644) * 0.20281755;
+            float4 blurred = BlurTap(uv, 0) * 0.19764065;
+            blurred += (BlurTap(uv, -1.4091999) + BlurTap(uv, 1.4091999)) * 0.29598551;
+            blurred += (BlurTap(uv, -3.2979348) + BlurTap(uv, 3.2979348)) * 0.09353336;
+            blurred += (BlurTap(uv, -5.2062901) + BlurTap(uv, 5.2062901)) * 0.01166081;
+            return blurred;
+        }
+
+        float4 CombineBlur(float2 uv)
+        {
+            // t1 retains the input to the effect, even when t0 is several draws newer.
+            float4 src = Secondary(MappedUv(uv, mask, frame));
+            float2 at = uv + high.xy;
+            float4 b = effect.z < 0 ? Primary(at) : Gaussian(at);
+            float3 original = src.rgb / max(src.a, 1e-6);
+            float3 color = b.rgb / max(b.a, 1e-6);
+            float coverage = effect.w == 0 ? 1 : phaseMap.SampleLevel(linearClamp, uv, 0).r;
+            float alpha = high.z == 0 ? src.a : b.a;
+            if (motion.w == 0)
+                return lerp(src, float4(color * alpha, alpha), coverage);
+            color = high.w == 0 ? color * low.rgb : low.rgb;
+            float amount = saturate(coverage * low.a * alpha);
+            if (motion.w == 2) // Premultiplied blurred layer behind the original.
+                return src + (1 - src.a) * float4(color, 1) * amount;
+            if (motion.w == 3)
+                return float4(color, 1) * amount * (1 - src.a);
+            float3 blended = BlendRgb(original, color, motion.z);
+            return lerp(src, float4(blended, 1), amount);
+        }
+
+        float4 BlendLayer(float2 uv)
+        {
+            float4 a = ReadImage(uv);
+            float4 b = Secondary(MappedUv(uv, mask, high));
+            float amount = saturate(motion.x);
+            if (effect.w != 0)
+            {
+                float gradient = phaseMap.SampleLevel(linearWrap, uv, 0).r;
+                // Clip the transition interval at each end of the mask's range.
+                float2 bounds = saturate(gradient + float2(-low.x, low.x));
+                amount = smoothstep(bounds.x, bounds.y, amount);
+            }
+            if (effect.z != 0) amount *= opacityMap.SampleLevel(linearClamp, uv, 0).r;
+            if (motion.w != 0) return lerp(a, b, amount);
+            float3 original = a.rgb / max(a.a, 1e-6);
+            float3 color = b.rgb / max(b.a, 1e-6);
+            return float4(lerp(a.rgb, BlendRgb(original, color, motion.z) * a.a, amount * b.a), a.a);
+        }
+
+        float4 SampleFilter(float2 uv)
+        {
+            if (effect.x == 16)
+            {
+                // Four bilinear reads integrate a 4x4 source footprint.
+                float2 d = motion.xy;
+                return 0.25 * (ReadImage(uv - d) + ReadImage(uv + d) +
+                    ReadImage(uv + float2(d.x, -d.y)) + ReadImage(uv + float2(-d.x, d.y)));
+            }
+            return Gaussian(uv);
+        }
+
         float4 SampleLayer(float2 uv)
         {
             if (effect.x == 0) return ReadImage(uv);
-            float4 control = mask.Sample(linearClamp, uv);
+            if (effect.x == 15) return CombineBlur(uv);
+            if (effect.x == 16 || effect.x == 17) return SampleFilter(uv);
+            if (effect.x == 18) return BlendLayer(uv);
+            if (effect.x == 20)
+            {
+                // Fold the distance to the pulse center. Smooth the pulse and
+                // retain only its bright core before storing the tile.
+                float seed = phaseMap.SampleLevel(linearWrap, uv * 5, 0).r;
+                float distance = abs(frac(100 * seed + effect.y) * 2 - 1);
+                float light = 1 - smoothstep(0, motion.x, distance);
+                float core = smoothstep(0.5, 1, light);
+                return float4(core.xxx, 1);
+            }
+            if (effect.x == 21)
+            {
+                float4 base = ReadImage(uv);
+                float glow = Secondary(uv * motion.xy).r;
+                float opacity = effect.z == 0 ? 1 : phaseMap.SampleLevel(linearClamp, uv, 0).r;
+                float3 color = BlendRgb(base.rgb / max(base.a, 1e-6), low.rgb * glow, motion.z);
+                return float4(lerp(base.rgb, color * base.a, opacity * motion.w), base.a);
+            }
+            if (effect.x == 19)
+            {
+                float4 now = ReadImage(uv);
+                if (effect.y > 0) return now;
+                float4 prior = mask.SampleLevel(linearClamp, uv, 0);
+                if (effect.y < 0) return prior;
+                float coverage = effect.z == 0 ? 1 : phaseMap.SampleLevel(linearClamp, uv, 0).r;
+                return lerp(now, prior, coverage * (1 - motion.x));
+            }
+            float4 control = Secondary(uv);
             float weight = effect.z == 0 ? 1 : control.r;
             float phase = effect.y;
             float offset = 0;
@@ -261,9 +386,19 @@ internal static class WallpaperShaderSource
             return SampleLayer(input.uv);
         }
 
-        float4 BlurTap(float2 uv, float distance)
+        float4 FilterPS(Vertex input) : SV_Target
         {
-            return image.SampleLevel(linearClamp, uv + distance * motion.xy, 0);
+            return SampleFilter(input.uv);
+        }
+
+        float4 CapturePS(Vertex input) : SV_Target
+        {
+            float3 local = float3(input.uv - 0.5, 1);
+            float2 uv = float2(dot(local, low.xyz), dot(local, high.xyz)) * float2(0.5, -0.5) + 0.5;
+            float4 scene = image.SampleLevel(linearClamp, uv, 0);
+            float3 c = saturate(scene.rgb / max(scene.a, 1e-6));
+            float3 srgb = lerp(c * 12.92, 1.055 * pow(c, 1.0 / 2.4) - 0.055, step(0.0031308, c));
+            return float4(srgb * scene.a, scene.a);
         }
 
         // Four half-resolution passes, with light intensity independent of alpha throughout.
@@ -293,21 +428,11 @@ internal static class WallpaperShaderSource
                 [loop] for (int i = 1; i < count; ++i)
                 {
                     float fraction = (float)i / (count - 1);
-                    sum += image.SampleLevel(linearClamp, uv + delta * (1 - fraction), 0) * fraction;
+                    sum += Primary(uv + delta * (1 - fraction)) * fraction;
                 }
                 return sum * float4(low.rgb, 1) * low.w;
             }
-            // Adjacent Gaussian taps are combined into linear samples at their weighted centers.
-            if (effect.z == 2)
-                return (BlurTap(uv, -1) + BlurTap(uv, 1) + 2 * BlurTap(uv, 0)) * 0.25;
-            if (effect.z == 1)
-                return BlurTap(uv, -3) * 0.07130343 + BlurTap(uv, -1.4091999) * 0.32139335 +
-                    BlurTap(uv, 0.46943378) * 0.40448566 + BlurTap(uv, 2.3515644) * 0.20281755;
-            float4 blurred = BlurTap(uv, 0) * 0.19764065;
-            blurred += (BlurTap(uv, -1.4091999) + BlurTap(uv, 1.4091999)) * 0.29598551;
-            blurred += (BlurTap(uv, -3.2979348) + BlurTap(uv, 3.2979348)) * 0.09353336;
-            blurred += (BlurTap(uv, -5.2062901) + BlurTap(uv, 5.2062901)) * 0.01166081;
-            return blurred;
+            return Gaussian(uv);
         }
 
         float3 SrgbToLinear(float3 value)

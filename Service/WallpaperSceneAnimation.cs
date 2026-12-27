@@ -10,58 +10,75 @@ internal sealed partial record WallpaperScene
 {
     private sealed partial class Loader
     {
-        // One or two same-size intermediate targets are reused across all matching image layers.
-        private readonly HashSet<(int Width, int Height, int Slot)> _scratch = [];
-        private int _scratchPixels = 20 * 1024 * 1024;
-        // The final effect is fused with the ordinary layer draw. Intermediate effects
-        // run at full source resolution and have an independent render-work budget.
-        private int _compositePixels = 192 * 1024 * 1024;
-        private int _passPixels = 64 * 1024 * 1024;
-        private int _remainingPasses = 128;
-        private int _raySamples = 64 * 1024 * 1024;
-
-        // Exclude static zero-alpha image stacks before charging texture memory. A later
-        // color effect can restore alpha, so skip only chains composed entirely of opacity.
-        private static bool IsFullyTransparent(JsonElement effects)
+        // A failed or truncated declaration must never turn a masked image into an
+        // unmasked draw. Only a complete, known non-opacity stack may be skipped.
+        private static bool RequiresOutput(WallpaperEffectIr effect)
         {
-            if (effects.ValueKind != JsonValueKind.Array) return false;
-            bool hidden = false;
-            foreach (var effect in effects.EnumerateArray())
+            var declarations = Field(effect.Descriptor?.Data ?? default, "passes");
+            if (effect.Operations.Length == 0 || declarations.ValueKind != JsonValueKind.Array ||
+                declarations.GetArrayLength() != effect.Operations.Length) return true;
+            foreach (var operation in effect.Operations)
             {
-                if (Value(Field(effect, "visible")).ValueKind == JsonValueKind.False) continue;
-                var passes = Field(effect, "passes");
-                if (Text(effect, "file") != "effects/opacity/effect.json" ||
-                    passes.ValueKind != JsonValueKind.Array || passes.GetArrayLength() != 1) return false;
-                var values = Field(passes[0], "constantshadervalues");
-                var alpha = Field(values, "alpha");
+                if (operation.Kind == WallpaperOperationKind.Unknown) return true;
+                if (operation.Kind != WallpaperOperationKind.Draw) continue;
+                if (operation.Material == null) return true;
+                foreach (var pass in operation.Material.Passes)
+                    if (pass.Shader == "opacity" || pass.Shader.EndsWith("/opacity", StringComparison.OrdinalIgnoreCase))
+                        return true;
+            }
+            return false;
+        }
+
+        private static bool IsFullyTransparent(WallpaperEffectIr[] effects)
+        {
+            bool hidden = false;
+            foreach (var effect in effects)
+            {
+                if (Value(Field(effect.Instance, "visible")).ValueKind == JsonValueKind.False) continue;
+                if (effect.Graph is not { CanLower: true, Steps: [{ Shader: "effects/opacity" } step] }) return false;
+                var alpha = new EffectInputs(step).Constant("alpha");
                 if (alpha.ValueKind == JsonValueKind.Number && Number(alpha, 1) == 0) hidden = true;
             }
             return hidden;
         }
 
-        private WallpaperPass[]? ReadPasses(JsonElement effects, int width, int height, ref double opacity, bool hasFade)
+        private WallpaperPass[]? ReadPasses(WallpaperEffectIr[] effects, int width, int height,
+            ref double opacity, bool hasFade, bool requireComplete = false)
         {
-            if (effects.ValueKind != JsonValueKind.Array) return [];
+            if (effects.Length == 0) return requireComplete ? null : [];
             List<WallpaperPass> passes = [];
-            int pixelCount = checked(width * height);
-            int index = -1;
-            foreach (var effect in effects.EnumerateArray())
+            for (int index = 0; index < effects.Length; index++)
             {
-                ++index;
+                var effect = effects[index];
                 cancellation.ThrowIfCancellationRequested();
-                if (Value(Field(effect, "visible")).ValueKind == JsonValueKind.False) continue;
+                if (Value(Field(effect.Instance, "visible")).ValueKind == JsonValueKind.False) continue;
+                int operation = -1;
+                int failures = _textureBudgetFailures;
+                var checkpoint = TextureCheckpoint();
+                bool retained = false;
                 try
                 {
-                    if (ReadPass(effect) is not { } pass)
+                    effect = ResolvePrograms(effect);
+                    if (!requireComplete && DeferOptionalPass(effect, passes)) continue;
+                    effect = ResolveLayerInput(effect);
+                    if (effect.Graph is not { CanLower: true } || ReadPass(effect, ref operation) is not { } pass)
                     {
-                        _limitations |= WallpaperSceneLimitations.Effect;
-                        if (Text(effect, "file") == "effects/opacity/effect.json") return null;
+                        _limitations |= effect.Issue;
+                        if (effect.Graph is { CanLower: true } || effect.Issue == WallpaperSceneLimitations.None)
+                            Report(effect, WallpaperSceneLimitations.Effect,
+                                "Unsupported shader, bindings or material variant.", operation);
+                        if (requireComplete || RequiresOutput(effect)) return null;
                         continue;
                     }
-                    if (pass is WallpaperOpacity alpha)
+                    pass = pass with { Graph = effect.Graph };
+                    if (pass is WallpaperOpacity alpha && !requireComplete)
                     {
-                        if (FoldOpacity(passes, alpha)) continue;
-                        if (!hasFade && index == effects.GetArrayLength() - 1 && alpha.Track == null && alpha.Script == null)
+                        if (FoldOpacity(passes, alpha))
+                        {
+                            retained = true;
+                            continue;
+                        }
+                        if (!hasFade && index == effects.Length - 1 && alpha.Track == null && alpha.Script == null)
                         {
                             if (alpha.Mask == null)
                             {
@@ -70,65 +87,49 @@ internal sealed partial record WallpaperScene
                             }
                             // Apply the last mask at the unchanged output UV after the preceding effect.
                             // Interior masks must keep their position relative to any image displacement.
-                            if (passes.Count > 0 && passes[^1].OpacityMask == null)
+                            if (passes.Count > 0 && passes[^1] is not
+                                (WallpaperSequence or WallpaperBlend or WallpaperBlur or WallpaperGlitterPrepare or
+                                 WallpaperGlitterCombine or DeferredPass) &&
+                                passes[^1].OpacityMask == null)
                             {
                                 passes[^1] = passes[^1] with { OpacityMask = alpha.Mask, TerminalMask = true };
                                 opacity *= alpha.Alpha;
+                                retained = true;
                                 continue;
                             }
                         }
                     }
-                    var key = (width, height, (passes.Count - 1) & 1);
-                    bool needsTarget = passes.Count > 0 && !_scratch.Contains(key);
-                    int scratch = needsTarget ? pixelCount : 0;
-                    int composite = passes.Count == 0 ? pixelCount : 0;
-                    int draws = 1, work = pixelCount - composite;
-                    long samples = 0;
-                    int halfWidth = Math.Max(1, width / 2), halfHeight = Math.Max(1, height / 2);
-                    if (pass is WallpaperGodRays rays)
+                    if (!ReservePass(pass, passes.Count, width, height, requireComplete))
                     {
-                        int halfPixels = checked(halfWidth * halfHeight);
-                        if (!_scratch.Contains((halfWidth, halfHeight, 2))) scratch += 2 * halfPixels;
-                        draws += 4;
-                        work += 4 * halfPixels;
-                        samples = (long)rays.Samples * halfPixels;
-                    }
-                    if (passes.Count >= 12 || _remainingPasses < draws || _passPixels < work || _compositePixels < composite ||
-                        _scratchPixels < scratch || _raySamples < samples)
-                    {
-                        _limitations |= WallpaperSceneLimitations.Budget;
-                        if (pass is WallpaperGodRays) continue; // Cheaper following effects may still fit.
-                        // An omitted opacity mask would expose a full foreground image over earlier layers.
-                        int remaining = index;
-                        foreach (var tail in effects.EnumerateArray())
-                        {
-                            if (remaining-- > 0) continue;
-                            cancellation.ThrowIfCancellationRequested();
-                            if (Text(tail, "file") == "effects/opacity/effect.json" &&
-                                Value(Field(tail, "visible")).ValueKind != JsonValueKind.False) return null;
-                        }
+                        Report(effect, WallpaperSceneLimitations.Budget, "Effect draw, target or sampling budget exceeded.");
+                        if (requireComplete || RequiresOutput(effect)) return null;
+                        if (pass is WallpaperGodRays or WallpaperBlur or WallpaperSequence) continue;
+                        // Stop decoding masks once no further full-size draw fits. Particle
+                        // emitters and later layers share the texture budget with effects.
+                        foreach (var tail in effects.AsSpan(index + 1))
+                            if (Value(Field(tail.Instance, "visible")).ValueKind != JsonValueKind.False &&
+                                RequiresOutput(tail)) return null;
                         break;
                     }
-                    if (needsTarget) _scratch.Add(key);
-                    if (pass is WallpaperGodRays)
-                    {
-                        _scratch.Add((halfWidth, halfHeight, 2));
-                        _scratch.Add((halfWidth, halfHeight, 3));
-                    }
-                    _scratchPixels -= scratch;
-                    _remainingPasses -= draws;
-                    _passPixels -= work;
-                    _compositePixels -= composite;
-                    _raySamples -= (int)samples;
                     passes.Add(pass);
+                    retained = true;
                 }
-                catch (Exception e) when (e is InvalidDataException or NotSupportedException)
+                catch (Exception e) when (IsDeclarationError(e))
                 {
-                    _limitations |= WallpaperSceneLimitations.MissingAsset;
-                    if (Text(effect, "file") == "effects/opacity/effect.json") return null;
+                    if (_textureBudgetFailures != failures)
+                        Report(effect, WallpaperSceneLimitations.Budget, "Effect texture budget exceeded.", operation);
+                    else if (e is NotSupportedException)
+                        Report(effect, WallpaperSceneLimitations.Effect, "Unsupported dynamic input or asset.", operation);
+                    else
+                        Report(effect, WallpaperSceneLimitations.MissingAsset, "Invalid effect parameters or texture.", operation);
+                    if (requireComplete || RequiresOutput(effect)) return null;
+                }
+                finally
+                {
+                    if (!retained) ReleaseTextures(checkpoint);
                 }
             }
-            return [.. passes];
+            return requireComplete && passes.Count == 0 ? null : [.. passes];
         }
 
         private static bool SupportedBlend(int mode) => mode is 0 or 1 or 2 or 6 or 7 or 9 or 11 or 22 or >= 26 and <= 32;
@@ -153,222 +154,233 @@ internal sealed partial record WallpaperScene
             return true;
         }
 
-        private WallpaperPass? ReadPass(JsonElement effect)
+        // Each binding gets a separate immutable program, even when a material is
+        // shared by two steps. The player owns its clock and registers.
+        private (WallpaperAnimation? Track, WallpaperScript? Script) BindScalar(WallpaperEffectIr effect,
+            WallpaperRenderStep step, JsonElement property, WallpaperField field, double baseline)
         {
-            var passes = Field(effect, "passes");
-            if (passes.ValueKind != JsonValueKind.Array) return null;
-            if (Text(effect, "file") == "effects/godrays/effect.json")
-                return passes.GetArrayLength() == 5 ? ReadRays(passes) : null;
-            if (passes.GetArrayLength() != 1) return null;
-            var pass = passes[0];
-            var textures = Field(pass, "textures");
-            var values = Field(pass, "constantshadervalues");
-            var combos = Field(pass, "combos");
-            if (values.ValueKind == JsonValueKind.Object)
+            var animation = Field(property, "animation");
+            bool paused = Enabled(Field(animation, "options"), "startpaused");
+            bool hasScript = !Empty(Field(property, "script"));
+            var track = ReadAnimation(property, "c0", baseline, 1, 0, opacity: true, allowPaused: hasScript);
+            var script = Bind(property, field, track, paused);
+            if (script != null) return (null, script);
+            if (hasScript)
+                Report(effect, WallpaperSceneLimitations.Script,
+                    "Unsupported scalar script. Retaining only the declared value or unpaused track.", step.OperationIndex);
+            if (!Empty(animation) && (paused || track == null))
+                Report(effect, WallpaperSceneLimitations.Timeline,
+                    "Paused or unsupported timeline. Retaining the declared value.", step.OperationIndex);
+            return (paused ? null : track, null);
+        }
+
+        private WallpaperPass? ReadSingle(WallpaperEffectIr effect, WallpaperRenderStep step)
+        {
+            if (step.Kind == WallpaperOperationKind.Copy) return new WallpaperCopy();
+            var values = new EffectInputs(step);
+            switch (step.Shader)
             {
-                foreach (var property in values.EnumerateObject())
-                {
-                    if (Field(property.Value, "animation").ValueKind != JsonValueKind.Undefined)
-                        _limitations |= WallpaperSceneLimitations.Timeline;
-                }
-            }
-            if (Number(Field(combos, "AUDIOPROCESSING")) != 0 || Number(Field(combos, "PERSPECTIVE")) != 0) return null;
-            switch (Text(effect, "file"))
-            {
-                case "effects/opacity/effect.json":
-                    var alpha = Field(values, "alpha");
+                case "effects/glitter_prepare":
+                    return new WallpaperGlitterPrepare(Math.Clamp(Param(values, "speed", 1), 0, 2),
+                        (float)Math.Clamp(Param(values, "density", .5), .01, 1))
+                    {
+                        TimeOffset = StaticMap(values.Texture(1) ?? "util/perlin_256")
+                    };
+                case "effects/glitter_combine":
+                    return new WallpaperGlitterCombine(Mask(values, 2),
+                        (float)Math.Clamp(Param(values, "scale", 1), .1, 5),
+                        (float)Math.Clamp(Param(values, "alpha", 1), 0, 5),
+                        Color(values, "color", "ui_editor_properties_color"), values.Combo("BLENDMODE", 32));
+                case "effects/motionblur_accumulation":
+                    return new WallpaperAccumulation(Mask(values, 2), (float)Math.Clamp(Param(values, "rate", .8), .01, 1));
+                case "effects/motionblur_combine":
+                    return new WallpaperSample();
+                case "effects/blur_downsample4":
+                case "effects/blur_gaussian":
+                case "effects/blur_precise_gaussian":
+                case "effects/blur_combine":
+                    return ReadBlur(step);
+                case "effects/godrays_downsample2":
+                case "effects/godrays_cast":
+                case "effects/godrays_gaussian":
+                case "effects/godrays_combine":
+                    return ReadRays(step);
+                case "effects/blend":
+                case "effects/blendgradient":
+                    return ReadBlend(effect, step);
+                case "effects/opacity":
+                    var alpha = values.Constant("alpha");
                     double multiplier = Math.Clamp(Param(values, "alpha", 1), 0, 1);
-                    var track = ReadAnimation(alpha, "c0", multiplier, 1, 0, opacity: true);
-                    var script = Bind(alpha, WallpaperField.Opacity);
-                    return new WallpaperOpacity(Mask(textures, 1), track == null && script == null ? multiplier : 1, track)
+                    var (track, script) = BindScalar(effect, step, alpha, WallpaperField.Opacity, multiplier);
+                    return new WallpaperOpacity(Mask(values, 1), track == null && script == null ? multiplier : 1, track)
                     {
                         Script = script
                     };
-                case "effects/tint/effect.json":
-                    int mode = (int)Number(Field(combos, "BLENDMODE"), 30);
+                case "effects/tint":
+                    int mode = values.Combo("BLENDMODE", 30);
                     if (!SupportedBlend(mode)) return null;
-                    var tint = Field(values, "color").ValueKind == JsonValueKind.Undefined &&
-                        Field(values, "ui_editor_properties_color").ValueKind == JsonValueKind.Undefined
+                    var tint = values.Constant("color").ValueKind == JsonValueKind.Undefined &&
+                        values.Constant("ui_editor_properties_color").ValueKind == JsonValueKind.Undefined
                         ? Vector3.UnitX : Color(values, "color", "ui_editor_properties_color");
-                    return new WallpaperTint(Mask(textures, 1), tint, Math.Clamp(Param(values, "alpha", 1), 0, 1), mode);
-                case "effects/iris/effect.json":
-                    if (Number(Field(combos, "BACKGROUND")) != 0) return null;
-                    return new WallpaperIris(Mask(textures, 1), Param(values, "speed", 1), Param(values, "phase", 0),
+                    return new WallpaperTint(Mask(values, 1), tint, Math.Clamp(Param(values, "alpha", 1), 0, 1), mode);
+                case "effects/iris":
+                    if (values.Combo("BACKGROUND") != 0) return null;
+                    return new WallpaperIris(Mask(values, 1), Param(values, "speed", 1), Param(values, "phase", 0),
                         Pair(values, "scale", Vector2.One), Math.Clamp(Param(values, "rough", .2), .001, 1),
                         Param(values, "noiseamount", .5));
-                case "effects/waterflow/effect.json":
-                    return new WallpaperFlow(Mask(textures, 1) ?? throw new InvalidDataException(),
+                case "effects/waterflow":
+                    return new WallpaperFlow(Mask(values, 1) ?? throw new InvalidDataException(),
                         Param(values, "speed", 1), Param(values, "strength", 1),
-                        Param(values, "phasescale", Param(values, "phase_scale", 2)),
+                        Param(values, "phasescale", 2),
                         Math.Clamp(Param(values, "feather", .4), .001, .5))
                     {
-                        TimeOffset = Mask(textures, 2) ?? throw new InvalidDataException()
+                        TimeOffset = Mask(values, 2) ?? throw new InvalidDataException()
                     };
-                case "effects/waterripple/effect.json":
-                    if (Number(Field(combos, "SPECULAR")) != 0) return null;
-                    return new WallpaperRipple(Mask(textures, 1),
-                        Param(values, "animationspeed", Param(values, "animation_speed", .15)),
-                        Param(values, "ripplestrength", Param(values, "ripple_strength", .1)),
-                        Param(values, "scale", Param(values, "ripple_scale", 1)), Param(values, "ratio", 1),
-                        Param(values, "scrollspeed", Param(values, "scroll_speed", 0)),
-                        Param(values, "scrolldirection", Param(values, "scroll_direction", 0)))
+                case "effects/waterripple":
+                    if (values.Combo("SPECULAR") != 0) return null;
+                    return new WallpaperRipple(Mask(values, 1),
+                        Param(values, "animationspeed", .15),
+                        Param(values, "ripplestrength", .1),
+                        Param(values, "scale", 1), Param(values, "ratio", 1),
+                        Param(values, "scrollspeed", 0),
+                        Param(values, "scrolldirection", 0))
                     {
-                        TimeOffset = Mask(textures, 2) ?? throw new InvalidDataException()
+                        TimeOffset = Mask(values, 2) ?? throw new InvalidDataException()
                     };
-                case "effects/waterwaves/effect.json":
-                    return new WallpaperWaves(Mask(textures, 1), Param(values, "direction", 0),
+                case "effects/waterwaves":
+                    double strength = Math.Clamp(Param(values, "strength", .1), 0, 1);
+                    var wave = BindScalar(effect, step, values.Constant("strength"), WallpaperField.WaveStrength, strength);
+                    return new WallpaperWaves(Mask(values, 1), Param(values, "direction", 0),
                         Param(values, "speed", 5), Param(values, "scale", 200),
-                        Math.Clamp(Param(values, "strength", .1), 0, 1), Math.Clamp(Param(values, "exponent", 1), .01, 10))
+                        strength, Math.Clamp(Param(values, "exponent", 1), .01, 10))
                     {
-                        StrengthScript = Bind(Field(values, "strength"), WallpaperField.WaveStrength),
-                        TimeOffset = Mask(textures, 2),
-                        Secondary = Number(Field(combos, "DUALWAVES")) == 1
+                        StrengthScript = wave.Script,
+                        StrengthTrack = wave.Track,
+                        TimeOffset = Mask(values, 2),
+                        Secondary = values.Combo("DUALWAVES") == 1
                             ? new(Param(values, "direction2", 0), Param(values, "speed2", 3),
                                 Param(values, "scale2", 66), Math.Clamp(Param(values, "exponent2", 1), .01, 10),
                                 Param(values, "offset2", 0)) : null
                     };
-                case "effects/foliagesway/effect.json":
-                    if (Number(Field(combos, "MODE")) != 0 || Param(values, "ratio", .3) < .001) return null;
-                    return new WallpaperFoliage(Mask(textures, 1), Param(values, "speeduv", 5),
+                case "effects/foliagesway":
+                    if (values.Combo("MODE") != 0 || Param(values, "ratio", .3) < .001) return null;
+                    return new WallpaperFoliage(Mask(values, 1), Param(values, "speeduv", 5),
                         Param(values, "strength", .4), Param(values, "scale", .05),
                         Param(values, "ratio", .3), Param(values, "scrolldirection", 0),
                         Param(values, "phase", .5), Math.Clamp(Param(values, "power", 1), .001, 10))
                     {
-                        TimeOffset = Noise(textures, 2)
+                        TimeOffset = Noise(values, 2)
                     };
-                case "effects/spin/effect.json":
-                    bool ellipse = Number(Field(combos, "ELLIPTICAL"), 1) != 0;
-                    if (Number(Field(combos, "NOISE")) != 0 || (ellipse && Param(values, "ratio", 1) < .001)) return null;
-                    return new WallpaperSpin(Mask(textures, 1), Param(values, "speed", 1),
+                case "effects/spin":
+                    bool ellipse = values.Combo("ELLIPTICAL", 1) != 0;
+                    if (values.Combo("NOISE") != 0 || (ellipse && Param(values, "ratio", 1) < .001)) return null;
+                    return new WallpaperSpin(Mask(values, 1), Param(values, "speed", 1),
                         Param(values, "phase", 0), Pair(values, "center", new(.5f)), Param(values, "size", .1),
                         Math.Max(0, Param(values, "feather", .002)), ellipse ? Param(values, "ratio", 1) : 1,
-                        ellipse ? Param(values, "angle", 0) : 0, Number(Field(combos, "REPEAT"), 1) != 0);
-                case "effects/shake/effect.json":
+                        ellipse ? Param(values, "angle", 0) : 0, values.Combo("REPEAT", 1) != 0);
+                case "effects/shake":
                     var friction = Pair(values, "friction", Vector2.One);
                     if (friction.X <= 0 || friction.Y <= 0) return null;
-                    return new WallpaperShake(Mask(textures, 1) ?? throw new InvalidDataException(), Param(values, "speed", 1),
+                    return new WallpaperShake(Mask(values, 1) ?? throw new InvalidDataException(), Param(values, "speed", 1),
                         Math.Clamp(Param(values, "strength", .1), 0, 1), friction, Bounds(values),
-                        (int)Math.Clamp(Number(Field(combos, "DIRECTION")), 0, 2))
+                        (int)Math.Clamp(values.Combo("DIRECTION"), 0, 2))
                     {
-                        TimeOffset = Mask(textures, 2),
-                        Noise = Number(Field(combos, "NOISE")) != 0,
-                        OpacityMask = Mask(textures, 3)
+                        TimeOffset = Mask(values, 2),
+                        Noise = values.Combo("NOISE") != 0,
+                        OpacityMask = Mask(values, 3)
                     };
-                case "effects/pulse/effect.json":
-                    double noise = Math.Max(0, Param(values, "noiseamount", Param(values, "noise_amount", 0)));
-                    int pulseMode = (int)Number(Field(combos, "BLENDMODE"), 9);
+                case "effects/pulse":
+                    double noise = Math.Max(0, Param(values, "noiseamount", 0));
+                    int pulseMode = values.Combo("BLENDMODE", 9);
                     if (!SupportedBlend(pulseMode)) return null;
-                    return new WallpaperPulse(Mask(textures, 2), Param(values, "speed", Param(values, "pulse_speed", 3)),
-                        Param(values, "phase", Param(values, "pulse_phase", 0)),
-                        Math.Clamp(Param(values, "amount", Param(values, "pulse_amount", 1)), 0, 2),
+                    return new WallpaperPulse(Mask(values, 2), Param(values, "speed", 3),
+                        Param(values, "phase", 0),
+                        Math.Clamp(Param(values, "amount", 1), 0, 2),
                         Bounds(values), Math.Clamp(Param(values, "power", 1), .001, 4),
                         Color(values, "tintlow", "ui_editor_properties_tint_low"),
                         Color(values, "tinthigh", "ui_editor_properties_tint_high"),
-                        Number(Field(combos, "PULSEALPHA")) == 1, Number(Field(combos, "PULSECOLOR"), 1) == 1)
+                        values.Combo("PULSEALPHA") == 1, values.Combo("PULSECOLOR", 1) == 1)
                     {
                         Mode = pulseMode,
                         NoiseAmount = noise,
-                        NoiseSpeed = Param(values, "noisespeed", Param(values, "noise_speed", .5)),
-                        TimeOffset = noise > 0 ? Noise(textures, 1) : null
+                        NoiseSpeed = Param(values, "noisespeed", .5),
+                        TimeOffset = noise > 0 ? Noise(values, 1) : null
                     };
                 default:
                     return null;
             }
         }
 
-        private WallpaperGodRays? ReadRays(JsonElement passes)
+        private WallpaperGodRays ReadRays(WallpaperRenderStep step)
         {
-            foreach (var stage in passes.EnumerateArray())
+            var values = new EffectInputs(step);
+            bool light = step.Shader == "effects/godrays_downsample2";
+            bool directional = values.Combo("CASTER") == 1;
+            bool noise = light && values.Combo("NOISE", 1) != 0;
+            int kernel = values.Combo("KERNEL", 1);
+            var (s, c) = Math.SinCos(Param(values, "direction", Math.PI));
+            Vector2 origin = directional ? new((float)(-.5 * s), (float)(.5 * c)) : Pair(values, "center", new(.5f));
+            return new WallpaperGodRays(light ? Mask(values, 1) : null,
+                noise ? Param(values, "noisespeed", .15) : 0,
+                Param(values, "raythreshold", .5),
+                Param(values, "noiseamount", .4),
+                Math.Max(.001, Param(values, "noisesmoothness", .2)),
+                Param(values, "noisescale", 3), origin, directional,
+                Param(values, "raylength", .5),
+                Param(values, "rayintensity", 1),
+                Color(values, "color", "ui_editor_properties_color"), values.Combo("SAMPLES") == 1 ? 50 : 30,
+                Pair(values, "blurscale", Vector2.One), kernel, kernel,
+                values.Combo("BLENDMODE", 9))
             {
-                var constants = Field(stage, "constantshadervalues");
-                if (constants.ValueKind != JsonValueKind.Object) continue;
-                foreach (var property in constants.EnumerateObject())
-                {
-                    if (Field(property.Value, "script").ValueKind != JsonValueKind.Undefined)
-                        _limitations |= WallpaperSceneLimitations.Script;
-                    if (Field(property.Value, "animation").ValueKind != JsonValueKind.Undefined)
-                        _limitations |= WallpaperSceneLimitations.Timeline;
-                }
-            }
-            var lights = Field(passes[0], "constantshadervalues");
-            var textures = Field(passes[0], "textures");
-            var cast = Field(passes[1], "constantshadervalues");
-            var combine = Field(passes[4], "combos");
-            int mode = (int)Number(Field(combine, "BLENDMODE"), 9);
-            bool directional = Number(Field(Field(passes[1], "combos"), "CASTER")) == 1;
-            bool noise = Number(Field(Field(passes[0], "combos"), "NOISE"), 1) != 0;
-            int samples = Number(Field(Field(passes[1], "combos"), "SAMPLES")) == 1 ? 50 : 30;
-            int kernelX = (int)Number(Field(Field(passes[2], "combos"), "KERNEL"), 1);
-            int kernelY = (int)Number(Field(Field(passes[3], "combos"), "KERNEL"), 1);
-            if (!SupportedBlend(mode) || Number(Field(combine, "COPYBG")) != 0 ||
-                kernelX is < 0 or > 2 || kernelY is < 0 or > 2) return null;
-            var (s, c) = Math.SinCos(Param(cast, "direction", Math.PI));
-            Vector2 origin = directional ? new((float)(-.5 * s), (float)(.5 * c)) : Pair(cast, "center", new(.5f));
-            var horizontal = Field(passes[2], "constantshadervalues");
-            var vertical = Field(passes[3], "constantshadervalues");
-            Vector2 blur = new(Pair(horizontal, "blurscale", Pair(horizontal, "blur_scale", Vector2.One)).X,
-                Pair(vertical, "blurscale", Pair(vertical, "blur_scale", Vector2.One)).Y);
-            return new WallpaperGodRays(Mask(textures, 1),
-                noise ? Param(lights, "noisespeed", Param(lights, "noise_speed", .15)) : 0,
-                Param(lights, "raythreshold", Param(lights, "ray_threshold", .5)),
-                Param(lights, "noiseamount", Param(lights, "noise_amount", .4)),
-                Math.Max(.001, Param(lights, "noisesmoothness", Param(lights, "noise_smoothness", .2))),
-                Param(lights, "noisescale", Param(lights, "noise_scale", 3)), origin, directional,
-                Param(cast, "raylength", Param(cast, "ray_length", .5)),
-                Param(cast, "rayintensity", Param(cast, "ray_intensity", 1)),
-                Color(cast, "color", "ui_editor_properties_color"), samples, blur, kernelX, kernelY, mode)
-            {
-                TimeOffset = noise ? Noise(textures, 2, "util/clouds_256") : null
+                TimeOffset = noise ? Noise(values, 2, "util/clouds_256") : null
             };
         }
 
-        private WallpaperPixels Noise(JsonElement textures, int slot, string fallback = "util/noise") =>
+        private WallpaperPixels Noise(EffectInputs textures, int slot, string fallback = "util/noise") =>
             Mask(textures, slot) ?? StaticMap(fallback);
 
         private WallpaperPixels StaticMap(string key) =>
             MaterialTexture(key) is { Atlas: null, Stream: null } pixels ? pixels : throw new InvalidDataException();
 
-        private WallpaperPixels? Mask(JsonElement textures, int slot)
+        private WallpaperPixels? Mask(EffectInputs textures, int slot)
         {
-            if (textures.ValueKind != JsonValueKind.Array || textures.GetArrayLength() <= slot ||
-                textures[slot].ValueKind == JsonValueKind.Null) return null;
-            if (textures[slot].ValueKind != JsonValueKind.String) throw new InvalidDataException();
-            string key = WallpaperScenePackage.Normalize(textures[slot].GetString()!);
-            if (key == "util/white") return null; // Full coverage, or a full-turn phase equivalent to zero.
+            string? texture = textures.Texture(slot);
+            if (string.IsNullOrEmpty(texture)) return null;
+            string key = WallpaperScenePackage.Normalize(texture);
+            if (key.Equals("util/white", StringComparison.OrdinalIgnoreCase) && WhiteOverride() == null) return null;
             return StaticMap(key);
         }
 
-        private static Vector3 Color(JsonElement values, string key, string legacyKey)
+        private static readonly string[] TextureExtensions = [".tex", ".png", ".jpg", ".jpeg"];
+
+        private static Vector3 Color(EffectInputs values, string key, string legacyKey)
         {
-            var color = Vector(values, Field(values, key).ValueKind == JsonValueKind.Undefined ? legacyKey : key, 1);
+            var (source, name) = values.Find(key, legacyKey);
+            var color = Vector(source, name, 1);
             return new((float)color.X, (float)color.Y, (float)color.Z);
         }
 
-        private static Vector2 Pair(JsonElement values, string key, Vector2 fallback)
+        private static Vector2 Pair(EffectInputs values, string key, Vector2 fallback)
         {
-            if (Field(values, key).ValueKind == JsonValueKind.Undefined) key = "ui_editor_properties_" + key;
-            if (Field(values, key).ValueKind == JsonValueKind.Undefined) return fallback;
-            var pair = Vector(values, key);
+            var (source, name) = values.Find(key);
+            if (source.ValueKind == JsonValueKind.Undefined) return fallback;
+            var pair = Vector(source, name);
             return new((float)pair.X, (float)pair.Y);
         }
 
-        private static Vector2 Bounds(JsonElement values)
+        private static Vector2 Bounds(EffectInputs values)
         {
             var bounds = Pair(values, "bounds", Vector2.UnitY);
             if (bounds.Y - bounds.X < 1e-6f) throw new InvalidDataException();
             return bounds;
         }
 
-        private static double Param(JsonElement values, string key, double fallback)
-        {
-            var field = Field(values, key);
-            if (field.ValueKind == JsonValueKind.Undefined) field = Field(values, "ui_editor_properties_" + key);
-            return Math.Clamp(Number(field, fallback), -10000, 10000);
-        }
+        private static double Param(EffectInputs values, string key, double fallback) =>
+            Math.Clamp(Number(values.Constant(key), fallback), -10000, 10000);
 
-        // Interpret numeric tracks only. Script, easing code and external shaders are never loaded.
+        // Interpret numeric keys only. A paused track requires an explicit controller.
         private WallpaperAnimation? ReadAnimation(JsonElement property, string channel, double baseline,
-            double scale, double offset, bool opacity = false)
+            double scale, double offset, bool opacity = false, bool allowPaused = false)
         {
             var animation = Field(property, "animation");
             var keys = Field(animation, channel);
@@ -379,7 +391,7 @@ internal sealed partial record WallpaperScene
             double length = Number(Field(options, "length"));
             string mode = Text(options, "mode");
             if (fps is < .01 or > 1000 || length < 1 || length / fps > 86400 ||
-                mode is not ("loop" or "mirror" or "single") || Enabled(options, "startpaused")) return null;
+                mode is not ("loop" or "mirror" or "single") || !allowPaused && Enabled(options, "startpaused")) return null;
             if (Enabled(animation, "relative")) offset = baseline;
             List<WallpaperKeyframe> frames = new(keys.GetArrayLength());
             foreach (var key in keys.EnumerateArray())
