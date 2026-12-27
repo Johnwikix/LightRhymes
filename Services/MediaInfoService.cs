@@ -73,6 +73,7 @@ namespace WinExSpectrumTest.Services
             DateTimeOffset Updated, double Rate);
         private MediaPlaybackClock _clock = MediaPlaybackClock.Empty;
         internal MediaPlaybackClock Clock => Volatile.Read(ref _clock);
+        internal WallpaperMediaSource Wallpaper { get; } = new();
 
         public event Action<string?, string?, IRandomAccessStreamReference?>? MediaTextChanged;
         public event Action<bool>? PlaybackChanged;
@@ -106,6 +107,8 @@ namespace WinExSpectrumTest.Services
                 if (_stopping) return;
                 if (_manager == null) return;
                 _manager.SessionsChanged += OnSessionsChanged;
+                lock (_snapshotGate)
+                    if (!_stopping) Wallpaper.Publish(_currentTrack, _clock);
                 await UpdateSessionAsync();
 
                 // 启动竞态：RequestAsync 返回时系统的会话枚举可能尚未就绪（概率性
@@ -518,6 +521,12 @@ namespace WinExSpectrumTest.Services
             }
             bool trackChanged = track != null && track != _currentTrack;
             if (trackChanged) Volatile.Write(ref _currentTrack, track!);
+            // Publish the pair while it is coherent, before queued observers can
+            // trigger another selection. Do not pair a pending track's seek with
+            // the previous title or artwork.
+            if ((trackChanged || clockChanged) && (_mediaPropertiesPendingSince == 0 || _currentTrack == EmptyTrack))
+                Wallpaper.Publish(_currentTrack, _currentTrack == EmptyTrack || trackChanged && timeline == null
+                    ? MediaPlaybackClock.Empty : _clock);
             var pending = new PendingNotifications(trackChanged, track, clockChanged, playingChanged, currentState.Playing,
                 timelineChanged, currentState.Position, currentState.Duration);
             if (trackChanged || clockChanged || playingChanged || timelineChanged)
@@ -583,6 +592,7 @@ namespace WinExSpectrumTest.Services
                 mediaRefresh = _mediaRefresh;
             }
             _lifetime.Cancel();
+            await Wallpaper.StopAsync();
             if (_initialization != null) await _initialization;
             if (_watchdog != null) await _watchdog;
             if (_selection != null) await _selection;

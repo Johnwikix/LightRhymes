@@ -48,11 +48,13 @@ internal sealed partial record WallpaperScene
     {
         var seen = new HashSet<WallpaperPixels>(ReferenceEqualityComparer.Instance);
         long remaining = WallpaperUploadLayout.ByteLimit;
-        int capacity = WallpaperUploadLayout.ImageCapacity(Layers.Length);
+        int capacity = ImageCapacity;
         bool streaming = false;
+        int? sourceId;
         foreach (var layer in Layers)
         {
             cancellation.ThrowIfCancellationRequested();
+            sourceId = layer.SourceId;
             Admit(layer.Pixels);
             if (layer.Particle is { Refract: true } particle) Admit(particle.Normal);
             foreach (var pass in layer.Passes)
@@ -63,36 +65,52 @@ internal sealed partial record WallpaperScene
                 }
                 else AdmitPass(pass);
             }
-
-            void AdmitPass(WallpaperPass pass)
+        }
+        if (DynamicPlan != null)
+        {
+            foreach (var template in DynamicPlan.Templates)
             {
-                Admit(pass.Mask);
-                Admit(pass.TimeOffset);
-                Admit(pass.OpacityMask);
-                if (pass is WallpaperDialect shader)
-                {
-                    foreach (var texture in shader.Textures) Admit(texture);
-                    if (shader.NativeFallback is { } fallback) AdmitPass(fallback);
-                }
-                if (pass is WallpaperBlend blend)
-                {
-                    Admit(blend.Overlay);
-                    Admit(blend.Gradient);
-                }
-            }
-
-            void Admit(WallpaperPixels? pixels)
-            {
-                if (pixels == null || !seen.Add(pixels)) return;
-                remaining -= WallpaperUploadLayout.For(pixels).Bytes;
-                if (remaining < 0) throw UploadLimit(layer.SourceId, "Texture uploads exceed 256 MiB after row alignment.");
-                if (seen.Count > capacity) throw UploadLimit(layer.SourceId, "Texture descriptor limit exceeded.");
-                if (pixels.Stream == null) return;
-                if (streaming) throw UploadLimit(layer.SourceId, "Multiple streaming textures require separate uploads.");
-                streaming = true;
+                cancellation.ThrowIfCancellationRequested();
+                sourceId = template.SourceId;
+                Admit(template.Pixels);
+                Admit(template.Opacity?.Mask);
+                if (template.Shader != null) AdmitPass(template.Shader);
             }
         }
+
+        void AdmitPass(WallpaperPass pass)
+        {
+            Admit(pass.Mask);
+            Admit(pass.TimeOffset);
+            Admit(pass.OpacityMask);
+            if (pass is WallpaperDialect shader)
+            {
+                foreach (var texture in shader.Textures) Admit(texture);
+                if (shader.NativeFallback is { } fallback) AdmitPass(fallback);
+            }
+            if (pass is WallpaperBlend blend)
+            {
+                Admit(blend.Overlay);
+                Admit(blend.Gradient);
+            }
+        }
+
+        void Admit(WallpaperPixels? pixels)
+        {
+            if (pixels == null || !seen.Add(pixels)) return;
+            remaining -= WallpaperUploadLayout.For(pixels).Bytes;
+            if (pixels.GlyphCoverage && NeedsWideGlyphs) remaining -= WallpaperGlyphs.StagingBytes;
+            if (remaining < 0) throw UploadLimit(sourceId, "Texture uploads exceed 256 MiB after row alignment.");
+            if (seen.Count > capacity) throw UploadLimit(sourceId, "Texture descriptor limit exceeded.");
+            if (pixels.Stream == null) return;
+            if (streaming) throw UploadLimit(sourceId, "Multiple streaming textures require separate uploads.");
+            streaming = true;
+        }
     }
+
+    // A clone may bind a source, an opacity mask and three private shader textures.
+    internal int ImageCapacity => WallpaperUploadLayout.ImageCapacity(Layers.Length) +
+        5 * (DynamicPlan?.Templates.Length ?? 0);
 
     private WallpaperSceneUnsupportedException UploadLimit(int? sourceId, string reason)
     {

@@ -30,16 +30,31 @@ internal sealed partial record WallpaperScene
             return false;
         }
 
+        private bool Switchable(WallpaperEffectIr effect) =>
+            _effectTargets.Contains(effect.Instance) ||
+            Field(Field(effect.Instance, "visible"), "script").ValueKind == JsonValueKind.String;
+
+        private WallpaperScript? BindEffectVisibility(WallpaperEffectIr effect, bool visible)
+        {
+            var property = Field(effect.Instance, "visible");
+            var control = Bind(property, WallpaperField.Visible, name: "visible",
+                supplied: new(visible ? 1 : 0), effect: effect.Instance);
+            if (control == null)
+                Report(effect, WallpaperSceneLimitations.Script, "No binding capacity for effect visibility.");
+            return control;
+        }
+
         private bool IsFullyTransparent(WallpaperEffectIr[] effects)
         {
             bool hidden = false;
             foreach (var effect in effects)
             {
                 if (Value(Field(effect.Instance, "visible")).ValueKind == JsonValueKind.False) continue;
+                if (Switchable(effect)) return false;
                 if (effect.Graph is not { CanLower: true, Steps: [{ Shader: "effects/opacity" } step] }) return false;
                 if (effect.Graph.Feedback.Length != 0 || InspectShader(step) != ShaderCompatibility.Installed) return false;
                 var alpha = new EffectInputs(step).Constant("alpha");
-                if (alpha.ValueKind == JsonValueKind.Number && Number(alpha, 1) == 0) hidden = true;
+                if (!WritesMaterial("alpha") && alpha.ValueKind == JsonValueKind.Number && Number(alpha, 1) == 0) hidden = true;
             }
             return hidden;
         }
@@ -53,7 +68,9 @@ internal sealed partial record WallpaperScene
             {
                 var effect = effects[index];
                 cancellation.ThrowIfCancellationRequested();
-                if (Value(Field(effect.Instance, "visible")).ValueKind == JsonValueKind.False) continue;
+                bool hidden = Value(Field(effect.Instance, "visible")).ValueKind == JsonValueKind.False;
+                bool toggle = Switchable(effect);
+                if (hidden && !toggle) continue;
                 int operation = -1;
                 int failures = _textureBudgetFailures;
                 var checkpoint = TextureCheckpoint();
@@ -61,6 +78,17 @@ internal sealed partial record WallpaperScene
                 try
                 {
                     effect = ResolvePrograms(effect);
+                    if (toggle && (requireComplete || effect.Graph is not { CanLower: true, History: null, Feedback.Length: 0 }))
+                    {
+                        Report(effect, WallpaperSceneLimitations.Script,
+                            "Cannot bypass a composite, persistent or unresolved graph. Keeping saved visibility.");
+                        toggle = false;
+                    }
+                    if (hidden)
+                    {
+                        if (toggle) DeferHiddenEffect(effect, passes);
+                        continue;
+                    }
                     if (!requireComplete && DeferOptionalPass(effect, passes)) continue;
                     effect = ResolveLayerInput(effect);
                     var beforeBindings = TextureCheckpoint();
@@ -73,8 +101,8 @@ internal sealed partial record WallpaperScene
                         if (requireComplete || RequiresOutput(effect)) return null;
                         continue;
                     }
-                    pass = pass with { Graph = effect.Graph };
-                    if (pass is WallpaperOpacity alpha && !requireComplete && effect.Graph.Feedback.Length == 0)
+                    pass = pass with { Graph = effect.Graph, Visibility = toggle ? BindEffectVisibility(effect, true) : null };
+                    if (pass is WallpaperOpacity { Visibility: null } alpha && !requireComplete && effect.Graph.Feedback.Length == 0)
                     {
                         if (FoldOpacity(passes, alpha))
                         {
@@ -110,7 +138,7 @@ internal sealed partial record WallpaperScene
                         ReleaseTextures(beforeBindings);
                         if (ReadPass(effect, ref operation, nativeOnly: true) is { } alternative)
                         {
-                            pass = alternative with { Graph = effect.Graph };
+                            pass = alternative with { Graph = effect.Graph, Visibility = toggle ? BindEffectVisibility(effect, true) : null };
                             fits = ReservePass(pass, passes.Count, width, height, requireComplete);
                             if (fits) Report(effect, WallpaperSceneLimitations.Material,
                                 "Using the complete native approximation to meet the draw budget.");
@@ -139,7 +167,7 @@ internal sealed partial record WallpaperScene
                         Report(effect, WallpaperSceneLimitations.Effect, "Unsupported dynamic input or asset.", operation);
                     else
                         Report(effect, WallpaperSceneLimitations.MissingAsset, "Invalid effect parameters or texture.", operation);
-                    if (requireComplete || RequiresOutput(effect)) return null;
+                    if (!hidden && (requireComplete || RequiresOutput(effect))) return null;
                 }
                 finally
                 {
@@ -149,7 +177,7 @@ internal sealed partial record WallpaperScene
             return requireComplete && passes.Count == 0 ? null : [.. passes];
         }
 
-        private static bool CanAttachMask(WallpaperPass pass) => pass.OpacityMask == null && pass is not
+        private static bool CanAttachMask(WallpaperPass pass) => pass.Visibility == null && pass.OpacityMask == null && pass is not
             (WallpaperSequence or WallpaperBlend or WallpaperBlur or WallpaperGlitterPrepare or
                 WallpaperGlitterCombine or WallpaperDialect or DeferredPass);
 
@@ -157,7 +185,8 @@ internal sealed partial record WallpaperScene
 
         private static bool FoldOpacity(List<WallpaperPass> passes, WallpaperOpacity current)
         {
-            if (current.Script != null || passes.Count > 0 && passes[^1] is WallpaperOpacity { Script: not null }) return false;
+            if (current.Script != null || passes.Count > 0 && passes[^1] is WallpaperOpacity prior &&
+                (prior.Script != null || prior.Visibility != null)) return false;
             if (current.Track == null && current.Alpha == 1 && current.Mask == null) return true;
             if (passes.Count == 0 || passes[^1] is not WallpaperOpacity last ||
                 (last.Track != null && current.Track != null) ||
@@ -183,10 +212,16 @@ internal sealed partial record WallpaperScene
             var animation = Field(property, "animation");
             bool paused = Enabled(Field(animation, "options"), "startpaused");
             bool hasScript = !Empty(Field(property, "script"));
-            var track = ReadAnimation(property, "c0", baseline, 1, 0, opacity: true, allowPaused: hasScript);
-            var script = Bind(property, field, track, paused);
-            if (script != null) return (null, script);
-            if (hasScript)
+            bool external = WritesMaterial(FieldName(field)) || WantsTrack(property, FieldName(field));
+            var track = ReadAnimation(property, "c0", baseline, 1, 0, opacity: true, allowPaused: hasScript || external);
+            var script = Bind(property, field, track, paused, effect: effect.Instance,
+                supplied: external && !hasScript ? new(baseline) : null);
+            if (script != null)
+            {
+                IdentifyMaterial(script, effect, step);
+                return (null, script);
+            }
+            if (hasScript || external)
                 Report(effect, WallpaperSceneLimitations.Script,
                     "Unsupported scalar script. Retaining only the declared value or unpaused track.", step.OperationIndex);
             if (!Empty(animation) && (paused || track == null))
@@ -225,7 +260,7 @@ internal sealed partial record WallpaperScene
                 case "effects/godrays_cast":
                 case "effects/godrays_gaussian":
                 case "effects/godrays_combine":
-                    return ReadRays(step);
+                    return ReadRays(effect, step);
                 case "effects/blend":
                 case "effects/blendgradient":
                     return ReadBlend(effect, step);
@@ -332,7 +367,7 @@ internal sealed partial record WallpaperScene
             }
         }
 
-        private WallpaperGodRays ReadRays(WallpaperRenderStep step)
+        private WallpaperGodRays ReadRays(WallpaperEffectIr effect, WallpaperRenderStep step)
         {
             var values = new EffectInputs(step);
             bool light = step.Shader == "effects/godrays_downsample2";
@@ -341,6 +376,26 @@ internal sealed partial record WallpaperScene
             int kernel = values.Combo("KERNEL", 1);
             var (s, c) = Math.SinCos(Param(values, "direction", Math.PI));
             Vector2 origin = directional ? new((float)(-.5 * s), (float)(.5 * c)) : Pair(values, "center", new(.5f));
+            double intensity = Param(values, "rayintensity", 1);
+            WallpaperAnimation? track = null;
+            WallpaperScript? script = null;
+            if (step.Shader == "effects/godrays_cast")
+            {
+                const string key = "rayintensity";
+                var (source, resolvedName) = values.Find(key);
+                var property = Field(source, resolvedName);
+                var animation = Field(property, "animation");
+                bool paused = Enabled(Field(animation, "options"), "startpaused");
+                track = ReadAnimation(property, "c0", intensity, 1, 0, allowPaused: true);
+                script = BindMaterial(property, key, resolvedName, new((float)intensity, 0, 0, 0), 1,
+                    track == null ? null : [track], paused, effect.Instance);
+                if (script != null) IdentifyMaterial(script, effect, step);
+                if (script == null && !Empty(Field(property, "script")))
+                    Report(effect, WallpaperSceneLimitations.Script, "Material script has no executable binding.", step.OperationIndex);
+                if (!Empty(animation) && (track == null || paused && script == null))
+                    Report(effect, WallpaperSceneLimitations.Timeline, "Invalid or paused material timeline.", step.OperationIndex);
+                if (paused || script != null) track = null;
+            }
             return new WallpaperGodRays(light ? Mask(values, 1) : null,
                 noise ? Param(values, "noisespeed", .15) : 0,
                 Param(values, "raythreshold", .5),
@@ -348,12 +403,14 @@ internal sealed partial record WallpaperScene
                 Math.Max(.001, Param(values, "noisesmoothness", .2)),
                 Param(values, "noisescale", 3), origin, directional,
                 Param(values, "raylength", .5),
-                Param(values, "rayintensity", 1),
+                intensity,
                 Color(values, "color", "ui_editor_properties_color"), values.Combo("SAMPLES") == 1 ? 50 : 30,
                 Pair(values, "blurscale", Vector2.One), kernel, kernel,
                 values.Combo("BLENDMODE", 9))
             {
-                TimeOffset = noise ? Noise(values, 2, "util/clouds_256") : null
+                TimeOffset = noise ? Noise(values, 2, "util/clouds_256") : null,
+                IntensityTrack = track,
+                IntensityScript = script
             };
         }
 

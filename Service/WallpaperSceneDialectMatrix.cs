@@ -8,6 +8,7 @@ namespace WinExSpectrumTest.Service;
 internal sealed partial class WallpaperDialectReader
 {
     private readonly Dictionary<string, (int X, int Y, int Z)> _matrices = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _directions = new(StringComparer.Ordinal);
 
     // A constant matrix has three row uniforms. The original identifier never
     // reaches HLSL. The vertex stage may carry homogeneous coordinates across
@@ -16,9 +17,22 @@ internal sealed partial class WallpaperDialectReader
     {
         Require(_calling.Count == 0 && _blockDepth == 1 && _loopDepth == 0, "matrix scope");
         string symbol = Name();
-        Require(!_vars.ContainsKey(symbol) && !_uniforms.ContainsKey(symbol) && !_matrices.ContainsKey(symbol),
+        Require(!_vars.ContainsKey(symbol) && !_uniforms.ContainsKey(symbol) && !_matrices.ContainsKey(symbol) &&
+            !_directions.Contains(symbol),
             "matrix name");
         Eat("=");
+        if (Match("CAST3X3"))
+        {
+            const string inverse = "g_EffectTextureProjectionMatrixInverse";
+            Require(_vertex && _uniformTypes.TryGetValue(inverse, out string? type) && type == "mat4",
+                "inverse plane projection");
+            Eat("(");
+            Eat(inverse);
+            Eat(")");
+            Eat(";");
+            _directions.Add(symbol);
+            return;
+        }
         var matrix = MatrixExpression(0);
         Eat(";");
         Require(_constants.Count <= WallpaperDialectHlsl.MaxConstants - 3, "matrix budget");
@@ -100,6 +114,7 @@ internal sealed partial class WallpaperDialectReader
         int id = Uniform(name);
         var node = _code[id];
         Require(node.Op == Op.Swizzle && _code[node.A].Op == Op.Constant, "dynamic matrix");
+        Require(!_dynamicSlots.Contains(_code[node.A].Index), "animated matrix");
         return _constants[_code[node.A].Index];
     }
 

@@ -12,6 +12,7 @@ internal sealed partial record WallpaperScene(int Width, int Height, WallpaperLa
     internal WallpaperSceneLimitations Limitations { get; init; }
     internal byte[]? EmbeddedVideo { get; init; }
     internal WallpaperParallax? Parallax { get; init; }
+    internal double Zoom { get; init; } = 1;
 }
 
 internal enum WallpaperLayerSource { Image, Compose, Fullscreen }
@@ -45,17 +46,27 @@ internal sealed record WallpaperLayer(WallpaperPixels Pixels, double CenterX, do
     internal WallpaperPass[] Passes { get; init; } = [];
     internal Vector3 Tint { get; init; } = Vector3.One;
     internal Vector2 ParallaxDepth { get; init; } = Vector2.One;
+    internal Vector2? ParallaxOrigin { get; init; }
+    internal WallpaperImagePlane Plane { get; init; }
+    internal double Shear { get; init; }
     internal WallpaperParticle? Particle { get; init; }
     internal WallpaperText? Text { get; init; }
-    internal WallpaperScript[] Scripts { get; init; } = [];
+    internal WallpaperScript[] Scripts { get; set; } = [];
     internal int? SourceId { get; init; }
+    // Expanded particle children inherit the same scene index as their emitter.
+    internal int SourceIndex { get; init; } = -1;
     internal Vector2 Anchor { get; init; }
+    internal (double Width, double Height)? LocalSize { get; init; }
     internal WallpaperScriptLayout? Layout { get; set; }
+    internal WallpaperRig? Rig { get; init; }
+    internal WallpaperSkin? Skin { get; set; }
     internal float Brightness { get; init; } = 1;
 }
 
 internal abstract record WallpaperPass(WallpaperPixels? Mask, double Speed)
 {
+    // One controller for the whole effect instance, never its individual operations.
+    internal WallpaperScript? Visibility { get; init; }
     internal WallpaperRenderGraph? Graph { get; init; }
     internal WallpaperPixels? TimeOffset { get; init; }
     internal WallpaperPixels? OpacityMask { get; init; }
@@ -94,7 +105,11 @@ internal sealed record WallpaperSpin(WallpaperPixels? Mask, double Speed, double
 
 internal sealed record WallpaperGodRays(WallpaperPixels? Mask, double Speed, double Threshold, double Amount,
     double Smoothness, double Scale, Vector2 Origin, bool Directional, double Length, double Intensity, Vector3 Color,
-    int Samples, Vector2 Blur, int HorizontalKernel, int VerticalKernel, int Mode) : WallpaperPass(Mask, Speed);
+    int Samples, Vector2 Blur, int HorizontalKernel, int VerticalKernel, int Mode) : WallpaperPass(Mask, Speed)
+{
+    internal WallpaperAnimation? IntensityTrack { get; init; }
+    internal WallpaperScript? IntensityScript { get; init; }
+}
 
 // Consecutive opacity masks multiply in place. TimeOffset and OpacityMask hold masks 2 and 3.
 internal sealed record WallpaperOpacity(WallpaperPixels? Mask, double Alpha, WallpaperAnimation? Track = null)

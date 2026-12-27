@@ -16,16 +16,30 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         private ParticleVortex? _vortex;
         private bool WorldSpace => (_config.Flags & 1) != 0;
 
+        // Like X/Y, the emitter's remaining local axes are frame state. Keep
+        // them separate from camera perspective and already born world points.
+        internal bool SetPose(in WallpaperScriptPose.Placement pose)
+        {
+            if (!(Math.Abs(pose.Z) <= 1e7 && Math.Abs(pose.ScaleZ) <= 1e8 &&
+                  float.IsFinite(pose.Tilt.X) && float.IsFinite(pose.Tilt.Y))) return false;
+            _originZ = (float)pose.Z;
+            _scaleZ = (float)pose.ScaleZ;
+            _tilt = pose.Tilt;
+            return true;
+        }
+
         private void BindSpace(in Layer layer, double x, double y, double sin, double cos)
         {
             var p = _config;
             float c = (float)cos, s = (float)sin;
             var turn = new Matrix4x4(c, -s, 0, 0, s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
-            var model = Matrix4x4.CreateScale((float)layer.Width, (float)layer.Height, (float)p.ScaleZ);
-            if (p.Tilt != default)
-                model *= Matrix4x4.CreateRotationX(p.Tilt.X) * Matrix4x4.CreateRotationY(p.Tilt.Y);
+            turn.M21 += (float)layer.Shear * c;
+            turn.M22 -= (float)layer.Shear * s;
+            var model = Matrix4x4.CreateScale((float)layer.Width, (float)layer.Height, _scaleZ);
+            if (_tilt != default)
+                model *= Matrix4x4.CreateRotationX(_tilt.X) * Matrix4x4.CreateRotationY(_tilt.Y);
             model *= turn;
-            model.Translation = new((float)x - _cameraShift.X, (float)-y - _cameraShift.Y, (float)p.OriginZ);
+            model.Translation = new((float)x - _cameraShift.X, (float)-y - _cameraShift.Y, _originZ);
             _model = model;
             _vortex = p.Vortex;
             if (_vortex is { } vortex && WorldSpace)

@@ -28,6 +28,7 @@ internal sealed partial class WallpaperScript
         internal WallpaperAnimation? Track { get; init; }
         internal bool StartPaused { get; init; }
         internal readonly List<Value> Registers = [];
+        internal readonly HashSet<string> UserNames = new(StringComparer.Ordinal);
         internal readonly List<Instruction> Code = [];
         internal Section Globals, Init, Apply, Update;
         internal bool Audio, Cursor, Clock;

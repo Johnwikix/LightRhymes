@@ -152,11 +152,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     if (rope.SmoothUv && count > 2)
                     {
                         double lifetime = (_config.Lifetime.X + _config.Lifetime.Y) * .5;
-                        double nominal = lifetime * _config.Rate;
+                        double emissionRate = _config.Rate * _controls.Count;
+                        double nominal = lifetime * emissionRate;
                         if (nominal > 2 && count >= nominal - 1)
                         {
                             double remaining = lifetime - (seconds - _pool[start].Birth);
-                            offset = (float)Math.Clamp(remaining * _config.Rate, 0, 1) - 1;
+                            offset = (float)Math.Clamp(remaining * emissionRate, 0, 1) - 1;
                             length = (float)(nominal - 2);
                         }
                     }

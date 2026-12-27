@@ -58,7 +58,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             RequireSceneColor(device);
             if (particle.Normal != null) normal = Upload(device, loaded, particle.Normal);
         }
-        Pipeline pipeline = particle.Rope != null ? particle.Additive ? Pipeline.RopeAdditive : Pipeline.RopeAlpha
+        Pipeline pipeline = particle.Palette != null ? Pipeline.DistanceSprite :
+            particle.Rope != null ? particle.Additive ? Pipeline.RopeAdditive : Pipeline.RopeAlpha
             : particle.Refract ? particle.Additive ? Pipeline.RefractAdditive : Pipeline.RefractAlpha
             : particle.Additive ? Pipeline.ParticleAdditive : Pipeline.ParticleAlpha;
         var key = (pipeline, particle.DepthTest, particle.DepthWrite);

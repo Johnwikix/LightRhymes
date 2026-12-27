@@ -16,6 +16,21 @@ namespace WinExSpectrumTest.View;
 
 public sealed partial class WindowSettingsPage
 {
+    private void OnSceneNumberLostFocus(object sender, RoutedEventArgs args)
+    {
+        if (sender is TextBox { DataContext: WallpaperPropertyEditor row } input && row.Definition.Type == "slider")
+            input.Text = row.NumberText;
+    }
+
+    private async void ResetWallpaperProperties(object sender, RoutedEventArgs args) => await RunActionAsync(sender, async () =>
+    {
+        if (ViewModel is not { CanResetWallpaperProperties: true } vm) return;
+        var selection = vm.PropertySelection;
+        if (await AskAsync("VideoResetPropertiesTitle", vm.VideoSourceLabel, true) &&
+            ViewModel == vm && _owner.CanEditWindow(Target))
+            vm.ResetWallpaperProperties(selection);
+    });
+
     private async void ChooseVideo(object sender, RoutedEventArgs args) => await RunActionAsync(sender, async () =>
     {
         if (await PickFileAsync(WallpaperLibrary.PickerExtensions) is not { } path || ViewModel == null) return;

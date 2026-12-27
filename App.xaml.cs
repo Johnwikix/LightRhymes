@@ -22,6 +22,7 @@ namespace WinExSpectrumTest
     {
         internal static bool IsChineseLanguage { get; private set; }
         internal static string? PreferredLanguage { get; private set; }
+        internal static string UiLanguage { get; private set; } = "en-US";
         public static MediaInfoService MediaInfoService { get; private set; } = new();
         private static VisualizerWindowManager? _windows;
         internal static Rendering.GpuShaderWarmup ShaderWarmup { get; } = new();
@@ -44,6 +45,7 @@ namespace WinExSpectrumTest
                 // Replace the persisted en/zh override before XAML resolves any resources.
                 var languages = GlobalizationPreferences.Languages;
                 string language = SelectLanguage(languages);
+                UiLanguage = language;
                 PreferredLanguage = languages.Count > 0 ? languages[0] : null;
                 IsChineseLanguage = languages.Count > 0 && languages[0].StartsWith("zh", StringComparison.OrdinalIgnoreCase);
                 if (Windows.Globalization.ApplicationLanguages.PrimaryLanguageOverride != language)
@@ -308,6 +310,9 @@ namespace WinExSpectrumTest
                 await CleanupAsync("Window shutdown", windows.StopAsync);
                 windowsMs = Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
             }
+            // Window disposal requests cancellation. Drain interpreter jobs and
+            // private AppContainer profiles before Environment.Exit ends their threads.
+            await CleanupAsync("SceneScript shutdown", WallpaperScriptSession.StopAsync);
             // Drain the scene worker before handing over the shared probe files to a waiting launch.
             try { await Service.RayscapeScenes.RayscapeSceneService.Shared.DisposeAsync(); }
             catch (Exception error) { AppLog.Caught(error, "Rayscape scene service shutdown failed."); }

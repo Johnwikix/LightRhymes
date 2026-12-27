@@ -15,8 +15,11 @@ internal sealed partial record WallpaperScene
     // Including pre-warm, at most 128 * 256 + 4096 * 8 birth attempts across the scene per frame.
     internal static int ParticleBirthLimit(int capacity) => 256 + 8 * capacity;
 
+    internal WallpaperPropertyPlan? PropertyPlan { get; init; }
+
     internal static WallpaperScene Load(string projectPath, CancellationToken cancellation,
-        Func<WallpaperPixels, CancellationToken, WallpaperPixels>? decode = null, bool allowDialect = true)
+        Func<WallpaperPixels, CancellationToken, WallpaperPixels>? decode = null, bool allowDialect = true,
+        WallpaperPropertySource? source = null)
     {
         cancellation.ThrowIfCancellationRequested();
         if (!WallpaperLibrary.IsLocalPath(projectPath) || !WallpaperLibrary.IsProjectPath(projectPath))
@@ -33,11 +36,12 @@ internal sealed partial record WallpaperScene
             if (!entry.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException();
             using var assets = new WallpaperScenePackage(folder, entry, cancellation);
             using var scene = assets.ReadJson(entry, scene: true) ?? throw new InvalidDataException();
-            var bindings = new WallpaperPropertyBindings(project.RootElement);
+            var plan = source?.Prepare(project.RootElement, cancellation);
+            var bindings = new WallpaperPropertyBindings(project.RootElement, plan, cancellation);
             using var bound = bindings.Resolve(scene.RootElement, cancellation);
             var original = scene.RootElement.Clone();
             return new Loader(assets, cancellation, bindings, decode, allowDialect).Parse(entry, original,
-                bound?.RootElement.Clone() ?? original, project.RootElement);
+                bound?.RootElement.Clone() ?? original);
         }
         catch (Exception e) when (e is JsonException or EndOfStreamException or ArgumentException)
         {
@@ -88,21 +92,21 @@ internal sealed partial record WallpaperScene
         if (count < 2) throw new InvalidDataException();
         for (int i = 0; i < count; i++)
             if (!(Math.Abs(result[i]) <= 1_000_000)) throw new InvalidDataException();
-        return (result[0], result[1], count > 2 ? result[2] : 0);
+        return (result[0], result[1], count > 2 ? result[2] : key == "scale" ? 1 : 0);
     }
 
     private readonly record struct Pose(double X, double Y, double ScaleX, double ScaleY, double Angle, bool Visible)
     {
         internal double Z { get; init; }
         internal double ScaleZ { get; init; } = 1;
+        internal double Shear { get; init; }
+        internal Vector2? Root { get; init; }
+        internal WallpaperScriptPose.Placement Placement =>
+            new(X, Y, ScaleX, ScaleY, Angle, Visible, Shear) { Root = Root };
         internal static Pose Identity => new(0, 0, 1, 1, 0, true);
         internal int Direction => ScaleX * ScaleY < 0 ? -1 : 1;
 
-        internal (double X, double Y) Transform(double x, double y)
-        {
-            var (sin, cos) = Math.SinCos(Angle);
-            return (X + cos * ScaleX * x - sin * ScaleY * y, Y + sin * ScaleX * x + cos * ScaleY * y);
-        }
+        internal (double X, double Y) Transform(double x, double y) => Placement.Transform(x, y);
     }
 
     private sealed partial class Loader(WallpaperScenePackage assets, CancellationToken cancellation,
@@ -130,17 +134,17 @@ internal sealed partial record WallpaperScene
         private int _remainingParticles = 4096;
         private int _remainingRefractions = 8;
         private int _pendingParticleRoots;
+        private List<WallpaperObjectIr>? _pendingLayers;
         private double _remainingParticleArea = 16;
         private double _particleFocalScale;
 
-        internal WallpaperScene Parse(string entry, JsonElement original, JsonElement root, JsonElement project)
+        internal WallpaperScene Parse(string entry, JsonElement original, JsonElement root)
         {
             int scriptCount = CountScripts(root);
-            var properties = Field(Field(project, "general"), "properties");
-            _defaults = properties.ValueKind == JsonValueKind.Undefined ? default : properties.Clone();
+            _defaults = properties.Properties.ValueKind == JsonValueKind.Undefined ? default : properties.Properties.Clone();
             var general = Field(root, "general");
             var projection = Field(general, "orthogonalprojection");
-            // In a 2D project, perspective particles use their own vertical field of view.
+            // Only perspective-enabled objects use the 2D project's override FOV.
             double fov = Math.Clamp(Number(Field(general, "perspectiveoverridefov"), 95), .1, 179.9);
             _particleFocalScale = .5 / Math.Tan(fov * Math.PI / 360);
             double width = Number(Field(projection, "width"));
@@ -168,10 +172,14 @@ internal sealed partial record WallpaperScene
             _parallax = ReadParallax(root, general, projection);
             if (Enabled(general, "camerashake")) _limitations |= WallpaperSceneLimitations.Camera;
             if (Enabled(general, "bloom")) _limitations |= WallpaperSceneLimitations.Effect;
-            if (_parallax == null && _limitations == WallpaperSceneLimitations.None && Number(Field(general, "zoom"), 1) == 1 &&
+            if (!_dynamicRequested && _parallax == null && _limitations == WallpaperSceneLimitations.None && _zoom == 1 &&
                 !Enabled(general, "hdr") && IsVideoLayout(objects, width, height))
                 _videoSize = ((int)width, (int)height);
-            var ir = ReadDeclarations(entry, original, root, _defaults);
+            // Compare authored declarations during device fallback. The projected
+            // values can legitimately change while the replacement is decoding.
+            var declarations = properties.DeclaredProperties;
+            var ir = ReadDeclarations(entry, original, root, declarations.Equals(properties.Properties)
+                ? _defaults : declarations.Clone());
             foreach (var node in ir.Objects)
             {
                 var item = node.Instance;
@@ -180,33 +188,108 @@ internal sealed partial record WallpaperScene
                     _objects[key] = default;
                     Report(node, WallpaperSceneLimitations.UnsupportedObject, "Ambiguous object ID.");
                 }
-                if (Text(item, "particle").Length != 0 && Value(Field(item, "visible")).ValueKind != JsonValueKind.False)
+                if (Text(item, "particle").Length != 0 && !DormantParticle(item) &&
+                    Value(Field(item, "visible")).ValueKind != JsonValueKind.False)
                     _pendingParticleRoots++;
-                if (scriptCount != 0 || _hasMaterialScripts) _namedLayers.Register(item);
+                _namedLayers.Register(item);
             }
 
+            ResolveTargets();
+            BindAttachments(ir.Objects);
             var layers = new List<WallpaperLayer>();
+            var order = new List<int>();
+            var pending = _pendingLayers = new List<WallpaperObjectIr>();
+            List<WallpaperObjectIr>? captures = null;
             foreach (var node in ir.Objects)
             {
+                if (ImplicitVisibility(node.Instance) || DormantParticle(node.Instance)) pending.Add(node);
+                else if (_deferred != 0 && NeedsProgrammableCapture(node))
+                    (captures ??= []).Add(node);
+                else Admit(node, layers.Count);
+            }
+            FinalizeBudget(layers);
+            UpgradeDialect(layers);
+            _pendingParticleRoots = 0;
+            ReserveChildren(layers, width, height);
+
+            // Deferred layers can fill spare capacity, never displace the
+            // initially visible graph or its complete particle families.
+            // Insert by declaration index so blending and capture still follow
+            // painter's order. The rendering thread never touches this queue.
+            _pendingLayers = null;
+            // A programmable background capture has to succeed as a unit.
+            // Preserve earlier image stacks before reserving its full-size
+            // snapshot. Insert it back at its original paint position.
+            if (captures != null)
+            {
+                FitsWithCandidate(layers, null);
+                foreach (var node in captures) Admit(node, ~order.BinarySearch(node.Index));
+                UpgradeDialect(layers);
+            }
+            if (pending.Count != 0)
+            {
+                FitsWithCandidate(layers, null);
+                foreach (var node in pending) Admit(node, ~order.BinarySearch(node.Index));
+                FinalizeBudget(layers);
+                UpgradeDialect(layers);
+                ReserveChildren(layers, width, height);
+            }
+
+            static bool NeedsProgrammableCapture(WallpaperObjectIr node)
+            {
+                if (node.Model is not { Source: not WallpaperLayerSource.Image }) return false;
+                try
+                {
+                    bool programmable = false;
+                    foreach (var effect in node.Effects)
+                    {
+                        if (Value(Field(effect.Instance, "visible")).ValueKind == JsonValueKind.False) continue;
+                        // Keep established multi-stage captures in their original
+                        // priority tier, even if a disabled variant declares extra inputs.
+                        if (programmable || effect.Graph is not { CanLower: true, History: null, Feedback.Length: 0,
+                                Steps: [{ Kind: WallpaperOperationKind.Draw } step] } ||
+                            SupportedInputs(step)) return false;
+                        programmable = true;
+                    }
+                    return programmable;
+                }
+                catch (Exception e) when (IsDeclarationError(e))
+                {
+                    // Admission owns reporting and per-layer rollback.
+                    return false;
+                }
+            }
+
+            void Admit(WallpaperObjectIr node, int index)
+            {
                 cancellation.ThrowIfCancellationRequested();
-                if (layers.Count == 128)
+                if (layers.Count + _reservedChildren >= 128)
                 {
                     Report(node, WallpaperSceneLimitations.Budget, "Layer limit reached.", skipped: true);
-                    continue;
+                    return;
                 }
                 int layerCount = layers.Count;
+                int refractions = _remainingRefractions;
                 var checkpoint = TextureCheckpoint();
                 BeginLayerBudget();
                 try
                 {
-                    if (ReadLayer(node, width, height, layers.Count != 0) is { } layer)
+                    if (ReadLayer(node, width, height, index != 0) is { } layer)
                     {
                         if (layer.Text != null || layer.Particle != null)
                             foreach (var effect in node.Effects)
                                 if (Value(Field(effect.Instance, "visible")).ValueKind != JsonValueKind.False)
                                     Report(effect, WallpaperSceneLimitations.Effect,
                                         "Object type does not support an image effect stack.");
-                        layers.Add(layer);
+                        layers.Insert(index, layer);
+                        if (_pendingLayers == null && layer.Passes.Length != 0 && !FitsWithCandidate(layers, null))
+                        {
+                            layers.RemoveAt(index);
+                            Report(node, WallpaperSceneLimitations.Budget,
+                                "Optional layer would displace a visible pass.", skipped: true);
+                            return;
+                        }
+                        order.Insert(index, node.Index);
                     }
                 }
                 catch (Exception e) when (IsDeclarationError(e))
@@ -220,30 +303,45 @@ internal sealed partial record WallpaperScene
                 {
                     if (layerCount == layers.Count)
                     {
+                        _remainingRefractions = refractions;
                         RollbackLayerBudget();
                         ReleaseTextures(checkpoint);
                     }
                 }
             }
-            if (layers.Count == 0 && _video == null)
-                throw new WallpaperSceneUnsupportedException([.. _diagnostics], _omittedDiagnostics);
-            FinalizeBudget(layers);
-            UpgradeDialect(layers);
-            if (_parallax != null && !layers.Exists(static layer => layer.ParallaxDepth != Vector2.Zero))
-                _parallax = null;
+            BindSkins(layers);
+            _sceneBloom = ReadBloom(general);
             var scripts = CollectScripts(layers, scriptCount);
-            _pendingParticleRoots = 0;
-            ExpandChildren(layers, width, height);
+            if (properties.Plan is { } plan)
+            {
+                foreach (var script in scripts)
+                    if (script.HasLocalPlan && script.CompiledProperties != null)
+                        plan.StaticKeys.UnionWith(script.CompiledProperties);
+                if (scripts is [{ Package: not null, PropertyIndices: { } indices }, ..])
+                    foreach (var property in plan.Initial)
+                        if (!indices.ContainsKey(property.Name)) plan.StaticKeys.Add(property.Name);
+            }
+            if (scripts.Length == 0 || scripts[0].Package == null) _dynamicPlan = null;
+            if (layers.Count == 0 && _video == null && _dynamicPlan is not { Limit: > 0 })
+                throw new WallpaperSceneUnsupportedException([.. _diagnostics], _omittedDiagnostics);
+            if (_parallax != null && !_usesParallaxUniform && _dynamicPlan is not { Limit: > 0 } &&
+                !layers.Exists(static layer => layer.ParallaxDepth != Vector2.Zero))
+                _parallax = null;
+            ExpandChildren(layers);
             if (assets.BudgetExceeded) _limitations |= WallpaperSceneLimitations.Budget;
             return new((int)width, (int)height, [.. layers])
             {
                 Ir = ir,
+                PropertyPlan = properties.Plan,
                 Diagnostics = [.. _diagnostics],
                 OmittedDiagnostics = _omittedDiagnostics,
                 ScriptCount = scriptCount,
+                Bloom = _sceneBloom,
                 Scripts = scripts,
+                DynamicPlan = _dynamicPlan,
                 Limitations = _limitations,
                 EmbeddedVideo = _video,
+                Zoom = _zoom,
                 Parallax = _parallax
             };
         }
@@ -293,7 +391,8 @@ internal sealed partial record WallpaperScene
                 }
                 try
                 {
-                    _parents[key] = parent = ReadPose(node.Instance, out _, depth + 1);
+                    _parents[key] = parent = ReadPose(node.Instance, out _, depth + 1,
+                        dynamicVisibility: ControlsVisibility(node.Instance));
                 }
                 finally
                 {
@@ -305,15 +404,36 @@ internal sealed partial record WallpaperScene
             var origin = Vector(item, "origin");
             var scale = Vector(item, "scale", 1);
             var angles = Vector(item, "angles");
-            if ((!particle && (angles.X != 0 || angles.Y != 0)) || (parent.ScaleX != parent.ScaleY && angles.Z != 0))
+            if (!particle && (angles.X != 0 || angles.Y != 0))
                 _limitations |= WallpaperSceneLimitations.Camera;
-            var (x, y) = parent.Transform(origin.X, origin.Y);
-            return new(x, y, scale.X * parent.ScaleX, scale.Y * parent.ScaleY,
-                parent.Angle + parent.Direction * angles.Z, true)
+            var basis = parent.Placement;
+            if (WallpaperScriptLayers.Id(item) is int idKey && _attachmentPoints.TryGetValue(idKey, out var point))
+                basis = basis.Attach(point.Model);
+            var world = basis.Append(origin.X, origin.Y, scale.X, scale.Y, angles.Z, true);
+            if (!(Math.Abs(world.Shear) <= 1e6)) throw new InvalidDataException();
+            return new(world.X, world.Y, world.ScaleX, world.ScaleY, world.Angle, true)
             {
+                Root = Field(item, "parent").ValueKind == JsonValueKind.Number ? world.Root : null,
+                Shear = world.Shear,
                 Z = parent.Z + parent.ScaleZ * origin.Z,
                 ScaleZ = parent.ScaleZ * scale.Z
             };
+        }
+
+        // Explicit callbacks can return true on the first frame even when the
+        // saved preview was hidden. Defer only a potential external write.
+        private bool ImplicitVisibility(JsonElement item)
+        {
+            if (_sceneHasScripts && HasControlledAncestor(item)) return true;
+            var visible = Field(item, "visible");
+            if (Value(visible).ValueKind == JsonValueKind.False && Empty(Field(visible, "script")) &&
+                NeedsWriteSlot(item, visible, WallpaperField.Visible)) return true;
+            var owner = Text(item, "particle").Length == 0 ? item : Field(item, "instanceoverride");
+            var alpha = Field(owner, "alpha");
+            var animation = Field(alpha, "animation");
+            return Number(alpha, 1) == 0 && (Empty(animation) || Enabled(Field(animation, "options"), "startpaused")) &&
+                Empty(Field(alpha, "script")) &&
+                NeedsWriteSlot(item, alpha, WallpaperField.Alpha);
         }
 
         private WallpaperLayer? ReadLayer(WallpaperObjectIr node, double canvasWidth, double canvasHeight, bool hasBackdrop)
@@ -333,14 +453,14 @@ internal sealed partial record WallpaperScene
                 return ReadParticleLayer(node, canvasWidth, canvasHeight);
             if (node.Model is not { } model)
             {
-                if (Field(item, "text").ValueKind == JsonValueKind.Object)
-                    return ReadTextLayer(item, canvasHeight);
+                if (Field(item, "text").ValueKind is JsonValueKind.Object or JsonValueKind.String)
+                    return ReadTextLayer(node, canvasHeight);
                 Report(node, WallpaperSceneLimitations.UnsupportedObject, "Unsupported scene object.", skipped: true);
                 return null;
             }
             var bindings = BindLayer(item, false);
             Pose pose = ReadPose(item, out var parent, dynamicVisibility: Array.Exists(bindings, static s => s.Field == WallpaperField.Visible));
-            if (!pose.Visible || pose.ScaleX == 0 || pose.ScaleY == 0) return null;
+            if (!AdmitPose(node, pose)) return null;
             RememberHoverArea(item, bindings, pose, canvasHeight);
             var alpha = Field(item, "alpha");
             double opacity = Math.Clamp(Number(alpha, 1), 0, 1);
@@ -419,6 +539,7 @@ internal sealed partial record WallpaperScene
             double anchorX = alignment.Contains("left") ? .5 : alignment.Contains("right") ? -.5 : 0;
             double anchorY = alignment.Contains("bottom") ? .5 : alignment.Contains("top") ? -.5 : 0;
             var (x, y) = pose.Transform(w * anchorX, h * anchorY);
+            var localSize = (w, h);
             w *= pose.ScaleX;
             h *= pose.ScaleY;
             if (Math.Abs(x) > 1_000_000 || Math.Abs(y) > 1_000_000 ||
@@ -447,23 +568,29 @@ internal sealed partial record WallpaperScene
             if (composite) _remainingRefractions--;
             return new(pixels, x, canvasHeight - y, w, h, rotation, opacity)
             {
+                Shear = pose.Shear,
+                ParallaxOrigin = pose.Placement.Reference(canvasHeight, anchorX != 0 || anchorY != 0),
+                Plane = !composite && Enabled(item, "perspective") ? new(_particleFocalScale, pose.Z) : default,
                 Source = model.Source,
+                Rig = node.Id is int id ? _rigs.GetValueOrDefault(id) : null,
                 SourceGraph = model.Graph,
                 SourceWidth = composite ? width : 0,
                 SourceHeight = composite ? height : 0,
                 Tint = new Vector3((float)color.X, (float)color.Y, (float)color.Z) * brightness,
                 SourceId = WallpaperScriptLayers.Id(item),
+                SourceIndex = node.Index,
                 Anchor = new((float)anchorX, (float)anchorY),
+                LocalSize = localSize,
                 Scripts = bindings,
                 Brightness = brightness,
                 Passes = passes,
                 ParallaxDepth = _parallax != null ? ReadDepth(item) : Vector2.Zero,
                 OpacityAnimation = fade,
-                RotationAnimation = ReadAnimation(Field(item, "angles"), "c2", rotation,
+                RotationAnimation = WallpaperScriptLayers.Id(item) != null ? null : ReadAnimation(Field(item, "angles"), "c2", rotation,
                     parent.Direction * degrees, parent.Angle * degrees),
-                TranslateXAnimation = parent.Angle == 0
+                TranslateXAnimation = WallpaperScriptLayers.Id(item) == null && parent.Angle == 0
                     ? ReadAnimation(origin, "c0", 0, parent.ScaleX, parent.X - pose.X) : null,
-                TranslateYAnimation = parent.Angle == 0
+                TranslateYAnimation = WallpaperScriptLayers.Id(item) == null && parent.Angle == 0
                     ? ReadAnimation(origin, "c1", 0, -parent.ScaleY, pose.Y - parent.Y) : null
             };
         }
@@ -471,17 +598,17 @@ internal sealed partial record WallpaperScene
         private WallpaperLayer? ReadParticleLayer(WallpaperObjectIr node, double width, double height)
         {
             var item = node.Instance;
-            if (_pendingParticleRoots > 0 && Value(Field(item, "visible")).ValueKind != JsonValueKind.False)
+            if (_pendingParticleRoots > 0 && !DormantParticle(item) && Value(Field(item, "visible")).ValueKind != JsonValueKind.False)
                 _pendingParticleRoots--;
             var bindings = BindLayer(item, true);
             var pose = ReadPose(item, out _, dynamicVisibility: Array.Exists(bindings, static s => s.Field == WallpaperField.Visible),
                 particle: true);
-            if (!pose.Visible || pose.ScaleX == 0 || pose.ScaleY == 0) return null;
+            if (!AdmitPose(node, pose)) return null;
             var alpha = Field(Field(item, "instanceoverride"), "alpha");
             double opacity = Math.Clamp(Number(alpha, 1), 0, 1);
             var fade = ReadAnimation(alpha, "c0", opacity, 1, 0, opacity: true);
             if (opacity == 0 && fade == null && !Array.Exists(bindings, static s => s.Field == WallpaperField.Alpha)) return null;
-            bool dynamicRate = Array.Exists(bindings, static s => s.Field == WallpaperField.Rate);
+            bool dynamicRate = ParticleCanChange(item, "count");
             WallpaperParticle? particle;
             try { particle = ReadParticle(item, dynamicRate); }
             catch (NotSupportedException)
@@ -490,6 +617,20 @@ internal sealed partial record WallpaperScene
                 return null;
             }
             if (particle == null) return null;
+            if (particle.Rope is { WorldEnd: true } && (pose.ScaleX == 0 || pose.ScaleY == 0))
+            {
+                Report(node, WallpaperSceneLimitations.UnsupportedObject,
+                    "World-space rope endpoint needs a nonzero initial scale.", skipped: true);
+                return null;
+            }
+            if (particle.Palette != null)
+            {
+                Report(node, WallpaperSceneLimitations.Material,
+                    "Using the two-colour sprite distance-field approximation.");
+                // Additive sprites can be overdriven. Apply the gain before
+                // clamping the product of coverage, fade and particle alpha.
+                opacity = Math.Clamp(Number(alpha, 1), 0, 100);
+            }
             var tilt = Vector(item, "angles");
             particle = particle with
             {
@@ -516,9 +657,13 @@ internal sealed partial record WallpaperScene
             var layer = new WallpaperLayer(particle.Pixels, pose.X, height - pose.Y, pose.ScaleX, pose.ScaleY, -pose.Angle * 180 / Math.PI, opacity)
             {
                 Particle = particle,
+                LocalSize = (1, 1),
                 SourceId = WallpaperScriptLayers.Id(item),
+                SourceIndex = node.Index,
                 Scripts = bindings,
                 OpacityAnimation = fade,
+                Shear = pose.Shear,
+                ParallaxOrigin = pose.Placement.Reference(height, false),
                 ParallaxDepth = _parallax == null ? Vector2.Zero : ReadDepth(item)
             };
             if (_children.ContainsKey(WallpaperScenePackage.Normalize(Text(item, "particle"))))
@@ -533,7 +678,7 @@ internal sealed partial record WallpaperScene
             // A single extreme emitter may not monopolize the instance pool or fill budget.
             var pixels = particle.Pixels;
             double aspect = (double)(pixels.Atlas?.Height ?? pixels.Height) / (pixels.Atlas?.Width ?? pixels.Width);
-            double maximumSize = particle.Size.Y;
+            double maximumSize = particle.Size.Y * (particle.Controls.Size > 0 ? particle.Controls.Size : 1);
             if (particle.SizeChange is { } size)
                 maximumSize *= Math.Max(1, Math.Max(size.StartValue, size.EndValue));
             if (particle.SecondSizeChange is { } second)
@@ -547,7 +692,10 @@ internal sealed partial record WallpaperScene
             double peak = particle.Lifetime.Y * particle.Rate;
             bool triggered = particle.Trigger != ParticleTrigger.Static;
             double requested = triggered || particle.EmitEveryFrame ? particle.Count :
-                Math.Min(particle.Count, Math.Ceiling(peak * (dynamicRate ? 4 : 1)));
+                Math.Min(particle.Count, particle.Burst +
+                    Math.Ceiling(peak * Math.Max(dynamicRate ? 4 : 0, particle.Controls.Count)));
+            if (requested == 0 && _queriesParticles && particle.Rope == null)
+                requested = Math.Min(particle.Count, Math.Max(1, Math.Ceiling(peak)));
             // Reserve slots for later foreground emitters, including connected ropes.
             // Dividing the remainder in half at every layer starved the last few layers.
             int reserve = Math.Min(Math.Min(512, _pendingParticleRoots * 64),
@@ -575,11 +723,11 @@ internal sealed partial record WallpaperScene
             if (live < requested)
             {
                 _limitations |= WallpaperSceneLimitations.Budget;
-                double nominal = Math.Min(particle.Count, Math.Ceiling(peak));
+                double nominal = Math.Min(particle.Count, Math.Ceiling(peak * particle.Controls.Count));
                 if (!triggered && live < nominal) particle = particle with { Rate = particle.Rate * live / nominal };
             }
             if ((dynamicRate && live < particle.Count) ||
-                (dynamicRate ? 100 : 1) * particle.Rate * Math.Max(particle.StartTime, .25) > ParticleBirthLimit(live))
+                (dynamicRate ? 100 : particle.Controls.Count) * particle.Rate * Math.Max(particle.StartTime, .25) > ParticleBirthLimit(live))
             {
                 _limitations |= WallpaperSceneLimitations.Budget;
             }
@@ -681,12 +829,16 @@ internal sealed partial record WallpaperScene
             return true;
         }
 
-        private WallpaperPixels? Texture(string path, bool image)
+        private WallpaperPixels? Texture(string path, bool image, int mip = 0)
         {
             // Only the primary image sampler remaps cropped texels. A mask or particle
             // referencing the same path needs a separate full source in that case.
+            if (path.Contains('\0') || mip != 0 && image) throw new InvalidDataException();
+            // The suffix cannot appear in a valid VFS path. This key is used only
+            // for the retained texture and rollback, never for opening the file.
+            string key = mip == 0 ? path : path + '\0' + mip.ToString(System.Globalization.CultureInfo.InvariantCulture);
             if (image && _images.TryGetValue(path, out var cropped)) return cropped;
-            if (_textures.TryGetValue(path, out var result)) return result;
+            if (_textures.TryGetValue(key, out var result)) return result;
             if (!IsTexture(path)) return null;
             int limit = Math.Min(MaxImagePixels, _remainingLogical);
             if (_remainingPixels <= 0 || limit <= 0 || _textures.Count + _images.Count >= 1024 ||
@@ -697,15 +849,17 @@ internal sealed partial record WallpaperScene
                 return null;
             }
             var cache = image ? _images : _textures;
-            cache.Add(path, null);
+            cache.Add(key, null);
             _remainingTextureReads--;
-            _newTextures.Add((path, image));
-            if (assets.TryReadStream(path, Math.Min(_remainingPixels, limit)) is { } streamed)
+            _newTextures.Add((key, image));
+            if (mip == 0 && assets.TryReadStream(path, Math.Min(_remainingPixels, limit)) is { } streamed)
             {
                 _remainingLogical -= checked(streamed.Width * streamed.Height);
                 return ReserveTexture(streamed) ? cache[path] = streamed : null;
             }
-            var bytes = assets.ReadTexture(path) ?? (path switch
+            var bytes = assets.ReadTexture(path);
+            if (bytes == null && mip != 0) return null;
+            bytes ??= path switch
             {
                 "materials/util/noise.tex" => WallpaperBuiltinTextures.Read("util/noise", cancellation),
                 "materials/util/black.tex" when !image => WallpaperBuiltinTextures.Read("util/black", cancellation),
@@ -715,9 +869,9 @@ internal sealed partial record WallpaperScene
                 "materials/util/perlin_256.tex" => WallpaperBuiltinTextures.Read("util/perlin_256", cancellation),
                 "materials/util/white.tex" => WallpaperBuiltinTextures.Read("util/white", cancellation),
                 _ => null
-            });
+            };
             if (bytes == null) return null;
-            if (_videoSize is { } video && (_limitations & WallpaperSceneLimitations.Material) == 0 &&
+            if (mip == 0 && _videoSize is { } video && (_limitations & WallpaperSceneLimitations.Material) == 0 &&
                 WallpaperTexture.TryGetVideo(bytes, video.Width, video.Height, out _video)) return null;
             if (bytes.Length >= 42 && bytes.AsSpan().StartsWith("TEXV"u8) &&
                 (BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(22)) & 4) == 0 &&
@@ -728,8 +882,9 @@ internal sealed partial record WallpaperScene
                 _limitations |= WallpaperSceneLimitations.Budget;
                 return null;
             }
-            result = WallpaperTexture.Decode(bytes, limit, cancellation, blockCompressed: image);
-            _remainingLogical -= checked(result.Width * result.Height);
+            result = WallpaperTexture.Decode(bytes, limit, cancellation, blockCompressed: image, mip: mip);
+            var logical = result.MipSource ?? (result.Width, result.Height);
+            _remainingLogical -= checked(logical.Width * logical.Height);
             if (image)
             {
                 if (result.Encoded && decode != null) result = decode(result, cancellation);
@@ -743,7 +898,7 @@ internal sealed partial record WallpaperScene
                 _images.Remove(path);
                 _newTextures[^1] = (path, false);
             }
-            return _textures[path] = result;
+            return _textures[key] = result;
         }
     }
 }

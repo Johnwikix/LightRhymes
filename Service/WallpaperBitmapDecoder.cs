@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Windows.Graphics.Imaging;
@@ -13,7 +14,18 @@ internal static class WallpaperBitmapDecoder
     // Multiple monitors can restore large scenes simultaneously at startup.
     private static readonly SemaphoreSlim Readers = new(1, 1);
 
-    internal static async Task<WallpaperScene> LoadAsync(string projectPath, CancellationToken token, bool allowDialect = true)
+    internal static async Task<WallpaperScene> LoadAsync(string projectPath, CancellationToken token, bool allowDialect = true,
+        WallpaperPropertySource? properties = null)
+    {
+        var scene = await LoadCandidateAsync(projectPath, token, allowDialect, properties).ConfigureAwait(false);
+        ActivateProperties(scene, token);
+        return scene;
+    }
+
+    // A candidate must never take over the active renderer's property stream
+    // until the caller has accepted its resource and input requirements.
+    internal static async Task<WallpaperScene> LoadCandidateAsync(string projectPath, CancellationToken token,
+        bool allowDialect, WallpaperPropertySource? properties)
     {
         // A rebuild can land between two cache hits, during worker compilation
         // or while decoding images. Retry the whole plan once, never one pass.
@@ -23,10 +35,12 @@ internal static class WallpaperBitmapDecoder
             int generation = WallpaperDialectCompiler.Generation;
             try
             {
-                var scene = await LoadOnceAsync(projectPath, token, allowDialect).ConfigureAwait(false);
+                var scene = await LoadOnceAsync(projectPath, token, allowDialect, properties).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 if (!allowDialect || generation == WallpaperDialectCompiler.Generation)
+                {
                     return scene with { DialectGeneration = generation };
+                }
             }
             catch (WallpaperDialectCompiler.StaleGenerationException) when (allowDialect) { }
             catch (WallpaperSceneUnsupportedException) when (allowDialect && generation != WallpaperDialectCompiler.Generation)
@@ -41,21 +55,54 @@ internal static class WallpaperBitmapDecoder
 
     // Called only by the renderer factory on its worker. A host created after
     // a rebuild starts at the latest generation and won't see the old event.
-    internal static WallpaperScene ConsumePrepared(ref WallpaperScene? prepared, string projectPath, CancellationToken token)
+    internal static WallpaperScene ConsumePrepared(ref WallpaperScene? prepared, string projectPath, CancellationToken token,
+        WallpaperPropertySource? properties = null)
     {
         var scene = Interlocked.Exchange(ref prepared, null);
         token.ThrowIfCancellationRequested();
         if (scene != null && scene.DialectGeneration == WallpaperDialectCompiler.Generation) return scene;
-        return LoadAsync(projectPath, token).GetAwaiter().GetResult();
+        return LoadCandidateAsync(projectPath, token, true, properties).GetAwaiter().GetResult();
     }
 
-    private static async Task<WallpaperScene> LoadOnceAsync(string projectPath, CancellationToken token, bool allowDialect)
+    internal static void ActivateProperties(WallpaperScene scene, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (scene.PropertyPlan is { } plan && !plan.Source.Attach(plan, token))
+            throw new InvalidDataException("Scene properties changed during loading.");
+    }
+
+    internal static bool TryAdoptNativePlan(WallpaperScene source, WallpaperScene candidate, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (source.Ir is not { } original || candidate.Ir is not { } current ||
+            candidate.EmbeddedVideo != null || candidate.NeedsScriptAudio != source.NeedsScriptAudio ||
+            candidate.NeedsScriptMedia != source.NeedsScriptMedia ||
+            candidate.NeedsScriptThumbnail != source.NeedsScriptThumbnail ||
+            candidate.NeedsScriptInput != source.NeedsScriptInput ||
+            candidate.Width != source.Width || candidate.Height != source.Height ||
+            original.Entry != current.Entry || original.ContainerVersion != current.ContainerVersion ||
+            !SameDeclaration(original.Declaration, current.Declaration) ||
+            !SameDeclaration(original.Properties, current.Properties) ||
+            candidate.DialectGeneration != source.DialectGeneration ||
+            candidate.DialectGeneration != WallpaperDialectCompiler.Generation) return false;
+        token.ThrowIfCancellationRequested();
+        if (source.PropertyPlan is not { } prior) return candidate.PropertyPlan == null;
+        return candidate.PropertyPlan is { } plan && prior.Source.Attach(plan, token, prior);
+    }
+
+    private static bool SameDeclaration(JsonElement first, JsonElement second) =>
+        first.ValueKind == JsonValueKind.Undefined || second.ValueKind == JsonValueKind.Undefined
+            ? first.ValueKind == second.ValueKind
+            : JsonElement.DeepEquals(first, second);
+
+    private static async Task<WallpaperScene> LoadOnceAsync(string projectPath, CancellationToken token, bool allowDialect,
+        WallpaperPropertySource? properties)
     {
         // The parser needs the exact retained byte count before admitting the next
         // image. Bridge asynchronous WinRT on one dedicated loader thread only.
         var scene = await Task.Factory.StartNew(
             () => WallpaperScene.Load(projectPath, token,
-                static (source, ct) => DecodeAsync(source, ct).GetAwaiter().GetResult(), allowDialect),
+                static (source, ct) => DecodeAsync(source, ct).GetAwaiter().GetResult(), allowDialect, properties),
             token, TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false);
         var textures = new Dictionary<WallpaperPixels, WallpaperPixels>(ReferenceEqualityComparer.Instance);
         for (int i = 0; i < scene.Layers.Length; i++)
@@ -77,6 +124,22 @@ internal static class WallpaperBitmapDecoder
             if (particle != null && !ReferenceEquals(particle.Pixels, pixels))
                 particle = particle with { Pixels = pixels };
             scene.Layers[i] = layer with { Pixels = pixels, Particle = particle };
+        }
+        if (scene.DynamicPlan is { } plan)
+        {
+            for (int i = 0; i < plan.Templates.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var template = plan.Templates[i];
+                plan.Templates[i] = template with
+                {
+                    Pixels = await DecodeSharedAsync(template.Pixels).ConfigureAwait(false),
+                    Shader = template.Shader == null ? null :
+                        (WallpaperDialect)await DecodePassAsync(template.Shader).ConfigureAwait(false),
+                    Opacity = template.Opacity == null ? null :
+                        (WallpaperOpacity)await DecodePassAsync(template.Opacity).ConfigureAwait(false)
+                };
+            }
         }
         if (scene.EmbeddedVideo == null) scene.ValidateUploads(token);
         return scene;

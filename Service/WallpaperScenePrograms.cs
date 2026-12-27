@@ -194,7 +194,7 @@ internal sealed partial record WallpaperScene
             return line;
         }
 
-        private bool Contract(ReadOnlySpan<byte> data, string scope, bool fragment)
+        private bool Contract(ReadOnlySpan<byte> data, string scope, bool fragment, bool particle = false)
         {
             if (data.Contains((byte)0)) return false;
             bool main = false, sampler = !fragment, block = false;
@@ -227,7 +227,8 @@ internal sealed partial record WallpaperScene
                 if (++includes > 8 || line.Length > 128) return false;
                 string include = Encoding.ASCII.GetString(directive[7..]).Trim();
                 if (include is not ("\"common.h\"" or "\"common_blending.h\"" or "\"common_blur.h\"" or
-                    "\"common_composite.h\"" or "\"common_perspective.h\"")) return false;
+                    "\"common_composite.h\"" or "\"common_perspective.h\"") &&
+                    !(particle && include == (fragment ? "\"common_fragment.h\"" : "\"common_particles.h\""))) return false;
                 string name = include[1..^1];
                 if (!SameHeader(name, scope)) return false;
                 if (name == "common_composite.h" &&

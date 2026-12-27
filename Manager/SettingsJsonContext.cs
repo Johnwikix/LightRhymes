@@ -9,6 +9,7 @@ using WinExSpectrumTest.Model;
 namespace WinExSpectrumTest.Manager
 {
     [JsonSerializable(typeof(SaveSetting))]
+    [JsonSerializable(typeof(Dictionary<string, Dictionary<string, string>>))]
     [JsonSerializable(typeof(Service.ScenePreset))]
     [JsonSerializable(typeof(WindowSession))]
     [JsonSerializable(typeof(ShortcutSettings))]

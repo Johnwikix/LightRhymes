@@ -2,6 +2,22 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-27 Scene 接入隔离脚本、作品参数与动态渲染
+
+- `WallpaperScript*.cs`、`Build/WallpaperSceneWorker` 和 `App.xaml.cs` 通过 IPC v5 异步运行隔离的 QuickJS 模块，支持跨层控制、矩阵、定时器、`engine.animate` 与时间轴事件，退出时等待会话收尾。
+- `AppSettings.cs`、`SaveSetting.cs`、`DataJsonService.cs` 和 `SettingsJsonContext.cs` 按窗口及作品保存参数覆盖，旧配置沿用项目默认值。
+- `WallpaperProperty*.cs`、`SettingViewModel.SceneProperties.cs`、`WindowSettingsPage*` 和八份 `Resources.resw` 增加作品参数与恢复默认，动态项分批送入脚本，静态项合并后重载。
+- `CanvasPanel.SceneInputs.cs`、`WallpaperMediaSource.cs` 和 `WallpaperSoundDuration.cs` 按需提供媒体信息及封面配色，仅解锁小组件接收左键事件，声音层只模拟静音播放状态。
+- `WallpaperSceneProjection.cs`、`WallpaperScriptPose.cs` 和 `WallpaperSceneDynamic.cs` 统一图片与克隆的局部尺寸和正面透视，修正父子剪切、零缩放恢复与命中偏差。
+- `WallpaperSceneRig.cs`、`WallpaperSceneSkin.cs` 和 `WallpaperSceneGpuEffect.Skin.cs` 按平面骨骼姿态放置附件并执行加权蒙皮，支持剪辑暂停、调速和混合。
+- `WallpaperScriptModules.cs`、`Host.js` 和 `SceneGraph.js` 支持按当前姿态查询附件，按图层来源区分静态图片、图集动画与未知纹理，修正脚本的空值判断。
+- `WallpaperSceneMaterialBindings.cs`、`WallpaperSceneAnimation.cs` 和 `SpectrumAnalyzer.cs` 接入动态材质、分量轨道、效果显隐及同帧立体声频谱。
+- `WallpaperSceneDialect*.cs`、`WallpaperSceneBudget.cs` 和 `WallpaperSceneGpuEffect*.cs` 扩展着色器方言，按窗口预算优先执行完整滤镜，再用余量近似部分深度交点。
+- `WallpaperSceneDialectReader.cs`、`WallpaperTexture.cs` 和 `WallpaperSceneGpuEffect.Dialect.cs` 支持静态材质按显式整数 LOD 选取 TEX 内嵌的指定纹理级别。
+- `WallpaperSceneTextLayout.cs`、`WallpaperSceneGlyphs.cs` 和 `WallpaperSceneGpuEffect.Text.cs` 支持动态字号、限宽换行与多行命中，按需缓存系统字形。
+- `WallpaperParticleControls.cs`、`WallpaperParticleMaterials.cs` 和 `WallpaperSceneGpuEffect*.cs` 支持发射器实时位姿、模板实例、出生属性与旧式双色粒子，区分发射量与模拟倍速。
+- `WallpaperSceneBloom.cs`、`WallpaperSceneGpuEffect.Bloom.cs` 和 `WallpaperShaderSource.cs` 按作品的 SDR 或 HDR 参数渲染场景泛光。
+
 ## 2026-12-27 Scene 接入受限着色器转译、条件和跨帧资源
 
 - `WallpaperSceneDialect*.cs`、`WallpaperSceneMaterials.cs` 和 `WallpaperSceneAnimation.cs` 校验顶点与片元程序、材质开关和输入，将受限指令转为 HLSL。超出能力时报告限制。

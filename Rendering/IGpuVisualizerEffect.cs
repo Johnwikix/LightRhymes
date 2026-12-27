@@ -64,6 +64,9 @@ internal interface IMachiRenderEffect
 /// resource must be left in RenderTarget state and must not be retained by the effect.</summary>
 internal interface IGpuSceneTargetEffect
 {
+    // After Resize and queue retirement, single-target effects may create
+    // a view of the current scene. The host retains sole resource ownership.
+    void BindSceneColor(ID3D12Resource? sceneColor) { }
     // A frozen simulation may reuse a completed scene only if the host still
     // owns its unchanged single target. PrepareFrame must opt in each frame.
     bool CanRetainScene => false;

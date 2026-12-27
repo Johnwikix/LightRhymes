@@ -978,7 +978,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoBrowse.Content" xml:space="preserve"><value>Выбрать файл</value></data>
   <data name="VideoLibrary.Header" xml:space="preserve"><value>Мастерская Wallpaper Engine</value></data>
   <data name="VideoRescan.Content" xml:space="preserve"><value>Найти заново</value></data>
-  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Показаны только проекты Video и Scene. Для Scene экспериментально поддерживаются некоторые 2D-слои, анимация, преломление и перекрытие частиц, параллакс и интерактивные функции SceneScript. Для некоторых часов и дат используется системный шрифт. Сложные скрипты, щелчки, 3D-модели и отдельные эффекты могут отсутствовать или отличаться от оригинала.</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>В списке только Video и Scene, оба без звука. Web не поддерживается. В Scene экспериментально поддерживаются 2D-слои, анимация и SceneScript. При необходимости активные сцены могут читать метаданные медиа и спектр звука. Щелчки получают только разблокированные виджеты. Сложные скрипты, 3D-модели и некоторые эффекты могут отсутствовать или отличаться от оригинала.</value></data>
   <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>Название или ID в Мастерской</value></data>
   <data name="VideoAll.Content" xml:space="preserve"><value>Все типы</value></data>
   <data name="VideoOnly.Content" xml:space="preserve"><value>Видео</value></data>
@@ -1010,4 +1010,8 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoNoMatches.Text" xml:space="preserve"><value>Совпадений нет.</value></data>
   <data name="VideoHdrStatus" xml:space="preserve"><value>Видеовыводом управляет Windows.</value></data>
   <data name="VideoGpuStatus" xml:space="preserve"><value>Видео использует исходную частоту кадров без реконструкции сцены.</value></data>
+  <data name="VideoProperties.Header" xml:space="preserve"><value>Свойства сцены</value></data>
+  <data name="VideoProperties.Description" xml:space="preserve"><value>Изменения сохраняются для этого окна и проекта. Некоторые настройки перезагружают сцену.</value></data>
+  <data name="VideoResetProperties.Content" xml:space="preserve"><value>Сбросить</value></data>
+  <data name="VideoResetPropertiesTitle" xml:space="preserve"><value>Восстановить исходные свойства этой сцены в данном окне?</value></data>
 </root>

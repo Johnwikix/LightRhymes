@@ -978,7 +978,7 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoBrowse.Content" xml:space="preserve"><value>Elegir archivo</value></data>
   <data name="VideoLibrary.Header" xml:space="preserve"><value>Workshop de Wallpaper Engine</value></data>
   <data name="VideoRescan.Content" xml:space="preserve"><value>Buscar de nuevo</value></data>
-  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Solo se muestran proyectos Video y Scene. La compatibilidad experimental con Scene incluye algunas capas 2D, animaciones, refracción y oclusión de partículas, paralaje e interacciones de SceneScript. Algunos relojes y fechas usan una fuente del sistema. Los scripts complejos, los clics, los modelos 3D y ciertos efectos pueden faltar o diferir del original.</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Solo se muestran Video y Scene, ambos sin sonido. Web no es compatible. Scene admite capas 2D, animación y SceneScript de forma experimental. Las escenas activas pueden leer metadatos multimedia y el espectro de audio según necesiten. Solo los widgets desbloqueados reciben clics. Los scripts complejos, los modelos 3D y algunos efectos pueden faltar o variar.</value></data>
   <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>Buscar por título o ID de Workshop</value></data>
   <data name="VideoAll.Content" xml:space="preserve"><value>Todos</value></data>
   <data name="VideoOnly.Content" xml:space="preserve"><value>Vídeos</value></data>
@@ -1010,4 +1010,8 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoNoMatches.Text" xml:space="preserve"><value>No hay coincidencias.</value></data>
   <data name="VideoHdrStatus" xml:space="preserve"><value>Windows gestiona la salida de vídeo.</value></data>
   <data name="VideoGpuStatus" xml:space="preserve"><value>El vídeo usa su propia frecuencia de fotogramas y omite la reconstrucción de escenas.</value></data>
+  <data name="VideoProperties.Header" xml:space="preserve"><value>Propiedades de la escena</value></data>
+  <data name="VideoProperties.Description" xml:space="preserve"><value>Los cambios se guardan para esta ventana y este proyecto. Algunos ajustes recargan la escena.</value></data>
+  <data name="VideoResetProperties.Content" xml:space="preserve"><value>Restablecer</value></data>
+  <data name="VideoResetPropertiesTitle" xml:space="preserve"><value>¿Restablecer las propiedades de esta escena en esta ventana?</value></data>
 </root>

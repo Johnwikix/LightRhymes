@@ -1,0 +1,212 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+
+namespace WinExSpectrumTest.Service;
+
+// Cold-path reservation hints. Only QuickJS evaluates code. The worker reports
+// the actual live exports and subscriptions independently of these hints.
+internal readonly record struct WallpaperScriptHints(string Code, WallpaperScriptCapabilities Inputs, bool Clock)
+{
+    internal static WallpaperScriptHints Read(string source)
+    {
+        if (source.Length is 0 or > 262144) return new("", 0, false);
+        var lexer = new Lexer(source);
+        lexer.Scan(0);
+        return new(lexer.Code.ToString(), lexer.Inputs, lexer.Clock);
+    }
+
+    private ref struct Lexer(string text)
+    {
+        internal readonly StringBuilder Code = new(text.Length);
+        internal WallpaperScriptCapabilities Inputs;
+        internal bool Clock;
+        private int _at, _export, _animate;
+        private bool _canStartPattern = true;
+        private WallpaperScriptCapabilities _exported;
+
+        private static bool Word(char c) => char.IsLetterOrDigit(c) || c is '_' or '$';
+        private static bool Newline(char c) => c is '\n' or '\r' or '\u2028' or '\u2029';
+        private char Peek => _at < text.Length ? text[_at] : '\0';
+
+        private bool After(string prefix)
+        {
+            int start = Code.Length - prefix.Length;
+            if (start < 0 || start > 0 && Word(Code[start - 1])) return false;
+            for (int i = 0; i < prefix.Length; i++)
+                if (Code[start + i] != prefix[i]) return false;
+            return true;
+        }
+
+        internal void Scan(int depth)
+        {
+            int braces = 0;
+            while (_at < text.Length)
+            {
+                char c = text[_at++];
+                if (char.IsWhiteSpace(c)) continue;
+                if (c == '/' && Peek == '/')
+                {
+                    while (_at < text.Length && !Newline(text[_at])) _at++;
+                    continue;
+                }
+                if (c == '/' && Peek == '*')
+                {
+                    int end = text.IndexOf("*/", _at + 1, StringComparison.Ordinal);
+                    _at = end < 0 ? text.Length : end + 2;
+                    continue;
+                }
+                if (c is '\'' or '"' or '\u0060' || c == '/' && _canStartPattern)
+                {
+                    Quoted(c, depth);
+                    _canStartPattern = false;
+                    continue;
+                }
+                if (Word(c))
+                {
+                    int start = _at - 1;
+                    while (_at < text.Length && Word(Peek)) _at++;
+                    Identifier(text.AsSpan(start, _at - start));
+                    continue;
+                }
+                if (c == '?' && Peek == '.') continue;
+                if (c == '{') braces++;
+                if (c == '}' && --braces < 0 && depth != 0) return;
+                if (_export == 1 && c == '{') _export = 3;
+                else if (_export == 3 && c is ',' or '}')
+                {
+                    Inputs |= _exported;
+                    _exported = 0;
+                    if (c == '}') _export = 0;
+                }
+                else if (_export != 3 && c != '*') _export = 0;
+                Code.Append(c);
+                _canStartPattern = c is not (')' or ']' or '}' or '.');
+            }
+        }
+
+        private void Quoted(char quote, int depth)
+        {
+            int start = _at;
+            bool pattern = quote == '/', group = false, template = false;
+            while (_at < text.Length)
+            {
+                char c = text[_at++];
+                if (c == '\\' && _at < text.Length) { _at++; continue; }
+                if (pattern)
+                {
+                    if (Newline(c)) break;
+                    if (c is '[' or ']') group = c == '[';
+                }
+                if (quote == '\u0060' && c == '$' && Peek == '{')
+                {
+                    if (depth >= 24) { _at = text.Length; return; }
+                    _at++;
+                    template = true;
+                    Code.Append('(');
+                    _canStartPattern = true;
+                    Scan(depth + 1);
+                    Code.Append(')');
+                    continue;
+                }
+                if (c != quote || group) continue;
+                if (!pattern && !template) Literal(text.AsSpan(start, _at - start - 1));
+                else Code.Append("''");
+                return;
+            }
+        }
+
+        private void Literal(ReadOnlySpan<char> value)
+        {
+            // Keep literal target names and resource declarations, without
+            // interpreting arbitrary strings as property access or callbacks.
+            if (After("input[") || After("engine[") || After("thisScene[") || After("thisLayer["))
+            {
+                int end = _at;
+                while (end < text.Length && char.IsWhiteSpace(text[end])) end++;
+                if (end < text.Length && text[end] == ']' && value is "cursorLeftDown" or
+                    "cursorWorldPosition" or "registerAudioBuffers" or "timeOfDay" or
+                    "getLayer" or "getEffect" or "getMaterial" or "getTextureAnimation" or "getAnimation" or "animate")
+                {
+                    _at = end + 1;
+                    Code[Code.Length - 1] = '.';
+                    Identifier(value);
+                    return;
+                }
+            }
+            if (_export == 3) _exported = Callback(value);
+            bool resource = value.Length <= 256 && (value.StartsWith("models/", StringComparison.OrdinalIgnoreCase) ||
+                value.StartsWith("particles/", StringComparison.OrdinalIgnoreCase)) &&
+                value.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
+            Code.Append('\'');
+            bool tweenKey = _animate > 0 && Code.Length - _animate <= 512 && Code[Code.Length - 2] == ',' &&
+                value.Length is > 0 and <= 128;
+            if (tweenKey)
+            {
+                _animate = 0;
+                foreach (char c in value)
+                    if (!Word(c)) { tweenKey = false; break; }
+            }
+            if (resource || AfterLiteralTarget() || tweenKey) Code.Append(value);
+            Code.Append('\'');
+        }
+
+        private bool AfterLiteralTarget() =>
+            After("getLayer('") || After("getEffect('") || After("setMaterialProperty('") ||
+            After("getAnimation('") || After("__workshopId='");
+
+        private void Identifier(ReadOnlySpan<char> word)
+        {
+            if (word is "animate" && After("engine.")) _animate = Code.Length;
+            if (word is "Date" || word is "timeOfDay" && After("engine.")) Clock = true;
+            if (word is "registerAudioBuffers" && After("engine.")) Inputs |= WallpaperScriptCapabilities.Audio;
+            if (word is "cursorWorldPosition" && After("input.")) Inputs |= WallpaperScriptCapabilities.Cursor;
+            if (word is "cursorLeftDown" && After("input."))
+                Inputs |= WallpaperScriptCapabilities.Button | WallpaperScriptCapabilities.Cursor;
+            if (_export == 3) _exported = Callback(word);
+            else if (word is "export") _export = 1;
+            else if (_export == 1 && word is "async" or "default") { }
+            else if (_export == 1 && word is "function" or "const" or "let" or "var") _export = 2;
+            else
+            {
+                if (_export == 2) Inputs |= Callback(word);
+                _export = 0;
+            }
+            if (Code.Length > 0 && Word(Code[Code.Length - 1])) Code.Append(' ');
+            Code.Append(word);
+            _canStartPattern = word is "return" or "throw" or "case" or "typeof" or "void" or "yield" or "await";
+        }
+
+        private static WallpaperScriptCapabilities Callback(ReadOnlySpan<char> word) => word switch
+        {
+            "mediaThumbnailChanged" => WallpaperScriptCapabilities.Media | WallpaperScriptCapabilities.Thumbnail,
+            "mediaStatusChanged" or "mediaPropertiesChanged" or "mediaPlaybackChanged" or "mediaTimelineChanged" =>
+                WallpaperScriptCapabilities.Media,
+            "cursorClick" or "cursorDown" or "cursorUp" =>
+                WallpaperScriptCapabilities.Button | WallpaperScriptCapabilities.Cursor,
+            "cursorEnter" or "cursorLeave" or "cursorMove" => WallpaperScriptCapabilities.Cursor,
+            _ => 0
+        };
+    }
+}
+
+internal sealed partial record WallpaperScene
+{
+    private sealed partial class Loader
+    {
+        private readonly Dictionary<string, WallpaperScriptHints> _hints = new(StringComparer.Ordinal);
+        private int _remainingHints = 1024 * 1024;
+
+        private WallpaperScriptHints Hints(string source)
+        {
+            if (_hints.TryGetValue(source, out var result)) return result;
+            if (source.Length > _remainingHints || _hints.Count >= 2048)
+            {
+                _limitations |= WallpaperSceneLimitations.Budget;
+                return new("", 0, false);
+            }
+            _remainingHints -= source.Length;
+            return _hints[source] = WallpaperScriptHints.Read(source);
+        }
+    }
+}

@@ -38,6 +38,8 @@ public sealed partial class CanvasPanel : UserControl
     private GpuPanel? _gpu;
     private VideoWallpaperHost? _video;
     private CancellationTokenSource? _sceneLifetime;
+    private WallpaperPropertySource? _sceneProperties;
+    private DispatcherQueueTimer? _propertyReload;
     private bool _reloadWallpaper;
     private bool _deferredScene;
     private bool _sceneUsesAudio;
@@ -267,11 +269,21 @@ public sealed partial class CanvasPanel : UserControl
         }
         var lifetime = new CancellationTokenSource();
         _sceneLifetime = lifetime;
+        var initial = _settings.CurrentVideoProperties;
         ShowHostStatus("VideoSceneLoading", loading: true);
         try
         {
-            var scene = await WallpaperBitmapDecoder.LoadAsync(path, lifetime.Token);
+            var properties = new WallpaperPropertySource(App.UiLanguage, initial);
+            var scene = await WallpaperBitmapDecoder.LoadAsync(path, lifetime.Token, properties: properties);
             if (lifetime.IsCancellationRequested || _settings.VideoPath != path) return false;
+            _sceneProperties = properties;
+            _propertyReload?.Stop();
+            // Edits can arrive while images are decoding. Never activate a superseded plan.
+            if (!properties.Publish(_settings.CurrentVideoProperties))
+            {
+                _reloadWallpaper = true;
+                return false;
+            }
             bool limited = scene.Limitations != WallpaperSceneLimitations.None;
             if (scene.EmbeddedVideo is { } video)
             {
@@ -281,14 +293,19 @@ public sealed partial class CanvasPanel : UserControl
             }
             EnsureGpuHost();
             _activeGpuEffect = EffectRegistry.BindWallpaperScene(scene, path, lifetime.Token,
-                new WallpaperPointerSource(_hwnd, lifetime.Token).Sample);
-            _sceneUsesAudio = scene.NeedsScriptAudio;
-            _settings.VideoResult = new VideoLoadResult(path, Limited: limited);
+                new WallpaperPointerSource(_hwnd, lifetime.Token).Sample, BindSceneInputs(scene));
+            _settings.VideoResult = new VideoLoadResult(path, Limited: limited,
+                UsesSchemeColor: scene.PropertyPlan?.UsesSchemeColor == true);
             return true;
         }
         catch (Exception error)
         {
             if (lifetime.IsCancellationRequested || _settings.VideoPath != path) return false;
+            if (!ReferenceEquals(initial, _settings.CurrentVideoProperties))
+            {
+                _reloadWallpaper = true;
+                return false;
+            }
             AppLog.Caught(error, "Opening wallpaper scene");
             _settings.VideoResult = new VideoLoadResult(path, error switch
             {
@@ -302,6 +319,7 @@ public sealed partial class CanvasPanel : UserControl
         {
             if (_activeGpuEffect == null)
             {
+                ReleaseSceneInputs();
                 _sceneLifetime = null;
                 lifetime.Dispose();
             }
@@ -331,6 +349,8 @@ public sealed partial class CanvasPanel : UserControl
 
     private void ReleaseVideoHost()
     {
+        _propertyReload?.Stop();
+        _sceneProperties = null;
         _deferredScene = false;
         _sceneUsesAudio = false;
         UpdateCaptureActivity();
@@ -462,6 +482,7 @@ public sealed partial class CanvasPanel : UserControl
         var lifetime = _sceneLifetime;
         _sceneLifetime = null;
         lifetime?.Cancel();
+        ReleaseSceneInputs();
         var gpu = _gpu;
         var media = _media;
         var card = _card;
@@ -604,8 +625,9 @@ public sealed partial class CanvasPanel : UserControl
         double dpi = CurrentDpiScale();
         int width = (int)Math.Clamp(Math.Ceiling(RenderHost.ActualWidth * dpi), 0, 16384);
         int height = (int)Math.Clamp(Math.Ceiling(RenderHost.ActualHeight * dpi), 0, 16384);
-        _gpu.Configure(_analyzer, _hwnd, new GpuRenderSettings(width, height,
-            CanRender && (effect.Id != EffectRegistry.VideoEffectId || _settings.VideoResult?.Error == null),
+        bool active = CanRender && (effect.Id != EffectRegistry.VideoEffectId || _settings.VideoResult?.Error == null);
+        SetSceneInputsActive(active && width > 0 && height > 0);
+        _gpu.Configure(_analyzer, _hwnd, new GpuRenderSettings(width, height, active,
             _settings.HdrEnabled, _settings.HdrWhiteNits, _settings.HdrPeakNits, EffectiveRate,
             effect, effect.GetSceneOptions(_settings, (float)dpi, _wallpaperBottomInsetPixels), _settings.VerticalSyncEnabled,
             effect.Id == Effects.Rayscape.RayscapeGpuEffect.EffectId && _settings.MachiDlssFrameGeneration,
@@ -737,14 +759,26 @@ public sealed partial class CanvasPanel : UserControl
         }
         if (name == nameof(AppSettings.VisualEffect)) { RequestEffect(_settings.VisualEffect); return; }
         if (name == nameof(AppSettings.VideoResult)) { UpdateHostStatus(); return; }
+        if (_sceneInputs != null && name is nameof(AppSettings.IsLocked) or nameof(AppSettings.WallpaperEnabled))
+        {
+            RefreshSceneInputs();
+            return;
+        }
         if (name == nameof(AppSettings.VideoFit))
         {
             _video?.SetFit(_settings.VideoFit);
             if (_activeGpuEffect?.Id == EffectRegistry.VideoEffectId) ConfigureGpu();
             return;
         }
+        if (name == nameof(AppSettings.VideoProperties))
+        {
+            UpdateSceneProperties();
+            return;
+        }
         if (name == nameof(AppSettings.VideoPath))
         {
+            _propertyReload?.Stop();
+            _sceneProperties = null;
             if (_requestedId == EffectRegistry.VideoEffectId)
             {
                 _reloadWallpaper = true;
@@ -772,6 +806,33 @@ public sealed partial class CanvasPanel : UserControl
         if (name is nameof(AppSettings.HdrEnabled) or nameof(AppSettings.HdrWhiteNits) or nameof(AppSettings.HdrPeakNits)
             or nameof(AppSettings.GpuQuality) or nameof(AppSettings.SonicGridSize) or nameof(AppSettings.VerticalSyncEnabled)) ConfigureGpu();
     }
+    private void UpdateSceneProperties()
+    {
+        _propertyReload?.Stop();
+        if (_requestedId != EffectRegistry.VideoEffectId || !WallpaperLibrary.IsProjectPath(_settings.VideoPath)) return;
+        if (_sceneProperties?.Publish(_settings.CurrentVideoProperties) == true &&
+            _settings.VideoResult is not { Error: not null }) return;
+        // Opening and deferred scenes read the latest state before activation.
+        if (_sceneProperties == null && (_sceneLifetime != null || _deferredScene)) return;
+        // Static scene topology, baked uniforms and locally compiled constants
+        // need a fresh plan. Coalesce edits before retiring the old GPU host.
+        if (_propertyReload == null)
+        {
+            _propertyReload = DispatcherQueue.CreateTimer();
+            _propertyReload.IsRepeating = false;
+            _propertyReload.Interval = TimeSpan.FromMilliseconds(300);
+            _propertyReload.Tick += OnPropertyReload;
+        }
+        _propertyReload.Start();
+    }
+
+    private void OnPropertyReload(DispatcherQueueTimer sender, object args)
+    {
+        if (_disposed || _requestedId != EffectRegistry.VideoEffectId || !WallpaperLibrary.IsProjectPath(_settings.VideoPath)) return;
+        _reloadWallpaper = true;
+        RequestEffect(_requestedId);
+    }
+
     private void OnSizeChanged(object sender, SizeChangedEventArgs args)
     {
         ConfigureGpu();
@@ -835,7 +896,14 @@ public sealed partial class CanvasPanel : UserControl
     private async Task StopCoreAsync()
     {
         _disposed = true;
+        if (_propertyReload != null)
+        {
+            _propertyReload.Stop();
+            _propertyReload.Tick -= OnPropertyReload;
+            _propertyReload = null;
+        }
         _sceneLifetime?.Cancel();
+        ReleaseSceneInputs();
         UpdateHostStatus();
         if (_machiLoadingTimer != null) _machiLoadingTimer.Tick -= OnMachiLoadingDelay;
         UpdateCaptureActivity();

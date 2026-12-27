@@ -1,8 +1,10 @@
+using System;
 using System.Numerics;
 
 namespace WinExSpectrumTest.Service;
 
 internal enum WallpaperParticleMap { Rgba, Coverage, LuminanceAlpha }
+internal readonly record struct ParticlePalette(Vector3 First, Vector3 Second, bool WorldDepth);
 internal enum WallpaperParticleAnimation { Lifetime, RandomFrame, Sequence }
 internal enum ParticleTrigger { Static, Follow, Spawn, Death }
 internal enum ParticleOrientation { Screen, Upright, Fixed }
@@ -14,10 +16,36 @@ internal readonly record struct ParticleCurve(float StartTime, float EndTime, fl
 internal readonly record struct ParticleColorCurve(float StartTime, float EndTime, Vector3 StartValue, Vector3 EndValue);
 internal readonly record struct ParticleAttraction(Vector3 Origin, float Scale, float Threshold, bool Cursor);
 
+// One value per emitter per frame. Null color keeps the preset's random range.
+internal record struct WallpaperParticleControls(float Size, float Count, float Rate, float Brightness,
+    Vector3? Color, float Alpha = 1)
+{
+    internal static WallpaperParticleControls Default => new(1, 1, 1, 1, null);
+
+    internal void Set(WallpaperField field, WallpaperScript.Value value)
+    {
+        float number = (float)Math.Clamp(value.X, 0, 100);
+        switch (field)
+        {
+            case WallpaperField.ParticleSize: Size = number; break;
+            case WallpaperField.ParticleCount: Count = number; break;
+            case WallpaperField.Rate: Rate = number; break;
+            case WallpaperField.ParticleBrightness: Brightness = number; break;
+            case WallpaperField.ParticleColor:
+                Color = value.X == -1 && value.Y == -1 && value.Z == -1 ? null :
+                    Vector3.Clamp(new((float)value.X, (float)value.Y, (float)value.Z), Vector3.Zero, Vector3.One);
+                break;
+        }
+    }
+}
+
 internal sealed partial record WallpaperParticle(WallpaperPixels Pixels, int Count, double Rate, double StartTime,
     Vector2 Lifetime, Vector2 Size, Vector2 Rotation, Vector2 Alpha, Vector3 Color, double FadeIn, double FadeOut)
 {
+    internal WallpaperParticleControls Controls { get; init; } = WallpaperParticleControls.Default;
+    internal float MaterialBrightness { get; init; } = 1;
     internal WallpaperParticleMap Map { get; init; }
+    internal ParticlePalette? Palette { get; init; }
     internal int Parent { get; init; } = -1;
     internal ParticleTrigger Trigger { get; init; }
     internal float Probability { get; init; } = 1;

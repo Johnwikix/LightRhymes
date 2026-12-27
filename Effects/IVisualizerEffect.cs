@@ -94,10 +94,14 @@ namespace WinExSpectrumTest.Effects
 
         // A new binding identifies a new project even when the persistent effect id is unchanged.
         internal static EffectDescriptor BindWallpaperScene(WallpaperScene scene, string path,
-            System.Threading.CancellationToken token, WallpaperPointer pointer)
+            System.Threading.CancellationToken token, WallpaperPointer pointer, WallpaperScriptInputs? inputs = null)
         {
             WallpaperScene? prepared = scene;
+            var properties = scene.PropertyPlan?.Source;
             bool usesAudio = scene.NeedsScriptAudio;
+            bool usesMedia = scene.NeedsScriptMedia;
+            bool usesThumbnail = scene.NeedsScriptThumbnail;
+            bool usesButton = scene.NeedsScriptInput;
             return Resolve(VideoEffectId) with
             {
                 Host = EffectHost.Gpu,
@@ -106,10 +110,13 @@ namespace WinExSpectrumTest.Effects
                 {
                     // The renderer owns this factory. Don't retain CPU copies after upload.
                     // A shader or device rebuild can request another instance on its worker.
-                    var current = WallpaperBitmapDecoder.ConsumePrepared(ref prepared, path, token);
-                    if (current.EmbeddedVideo != null || current.NeedsScriptAudio != usesAudio)
+                    var current = WallpaperBitmapDecoder.ConsumePrepared(ref prepared, path, token, properties);
+                    if (current.EmbeddedVideo != null || current.NeedsScriptAudio != usesAudio ||
+                        current.NeedsScriptMedia != usesMedia || current.NeedsScriptThumbnail != usesThumbnail ||
+                        current.NeedsScriptInput != usesButton)
                         throw new NotSupportedException("Scene requirements changed. Reload the wallpaper.");
-                    return new WallpaperSceneGpuEffect(current, pointer, path, token);
+                    WallpaperBitmapDecoder.ActivateProperties(current, token);
+                    return new WallpaperSceneGpuEffect(current, pointer, path, token, inputs);
                 }
             };
         }

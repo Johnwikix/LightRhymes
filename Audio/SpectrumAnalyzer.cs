@@ -177,6 +177,14 @@ namespace WinExSpectrumTest.Audio
             private bool IsCurrentCapture => _slot is not null && _slot.CaptureStop?.IsCompleted != true;
             internal ReadOnlySpan<float> CurrentFeatures => IsCurrentCapture ? _slot.Features : SilentFeatures;
             internal ReadOnlySpan<float> CurrentBands => IsCurrentCapture ? _slot.Bands : SilentBands;
+            // Observe capture shutdown once for all three views of this leased publication.
+            internal ReadOnlySpan<float> GetCurrentChannels(out ReadOnlySpan<float> left, out ReadOnlySpan<float> right)
+            {
+                bool current = IsCurrentCapture;
+                left = current ? _slot.Left : SilentBands;
+                right = current ? _slot.Right : SilentBands;
+                return current ? _slot.Bands : SilentBands;
+            }
             internal float MeterLevel => _slot.MeterLevel;
             internal long PublishedTimestamp => IsCurrentCapture ? _slot.PublishedTimestamp : 0;
             public int PulseTriggerCount => _slot.PulseCount;

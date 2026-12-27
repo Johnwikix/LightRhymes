@@ -33,7 +33,9 @@ internal sealed partial class WallpaperDialectReader
     internal WallpaperDialectReader(string?[] textures, int inputMask, Func<string, bool> header,
         Func<string, JsonElement> constant, JsonElement materialOptions, JsonElement options)
     {
-        _textures = textures;
+        Require(textures.Length <= 10 && (uint)inputMask <= 15, "texture binding layout");
+        _textures = new string?[10];
+        textures.CopyTo(_textures, 0);
         _inputMask = inputMask;
         _header = header;
         _constant = constant;
@@ -112,7 +114,7 @@ internal sealed partial class WallpaperDialectReader
         _vertex = vertex;
         Require(data.Length is > 0 and <= 65536, "source byte budget");
         string source = new UTF8Encoding(false, true).GetString(data).TrimStart('\uFEFF');
-        Require(!source.Contains('\0') && !source.Contains('\\') && !source.Contains("??", StringComparison.Ordinal),
+        Require(!source.Contains('\0') && !source.Contains("??", StringComparison.Ordinal),
             "unsupported source escape");
         string[] lines = source.ReplaceLineEndings("\n").Split('\n');
         Require(lines.Length <= 2048, "line budget");
@@ -120,6 +122,9 @@ internal sealed partial class WallpaperDialectReader
         for (int n = 0; n < lines.Length; n++)
         {
             string s = lines[n];
+            // Line splicing precedes comment removal. Never accept a possible
+            // splice, even in a comment. Metadata may contain JSON escapes.
+            Require(!s.AsSpan().TrimEnd().EndsWith("\\"), "unsupported line splice");
             var clean = new StringBuilder(s.Length);
             for (int i = 0; i < s.Length; i++)
             {
@@ -133,7 +138,11 @@ internal sealed partial class WallpaperDialectReader
                     Annotate(s[(i + 2)..].Trim(), n + 1, clean.ToString().Trim());
                     break;
                 }
-                else clean.Append(s[i]);
+                else
+                {
+                    Require(s[i] != '\\', "unsupported source escape");
+                    clean.Append(s[i]);
+                }
             }
             lines[n] = clean.ToString();
         }
@@ -147,6 +156,8 @@ internal sealed partial class WallpaperDialectReader
         _at = 0;
         _tokens.Clear();
         _defines.Clear();
+        var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
+        var products = new Dictionary<string, string[]>(StringComparer.Ordinal);
         _integers.Clear();
         _defines.Add("HLSL", 1);
         _defines.Add("HLSL_SM40", 1);
@@ -216,7 +227,33 @@ internal sealed partial class WallpaperDialectReader
                         break;
                     case "define" when active:
                         var def = arg.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                        if (def.Length >= 2 && arg.AsSpan().IndexOfAny('*', '/') >= 0)
+                        {
+                            // Products of numeric literals and trusted header
+                            // constants only. Preserve textual precedence at the
+                            // use site instead of evaluating an implicit group.
+                            Require(SwitchName(def[0]) && products.Count < 12 && !_options.ContainsKey(def[0]) &&
+                                !_defaults.ContainsKey(def[0]) && !_defines.ContainsKey(def[0]) &&
+                                !aliases.ContainsKey(def[0]) && !aliases.ContainsValue(def[0]) &&
+                                !products.ContainsKey(def[0]), "ambiguous product macro");
+                            products.Add(def[0], Product(arg.AsSpan(def[0].Length)));
+                            break;
+                        }
+                        // Only object-like, terminal aliases. Replace one lexical
+                        // token at a time, never expand text or nested macros.
+                        if (def.Length == 2 && SwitchName(def[0]) &&
+                            (def[0] == "fract" && def[1] == "frac" || IsSpectrumName(def[1])))
+                        {
+                            Require(aliases.Count < 12 && !products.ContainsKey(def[0]) &&
+                                !products.ContainsKey(def[1]) && !_options.ContainsKey(def[0]) &&
+                                !_defaults.ContainsKey(def[0]) && !_defines.ContainsKey(def[0]) &&
+                                !aliases.ContainsKey(def[1]) && !_defines.ContainsKey(def[1]) &&
+                                !aliases.ContainsValue(def[0]) && def[0] != def[1] &&
+                                aliases.TryAdd(def[0], def[1]), "ambiguous definition");
+                            break;
+                        }
                         Require(def.Length == 2 && SwitchName(def[0]) && _defines.Count < 32 && !_options.ContainsKey(def[0]) &&
+                            !products.ContainsKey(def[0]) && !aliases.ContainsKey(def[0]) && !aliases.ContainsValue(def[0]) &&
                             !_defaults.ContainsKey(def[0]) && float.TryParse(def[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var v)
                             && Math.Abs(v) <= 1e10f && _defines.TryAdd(def[0], v), "only numeric definitions");
                         // The expression parser uses the per-stage definition table.
@@ -267,12 +304,37 @@ internal sealed partial class WallpaperDialectReader
                     "+=" or "-=" or "*=" or "/=" or "&&" or "||" or "++" or "--") i++;
                 else Require("+-*/%<>=!(){}[];,.?:".Contains(ch), "unsupported character");
                 Require(i - begin <= 96 && _tokens.Count < 4096, "token budget");
-                _tokens.Add(new(line[begin..i], n + 1, begin + 1));
+                string token = line[begin..i];
+                if (products.TryGetValue(token, out var expansion))
+                {
+                    Require(_tokens.Count + expansion.Length <= 4096, "expanded token budget");
+                    foreach (string term in expansion) _tokens.Add(new(term, n + 1, begin + 1));
+                }
+                else _tokens.Add(new(aliases.GetValueOrDefault(token, token), n + 1, begin + 1));
             }
         }
         Require(frames.Count == 0, "unterminated conditional");
         _tokens.Add(new("", lines.Length, 1));
         _at = 0;
+    }
+
+    private string[] Product(ReadOnlySpan<char> source)
+    {
+        List<string> terms = [];
+        while (true)
+        {
+            int next = source.IndexOfAny('*', '/');
+            var part = (next < 0 ? source : source[..next]).Trim();
+            Require(terms.Count < 9 && part.Length is > 0 and <= 32 &&
+                (_common && part is "M_PI" or "M_PI_HALF" or "M_PI_2" ||
+                 !AmbiguousInteger(part) && part[0] is not ('+' or '-') &&
+                 float.TryParse(part, NumberStyles.Float, CultureInfo.InvariantCulture, out float f) && Math.Abs(f) <= 1e10f),
+                 "unsupported product term");
+            terms.Add(part.ToString());
+            if (next < 0) return [.. terms];
+            terms.Add(source[next].ToString());
+            source = source[(next + 1)..];
+        }
     }
 
     private static bool AmbiguousInteger(ReadOnlySpan<char> value)

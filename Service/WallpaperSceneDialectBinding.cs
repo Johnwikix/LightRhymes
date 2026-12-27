@@ -52,8 +52,10 @@ internal sealed partial record WallpaperScene
                                 continue;
                             if (!FitsWithCandidate(layers, null))
                             {
-                                Report(effect, WallpaperSceneLimitations.Material,
-                                    "Keeping the native approximation to meet the scene budget.", step.OperationIndex);
+                                Report(effect, WallpaperSceneLimitations.Material, _programBudgetHit
+                                    ? "Keeping the native approximation at the distinct shader limit."
+                                    : "Keeping the native approximation to meet the graph resource or sample budget.",
+                                    step.OperationIndex);
                                 continue;
                             }
                             if (CompileDialect(effect, shader, step.OperationIndex) is not { } compiled) continue;
@@ -76,7 +78,7 @@ internal sealed partial record WallpaperScene
 
                         WallpaperPass Replace(WallpaperDialect replacement)
                         {
-                            if (sequence == null) return replacement with { Graph = graph };
+                            if (sequence == null) return replacement with { Graph = graph, Visibility = pass.Visibility };
                             var operators = (WallpaperPass[])sequence.Operators.Clone();
                             operators[j] = replacement;
                             return sequence with { Operators = operators };
@@ -87,12 +89,13 @@ internal sealed partial record WallpaperScene
 
         }
 
-        private static bool Animated(JsonElement source)
+        private bool Animated(JsonElement source)
         {
             var values = Field(source, "constantshadervalues");
             if (values.ValueKind != JsonValueKind.Object) return false;
             foreach (var item in values.EnumerateObject())
-                if (!Empty(Field(item.Value, "animation")) || !Empty(Field(item.Value, "script"))) return true;
+                if (WritesMaterial(item.Name) || !Empty(Field(item.Value, "animation")) ||
+                    !Empty(Field(item.Value, "script"))) return true;
             return false;
         }
         private WallpaperDialect? TryDialect(WallpaperEffectIr effect, WallpaperRenderStep step)
@@ -112,13 +115,10 @@ internal sealed partial record WallpaperScene
             }
             if ((mask & 1) == 0) return null;
             var values = new EffectInputs(step);
-            var textures = new string?[4];
-            for (int i = 0; i < 10; i++)
-            {
-                string? key = values.Texture(i);
-                if (i < 4) textures[i] = key;
-                else if (key != null) return null;
-            }
+            // The material namespace has ten logical slots. The reader maps
+            // live static inputs to spare physical slots after pruning.
+            var textures = new string?[10];
+            for (int i = 0; i < textures.Length; i++) textures[i] = values.Texture(i);
             cancellation.ThrowIfCancellationRequested();
             if (_dialectAttempts-- <= 0 || _dialectBytes <= 0)
             {
@@ -136,8 +136,16 @@ internal sealed partial record WallpaperScene
                 var reader = new WallpaperDialectReader(textures, mask,
                     name => SameHeader(name, step.Scope) && (name != "common_composite.h" ||
                         SameHeader("common.h", step.Scope) && SameHeader("common_blending.h", step.Scope)),
-                    key => values.Constant(key), Field(step.Material, "combos"), Field(step.Override, "combos"));
+                    key => values.Constant(key), Field(step.Material, "combos"), Field(step.Override, "combos"))
+                {
+                    SelectMip = StaticMip,
+                    IsScriptTarget = _materialWrites.Count == 0 ? null :
+                        key => WritesMaterial(key, values.Find(key).Name)
+                };
                 var shader = reader.Parse(vertex, fragment, StaticMap, step.LayerTexture);
+                shader = BindParameters(effect, step, reader, shader);
+                _usesParallaxUniform |= Array.Exists(shader.Instructions,
+                    static op => op.Op == WallpaperOpcode.Parallax);
                 if (reader.MissingPointerState)
                     Report(effect, WallpaperSceneLimitations.Material,
                         "Pointer buttons unavailable. Treating buttons as released.", step.OperationIndex);
@@ -161,6 +169,20 @@ internal sealed partial record WallpaperScene
                 if (!accepted) ReleaseTextures(checkpoint);
             }
         }
+
+        private WallpaperPixels StaticMip(string path, int mip)
+        {
+            try
+            {
+                return Texture(WallpaperScenePackage.Normalize(path), false, mip) ?? throw new InvalidDataException();
+            }
+            catch (Exception ex) when (IsDeclarationError(ex))
+            {
+                throw new InvalidDataException("Dialect TEX mip absent, invalid or outside the texture budget.", ex);
+            }
+        }
+
+        private bool _usesParallaxUniform;
 
         private WallpaperDialect? CompileDialect(WallpaperEffectIr effect, WallpaperDialect shader, int operation)
         {

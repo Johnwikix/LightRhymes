@@ -1,0 +1,303 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text.Json;
+
+namespace WinExSpectrumTest.Service;
+
+internal sealed partial record WallpaperScene
+{
+    private sealed partial class Loader
+    {
+        private readonly HashSet<(string? Name, int Index, WallpaperField Field)> _references = [];
+        private readonly HashSet<JsonElement> _alphaTargets = [];
+        private readonly HashSet<(JsonElement Owner, WallpaperField Field)> _trackTargets = [];
+        private static readonly WallpaperField[] TargetFields =
+            [WallpaperField.Visible, WallpaperField.Alpha, WallpaperField.Origin,
+             WallpaperField.Scale, WallpaperField.Angles, WallpaperField.Color];
+        private readonly HashSet<JsonElement> _effectTargets = [];
+        private readonly HashSet<(string? Name, int Index, string? Effect, int Slot)> _effectReferences = [];
+
+        // animate(target, 'property', ...) is a write even when the scene has
+        // no explicit assignment to the animated property. Reserve the same
+        // render slots as for ordinary assignments, without executing JS.
+        private void InspectTweenWrites(JsonElement owner, ReadOnlySpan<char> source, bool thisObjectIsLayer)
+        {
+            const string call = "engine.animate(";
+            bool materials = source.Contains("getMaterial(", StringComparison.Ordinal);
+            while (source.IndexOf(call, StringComparison.Ordinal) is int pos && pos >= 0)
+            {
+                source = source[(pos + call.Length)..];
+                var arguments = source[..Math.Min(648, source.Length)];
+                int comma = arguments.IndexOf(',');
+                if (comma is <= 0 or > 512 || !arguments[comma..].StartsWith(",'")) continue;
+                var target = arguments[..comma];
+                var literal = arguments[(comma + 2)..];
+                int end = literal.IndexOf('\'');
+                if (end is <= 0 or > 128) continue;
+                var key = literal[..end];
+                if (target is not "thisObject" || thisObjectIsLayer)
+                {
+                    if (key is "pointsize") _writesPointSize = true;
+                    if (key is "maxwidth") _writesMaxWidth = true;
+                }
+                if ((materials || target is "thisObject" && !thisObjectIsLayer) && _materialWrites.Count < 256)
+                    _materialWrites.Add(key.ToString());
+                if (Empty(owner) || target is not "thisLayer" && !(thisObjectIsLayer && target is "thisObject")) continue;
+                foreach (var field in LayerFields)
+                {
+                    if (!key.SequenceEqual(FieldName(field))) continue;
+                    _writes.Add((owner, field));
+                    _trackTargets.Add((owner, field));
+                    if (field == WallpaperField.Alpha) _alphaTargets.Add(owner);
+                    break;
+                }
+            }
+        }
+
+        private void InspectLayerTween(ReadOnlySpan<char> suffix, string? name, int index)
+        {
+            if (!suffix.StartsWith(",'") || _references.Count >= 512) return;
+            int end = suffix[2..Math.Min(131, suffix.Length)].IndexOf('\'');
+            if (end < 1) return;
+            foreach (var field in LayerFields)
+                if (suffix.Slice(2, end).SequenceEqual(FieldName(field)))
+                    _references.Add((name, index, field));
+        }
+
+        // Static hints only reserve otherwise omitted draw slots. Named layers
+        // and numeric IDs are resolved after the original order is registered.
+        private void InspectTargets(JsonElement owner, ReadOnlySpan<char> source, bool thisObjectIsLayer)
+        {
+            const string animate = "engine.animate(";
+            bool tweens = source.Contains(animate, StringComparison.Ordinal);
+            bool instance = source.Contains(".instance", StringComparison.Ordinal) ||
+                Text(owner, "particle").Length != 0 && source.Contains("thisObject", StringComparison.Ordinal);
+            if (!instance && !tweens && !source.Contains('=')) return;
+            int instanceKeys = 0;
+            if (instance)
+            {
+                // Scan a module's key hints only once. A computed selector is
+                // conservative, but a named target cannot inflate every pool.
+                bool all = source.Contains("enumerateLayers", StringComparison.Ordinal);
+                bool self = !Empty(owner) && Text(owner, "particle").Length != 0;
+                for (int i = 0; i < ParticleKeys.Length; i++)
+                {
+                    string key = ParticleKeys[i];
+                    if (!source.Contains(key, StringComparison.Ordinal)) continue;
+                    instanceKeys |= 1 << i;
+                    if (all || self) _instanceFields.Add((all ? default : owner, key));
+                }
+            }
+            bool effects = source.Contains("getEffect", StringComparison.Ordinal) &&
+                source.Contains("visible", StringComparison.Ordinal);
+            if (!Empty(owner))
+            {
+                foreach (var field in TargetFields)
+                {
+                    string key = FieldName(field);
+                    if (!Writes(source, "thisLayer", key) && !(thisObjectIsLayer && Writes(source, "thisObject", key)))
+                        continue;
+                    _trackTargets.Add((owner, field));
+                    if (field == WallpaperField.Visible) _visibilityTargets.Add(owner);
+                    if (field == WallpaperField.Alpha) _alphaTargets.Add(owner);
+                }
+                if (effects) InspectEffects(source, "thisLayer", owner);
+            }
+            var rest = source;
+            int aliases = 0;
+            while (_references.Count < 512)
+            {
+                int start = rest.IndexOf(".getLayer", StringComparison.Ordinal);
+                if (start < 0) return;
+                var prefix = rest[..start].TrimEnd();
+                rest = rest[(start + ".getLayer".Length)..].TrimStart();
+                if (rest.IsEmpty || rest[0] != '(') continue;
+                rest = rest[1..].TrimStart();
+                if (rest.IsEmpty) break;
+                string? name = null;
+                int index = -1;
+                if (rest[0] is '"' or '\'')
+                {
+                    char quote = rest[0];
+                    rest = rest[1..];
+                    int end = rest[..Math.Min(rest.Length, 257)].IndexOf(quote);
+                    if (end <= 0 || rest[..end].ContainsAny('\\', '\r', '\n')) continue;
+                    name = rest[..end].ToString();
+                    rest = rest[(end + 1)..].TrimStart();
+                }
+                else
+                {
+                    int length = 0;
+                    while (length < rest.Length && char.IsAsciiDigit(rest[length])) length++;
+                    if (instanceKeys != 0 && length == 0)
+                        for (int i = 0; i < ParticleKeys.Length; i++)
+                            if ((instanceKeys & 1 << i) != 0) _instanceFields.Add((default, ParticleKeys[i]));
+                    if (length is 0 or > 5 || !int.TryParse(rest[..length], NumberStyles.None,
+                        CultureInfo.InvariantCulture, out index)) continue;
+                    rest = rest[length..].TrimStart();
+                }
+                if (rest.IsEmpty || rest[0] != ')') continue;
+                rest = rest[1..].TrimStart();
+                if (instanceKeys != 0)
+                    for (int i = 0; i < ParticleKeys.Length && _instanceReferences.Count < 512; i++)
+                        if ((instanceKeys & 1 << i) != 0) _instanceReferences.Add((name, index, ParticleKeys[i]));
+                // A common pattern is "let target = thisScene.getLayer(...)".
+                // Bound the extra scans of the module to avoid quadratic work.
+                ReadOnlySpan<char> alias = default;
+                if (aliases < 16 && prefix.EndsWith("thisScene", StringComparison.Ordinal))
+                {
+                    var head = prefix[..^"thisScene".Length].TrimEnd();
+                    if (head.EndsWith("=") && !head.EndsWith("=="))
+                    {
+                        head = head[..^1].TrimEnd();
+                        int pos = head.Length;
+                        while (pos > 0 && IsIdentifier(head[pos - 1])) pos--;
+                        alias = head[pos..];
+                        aliases++;
+                    }
+                }
+                foreach (var field in TargetFields)
+                {
+                    if (_references.Count >= 512) break;
+                    string key = FieldName(field);
+                    if (Assignment(rest, key) || !alias.IsEmpty && Writes(rest, alias, key))
+                        _references.Add((name, index, field));
+                }
+                if (tweens && prefix.EndsWith("engine.animate(thisScene"))
+                    InspectLayerTween(rest, name, index);
+                if (tweens && !alias.IsEmpty)
+                {
+                    var uses = rest;
+                    while (uses.IndexOf(animate, StringComparison.Ordinal) is int call && call >= 0)
+                    {
+                        uses = uses[(call + animate.Length)..];
+                        if (uses.StartsWith(alias)) InspectLayerTween(uses[alias.Length..], name, index);
+                    }
+                }
+                if (effects)
+                {
+                    if (rest.StartsWith(".getEffect")) InspectEffects(rest, default, default, name, index);
+                    if (!alias.IsEmpty) InspectEffects(rest, alias, default, name, index);
+                }
+            }
+        }
+
+        // Reserve a switch only on the referenced layer. A variable selector
+        // can address any effect on it. Static selectors retain the original
+        // index even when earlier draws were folded or unsupported.
+        private void InspectEffects(ReadOnlySpan<char> source, ReadOnlySpan<char> owner,
+            JsonElement layer, string? name = null, int index = -1)
+        {
+            while (_effectReferences.Count < 512)
+            {
+                if (!owner.IsEmpty)
+                {
+                    int start = source.IndexOf(owner, StringComparison.Ordinal);
+                    if (start < 0) return;
+                    bool whole = start == 0 || !IsIdentifier(source[start - 1]);
+                    source = source[(start + owner.Length)..].TrimStart();
+                    if (!whole || !source.StartsWith(".getEffect(")) continue;
+                }
+                else if (!source.StartsWith(".getEffect(")) return;
+                source = source[".getEffect(".Length..].TrimStart();
+                int end = source[..Math.Min(260, source.Length)].IndexOf(')');
+                string? effect = null;
+                int slot = -1;
+                if (end > 0)
+                {
+                    var value = source[..end].Trim();
+                    if (value.Length >= 2 && value[0] is '"' or '\'' && value[^1] == value[0])
+                        effect = value[1..^1].ToString();
+                    else if (int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int id))
+                        slot = id;
+                    source = source[(end + 1)..];
+                }
+                if (!Empty(layer)) TargetEffect(layer, effect, slot);
+                else _effectReferences.Add((name, index, effect, slot));
+                if (owner.IsEmpty) return;
+            }
+        }
+
+        private void TargetEffect(JsonElement owner, string? name, int index)
+        {
+            var list = Field(owner, "effects");
+            if (list.ValueKind != JsonValueKind.Array || list.GetArrayLength() > 512) return;
+            if (name == null && index >= 0)
+            {
+                if (index < list.GetArrayLength()) _effectTargets.Add(list[index]);
+                return;
+            }
+            JsonElement fallback = default;
+            foreach (var candidate in list.EnumerateArray())
+            {
+                if (name == null) _effectTargets.Add(candidate);
+                else if (Text(candidate, "name") == name)
+                {
+                    _effectTargets.Add(candidate);
+                    return;
+                }
+                else if (Empty(fallback) && WallpaperScriptLayers.Id(candidate)?.ToString(CultureInfo.InvariantCulture) == name)
+                    fallback = candidate;
+            }
+            if (!Empty(fallback)) _effectTargets.Add(fallback);
+        }
+
+        private static bool IsIdentifier(char c) => char.IsAsciiLetterOrDigit(c) || c is '$' or '_';
+
+        private static bool Writes(ReadOnlySpan<char> source, ReadOnlySpan<char> target, string key)
+        {
+            while (source.IndexOf(target, StringComparison.Ordinal) is int i && i >= 0)
+            {
+                bool whole = i == 0 || !IsIdentifier(source[i - 1]);
+                source = source[(i + target.Length)..];
+                if (whole && Assignment(source, key)) return true;
+            }
+            return false;
+        }
+
+        private static bool Assignment(ReadOnlySpan<char> source, string key)
+        {
+            source = source.TrimStart();
+            if (source.IsEmpty || source[0] != '.') return false;
+            source = source[1..].TrimStart();
+            if (!source.StartsWith(key, StringComparison.Ordinal)) return false;
+            source = source[key.Length..].TrimStart();
+            return source.StartsWith("=") && !source.StartsWith("==") ||
+                source.Length > 1 && source[1] == '=' && source[0] is '+' or '-' or '*' or '/';
+        }
+
+        private void ResolveTargets()
+        {
+            if (_references.Count == 0 && _effectReferences.Count == 0 && _instanceReferences.Count == 0) return;
+            Dictionary<string, JsonElement> names = new(StringComparer.Ordinal);
+            for (int i = 0; _namedLayers.At(i) is { ValueKind: not JsonValueKind.Undefined } item; i++)
+                if (Text(item, "name") is { Length: > 0 } name) names.TryAdd(name, item);
+            JsonElement Resolve(string? name, int index)
+            {
+                if (name == null) return _namedLayers.At(index);
+                if (!names.TryGetValue(name, out var layer) &&
+                    int.TryParse(name, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int id) &&
+                    id.ToString(CultureInfo.InvariantCulture) == name)
+                    layer = _namedLayers.ById(id);
+                return layer;
+            }
+            foreach (var (name, index, effect, slot) in _effectReferences)
+                TargetEffect(Resolve(name, index), effect, slot);
+            foreach (var (name, index, key) in _instanceReferences)
+            {
+                var layer = Resolve(name, index);
+                if (Text(layer, "particle").Length != 0) _instanceFields.Add((layer, key));
+            }
+            foreach (var (name, index, field) in _references)
+            {
+                var layer = Resolve(name, index);
+                if (layer.ValueKind != JsonValueKind.Object) continue;
+                _writes.Add((layer, field));
+                _trackTargets.Add((layer, field));
+                if (field == WallpaperField.Visible) _visibilityTargets.Add(layer);
+                else if (field == WallpaperField.Alpha) _alphaTargets.Add(layer);
+            }
+        }
+    }
+}

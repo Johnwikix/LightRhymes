@@ -95,6 +95,7 @@ internal sealed partial class WallpaperScript
         // Compare combo labels while compiling. Runtime registers carry only numbers and vectors.
         private int UserSlot(string name)
         {
+            UserNames.Add(name);
             var property = Get(_defaults, name);
             if (Get(property, "type") is not { ValueKind: JsonValueKind.String } type ||
                 type.GetString() != "combo") return Slot(User(name));
@@ -200,6 +201,7 @@ internal sealed partial class WallpaperScript
                 if (Get(configured, "user") is { ValueKind: JsonValueKind.String } user &&
                     Get(_defaults, user.GetString()!) is { ValueKind: JsonValueKind.Object } linked)
                 {
+                    UserNames.Add(user.GetString()!);
                     // Orphaned links in older projects still carry the saved property
                     // value. Use it only when no corresponding definition exists.
                     if (!textOption)
@@ -305,7 +307,9 @@ internal sealed partial class WallpaperScript
                 Need(".");
                 if (!Match("hasOwnProperty")) return UserSlot(Name());
                 Need("(");
-                var property = Get(_defaults, ConstantString());
+                string key = ConstantString();
+                UserNames.Add(key);
+                var property = Get(_defaults, key);
                 Need(")");
                 return Number(property.ValueKind == JsonValueKind.Object ? 1 : 0);
             }

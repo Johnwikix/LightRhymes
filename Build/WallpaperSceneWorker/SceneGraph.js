@@ -1,0 +1,222 @@
+// Runtime scene order is independent of the immutable source array. Every live
+// replacement refers to one pre-admitted template. No script can ask for an IO.
+(function (data, layers, output, field, current, unsupported, destroy, particlePlayback, particleInstance) {
+    'use strict';
+    const originals = layers.slice();
+    const indices = new Map(originals.map((object, i) => [object, i]));
+    const dynamic = new Map(), pending = new Set(), configs = new WeakMap();
+    const templates = data.templates ?? [], assets = new Map();
+    const limit = data.limit ?? 0;
+    const IScene = Object.freeze({ BEFORE: 'before', AFTER: 'after' });
+    let nextId = -1, operations = 0;
+    const reject = () => { unsupported(256); return null; };
+    function resolve(arg) {
+        if (typeof arg === 'object') return layers.includes(arg) ? arg : null;
+        if (typeof arg === 'number') return layers[arg] ?? null;
+        return layers.find(l => l.name === arg) ?? layers.find(l => String(l.id) === arg) ?? null;
+    }
+    function canMove(layer) {
+        return dynamic.has(layer) || data.movable?.[indices.get(layer)];
+    }
+    function placement(index) {
+        if (index === undefined) return layers.length;
+        if (Number.isInteger(index)) return index < 0 ? layers.length : Math.min(index, layers.length);
+        if (index !== IScene.BEFORE && index !== IScene.AFTER) return -1;
+        const ref = layers.indexOf(current()?.layerObject);
+        if (ref < 0) return -1;
+        return ref + (index === IScene.AFTER ? 1 : 0);
+    }
+    function key(path) {
+        return typeof path === 'string' ? path.replace(/\\/g, '/').toLowerCase() : '';
+    }
+    function registerAsset(path) {
+        const name = key(path);
+        if (!name || !templates.some(t => key(t.key) === name)) return reject();
+        if (!assets.has(name)) {
+            const handle = Object.freeze({});
+            configs.set(handle, { asset: name });
+            assets.set(name, handle);
+        }
+        return assets.get(name);
+    }
+    function config(arg) {
+        const layer = resolve(arg);
+        if (!layer) return null;
+        const original = data.layers[indices.get(layer)];
+        const source = original ? original.fields : dynamic.get(layer).fields;
+        const options = {};
+        for (const [k, v] of Object.entries(source))
+            options[k] = Array.isArray(v) ? v.slice() : v?.copy?.() ?? v;
+        if (source.instanceoverride) options.instanceoverride = { ...source.instanceoverride };
+        options.name = original?.name ?? layer.name;
+        configs.set(options, original ? { source: original.id } : { template: dynamic.get(layer).template });
+        return options;
+    }
+    function getTemplate(options) {
+        const hint = configs.get(options);
+        if (hint?.template != null) return hint.template;
+        if (hint?.source != null) return templates.findIndex(t => t.source === hint.source);
+        const asset = typeof options === 'string' ? options : options?.image ?? options?.particle;
+        const path = hint?.asset ?? configs.get(asset)?.asset ?? key(asset);
+        if (path) return templates.findIndex(t => key(t.key) === path);
+        if (options === undefined || options?.color != null || options?.text != null) {
+            const kind = options?.text != null ? 2 : 1;
+            return templates.findIndex(t => t.source == null && t.kind === kind);
+        }
+        return -1;
+    }
+    function create(options, index) {
+        if (dynamic.size >= limit || ++operations > 512) return reject();
+        const position = placement(index);
+        if (position < 0) return reject();
+        if (indices.has(options) || dynamic.has(options)) options = config(options);
+        const template = getTemplate(options);
+        if (template < 0) return reject();
+        const def = templates[template];
+        const parameters = typeof options === 'object' && options ? options : {};
+        if (parameters.effects || parameters.particle && def.kind !== 3 || parameters.sound || parameters.model ||
+            parameters.parent || parameters.script || nextId < -2147483647) return reject();
+        const layer = {
+            name: String(parameters.name ?? '').slice(0, 256),
+            getParent() { return null; },
+            getEffect() { return null; },
+            getEffectCount() { return 0; },
+            getAnimation() { return null; }
+        };
+        Object.defineProperty(layer, 'id', { value: nextId-- });
+        if (def.kind === 0 || def.kind === 1) {
+            // Image and solid templates contain only preloaded pixels. A cloned
+            // atlas has no independent animation controller.
+            layer.getVideoTexture = () => null;
+            layer.getTextureAnimation = () => {
+                if (def.animatedTexture) unsupported(2);
+                return null;
+            };
+        }
+        const values = {
+            origin: [3, [0,0,0]], scale: [3, 1], angles: [3, 0], alpha: [1, 1],
+            color: [3, 1], size: [2, [def.width, def.height]], parallaxDepth: [2, 0],
+            alignment: [-1, 'center'], visible: [0, true], perspective: [0, false]
+        };
+        if (def.kind === 2) Object.assign(values, {
+            text: [-1, ''], pointsize: [1, 32], horizontalalign: [-1, 'center'], verticalalign: [-1, 'center'],
+            limitwidth: [0, false], maxwidth: [1, 0], limitrows: [0, false], maxrows: [1, 16], limituseellipsis: [0, false]
+        });
+        const fields = {};
+        for (const [k, [width, fallback]] of Object.entries(values)) {
+            const param = parameters[k];
+            field(layer, k, width, param?.value ?? param ?? fallback);
+            fields[k] = layer[k];
+        }
+        if (def.kind === 3) {
+            fields.instanceoverride = { ...(parameters.instanceoverride ?? parameters.instance ?? {}) };
+            const color = particleInstance(layer, fields.instanceoverride);
+            dynamic.set(layer, { template, fields, playback: particlePlayback(layer), color });
+        } else dynamic.set(layer, { template, fields });
+        layers.splice(position, 0, layer);
+        return layer;
+    }
+    const api = {
+        createLayer: create,
+        getInitialLayerConfig: config,
+        duplicateLayer(arg) {
+            const layer = resolve(arg);
+            if (!layer) return null;
+            return create(config(layer), layers.indexOf(layer) + 1);
+        },
+        sortLayer(arg, index) {
+            const layer = resolve(arg);
+            if (!layer || !Number.isInteger(index)) return false;
+            if (!canMove(layer) || ++operations > 512) { reject(); return false; }
+            layers.splice(layers.indexOf(layer), 1);
+            layers.splice(index < 0 ? layers.length : Math.min(index, layers.length), 0, layer);
+            return true;
+        },
+        destroyLayer(arg) {
+            const layer = resolve(arg);
+            if (!layer) return false;
+            if (!canMove(layer) || ++operations > 512) { reject(); return false; }
+            layers.splice(layers.indexOf(layer), 1);
+            pending.add(layer);
+            return true;
+        }
+    };
+    function publish(writeText) {
+        if (!data.movable) return;
+        const batch = Array.from(pending);
+        pending.clear();
+        for (const item of batch) {
+            destroy(item);
+            dynamic.delete(item);
+        }
+        const base = 8 + 7 * data.bindings.length;
+        output.fill(-1, base, base + originals.length);
+        let count = 0;
+        function xyz(i, vector) {
+            output[i] = vector.x;
+            output[i+1] = vector.y;
+            output[i+2] = vector.z;
+        }
+        for (let index = 0; index < layers.length; ++index) {
+            const layer = layers[index];
+            if (indices.has(layer)) { output[base + indices.get(layer)] = index; continue; }
+            const item = dynamic.get(layer);
+            if (!item.playback && (layer.angles.x !== 0 || layer.angles.y !== 0)) unsupported(256);
+            const i = base + originals.length + 32 * count++;
+            output[i] = item.template;
+            output[i+1] = index;
+            xyz(i+2, layer.origin);
+            xyz(i+5, layer.scale);
+            xyz(i+8, layer.angles);
+            output[i+11] = layer.size.x;
+            output[i+12] = layer.size.y;
+            xyz(i+13, layer.color);
+            const a = layer.alignment;
+            output[i+16] = a.includes('left') ? .5 : a.includes('right') ? -.5 : 0;
+            output[i+17] = a.includes('bottom') ? .5 : a.includes('top') ? -.5 : 0;
+            output[i+18] = layer.parallaxDepth.x;
+            output[i+19] = layer.parallaxDepth.y;
+            output[i+20] = Math.max(0, Math.min(1, layer.alpha));
+            output[i+21] = Number(layer.visible);
+            const label = templates[item.template].kind === 2;
+            let text = label ? layer.text : '';
+            if (!writeText(count - 1, text)) {
+                unsupported(32);
+                text = '';
+                output[i+21] = 0;
+            }
+            output[i+22] = text.length;
+            output.fill(0, i+23, i+27);
+            if (item.playback) {
+                // Protocol v5. Sprite dimensions and text are never consumed
+                // by this template kind; keep the same fixed 32-double stride.
+                const instance = layer.instance;
+                output[i+11] = instance.rate;
+                output[i+12] = instance.brightness;
+                output[i+16] = instance.alpha;
+                output[i+22] = instance.size;
+                output[i+23] = instance.count;
+                xyz(i+24, item.color());
+                xyz(i+27, item.playback());
+            }
+            else {
+                if (label) {
+                    // Text has its own alignment and em metrics. The v5 image
+                    // size and image anchor fields are unused for this kind.
+                    output[i+11] = layer.limitwidth ? Math.max(0, Math.min(32768, layer.maxwidth)) : 0;
+                    output[i+12] = layer.limitrows ? Math.max(1, Math.min(256, Math.trunc(layer.maxrows))) : 256;
+                    output[i+16] = Number(layer.limituseellipsis);
+                    output[i+17] = 0;
+                }
+                output[i+27] = layer.pointsize ?? 0;
+                output[i+28] = layer.horizontalalign === 'left' ? 0 : layer.horizontalalign === 'right' ? 1 : .5;
+                output[i+29] = layer.verticalalign === 'top' ? .5 : layer.verticalalign === 'bottom' ? -.5 : 0;
+            }
+            output[i+30] = -layer.id;
+            output[i+31] = Number(layer.perspective);
+        }
+        output[4] = count;
+        operations = 0;
+    }
+    return { api, IScene, publish, registerAsset, owns: o => indices.has(o) || dynamic.has(o) };
+})

@@ -1,0 +1,24 @@
+<Project>
+  <Target Name="PrepareWallpaperSceneWorker" BeforeTargets="AssignTargetPaths"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(UseWallpaperSceneWorker)' != 'false'">
+    <PropertyGroup>
+      <_SceneWorkerProject>$(MSBuildThisFileDirectory)..\Build\WallpaperSceneWorker</_SceneWorkerProject>
+      <_SceneWorkerRoot>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'SceneWorker'))</_SceneWorkerRoot>
+      <_SceneWorkerExe>$(_SceneWorkerRoot)\bin\WallpaperSceneWorker.exe</_SceneWorkerExe>
+    </PropertyGroup>
+    <Exec Command="&quot;$(MSBuildProgramFiles32)\Microsoft Visual Studio\Installer\vswhere.exe&quot; -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath" ConsoleToMSBuild="true">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_SceneWorkerVisualStudio" />
+    </Exec>
+    <Error Condition="'$(_SceneWorkerVisualStudio)' == ''" Text="Install Visual Studio with MSVC x64 build tools to build SceneScript." />
+    <Exec Command="&quot;$(_SceneWorkerVisualStudio)\MSBuild\Current\Bin\MSBuild.exe&quot; &quot;$(_SceneWorkerProject)\WallpaperSceneWorker.vcxproj&quot; /nologo /v:minimal /p:Platform=x64 /p:Configuration=Release /p:WallpaperSceneWorkerOutDir=&quot;$(_SceneWorkerRoot)\bin\\&quot; /p:WallpaperSceneWorkerIntDir=&quot;$(_SceneWorkerRoot)\obj\\&quot;" />
+    <GetFileHash Files="$(_SceneWorkerExe)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_WallpaperSceneWorkerFile" />
+    </GetFileHash>
+    <WriteLinesToFile File="$(_SceneWorkerRoot)\worker.sha256" Lines="@(_WallpaperSceneWorkerFile->'%(FileHash)')" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <EmbeddedResource Include="$(_SceneWorkerRoot)\worker.sha256" LogicalName="Spectrum.SceneWorker.Integrity" />
+      <Content Include="$(_SceneWorkerExe)" Link="SceneScript\WallpaperSceneWorker.exe" TargetPath="SceneScript\WallpaperSceneWorker.exe"
+               CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    </ItemGroup>
+  </Target>
+</Project>

@@ -2,6 +2,21 @@ namespace WinExSpectrumTest.Effects.Wallpapers;
 
 internal static class WallpaperShaderSource
 {
+    internal const string SkinVertex = """
+        cbuffer Layer : register(b0) { float4 rowX, rowY; };
+        StructuredBuffer<float4> corners : register(t4);
+        struct Vertex { float4 position : SV_Position; float2 uv : TEXCOORD0; };
+        Vertex SkinVS(uint id : SV_VertexID)
+        {
+            float4 corner = corners[id];
+            Vertex output;
+            output.uv = corner.zw;
+            float3 local = float3(corner.xy, 1);
+            output.position = float4(dot(rowX.xyz, local), dot(rowY.xyz, local), 0, 1);
+            return output;
+        }
+        """;
+
     internal const string Code = """
         cbuffer Layer : register(b0)
         {
@@ -440,6 +455,41 @@ internal static class WallpaperShaderSource
             return lerp(value / 12.92, pow((value + 0.055) / 1.055, 2.4), step(0.04045, value));
         }
 
+        // Passes 0/1 extract LDR/HDR bright areas, 2/3 resample the
+        // HDR pyramid, 4/5 blur along the LDR vertical/horizontal axes.
+        float4 BloomPS(Vertex input) : SV_Target
+        {
+            float2 uv = input.uv;
+            float2 texel = effect.yz;
+            if (effect.x >= 4)
+            {
+                float2 axis = effect.x == 4 ? float2(0, texel.y) : float2(texel.x, 0);
+                // Bilinear sample pairs approximate a nine-tap Gaussian.
+                float3 blurred = image.SampleLevel(linearClamp, uv, 0).rgb * 0.227027;
+                blurred += 0.316216 * (image.SampleLevel(linearClamp, uv + axis * 1.384615, 0).rgb
+                    + image.SampleLevel(linearClamp, uv - axis * 1.384615, 0).rgb);
+                blurred += 0.070270 * (image.SampleLevel(linearClamp, uv + axis * 3.230769, 0).rgb
+                    + image.SampleLevel(linearClamp, uv - axis * 3.230769, 0).rgb);
+                return float4(blurred, 0);
+            }
+            float2 d = texel * (effect.x == 0 ? 1 : 0.5);
+            float3 value = 0.25 * (image.SampleLevel(linearClamp, uv + d, 0).rgb
+                + image.SampleLevel(linearClamp, uv - d, 0).rgb
+                + image.SampleLevel(linearClamp, uv + float2(d.x, -d.y), 0).rgb
+                + image.SampleLevel(linearClamp, uv + float2(-d.x, d.y), 0).rgb);
+            if (effect.x >= 2) return float4(min(value * effect.w, 8192), 0);
+            value = clamp(value, 0, 16);
+            if (effect.x == 0)
+                value = lerp(12.92 * value, 1.055 * pow(value, 1.0 / 2.4) - 0.055, step(0.0031308, value));
+            float peak = max(value.x, max(value.y, value.z));
+            float excess = peak - motion.y;
+            float knee = clamp(excess + motion.z, 0, 2 * motion.z);
+            float soft = knee * knee / (4 * motion.z + 1e-5);
+            float weight = effect.x == 0 ? saturate(excess) : max(soft, excess) / max(peak, 1e-5);
+            float3 glow = value * weight * motion.x * tint.rgb;
+            return float4(effect.x == 0 ? SrgbToLinear(saturate(glow)) : glow, 0);
+        }
+
         struct ParticleInstance
         {
             float4 x, y; // affine rows xyz, opacity and atlas blend in w
@@ -529,6 +579,14 @@ internal static class WallpaperShaderSource
         }
 
         float4 ParticlePS(ParticleVertex input) : SV_Target { return ParticleColor(input, false); }
+        float4 DistanceSpritePS(ParticleVertex input) : SV_Target
+        {
+            float distance = image.Sample(linearClamp, input.uv).r;
+            float2 edge = input.tangents.xy;
+            float coverage = edge.y <= edge.x ? step(edge.x, distance) : smoothstep(edge.x, edge.y, distance);
+            float weight = saturate(coverage * input.weights.x);
+            return float4(SrgbToLinear(saturate(input.color.rgb)) * weight, weight);
+        }
         float4 RefractPS(ParticleVertex input) : SV_Target { return ParticleColor(input, true); }
 
         struct RopeVertex

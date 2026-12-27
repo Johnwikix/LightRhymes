@@ -19,10 +19,14 @@ internal sealed partial class WallpaperDialectReader
     private readonly int[] _width = new int[MaxTemporaryNodes];
     private readonly bool[] _varying = new bool[MaxTemporaryNodes];
     private readonly List<Vector4> _constants = [];
+    internal readonly List<(int Slot, int Width, string Key, JsonElement Value)> Parameters = [];
+    private readonly HashSet<int> _dynamicSlots = [];
+    internal Func<string, bool>? IsScriptTarget { get; init; }
     private readonly Dictionary<string, int> _slots = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _parameters = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (int Size, JsonElement Annotation)> _uniforms = new(StringComparer.Ordinal);
     private int _samplers, _resolutions;
+    private readonly int[] _levels = new int[10];
     internal bool MissingPointerState { get; private set; }
 
     private int Emit(Inst command, int simplifications = 0)
@@ -30,11 +34,37 @@ internal sealed partial class WallpaperDialectReader
         if (_ids.TryGetValue(command, out int found)) return found;
         int id = _code.Count;
         Require(id < _width.Length, "operator budget");
-        try { _width[id] = WallpaperDialectHlsl.Check(command, _width.AsSpan(0, id), _constants.Count, 15); }
+        // Logical sampler numbers exist only inside this reader. The worker
+        // must still reject any nonphysical index at its trust boundary.
+        var physical = command;
+        if (command.Op is Op.Sample or Op.Resolution)
+        {
+            Require((uint)command.Index < 10, "logical texture index");
+            physical = command with { Index = 0 };
+        }
+        try { _width[id] = WallpaperDialectHlsl.Check(physical, _width.AsSpan(0, id), _constants.Count, 15); }
         catch (InvalidDataException) { Require(false, "incompatible expression types"); }
         // Remove redundant vector reconstruction caused by partial writes.
         // This never simplifies arithmetic, so NaNs and zero divisors are not
         // silently folded away.
+        if (command.Op == Op.Construct && simplifications < 12 && _code[command.A].Op == Op.Swizzle)
+        {
+            // Adjacent slices of the same register can be gathered directly,
+            // even with repeated or out-of-order channels. No float arithmetic
+            // moves across a texture read, condition or rounding boundary.
+            int input = _code[command.A].A, mask = 0, width = 0;
+            ReadOnlySpan<int> parts = [command.A, command.B, command.C, command.D];
+            foreach (int part in parts)
+            {
+                if (part < 0) break;
+                var node = _code[part];
+                if (node.Op != Op.Swizzle || node.A != input) break;
+                mask |= (node.Index & 255) << (width * 2);
+                width += _width[part];
+            }
+            if (width == _width[id])
+                return Emit(new(Op.Swizzle, input, Index: (width << 8) | mask), simplifications + 1);
+        }
         if (command.Op == Op.Swizzle && simplifications < 12)
         {
             var source = _code[command.A];
@@ -138,7 +168,7 @@ internal sealed partial class WallpaperDialectReader
     {
         slot = -1;
         if (!text.StartsWith("g_Texture", StringComparison.Ordinal) || text.Length != 10 + suffix.Length ||
-            !text.EndsWith(suffix, StringComparison.Ordinal) || text[9] is < '0' or > '3') return false;
+            !text.EndsWith(suffix, StringComparison.Ordinal) || text[9] is < '0' or > '9') return false;
         slot = text[9] - '0';
         return true;
     }
@@ -150,6 +180,7 @@ internal sealed partial class WallpaperDialectReader
         if (name == "g_Time" && size == 1) return Emit(new(Op.Time));
         if (name == "g_Frametime" && size == 1) return Emit(new(Op.FrameTime));
         if (name == "g_PointerPosition" && size == 2) return Emit(new(Op.Pointer));
+        if (name == "g_ParallaxPosition" && size == 2) return Emit(new(Op.Parallax));
         if (name == "g_PointerPositionLast" && size == 2) return Emit(new(Op.PreviousPointer));
         if (name == "g_PointerState" && size == 4)
         {
@@ -168,6 +199,7 @@ internal sealed partial class WallpaperDialectReader
         Require(key is { Length: > 0 and <= 128 } && _constants.Count < WallpaperDialectHlsl.MaxConstants, "unbound uniform");
         var data = _constant(key!);
         if (data.ValueKind == JsonValueKind.Undefined) data = Property(meta, "default");
+        var property = data;
         if (data.ValueKind == JsonValueKind.Object) data = Property(data, "value");
         Vector4 value = default;
         if (size == 1 && data.ValueKind == JsonValueKind.Number) value.X = data.GetSingle();
@@ -184,7 +216,11 @@ internal sealed partial class WallpaperDialectReader
             }
         }
         for (int i = 0; i < size; i++) Require(Math.Abs(value[i]) <= 1e8f, "material range");
+        int location = _constants.Count;
         _constants.Add(value);
+        Parameters.Add((location, size, key!, property));
+        if (IsScriptTarget?.Invoke(key!) == true || Property(property, "script").ValueKind == JsonValueKind.String ||
+            Property(property, "animation").ValueKind == JsonValueKind.Object) _dynamicSlots.Add(location);
         int result = Emit(new(Op.Constant, Index: _constants.Count - 1));
         if (size < 4) result = Vector(size, [result]);
         _parameters[name] = result;
@@ -223,7 +259,11 @@ internal sealed partial class WallpaperDialectReader
         else if (name is "+" or "-" or "!")
         {
             left = Expression(out integer, 8);
-            if (name == "-" && integer) left = Num(-_code[left].Value);
+            if (name == "-" && integer)
+            {
+                Require(_code[left].Op == Op.Literal, "dynamic integer negation");
+                left = Num(-_code[left].Value);
+            }
             else if (name != "+") left = Emit(new(name == "-" ? Op.Negative : Op.Not, left));
         }
         else if (float.TryParse(name.AsSpan().TrimEnd('f'), NumberStyles.Float, CultureInfo.InvariantCulture, out float f))
@@ -234,8 +274,10 @@ internal sealed partial class WallpaperDialectReader
             left = Num(f);
         }
         else if (Match("(")) left = Call(name, out integer);
+        else if (SpectrumOf(name, out var spectrum)) left = SpectrumValue(spectrum);
         else if (_vars.TryGetValue(Element(name), out var v))
         {
+            Require(v.IndexBound == 0, "index-only variable in arithmetic");
             int valid = (1 << v.Width) - 1;
             if (Match("."))
             {
@@ -288,13 +330,14 @@ internal sealed partial class WallpaperDialectReader
             Require(op != Op.Fmod || integer, "integer remainder requires integral operands");
             if (integer)
             {
+                Require(_code[left].Op == Op.Literal && _code[right].Op == Op.Literal, "dynamic integer arithmetic");
                 long a = (long)_code[left].Value, b = (long)_code[right].Value;
                 Require(op is not (Op.Divide or Op.Fmod) || b != 0, "zero integer divisor");
                 long folded = op switch { Op.Add => a + b, Op.Subtract => a - b, Op.Multiply => a * b, Op.Fmod => a % b, _ => a / b };
                 Require(folded is >= -16777216 and <= 16777216, "integer range");
                 left = Num(folded);
             }
-            else left = Emit(new(op, left, right));
+            else left = Binary(op, left, right);
         }
         if (minimum == 0 && Match("?"))
         {
@@ -309,28 +352,135 @@ internal sealed partial class WallpaperDialectReader
         return left;
     }
 
+    // HLSL promotes a scalar boolean mask to exactly zero or one for
+    // multiplication. Keep the SSA representation explicitly typed.
+    private int Binary(Op op, int left, int right)
+    {
+        // HLSL arithmetic on two vectors truncates the larger operand
+        // to matching leading lanes. A scalar still broadcasts normally.
+        if (op is Op.Add or Op.Subtract or Op.Multiply or Op.Divide &&
+            _width[left] is > 1 and < 5 && _width[right] is > 1 and < 5 && _width[left] != _width[right])
+        {
+            int common = Math.Min(_width[left], _width[right]);
+            left = Vector(common, [left]);
+            right = Vector(common, [right]);
+        }
+        if (op == Op.Multiply && _width[left] != _width[right])
+        {
+            if (_width[left] == WallpaperDialectHlsl.Boolean)
+                left = Emit(new(Op.Select, left, Num(1), Num(0)));
+            if (_width[right] == WallpaperDialectHlsl.Boolean)
+                right = Emit(new(Op.Select, right, Num(1), Num(0)));
+        }
+        return Emit(new(op, left, right));
+    }
+
+    // Missing UV components cannot influence a sample of a verified constant
+    // map. Resolve the actual project override before the default, and accept
+    // only bounded, uncropped CPU pixels. Never apply this to graph inputs.
+    private bool ConstantSample(int slot)
+    {
+        if ((_inputMask & (1 << slot)) != 0 || slot == 1 && _layerBound ||
+            _at + 3 >= _tokens.Count || _tokens[_at + 1].Text != "." || _tokens[_at + 3].Text != ")" ||
+            !_links.TryGetValue(Peek, out var producer) || !_vars.TryGetValue(Peek, out var variable) ||
+            variable != (producer with { ReadOnly = true }))
+            return false;
+        int mask = Mask(_tokens[_at + 2].Text, producer.Width, false);
+        if ((mask >> 8) != 2) return false;
+        int required = (1 << (mask & 3)) | (1 << ((mask >> 2) & 3));
+        if ((producer.Defined & required) == required) return false;
+        if (_constantImages[slot] == null)
+        {
+            string? key = _textures[slot] ?? _defaultsBySlot[slot];
+            _constantImages[slot] = key != null && _texture!(key) is
+                { Encoded: false, BlockCompressed: false, Atlas: null, Stream: null, Channels: 4,
+                  X: 0, Y: 0, Data.Length: >= 4 and <= 262144 } p &&
+                p.StoredWidth == p.Width && p.StoredHeight == p.Height &&
+                (long)p.Width * p.Height * 4 == p.Data.Length &&
+                !System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(p.Data.AsSpan())
+                    .ContainsAnyExcept(BitConverter.ToUInt32(p.Data));
+        }
+        if (_constantImages[slot] != true) return false;
+        Take();
+        Take();
+        Take();
+        return true;
+    }
+
+    // Samples share a single SRV per logical slot. Check before instruction
+    // interning so identical coordinates cannot hide a second level.
+    private void RegisterSample(int slot, int mip = 0)
+    {
+        int bit = 1 << slot;
+        Require((_samplers & bit) == 0 || _levels[slot] == mip, "mixed texture levels");
+        if (mip > 0)
+            Require((_inputMask & bit) == 0 && (slot != 1 || !_layerBound) && _textures[slot] != null,
+                "explicit mip requires a static material texture");
+        _samplers |= bit;
+        _levels[slot] = mip;
+    }
+
     private int Call(string name, out bool integer)
     {
         integer = false;
+        if (_blending && name == "BlendOpacity")
+        {
+            int source = Expression();
+            Eat(",");
+            int overlay = Expression();
+            Eat(",");
+            Eat("BlendLinearDodge");
+            Eat(",");
+            int opacity = Expression();
+            Eat(")");
+            Require(_width[source] == 3 && _width[overlay] is 1 or 3 && _width[opacity] == 1, "blend arguments");
+            int result = Emit(new(Op.Min, Emit(new(Op.Add, source, overlay)), Num(1)));
+            return Emit(new(Op.Mix, source, result, opacity));
+        }
         if (name is "texSample2D" or "texture2D" or "texSample2DLod")
         {
             Require(!_vertex && _slots.ContainsKey(Peek), "sampler binding");
             int slot = _slots[Take()];
             Eat(",");
-            int uv = Expression();
+            int uv = ConstantSample(slot) ? Vector(2, [Num(.5f)]) : Expression();
+            int mip = 0;
             if (name == "texSample2DLod")
             {
                 Eat(",");
-                Require(Literal(Expression(), 0), "only the base texture level");
+                int lod = Expression();
+                var level = _code[lod];
+                float value = level.Op == Op.Literal ? level.Value : float.NaN;
+                if (level.Op == Op.Negative && _code[level.A].Op == Op.Literal) value = -_code[level.A].Value;
+                if (level.Op == Op.Swizzle && _width[lod] == 1 && _code[level.A].Op == Op.Constant)
+                {
+                    int index = _code[level.A].Index;
+                    if (!_dynamicSlots.Contains(index)) value = _constants[index][level.Index & 3];
+                }
+                Require(float.IsFinite(value) && (value <= 0 || value <= 14 && value == MathF.Truncate(value)),
+                    "texture LOD must resolve to the base level or a static integer");
+                if (value > 0) mip = (int)value;
             }
             Eat(")");
-            _samplers |= 1 << slot;
+            RegisterSample(slot, mip);
             return Emit(new(Op.Sample, uv, Index: slot));
         }
         if (name == "mul")
         {
             int p = Expression();
             Eat(",");
+            if (_directions.Contains(Peek))
+            {
+                Require(_vertex && _calling.Count == 0 && !_vars.ContainsKey(Peek) &&
+                    _width[p] == 3 && Literal(Part(p, 2), 0), "projected direction");
+                Take();
+                Eat(")");
+                Eat(".");
+                Eat("xy");
+                // w = 0 excludes the translation from the inverse affine map.
+                // Only XY is defined for the scene's planar geometry.
+                int clip = Vector(4, [p, Num(0)]);
+                return Vector(2, [Emit(new(Op.ProjectLayer, clip))]);
+            }
             if (_matrices.TryGetValue(Peek, out var rows))
             {
                 Take();
@@ -341,12 +491,15 @@ internal sealed partial class WallpaperDialectReader
             Eat("g_EffectTextureProjectionMatrixInverse");
             Eat(")");
             var position = _code[p];
-            Require(_uniformTypes.ContainsKey("g_EffectTextureProjectionMatrixInverse") &&
+            Require(_uniformTypes.TryGetValue("g_EffectTextureProjectionMatrixInverse", out string? matrixType) &&
+                matrixType == "mat4" &&
                 position.Op == Op.Construct && position.D < 0 && position.C >= 0 &&
                 Literal(position.B, 0) && Literal(position.C, 1), "unsupported projective transform");
             return Emit(new(Op.ProjectLayer, p));
         }
         Span<int> args = stackalloc int[4];
+        Span<Spectrum> channels = stackalloc Spectrum[4];
+        _functions.TryGetValue(name, out var fn);
         int count = 0;
         bool integral = true;
         if (!Match(")"))
@@ -354,14 +507,23 @@ internal sealed partial class WallpaperDialectReader
             do
             {
                 Require(count < args.Length, "argument count");
-                args[count++] = Expression(out bool inputInteger);
-                integral &= inputInteger;
+                if (fn != null && count < fn.Parameters.Count && fn.Parameters[count].Count > 0)
+                {
+                    Require(SpectrumOf(Take(), out channels[count]), "expected spectrum argument");
+                    count++;
+                }
+                else
+                {
+                    args[count++] = Expression(out bool inputInteger);
+                    integral &= inputInteger;
+                }
             } while (Match(","));
             Eat(")");
         }
-        if (_functions.TryGetValue(name, out var fn)) return Inline(fn, args[..count]);
+        if (fn != null) return Inline(fn, args[..count], channels);
         if (integral && count > 0 && name is "min" or "max" or "abs" or "sign" or "clamp")
         {
+            for (int i = 0; i < count; i++) Require(_code[args[i]].Op == Op.Literal, "dynamic integer intrinsic");
             int a = (int)_code[args[0]].Value;
             int b = count > 1 ? (int)_code[args[1]].Value : 0;
             int c = count > 2 ? (int)_code[args[2]].Value : 0;
@@ -382,19 +544,19 @@ internal sealed partial class WallpaperDialectReader
         if (library >= 0) return library;
         if (_blending && name == "ApplyBlending" && count == 4)
             return Blend(args[0], args[1], args[2], args[3]);
+        if (_blending && count == 1 && name is "RGBToHSL" or "HSLToRGB")
+            return Emit(new(name == "RGBToHSL" ? Op.RgbToHsl : Op.HslToRgb, args[0]));
+        if (_common && count == 1 && name is "rgb2hsv" or "hsv2rgb")
+            return Emit(new(name == "rgb2hsv" ? Op.RgbToHsv : Op.HsvToRgb, args[0]));
         if (_common && name == "greyscale")
         {
             Require(count == 1 && _width[args[0]] == 3, "greyscale arguments");
             return Emit(new(Op.Dot, args[0], Vector(3, [Num(.11f), Num(.59f), Num(.3f)])));
         }
-        if (_common && name == "rotateVec2")
+        if (_common && name == "rotateVec2" || _blur && name == "blurRotateVec2")
         {
             Require(count == 2 && _width[args[0]] == 2 && _width[args[1]] == 1, "rotation arguments");
-            int x = Part(args[0], 0), y = Part(args[0], 1);
-            int sine = Emit(new(Op.Sin, args[1])), cosine = Emit(new(Op.Cos, args[1]));
-            int horizontal = Emit(new(Op.Subtract, Emit(new(Op.Multiply, x, cosine)), Emit(new(Op.Multiply, y, sine))));
-            int vertical = Emit(new(Op.Add, Emit(new(Op.Multiply, x, sine)), Emit(new(Op.Multiply, y, cosine))));
-            return Vector(2, [horizontal, vertical]);
+            return Rotate(args[0], args[1]);
         }
         int width = Size(name);
         if (width is >= 1 and <= 4) return Vector(width, args[..count]);

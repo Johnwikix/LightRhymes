@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.IO;
 
 namespace WinExSpectrumTest.Service;
 
@@ -7,16 +8,62 @@ internal sealed partial class WallpaperScript
 {
     internal readonly partial record struct Value
     {
-        // Negative sizes are bounded inline strings. Six ASCII bytes fit exactly in each
-        // existing register component, so clocks need neither a heap string nor a pool.
+        // Keep short ASCII values inline for the local interpreter. Wider values
+        // reference the frame's bounded storage or an immutable loader preview.
         internal const int TextLimit = 24;
+        internal const int WireLimit = 256;
+        private readonly char[]? _wide;
+        private readonly int _offset;
+
+        private Value(char[] characters, int offset, int count) : this(0, Size: -1 - count)
+        {
+            _wide = characters;
+            _offset = offset;
+        }
+
+        internal static Value Preview(ReadOnlySpan<char> source)
+        {
+            if (source.Length > WireLimit || !WellFormed(source)) return Invalid;
+            var inline = Text(source);
+            return inline.Valid ? inline : new(source.ToArray(), 0, source.Length);
+        }
+
+        internal static Value FromWire(char[] storage, int slot, int count)
+        {
+            if ((uint)count > WireLimit || (uint)slot >= storage.Length / WireLimit)
+                throw new InvalidDataException();
+            int offset = slot * WireLimit;
+            var source = storage.AsSpan(offset, count);
+            if (!WellFormed(source)) throw new InvalidDataException();
+            var inline = Text(source);
+            return inline.Valid ? inline : new(storage, offset, count);
+        }
+
+        private static bool WellFormed(ReadOnlySpan<char> text)
+        {
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (char.IsControl(c) && c is not ('\n' or '\r' or '\t')) return false;
+                if (!char.IsSurrogate(c)) continue;
+                if (++i == text.Length || !char.IsSurrogatePair(c, text[i])) return false;
+            }
+            return true;
+        }
         internal int TextLength => Size < 0 ? -1 - Size : 0;
 
         internal char Character(int index)
         {
             if ((uint)index >= TextLength) return '\0';
+            if (_wide != null) return _wide[_offset + index];
             double word = index switch { < 6 => X, < 12 => Y, < 18 => Z, _ => W };
             return (char)((ulong)word >> ((index % 6) * 8) & 255);
+        }
+
+        internal void CopyCharacters(Span<char> destination)
+        {
+            if (_wide != null) _wide.AsSpan(_offset, TextLength).CopyTo(destination);
+            else for (int i = 0; i < TextLength; i++) destination[i] = Character(i);
         }
 
         internal static Value Text(ReadOnlySpan<char> text)
@@ -66,7 +113,7 @@ internal sealed partial class WallpaperScript
 
         internal Value Slice(Value start, Value end)
         {
-            if (Size >= 0 || start.Size != 1 || end.Size != 1 || !start.Valid || !end.Valid) return Invalid;
+            if (Size >= 0 || _wide != null || start.Size != 1 || end.Size != 1 || !start.Valid || !end.Valid) return Invalid;
             static int Position(double x, int length)
             {
                 int i = (int)Math.Clamp(x, -length, length);

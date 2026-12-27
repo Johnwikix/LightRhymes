@@ -2700,6 +2700,83 @@
                                 </StackPanel>
                             </controls:SettingsExpander.ItemsFooter>
                         </controls:SettingsExpander>
+                        <controls:SettingsExpander x:Uid="VideoProperties" IsExpanded="False"
+                            Visibility="{x:Bind ViewModel.HasWallpaperProperties, Mode=OneWay}">
+                            <controls:SettingsExpander.Resources>
+                                <DataTemplate x:Key="SceneToggle" x:DataType="vm:WallpaperPropertyEditor">
+                                    <controls:SettingsCard Header="{x:Bind Label}">
+                                        <ToggleSwitch AutomationProperties.Name="{x:Bind Label}" IsOn="{x:Bind IsOn, Mode=TwoWay}" />
+                                    </controls:SettingsCard>
+                                </DataTemplate>
+                                <DataTemplate x:Key="SceneSlider" x:DataType="vm:WallpaperPropertyEditor">
+                                    <controls:SettingsCard Header="{x:Bind Label}" Description="{x:Bind Range}">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="8">
+                                            <Slider Width="140" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind Label}"
+                                                Minimum="0" Maximum="1" SmallChange="{x:Bind SliderStep}" LargeChange="0.1" IsThumbToolTipEnabled="False"
+                                                StepFrequency="{x:Bind SliderStep}" Value="{x:Bind Fraction, Mode=TwoWay}" />
+                                            <TextBox Width="112" MaxLength="40" InputScope="Number" AutomationProperties.Name="{x:Bind Label}"
+                                                Text="{x:Bind NumberText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                LostFocus="OnSceneNumberLostFocus" />
+                                        </StackPanel>
+                                    </controls:SettingsCard>
+                                </DataTemplate>
+                                <DataTemplate x:Key="SceneChoice" x:DataType="vm:WallpaperPropertyEditor">
+                                    <controls:SettingsCard Header="{x:Bind Label}">
+                                        <ComboBox Width="200" AutomationProperties.Name="{x:Bind Label}"
+                                            ItemsSource="{x:Bind Options}" SelectedIndex="{x:Bind SelectedIndex, Mode=TwoWay}" />
+                                    </controls:SettingsCard>
+                                </DataTemplate>
+                                <DataTemplate x:Key="SceneColor" x:DataType="vm:WallpaperPropertyEditor">
+                                    <controls:SettingsCard Header="{x:Bind Label}">
+                                        <Button AutomationProperties.Name="{x:Bind Label}">
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <Rectangle Width="18" Height="18" RadiusX="3" RadiusY="3">
+                                                    <Rectangle.Fill>
+                                                        <SolidColorBrush Color="{x:Bind SelectedColor, Mode=OneWay}" />
+                                                    </Rectangle.Fill>
+                                                </Rectangle>
+                                                <TextBlock Text="{x:Bind ColorLabel, Mode=OneWay}" />
+                                            </StackPanel>
+                                            <Button.Flyout>
+                                                <Flyout>
+                                                    <ColorPicker AutomationProperties.Name="{x:Bind Label}"
+                                                        IsAlphaEnabled="False" Color="{x:Bind SelectedColor, Mode=TwoWay}" />
+                                                </Flyout>
+                                            </Button.Flyout>
+                                        </Button>
+                                    </controls:SettingsCard>
+                                </DataTemplate>
+                                <DataTemplate x:Key="SceneText" x:DataType="vm:WallpaperPropertyEditor">
+                                    <controls:SettingsCard Header="{x:Bind Label}">
+                                        <TextBox Width="220" AutomationProperties.Name="{x:Bind Label}" MaxLength="{x:Bind TextLimit}"
+                                            Text="{x:Bind Text, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                    </controls:SettingsCard>
+                                </DataTemplate>
+                                <vm:WallpaperPropertySelector x:Key="ScenePropertySelector" Toggle="{StaticResource SceneToggle}"
+                                    Slider="{StaticResource SceneSlider}" Choice="{StaticResource SceneChoice}"
+                                    Color="{StaticResource SceneColor}" Text="{StaticResource SceneText}" />
+                            </controls:SettingsExpander.Resources>
+                            <Button x:Uid="VideoResetProperties" Click="ResetWallpaperProperties"
+                                IsEnabled="{x:Bind ViewModel.CanResetWallpaperProperties, Mode=OneWay}" />
+                            <controls:SettingsExpander.ItemsFooter>
+                                <ListView ItemsSource="{x:Bind ViewModel.VisibleProperties, Mode=OneWay}" MaxHeight="410"
+                                    ItemTemplateSelector="{StaticResource ScenePropertySelector}" SelectionMode="None"
+                                    ScrollViewer.VerticalScrollMode="Enabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                    ScrollViewer.IsVerticalScrollChainingEnabled="True">
+                                    <ListView.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <ItemsStackPanel Background="Transparent" PointerWheelChanged="OnGalleryWheel" />
+                                        </ItemsPanelTemplate>
+                                    </ListView.ItemsPanel>
+                                    <ListView.ItemContainerStyle>
+                                        <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                            <Setter Property="Padding" Value="0" />
+                                        </Style>
+                                    </ListView.ItemContainerStyle>
+                                </ListView>
+                            </controls:SettingsExpander.ItemsFooter>
+                        </controls:SettingsExpander>
                         <controls:SettingsExpander x:Uid="VideoPlayback" IsExpanded="False">
                             <controls:SettingsExpander.Items>
                                 <controls:SettingsCard x:Uid="VideoFit">

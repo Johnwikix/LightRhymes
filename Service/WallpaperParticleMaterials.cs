@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Numerics;
+using System.Text;
 using System.Text.Json;
 
 namespace WinExSpectrumTest.Service;
@@ -10,12 +12,12 @@ internal sealed partial record WallpaperScene
     private sealed partial class Loader
     {
         private readonly Dictionary<string, WallpaperParticleMap> _particleChannels = new(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<string, (WallpaperPixels? Pixels, int Format)> _normalMaps = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, (WallpaperPixels? Pixels, int Format)> _straightMaps = new(StringComparer.OrdinalIgnoreCase);
         private int _remainingParticleTextures = 64;
 
         private readonly record struct ParticleMaterial(WallpaperPixels Pixels, WallpaperParticleMap Map,
             bool Additive, float Brightness, bool DepthTest, bool DepthWrite, bool Refract, float Amount,
-            WallpaperPixels? Normal, int NormalFormat, bool CullBack);
+            WallpaperPixels? Normal, int NormalFormat, bool CullBack, ParticlePalette? Palette = null);
 
         private ParticleMaterial ReadParticleMaterial(string name)
         {
@@ -25,6 +27,8 @@ internal sealed partial record WallpaperScene
                 throw new NotSupportedException();
             var pass = passes[0];
             var blend = Text(pass, "blending");
+            if (Number(Field(Field(pass, "combos"), "USERCOLORBLEND")) == 1)
+                return ReadPaletteMaterial(pass, blend);
             if (Text(pass, "shader") != "genericparticle" || blend is not ("additive" or "translucent") ||
                 Text(pass, "cullmode") is not ("" or "nocull" or "normal") ||
                 Text(pass, "depthtest") is not ("disabled" or "enabled") ||
@@ -61,37 +65,119 @@ internal sealed partial record WallpaperScene
                 !Empty(textures[1]))
             {
                 if (textures[1].ValueKind != JsonValueKind.String) throw new InvalidDataException();
-                (normal, format) = ReadNormal(WallpaperScenePackage.Normalize(textures[1].GetString()!));
+                (normal, format) = ReadStraightMap(WallpaperScenePackage.Normalize(textures[1].GetString()!));
+                if (format == 9) throw new NotSupportedException();
             }
             return new(pixels, _particleChannels[path], blend == "additive", brightness,
                 Text(pass, "depthtest") == "enabled", Text(pass, "depthwrite") == "enabled",
                 refract, amount, normal, format, Text(pass, "cullmode") == "normal");
         }
 
-        // Albedo and normals may refer to the same file. The latter must keep straight
-        // RGB channels, so neither the premultiplied cache nor trimmed UVs are reusable.
-        private (WallpaperPixels, int) ReadNormal(string key)
+        // Older sprite materials use a red-channel distance map and two user
+        // colours. Match the declared interface, never a project or shader path.
+        private ParticleMaterial ReadPaletteMaterial(JsonElement pass, string blend)
         {
-            if (_normalMaps.TryGetValue(key, out var cached))
+            var combos = Field(pass, "combos");
+            var textures = Field(pass, "textures");
+            var users = Field(pass, "usershadervalues");
+            if (blend != "additive" || Text(pass, "cullmode") != "nocull" ||
+                !Empty(Field(pass, "depthtest")) && Text(pass, "depthtest") != "disabled" ||
+                Text(pass, "depthwrite") != "disabled" || !Empty(Field(pass, "constantshadervalues")) ||
+                textures.ValueKind != JsonValueKind.Array || textures.GetArrayLength() != 1 ||
+                textures[0].ValueKind != JsonValueKind.String || users.ValueKind != JsonValueKind.Object)
+                throw new NotSupportedException();
+            foreach (var option in combos.EnumerateObject())
+                if (option.Name is not ("USERCOLORBLEND" or "WORLDBLUR") || Number(option.Value, -1) is not (0 or 1))
+                    throw new NotSupportedException();
+
+            Vector3? first = null, second = null;
+            foreach (var mapping in users.EnumerateObject())
+            {
+                if (mapping.Value.ValueKind != JsonValueKind.String) throw new NotSupportedException();
+                var property = Field(_defaults, mapping.Name);
+                if (Text(property, "type") != "color" || Empty(Field(property, "value")))
+                    throw new NotSupportedException();
+                properties.Plan?.StaticKeys.Add(mapping.Name);
+                var color = ParticleColor(property, "value", 1);
+                switch (mapping.Value.GetString())
+                {
+                    case "color1" when first == null: first = color; break;
+                    case "color2" when second == null: second = color; break;
+                    default: throw new NotSupportedException();
+                }
+            }
+            string shader = WallpaperScenePackage.Normalize(Text(pass, "shader"));
+            if (!first.HasValue || !second.HasValue || !PaletteStage(shader, false) || !PaletteStage(shader, true))
+                throw new NotSupportedException();
+            var (pixels, _) = ReadStraightMap(WallpaperScenePackage.Normalize(textures[0].GetString()!));
+            if (pixels.Atlas != null) throw new NotSupportedException();
+            return new(pixels, WallpaperParticleMap.Coverage, true, 1, false, false, false, 0, null, 0, false,
+                new(first.Value, second.Value, Number(Field(combos, "WORLDBLUR")) == 1));
+        }
+
+        private bool PaletteStage(string shader, bool fragment)
+        {
+            var data = assets.ReadShader("shaders/" + shader + (fragment ? ".frag" : ".vert"), "");
+            if (data is not { Length: > 0 and <= 32768 } || !Contract(data, "", fragment, particle: true))
+                return false;
+            bool blur = false, color = false, depth = false, smooth = false;
+            bool first = false, second = false, mix = false, distance = false;
+            foreach (var line in Encoding.ASCII.GetString(data).Split('\n'))
+            {
+                int comment = line.IndexOf("//", StringComparison.Ordinal);
+                var code = (comment < 0 ? line : line[..comment]).Trim();
+                if (code.StartsWith("uniform ", StringComparison.Ordinal))
+                {
+                    if (fragment && code == "uniform sampler2D g_Texture0;") continue;
+                    if (fragment) return false;
+                    switch (code)
+                    {
+                        case "uniform lowp vec3 g_Color1;" or "uniform vec3 g_Color1;": first = true; break;
+                        case "uniform lowp vec3 g_Color2;" or "uniform vec3 g_Color2;": second = true; break;
+                        case "uniform mat4 g_ModelMatrix;": break;
+                        default: return false;
+                    }
+                }
+                blur |= code == "varying float v_Blur;";
+                color |= code == "varying vec4 v_Color;";
+                depth |= code == "#if WORLDBLUR";
+                smooth |= code.Contains("smoothstep(", StringComparison.Ordinal);
+                if (code.Contains("texSample2D(", StringComparison.Ordinal))
+                {
+                    if (!fragment || distance || !code.Contains("g_Texture0", StringComparison.Ordinal) ||
+                        !code.Contains(").r", StringComparison.Ordinal)) return false;
+                    distance = true;
+                }
+                mix |= code.Contains("mix(", StringComparison.Ordinal) && code.Contains("g_Color1", StringComparison.Ordinal) &&
+                    code.Contains("g_Color2", StringComparison.Ordinal) && code.Contains(".r", StringComparison.Ordinal);
+            }
+            return blur && color && depth && smooth && (fragment ? distance : first && second && mix);
+        }
+
+        // Both normals and distance fields need straight RGB, including texels
+        // with zero alpha. Never reuse a cropped or premultiplied image.
+        private (WallpaperPixels, int) ReadStraightMap(string key)
+        {
+            if (_straightMaps.TryGetValue(key, out var cached))
                 return (cached.Pixels ?? throw new InvalidDataException(), cached.Format);
             if (_remainingPixels == 0 || _remainingLogical == 0 || _remainingParticleTextures == 0)
             {
                 _limitations |= WallpaperSceneLimitations.Budget;
                 throw new NotSupportedException();
             }
-            _normalMaps.Add(key, default);
+            _straightMaps.Add(key, default);
             _remainingParticleTextures--;
             var bytes = assets.ReadTexture("materials/" + key + ".tex", 8 * 1024 * 1024) ??
                 WallpaperBuiltinTextures.Read(key, cancellation) ?? throw new InvalidDataException();
             if (bytes.Length < 55) throw new InvalidDataException();
             int format = BitConverter.ToInt32(bytes, 18);
-            if (format is not (0 or 4 or 6 or 7 or 8)) throw new NotSupportedException();
-            var normal = WallpaperTexture.Decode(bytes, Math.Min(_remainingLogical, 4 * 1024 * 1024),
+            if (format is not (0 or 4 or 6 or 7 or 8 or 9)) throw new NotSupportedException();
+            var pixels = WallpaperTexture.Decode(bytes, Math.Min(_remainingLogical, 4 * 1024 * 1024),
                 cancellation, straightAlpha: true);
-            _remainingLogical -= checked(normal.Width * normal.Height);
-            if (normal.Encoded || !ReserveTexture(normal)) throw new NotSupportedException();
-            _normalMaps[key] = (normal, format);
-            return (normal, format);
+            _remainingLogical -= checked(pixels.Width * pixels.Height);
+            if (pixels.Encoded || !ReserveTexture(pixels)) throw new NotSupportedException();
+            _straightMaps[key] = (pixels, format);
+            return (pixels, format);
         }
 
         private WallpaperPixels ParticlePixels(string path, string key)

@@ -70,32 +70,34 @@ internal sealed partial record WallpaperScene
             _children.Add(path, [.. links]);
         }
 
-        // Complete all top-level layers first so a fan-out cannot displace the backdrop,
-        // exhaust its texture budget or create extra script bindings. Insert each group
-        // beside its parent afterward, preserving the parent-before-child simulation order.
-        private void ExpandChildren(List<WallpaperLayer> layers, double width, double height)
+        // Reserve each visible emitter family before optional script-driven
+        // layers consume any spare slots. Final indices and dynamic transforms
+        // depend on the completed root order and are assigned only at insertion.
+        private readonly Dictionary<WallpaperParticle, List<(ChildLink Link, WallpaperLayer Child)>> _families =
+            new(ReferenceEqualityComparer.Instance);
+        private int _reservedChildren;
+
+        private void ReserveChildren(List<WallpaperLayer> layers, double width, double height)
         {
             if (_particleOwners.Count == 0) return;
-            var roots = layers.ToArray();
-            layers.Clear();
             var ancestors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            int free = 128 - roots.Length;
-            foreach (var root in roots)
+            foreach (var root in layers)
             {
-                layers.Add(root);
-                if (root.Particle != null && _particleOwners.TryGetValue(root.Particle, out var item))
-                    Expand(item, WallpaperScenePackage.Normalize(Text(item, "particle")), layers.Count - 1);
+                if (root.Particle != null && !_families.ContainsKey(root.Particle) &&
+                    _particleOwners.TryGetValue(root.Particle, out var item))
+                    Expand(item, WallpaperScenePackage.Normalize(Text(item, "particle")), root);
             }
 
-            void Expand(JsonElement item, string path, int index)
+            void Expand(JsonElement item, string path, WallpaperLayer parent)
             {
                 if (!_children.TryGetValue(path, out var links)) return;
                 ancestors.Add(path);
-                var parent = layers[index];
+                var children = _families[parent.Particle!] = [];
                 foreach (var link in links)
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    if (free == 0 || _remainingExpansions <= 0 || _remainingParticles <= 0 || ancestors.Count >= 5)
+                    if (layers.Count + _reservedChildren >= 128 || _remainingExpansions <= 0 ||
+                        _remainingParticles <= 0 || ancestors.Count >= 5)
                     {
                         _limitations |= WallpaperSceneLimitations.Budget;
                         break;
@@ -108,11 +110,11 @@ internal sealed partial record WallpaperScene
                     }
                     try
                     {
-                        var child = MakeChild(parent, index, link, item, width, height);
+                        var child = MakeChild(parent, link, item, width, height);
                         if (child == null) continue;
-                        layers.Add(child);
-                        free--;
-                        Expand(item, link.Path, layers.Count - 1);
+                        children.Add((link, child));
+                        _reservedChildren++;
+                        Expand(item, link.Path, child);
                     }
                     catch (Exception e) when (e is IOException or InvalidDataException or NotSupportedException
                         or JsonException or UnauthorizedAccessException)
@@ -125,19 +127,42 @@ internal sealed partial record WallpaperScene
             }
         }
 
-        private WallpaperLayer? MakeChild(WallpaperLayer layer, int index, ChildLink link, JsonElement item,
+        private void ExpandChildren(List<WallpaperLayer> layers)
+        {
+            if (_reservedChildren == 0) return;
+            var roots = layers.ToArray();
+            layers.Clear();
+            foreach (var root in roots) Insert(root);
+
+            void Insert(WallpaperLayer layer, WallpaperParticle? particle = null)
+            {
+                int index = layers.Count;
+                layers.Add(particle == null ? layer : layer with { Particle = particle });
+                if (layer.Particle == null || !_families.TryGetValue(layer.Particle, out var children)) return;
+                foreach (var (link, child) in children)
+                {
+                    child.Layout = layer.Layout?.Child(link.Origin, link.Scale, link.Angle);
+                    Insert(child, link.Trigger == ParticleTrigger.Static ? null : child.Particle! with { Parent = index });
+                }
+            }
+        }
+
+        private WallpaperLayer? MakeChild(WallpaperLayer layer, ChildLink link, JsonElement item,
             double width, double height)
         {
             var parent = layer.Particle!;
-            bool dynamicRate = Array.Exists(layer.Scripts, static s => s.Field == WallpaperField.Rate);
+            bool dynamicRate = ParticleCanChange(item, "count");
             var particle = ReadParticle(item, dynamicRate, link);
             if (particle == null) return null;
-            var (sin, cos) = Math.SinCos(layer.Rotation * Math.PI / 180);
-            double x = layer.Width * link.Origin.X, y = layer.Height * link.Origin.Y;
-            double scaleX = layer.Width * link.Scale.X, scaleY = layer.Height * link.Scale.Y;
+            var basis = new WallpaperScriptPose.Placement(layer.CenterX, height - layer.CenterY,
+                layer.Width, layer.Height, -layer.Rotation * Math.PI / 180, true, layer.Shear);
+            var pose = basis.Append(link.Origin.X, link.Origin.Y, link.Scale.X, link.Scale.Y, link.Angle, true);
+            double scaleX = pose.ScaleX, scaleY = pose.ScaleY;
             double scaleZ = parent.ScaleZ * link.Scale.Z;
+            if (particle.Rope is { WorldEnd: true } && (scaleX == 0 || scaleY == 0))
+                throw new NotSupportedException();
             if (Math.Abs(scaleX) > 100 || Math.Abs(scaleY) > 100 || Math.Abs(scaleZ) > 100 ||
-                Math.Abs(x) > 1_000_000 || Math.Abs(y) > 1_000_000)
+                !(Math.Abs(pose.X) <= 1_000_000 && Math.Abs(pose.Y) <= 1_000_000 && Math.Abs(pose.Shear) <= 1e6))
                 throw new NotSupportedException();
             particle = particle with
             {
@@ -149,14 +174,16 @@ internal sealed partial record WallpaperScene
             {
                 // One fixed-size pool per child definition, not one emitter per birth.
                 int concurrent = link.Trigger == ParticleTrigger.Follow ? parent.Count : particle.Rate > 0 ? 2048 :
-                    (int)Math.Min(2048, Math.Ceiling(parent.Rate * particle.Lifetime.Y) + 1);
+                    (int)Math.Min(2048, Math.Ceiling(parent.Rate * particle.Lifetime.Y *
+                        Math.Max(dynamicRate ? 4 : 0, parent.Controls.Count)) + parent.Burst + 1);
                 int groups = Math.Min(link.MaxCount, concurrent);
-                double live = Math.Ceiling(particle.Lifetime.Y * particle.Rate * (dynamicRate ? 4 : 1));
+                double live = Math.Ceiling(particle.Lifetime.Y * particle.Rate *
+                    Math.Max(dynamicRate ? 4 : 0, particle.Controls.Count));
                 int perGroup = (int)Math.Min(particle.Count, live + particle.Burst);
                 if (perGroup <= 0) return null;
                 particle = particle with
                 {
-                    Parent = index, Trigger = link.Trigger, Probability = link.Probability,
+                    Trigger = link.Trigger, Probability = link.Probability,
                     Count = (int)Math.Min((long)groups * perGroup, int.MaxValue),
                     MaxGroups = groups, PerGroup = perGroup,
                     ParentScale = link.Scale,
@@ -169,9 +196,9 @@ internal sealed partial record WallpaperScene
             return layer with
             {
                 Pixels = particle.Pixels, Particle = particle,
-                Layout = layer.Layout?.Child(link.Origin, link.Scale, link.Angle),
-                CenterX = layer.CenterX + cos * x + sin * y, CenterY = layer.CenterY + sin * x - cos * y,
-                Width = scaleX, Height = scaleY, Rotation = layer.Rotation - link.Angle * 180 / Math.PI
+                ParallaxOrigin = layer.ParallaxOrigin ?? new((float)layer.CenterX, (float)layer.CenterY),
+                CenterX = pose.X, CenterY = height - pose.Y,
+                Width = scaleX, Height = scaleY, Rotation = -pose.Angle * 180 / Math.PI, Shear = pose.Shear
             };
         }
     }

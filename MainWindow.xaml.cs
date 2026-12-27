@@ -170,6 +170,7 @@ namespace WinExSpectrumTest
                 _windows.MarkActive(this);
                 if (IsFullScreen) UpdateSurfaceBackdrop(immediate: true);
             }
+            else MyCanvas.CancelScenePress();
             if (_dragRegionRegistered) return;
             try
             {

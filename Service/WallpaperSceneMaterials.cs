@@ -131,7 +131,8 @@ internal sealed partial record WallpaperScene
 
     private sealed partial class Loader
     {
-        private WallpaperPass? ReadPass(WallpaperEffectIr effect, ref int operation, bool nativeOnly = false)
+        private WallpaperPass? ReadPass(WallpaperEffectIr effect, ref int operation, bool nativeOnly = false,
+            bool planOnly = false)
         {
             var graph = effect.Graph!;
             nativeOnly |= graph.History != null;
@@ -165,13 +166,21 @@ internal sealed partial record WallpaperScene
                         "Dynamic texture unavailable. Using the declared static texture.", operation);
                 var compatibility = native ? InspectShader(step) : ShaderCompatibility.Incompatible;
                 nativeFallback &= native && compatibility != ShaderCompatibility.Incompatible;
-                if (animated && (!native || compatibility == ShaderCompatibility.Incompatible))
+                if (dynamicTexture && (!native || compatibility == ShaderCompatibility.Incompatible))
                 {
-                    Report(effect, WallpaperSceneLimitations.Material, "Dynamic input requires a native binding.", operation);
+                    Report(effect, WallpaperSceneLimitations.Material, "Dynamic texture requires a native binding.", operation);
                     return null;
                 }
                 if (nativeOnly && (!native || compatibility == ShaderCompatibility.Incompatible)) return null;
-                if (native && compatibility == ShaderCompatibility.Variant && step.DeclaredShader == null &&
+                if (!nativeOnly && animated && !dynamicTexture &&
+                    (!native || compatibility == ShaderCompatibility.Incompatible ||
+                     !NativeTimeline(step.Material, step.Shader) || !NativeTimeline(step.Override, step.Shader)))
+                {
+                    prepared[step.Output - 1] = TryDialect(effect, step);
+                    if (prepared[step.Output - 1] == null && compatibility == ShaderCompatibility.Incompatible)
+                        return null;
+                }
+                else if (native && compatibility == ShaderCompatibility.Variant && step.DeclaredShader == null &&
                     graph.History == null && graph.Feedback.Length == 0 && step.Shader != "effects/opacity")
                     upgrade = true;
                 else if (!nativeOnly && !animated && (!native || compatibility != ShaderCompatibility.Installed) && step.DeclaredShader == null)
@@ -187,8 +196,9 @@ internal sealed partial record WallpaperScene
                 if (prepared[step.Output - 1] == null && compatibility == ShaderCompatibility.Variant)
                     Report(effect, WallpaperSceneLimitations.Material,
                         "The installed and authored shader contracts could not be proven identical.", operation);
-                CheckDynamicInputs(effect, step, step.Material);
-                CheckDynamicInputs(effect, step, step.Override);
+                var translated = prepared[step.Output - 1] as WallpaperDialect;
+                CheckDynamicInputs(effect, step, step.Material, translated);
+                CheckDynamicInputs(effect, step, step.Override, translated);
             }
 
             if (graph.History is { } previous)
@@ -215,23 +225,29 @@ internal sealed partial record WallpaperScene
                 ReleaseTextures(start);
                 return ReadPass(effect, ref operation, nativeOnly: true);
             }
-            for (int i = 0; i < operators.Length; i++)
-                if (operators[i] is WallpaperDialect shader)
-                {
-                    operation = steps[i].OperationIndex;
-                    if (CompileDialect(effect, shader, operation) is not { } compiled)
-                    {
-                        if (!nativeFallback) return null;
-                        ReleaseTextures(start);
-                        Report(effect, WallpaperSceneLimitations.Material,
-                            "Shader compilation failed; trying the complete native approximation.", operation);
-                        return ReadPass(effect, ref operation, nativeOnly: true);
-                    }
-                    operators[i] = compiled;
-                }
+            if (!planOnly && !CompileOperators(effect, operators, ref operation))
+            {
+                if (!nativeFallback) return null;
+                ReleaseTextures(start);
+                Report(effect, WallpaperSceneLimitations.Material,
+                    "Shader compilation failed; trying the complete native approximation.", operation);
+                return ReadPass(effect, ref operation, nativeOnly: true);
+            }
             if (upgrade && _upgrades.Count < WallpaperTargetPool.Capacity)
                 _upgrades[graph] = effect;
             return operators.Length == 1 ? operators[0] : new WallpaperSequence(operators);
+        }
+
+        private bool CompileOperators(WallpaperEffectIr effect, WallpaperPass[] operators, ref int operation)
+        {
+            for (int i = 0; i < operators.Length; i++)
+                if (operators[i] is WallpaperDialect shader)
+                {
+                    operation = effect.Graph!.Steps[i].OperationIndex;
+                    if (CompileDialect(effect, shader, operation) is not { } compiled) return false;
+                    operators[i] = compiled;
+                }
+            return true;
         }
 
         private bool ValidLayout(WallpaperEffectIr effect, WallpaperPass[] operators, int operation)
@@ -411,7 +427,24 @@ internal sealed partial record WallpaperScene
             return true;
         }
 
-        private void CheckDynamicInputs(WallpaperEffectIr effect, WallpaperRenderStep step, JsonElement source)
+        private bool NativeTimeline(JsonElement source, string shader)
+        {
+            var constants = Field(source, "constantshadervalues");
+            if (constants.ValueKind != JsonValueKind.Object) return true;
+            foreach (var property in constants.EnumerateObject())
+                if ((WritesMaterial(property.Name) || !Empty(Field(property.Value, "script")) ||
+                    !Empty(Field(property.Value, "animation"))) &&
+                    (shader, property.Name) is not (("effects/opacity", "alpha" or "ui_editor_properties_alpha") or
+                     ("effects/waterwaves", "strength" or "ui_editor_properties_strength") or
+                     ("effects/godrays_cast", "rayintensity" or "ui_editor_properties_rayintensity" or
+                         "ray_intensity" or "ui_editor_properties_ray_intensity") or
+                     ("effects/blend" or "effects/blendgradient", "multiply" or "ui_editor_properties_multiply")))
+                    return false;
+            return true;
+        }
+
+        private void CheckDynamicInputs(WallpaperEffectIr effect, WallpaperRenderStep step, JsonElement source,
+            WallpaperDialect? translated)
         {
             var constants = Field(source, "constantshadervalues");
             if (constants.ValueKind == JsonValueKind.Undefined) return;
@@ -421,9 +454,18 @@ internal sealed partial record WallpaperScene
             {
                 if (++count > 128) throw new NotSupportedException();
                 var value = property.Value;
-                if (value.ValueKind != JsonValueKind.Object) continue;
+                bool writable = WritesMaterial(property.Name);
+                if (!writable && value.ValueKind != JsonValueKind.Object) continue;
                 bool track = !Empty(Field(value, "animation"));
-                bool script = !Empty(Field(value, "script"));
+                bool script = writable || !Empty(Field(value, "script"));
+                if (translated != null && (track || script))
+                {
+                    if (Array.Exists(translated.Bindings, item => item.Name == property.Name &&
+                        (!writable || item.Script != null))) continue;
+                    Report(effect, script ? WallpaperSceneLimitations.Script : WallpaperSceneLimitations.Timeline,
+                        "Dynamic material attribute not read by this shader variant.", step.OperationIndex);
+                    continue;
+                }
                 if (track) _limitations |= WallpaperSceneLimitations.Timeline;
                 var user = Field(value, "user");
                 if (!Empty(user) &&
@@ -435,9 +477,11 @@ internal sealed partial record WallpaperScene
                 if ((step.Shader, property.Name) is
                     ("effects/opacity", "alpha" or "ui_editor_properties_alpha") or
                     ("effects/waterwaves", "strength" or "ui_editor_properties_strength") or
+                    ("effects/godrays_cast", "rayintensity" or "ui_editor_properties_rayintensity" or
+                        "ray_intensity" or "ui_editor_properties_ray_intensity") or
                     ("effects/blend" or "effects/blendgradient", "multiply" or "ui_editor_properties_multiply")) continue;
                 Report(effect, script ? WallpaperSceneLimitations.Script : WallpaperSceneLimitations.Timeline,
-                    "Unsupported animated parameter. Using its static value.", step.OperationIndex);
+                    "No dynamic material binding. Using the declared value.", step.OperationIndex);
             }
         }
 

@@ -25,11 +25,11 @@ internal static partial class ShaderCompiler
         }
         """;
     internal const string DialectProfile = "ps_6_0";
-    internal const int DialectVersion = 4;
+    internal const int DialectVersion = 6;
     internal const int DialectRootVectors = 10;
     internal const int DialectHeader = 64;
     internal const int DialectCapacity = 256 * 1024;
-    internal const int DialectUniformSize = 512;
+    internal const int DialectUniformSize = 1024;
     internal static int DialectGeneration = 0;
 
     internal static string DialectIdentity() => DialectSource(
@@ -39,7 +39,7 @@ internal static partial class ShaderCompiler
         Prelude + WallpaperDialectHlsl.Emit(ops, constants, textures, samples) + Epilogue;
 
     internal static byte[] DialectFingerprint(string source) =>
-        SHA256.HashData(Encoding.UTF8.GetBytes("wallpaper/3/dxc-1.9.2609.5/-O3/-Gis/-HV2021/" +
+        SHA256.HashData(Encoding.UTF8.GetBytes("wallpaper/6/dxc-1.9.2609.5/-O3/-Gis/-HV2021/" +
             DialectEntry + "/" + DialectProfile + "\n" + source));
 
     // A fixed anonymous section is the entire protocol. Both sides reconstruct
@@ -65,13 +65,14 @@ internal static partial class ShaderCompiler
             float3 screenSize;
             float delta;
             uint rawMask;
-            float3 reserved;
+            float2 parallax;
+            float reserved;
             float4 frame;
             float4 inverseX, inverseY;
         };
         cbuffer Uniforms : register(b1)
         {
-            float4 Constants[16];
+            float4 Constants[48];
             float4 resolution0, resolution1, resolution2, resolution3;
             float4 crop[4];
         };
@@ -85,6 +86,46 @@ internal static partial class ShaderCompiler
         float4 ProjectLayer(float4 clip)
         {
             return float4(dot(inverseX, clip), dot(inverseY, clip), 0, clip.w);
+        }
+
+        // Hue and saturation in [0,1]. Derive hue from the dominant
+        // channel's sector. Grays have neither chroma nor a preferred hue.
+        float3 ToHsl(float3 rgb)
+        {
+            float hi = max(rgb.r, max(rgb.g, rgb.b));
+            float lo = min(rgb.r, min(rgb.g, rgb.b));
+            float chroma = hi - lo;
+            float lightness = (hi + lo) * 0.5;
+            if (chroma == 0) return float3(0, 0, lightness);
+            float sector = hi == rgb.r ? (rgb.g - rgb.b) / chroma :
+                           hi == rgb.g ? (rgb.b - rgb.r) / chroma + 2 :
+                                         (rgb.r - rgb.g) / chroma + 4;
+            float span = lightness < 0.5 ? hi + lo : 2 - hi - lo;
+            return float3(frac(sector / 6), chroma / span, lightness);
+        }
+
+        float3 FromHsl(float3 hsl)
+        {
+            float3 ramps = abs(frac(hsl.xxx + float3(0, 2./3., 1./3.)) * 6 - 3);
+            float chroma = (1 - abs(hsl.z * 2 - 1)) * hsl.y;
+            return hsl.z + (saturate(ramps - 1) - 0.5) * chroma;
+        }
+
+        float3 ToHsv(float3 rgb)
+        {
+            float v = max(rgb.r, max(rgb.g, rgb.b));
+            float chroma = v - min(rgb.r, min(rgb.g, rgb.b));
+            float denom = 6 * chroma + 1e-10;
+            float hue = v == rgb.r ? frac((rgb.g - rgb.b) / denom) :
+                        v == rgb.g ? 1./3. + (rgb.b - rgb.r) / denom :
+                                     2./3. + (rgb.r - rgb.g) / denom;
+            return float3(hue, chroma / (v + 1e-10), v);
+        }
+
+        float3 FromHsv(float3 hsv)
+        {
+            float3 ramps = abs(frac(hsv.xxx + float3(1, 2./3., 1./3.)) * 6 - 3);
+            return hsv.z * lerp(1, saturate(ramps - 1), hsv.y);
         }
 
         float4 ReadSlot(Texture2D<float4> tex, uint slot, float2 uv)

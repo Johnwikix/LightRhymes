@@ -10,7 +10,7 @@ internal sealed partial record WallpaperScene
     private sealed partial class Loader
     {
         private WallpaperParticle ReadInitializers(JsonElement root, WallpaperParticle particle,
-            JsonElement overrides, float brightness, float lifetime, float size, float speed)
+            float lifetime, float speed)
         {
             var initializers = Field(root, "initializer");
             if (initializers.ValueKind != JsonValueKind.Array || initializers.GetArrayLength() is < 2 or > 32)
@@ -30,7 +30,7 @@ internal sealed partial record WallpaperScene
                         };
                         break;
                     case "sizerandom":
-                        particle = particle with { Size = PositiveRange(field, size, 65536), SizeExponent = exponent };
+                        particle = particle with { Size = PositiveRange(field, 1, 65536), SizeExponent = exponent };
                         break;
                     case "rotationrandom":
                         particle = particle with
@@ -84,16 +84,7 @@ internal sealed partial record WallpaperScene
             if (particle.Lifetime.Y > 600 && (particle.Lifetime.X < 1e10f || particle.Count > 2048 ||
                 Field(root, "operator").ValueKind != JsonValueKind.Array || Field(root, "operator").GetArrayLength() != 0))
                 throw new NotSupportedException();
-            // A color override replaces the preset's random endpoints. The legacy field uses
-            // byte-range RGB, while colorn uses normalized channels.
-            if (!Empty(Field(overrides, "colorn")) || !Empty(Field(overrides, "color")))
-            {
-                var color = Empty(Field(overrides, "colorn")) ? ParticleColor(overrides, "color", 255)
-                    : ParticleColor(overrides, "colorn", 1);
-                particle = particle with { Color = color, ColorMax = color };
-            }
-            brightness *= Multiplier(overrides, "brightness");
-            return particle with { Color = particle.Color * brightness, ColorMax = particle.ColorMax * brightness };
+            return particle;
         }
 
         private static Vector2 PositiveRange(JsonElement item, float factor, float limit)

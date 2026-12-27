@@ -11,7 +11,7 @@ namespace WinExSpectrumTest.Service;
 
 internal static partial class WallpaperDialectCompiler
 {
-    private static unsafe class Native
+    internal static unsafe class Native
     {
         // The application and the AOT child are both x64. Attribute values
         // and structure layouts come from the Windows SDK winbase/winnt.h.
@@ -83,10 +83,18 @@ internal static partial class WallpaperDialectCompiler
         private static extern int CreateProcessAsUserW(SafeFileHandle token, string exe, char* command,
             nint processAttributes, nint threadAttributes, int inherit, uint flags, char* environment,
             string directory, ExtendedStartup* startup, ProcessInfo* process);
+        [DllImport(Kernel, SetLastError = true, ExactSpelling = true, CharSet = CharSet.Unicode)]
+        private static extern int CreateProcessW(string exe, char* command,
+            nint processAttributes, nint threadAttributes, int inherit, uint flags, char* environment,
+            string directory, ExtendedStartup* startup, ProcessInfo* process);
         [DllImport(Kernel, SetLastError = true)]
-        private static extern uint WaitForSingleObject(SafeFileHandle process, uint timeout);
+        internal static extern uint WaitForSingleObject(SafeFileHandle process, uint timeout);
         [DllImport(Kernel, SetLastError = true)]
-        private static extern int GetExitCodeProcess(SafeFileHandle process, out uint result);
+        internal static extern int GetExitCodeProcess(SafeFileHandle process, out uint result);
+        [DllImport(Kernel, SetLastError = true, ExactSpelling = true)]
+        private static extern nint CreateEventW(SecurityAttributes* security, int manual, int initial, nint name);
+        [DllImport(Kernel, SetLastError = true)]
+        internal static extern int SetEvent(SafeFileHandle signal);
 
         private static void Require(int success)
         {
@@ -99,15 +107,21 @@ internal static partial class WallpaperDialectCompiler
             return new(value, ownsHandle: true);
         }
 
-        internal static SafeFileHandle Section()
+        internal static SafeFileHandle Signal()
         {
             var attributes = new SecurityAttributes { Size = (uint)sizeof(SecurityAttributes), Inherit = 1 };
-            return Own(CreateFileMappingW(-1, &attributes, 4, 0, ShaderCompiler.DialectCapacity, 0));
+            return Own(CreateEventW(&attributes, 0, 0, 0));
         }
 
-        internal static void* Map(SafeFileHandle mapping)
+        internal static SafeFileHandle Section(uint capacity = ShaderCompiler.DialectCapacity)
         {
-            void* address = MapViewOfFile(mapping, 2, 0, 0, ShaderCompiler.DialectCapacity);
+            var attributes = new SecurityAttributes { Size = (uint)sizeof(SecurityAttributes), Inherit = 1 };
+            return Own(CreateFileMappingW(-1, &attributes, 4, 0, capacity, 0));
+        }
+
+        internal static void* Map(SafeFileHandle mapping, nuint capacity = ShaderCompiler.DialectCapacity)
+        {
+            void* address = MapViewOfFile(mapping, 2, 0, 0, capacity);
             if (address == null) throw new Win32Exception(Marshal.GetLastPInvokeError());
             return address;
         }
@@ -128,19 +142,31 @@ internal static partial class WallpaperDialectCompiler
             catch { token.Dispose(); throw; }
         }
 
-        internal static void Run(string directory, string executable, SafeFileHandle section, CancellationToken cancel)
+        // A resident interpreter has a per-dispatch interrupt and wall deadline.
+        // The one-shot compiler also gets a total process CPU budget.
+        internal static SafeFileHandle Job(bool resident)
         {
             if (IntPtr.Size != 8) throw new NotSupportedException();
-            using var token = RestrictedToken();
-            using var job = Own(CreateJobObjectW(0, 0));
+            var job = Own(CreateJobObjectW(0, 0));
             var limits = new ExtendedJobLimits
             {
-                Flags = 0x2000 | 0x100 | 8 | 2, // KILL_ON_JOB_CLOSE | PROCESS_MEMORY | ACTIVE_PROCESS | PROCESS_TIME
+                Flags = 0x2000 | 0x100 | 8 | (resident ? 0u : 2u),
                 ActiveProcesses = 1,
                 ProcessMemory = 192 * 1024 * 1024,
-                ProcessTime = 3 * TimeSpan.TicksPerSecond
+                ProcessTime = resident ? 0 : 3 * TimeSpan.TicksPerSecond
             };
-            Require(SetInformationJobObject(job, 9, &limits, (uint)sizeof(ExtendedJobLimits)));
+            try
+            {
+                Require(SetInformationJobObject(job, 9, &limits, (uint)sizeof(ExtendedJobLimits)));
+                return job;
+            }
+            catch { job.Dispose(); throw; }
+        }
+
+        internal static void Run(string directory, string executable, SafeFileHandle section, CancellationToken cancel)
+        {
+            using var token = RestrictedToken();
+            using var job = Job(resident: false);
             using var process = Start(directory, executable, token, job, section);
             var start = Stopwatch.GetTimestamp();
             while (true)
@@ -156,29 +182,89 @@ internal static partial class WallpaperDialectCompiler
             cancel.ThrowIfCancellationRequested();
         }
 
-        private static SafeFileHandle Start(string directory, string executable, SafeFileHandle token,
-            SafeFileHandle job, SafeFileHandle section)
+        [DllImport("userenv.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+        private static extern int CreateAppContainerProfile(string name, string displayName, string description,
+            nint capabilities, uint count, out nint sid);
+        [DllImport("userenv.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+        private static extern int DeleteAppContainerProfile(string name);
+        [DllImport(Security)]
+        private static extern nint FreeSid(nint sid);
+
+        internal sealed class Container : IDisposable
         {
+            private readonly string _name = "Spectrum.Scene." + Guid.NewGuid().ToString("N");
+            private nint _sid;
+            internal nint Sid => _sid;
+
+            internal Container()
+            {
+                int hr = CreateAppContainerProfile(_name, "SceneScript", "SceneScript", 0, 0, out _sid);
+                if (hr != 0) throw new Win32Exception(hr);
+            }
+
+            public void Dispose()
+            {
+                nint sid = Interlocked.Exchange(ref _sid, 0);
+                if (sid == 0) return;
+                FreeSid(sid);
+                int hr = DeleteAppContainerProfile(_name);
+                // A pending process-token release can outlive the final wait by
+                // a short interval. Retry transient sharing and busy errors only.
+                for (int retry = 0; retry < 3 && hr is unchecked((int)0x80070020) or unchecked((int)0x800700AA); retry++)
+                {
+                    Thread.Sleep(25 << retry);
+                    hr = DeleteAppContainerProfile(_name);
+                }
+                if (hr != 0) throw new Win32Exception(hr);
+            }
+        }
+
+        internal static SafeFileHandle StartInterpreter(Container container, string directory, string executable,
+            SafeFileHandle job, SafeFileHandle section, SafeFileHandle request, SafeFileHandle response)
+        {
+            return Start(directory, executable, null, job, section, request, response, container.Sid);
+        }
+
+        private static SafeFileHandle Start(string directory, string executable, SafeFileHandle? token,
+            SafeFileHandle job, SafeFileHandle section, SafeFileHandle? request = null, SafeFileHandle? response = null, nint sid = 0)
+        {
+            bool interpreter = request != null && response != null;
+            int attributeCount = interpreter ? 4 : 2;
             nuint size = 0;
-            InitializeProcThreadAttributeList(null, 2, 0, &size);
+            InitializeProcThreadAttributeList(null, attributeCount, 0, &size);
             if (size is 0 or > 4096) throw new NotSupportedException();
             byte* list = stackalloc byte[(int)size];
-            Require(InitializeProcThreadAttributeList(list, 2, 0, &size));
+            Require(InitializeProcThreadAttributeList(list, attributeCount, 0, &size));
             try
             {
-                // Both the single inherited handle and job are committed at process
+                // Both the inherited handle list and job are committed at process
                 // creation. Never retry without isolation if a parent job disallows it.
                 nint handle = section.DangerousGetHandle(), jobHandle = job.DangerousGetHandle();
-                Require(UpdateProcThreadAttribute(list, 0, 0x20002, &handle, 8, 0, 0)); // HANDLE_LIST
+                nint* handles = stackalloc nint[3] { handle, request?.DangerousGetHandle() ?? 0, response?.DangerousGetHandle() ?? 0 };
+                Require(UpdateProcThreadAttribute(list, 0, 0x20002, handles, interpreter ? 24u : 8u, 0, 0)); // HANDLE_LIST
                 Require(UpdateProcThreadAttribute(list, 0, 0x2000D, &jobHandle, 8, 0, 0)); // JOB_LIST
+                if (interpreter)
+                {
+                    nint* capabilities = stackalloc nint[3] { sid, 0, 0 };
+                    Require(UpdateProcThreadAttribute(list, 0, 0x20009, capabilities, 24, 0, 0));
+                    ulong mitigation = (1UL << 36) | (1UL << 28); // prohibit dynamic code and Win32k
+                    Require(UpdateProcThreadAttribute(list, 0, 0x20007, &mitigation, 8, 0, 0));
+                }
                 var startup = new ExtendedStartup { Size = (uint)sizeof(ExtendedStartup), Attributes = list };
                 ProcessInfo info;
                 const uint flags = 0x08000000 | 0x00080000 | 0x400; // NO_WINDOW | EXTENDED_STARTUPINFO | UNICODE_ENVIRONMENT
-                var command = ("WallpaperShaderWorker.exe " + handle.ToString(CultureInfo.InvariantCulture) + "\0").ToCharArray();
+                var command = (interpreter
+                    ? FormattableString.Invariant($"WallpaperSceneWorker.exe {handle} {handles[1]} {handles[2]}\0")
+                    : "WallpaperShaderWorker.exe " + handle.ToString(CultureInfo.InvariantCulture) + "\0").ToCharArray();
                 string system = Environment.SystemDirectory;
                 string environment = "PATH=" + system + "\0SystemRoot=" + System.IO.Path.GetDirectoryName(system) + "\0\0";
+                if (interpreter)
+                    environment = "LOCALAPPDATA=" + Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+                        + "\0TEMP=" + system + "\0TMP=" + system + "\0" + environment;
                 fixed (char* line = command, block = environment)
-                    Require(CreateProcessAsUserW(token, executable, line, 0, 0, 1, flags, block, directory, &startup, &info));
+                    Require(interpreter
+                        ? CreateProcessW(executable, line, 0, 0, 1, flags, block, system, &startup, &info)
+                        : CreateProcessAsUserW(token!, executable, line, 0, 0, 1, flags, block, directory, &startup, &info));
                 using var thread = Own(info.Thread);
                 return Own(info.Process);
             }
@@ -186,6 +272,8 @@ internal static partial class WallpaperDialectCompiler
             {
                 DeleteProcThreadAttributeList(list);
                 GC.KeepAlive(section);
+                GC.KeepAlive(request);
+                GC.KeepAlive(response);
                 GC.KeepAlive(job);
             }
         }

@@ -1,12 +1,12 @@
 # Wallpaper Engine Scene 通用加载、渲染与验收方案
 
-2026-12-27 · 场景中间表示和渲染图从 `18911a5` 起重构。在 `15619c8` 的基础上，生产链路已接入条件、交换、共享历史以及受限着色器方言转译。完整的着色器与脚本宿主兼容性、原版逐像素一致性仍待验证。
+2026-12-27 · 场景中间表示和渲染图从 `18911a5` 起重构。`15619c8` 后接入条件、交换、共享历史和受限着色器方言。`4d3b4db` 后，正式链路加入隔离 SceneScript 宿主、窗口级作品参数、立体声材质输入、二维仿射变换和平面蒙皮。完整 API、复杂三维场景及原版逐像素一致性仍待验证。
 
 **把场景当成数据编译。** 先按文件声明还原图层、材质、效果和事件，再把每次绘制、复制与合成编成确定的 D3D12 执行计划。新增作品只应增加数据。只有遇到新的格式、指令、着色器语义或宿主 API 才增加实现，并用多个作品或独立构造的用例验收。禁止用作品 ID、作者、标题、绝对路径、包摘要或像素样本选择渲染行为。
 
-范围限于本机可合法读取的 Scene 项目和依赖。沿用 C#、NativeAOT 和本项目的 D3D12 宿主。不调用原版渲染器，不加载原版 DLL，不绕过保护，不执行项目中的程序或 Web 内容。允许的静态互操作分析只产出格式与行为约束。未知语义、无法取得的内置资源、缺少同步参考帧的作品均须保留明确的验证状态。
+范围限于本机可合法读取的 Scene 项目和依赖。沿用 C#、NativeAOT 和本项目的 D3D12 宿主。不调用原版渲染器，不加载原版 DLL，不绕过保护，不运行项目自带的可执行文件或 Web 内容。SceneScript 仅通过第 5 节的受控路径执行。允许的静态互操作分析只产出格式与行为约束。未知语义、无法取得的内置资源、缺少同步参考帧的作品均须保留明确的验证状态。
 
-| 生产入口 | 已有边界 | 本轮变化 |
+| 生产入口 | 职责 | 执行约定 |
 |---|---|---|
 | [CanvasPanel](../../Canvas/CanvasPanel.xaml.cs) → [WallpaperBitmapDecoder](../../Service/WallpaperBitmapDecoder.cs) → [WallpaperScene.Load](../../Service/WallpaperScene.cs) | 可取消加载、当前窗口与路径检查、单全屏视频分流 | [场景声明](../../Service/WallpaperSceneDeclarations.cs)在解码图像前为全部对象建立索引，保留隐藏源、原始属性和绑定后的值 |
 | [WallpaperScenePackage](../../Service/WallpaperScenePackage.cs) | PKG 偏移与长度检查、松散文件隔离 | [声明目录](../../Service/WallpaperScenePackage.Declarations.cs)按项目根、项目内效果目录、安装内效果目录、公共内置目录查找。损坏的项目覆盖不会换成内置版本 |
@@ -15,7 +15,9 @@
 
 库扫描使用的 `431960` 是 Steam 应用标识。效果描述文件的路径只用于定位资源。**验收标准**是冻结实现后，任一只用已支持语义的新作品，换目录、改作品标识、同步重命名可重定位资源后，得到等价的执行计划和相同的确定性输出。
 
-### 当前实证与限制
+### 建图阶段的实证与限制
+
+本节和第 1、3 节的数量来自各自阶段的样本快照，保留作结构回归基线。后续宿主、脚本与投影修正的验证范围见第 6 节。
 
 - 生产解析源码的独立探针读取了 130 个工坊与 16 个内置主场景。工坊 1,026 个图像引用中 1,009 个得到来源图，17 个模型带有 `projectlayer`，缺少独立合成语义。未发现这些层引用嵌套项目或视频的直接证据。内置 64 个图像引用中 63 个得到来源图，另一个缺少受支持的主图输入。
 - 工坊 1,697 次效果引用全部建立结构图。1,655 份可直接进入算子校验，另 41 份需要图层链接，1 份依赖外部合成目标。内置 41 次引用也全部建立结构图。这里包括隐藏层与未实现的算子，不能当成渲染成功数。
@@ -33,8 +35,8 @@
 
 ### 当前的参数与回退规则
 
-- [项目属性](../../Service/WallpaperPropertyBindings.cs)的静态默认值同时用于主场景和材质 pass，原始声明另存。参数先查实例的标准名及受支持的旧标签，再查材质的同组名称。组合开关按键覆盖，纹理逐槽回退到材质。缺省槽不会继承前一个实例的遮罩。
-- 普通图像使用单阶段基础材质。遇到自定义图像程序覆盖或不支持的变体时，若可取得主纹理，则只显示底图并报告限制。普通图像的 t0 和混合效果的 t1 可记录用户或系统媒体绑定，只使用相应的静态图。混合输入未指定图片时可回退到 `util/white`。此处没有实时媒体订阅、用户换图或通用 JavaScript 运行时。
+- [项目属性](../../Service/WallpaperPropertyBindings.cs)按当前窗口的有效覆盖值或项目默认值解析，结果同时用于主场景和材质 pass，原始声明另存。参数先查实例的标准名及受支持的旧标签，再查材质的同组名称。组合开关按键覆盖，纹理逐槽回退到材质。缺省槽不会继承前一个实例的遮罩。
+- 普通图像使用单阶段基础材质。遇到自定义图像程序覆盖或不支持的变体时，若可取得主纹理，则只显示底图并报告限制。普通图像的 t0 和混合效果的 t1 可记录用户或系统媒体绑定，只使用相应的静态图。混合输入未指定图片时可回退到 `util/white`。第 5 节的脚本媒体事件只提供信息与颜色，不能作为可采样的动态封面纹理。
 - [效果下发](../../Service/WallpaperSceneAnimation.cs)逐步验证。声明不完整、缺少材质、未知指令或透明度操作无法执行时，跳过依赖层。显式 `MASK=1` 的透明度和历史累积操作分别要求 t1 和 t2。项目覆盖的 `util/white` 继续按实际图片读取。普通图像的非必需效果可以整体跳过，背景合成层要求非空且完整的效果链。
 
 ### 互操作依据
@@ -52,8 +54,12 @@
 | `0x1E78CA–0x1E7915`、`0x1EB381–0x1EB8D2` | repeat 独立标记。独占目标名称附加效果实例字段。另一个标志控制名称中是否加入尺寸与缩放 |
 | `0x1EB96A–0x1EBADF` | 句柄为空时按完整名称查找或创建资源。已有句柄另行更新。清除声明有独立分支。这段逻辑不足以确定跨图可见性、缺省初值或逐帧清除时机 |
 | `0x1E70C8`、`0x1E7319`、`0x1E73F2`、`0x1E79E5`、`0x1E7EB9` | 从效果实例读取 combos，目标、操作和绑定各自判断 conditions。跳过操作后原始下标仍递增 |
+| `0x1EE9A4`、`0x2275F3`、`0x19AA35`、`0x19AAA5`、`0x186D68` | 读取图片透视与视场角覆盖值，可见 95° 默认值。焦距换算和裁剪距离仍按本项目约定处理 |
 | `0x1E63B0–0x1E6956` | 各组及组内各键均需匹配。读取数值时截断小数。键名按原文查找，缺值按零。支持相等及有符号的大小比较 |
-| `0x003EAF–0x003F05`、`0x0D83C1`、`0x0D9DF8–0x0D9E8B`、`0x181615–0x181652` | 指针常量分为上一帧、当前帧和状态。状态前两项取按下位，第三项取本帧新按下，第四项为零。现有宿主只提供位置，缺少按键输入 |
+| `0x003EAF–0x003F05`、`0x0D83C1`、`0x0D9DF8–0x0D9E8B`、`0x181615–0x181652` | 指针常量分为上一帧、当前帧和状态。状态前两项取按下位，第三项取本帧新按下，第四项为零。方言路径只提供连续位置，脚本独立接收授权左键事件 |
+| `0x1A55F2`、`0x1A57A3`、`0x1A94C0`、`0x1A94E7` | 从动画 options 读取 events，再读 name 和 frame。仅据此确定标记来源，跨帧和循环时序按第 5 节的宿主规则处理 |
+| `0x19055E`、`0x1F5A22–0x1F5A9F`、`0x1F712E–0x1F7A3D` | 声音层可声明单个资源或数组，属性与播放控制分别注册。本项目只据此模拟计时 |
+| `0x258CA0` 起 | 同一函数读取文字内容、字号、行列限制、省略和对齐。不能据字段或字体库导入推定原版的字形与排版算法 |
 
 ## 1. 静态证据与统计口径
 
@@ -76,6 +82,10 @@
 规范化分隔符和大小写，拒绝越界、绝对路径、设备路径、重解析点、重名条目及越界偏移。对子项目与 include 设深度、循环、累计读取与解压上限。记录容器版本、描述版本、资源来源与内容指纹，未知版本单独报告。区分文件引用、内置语义、渲染目标名与空槽。相同 TEX 可共享原始读取，但要按颜色、预乘、通道、裁剪和采样用途区分视图。
 
 [旧版 TEX 解码](../../Service/WallpaperTexture.cs)只接受单页、无特殊标志、逻辑与存储尺寸相同且每轴不超过 1,024 的 RGBA8 `TEXB0001`。核实每个声明的 mip 尺寸、长度及整级恒色，拒绝截断或尾部数据。只解码最高分辨率。项目贴图优先，非主图槽位缺失时可补入 `util/black`、`util/noflow` 或 `util/flatnormal` 等[指定内置纹理](../../Service/WallpaperBuiltinTextures.cs)。
+
+**静态材质的显式 LOD。** 对 `texSample2DLod`，[方言前端](../../Service/WallpaperSceneDialectExpressions.cs)在加载时解析字面量、已折叠的整数常量或只读 uniform。非正值取基础级，正值限 1 至 14 的整数且该级必须实际存在。不能证明级别的表达式和动态值会被拒绝。[输入绑定](../../Service/WallpaperSceneDialectReader.cs)要求同一槽只读一级。非基础级只接受明确指定的静态 `.tex`，排除图输入、跨层引用、动态图和同一文件的跨槽别名。缺失时不以常量纹理代替。
+
+非基础级仅支持单页、无特殊标志、无填充的 `TEXB0002` 至 `TEXB0004` 原始像素容器，格式限 RGBA8、R8、RG88 和 DXT1/3/5，可带 LZ4 压缩。[解码器](../../Service/WallpaperTexture.cs)校验整条已声明的 mip 链，包括尺寸、长度和压缩数据，只解码选中的一级，不自动生成缺级。[加载器](../../Service/WallpaperScene.cs)按路径与级别缓存，逻辑像素预算按基础级计。[GPU](../../Effects/Wallpapers/WallpaperSceneGpuEffect.Dialect.cs)将所选级别作为未裁剪的单级纹理上传，按其实际尺寸计费。`g_TextureNResolution` 保留基础级尺寸，`SampleLevel` 仍读上传纹理的第 0 级，沿用原有指令与管线版本。
 
 以下是拟议的冷路径数据，不要求用这些类型替换现有持久化 DTO。
 
@@ -174,45 +184,93 @@ return ValidateOperatorsAndPlaceTargetsOrReject()
 [官方着色器说明](https://docs.wallpaperengine.io/en/scene/shader/overview.html)描述的是类 GLSL 方言。[变量与组合开关](https://docs.wallpaperengine.io/en/scene/shader/variables.html)还定义材质元数据、编译期开关、默认纹理及宿主变量。图编译成功只确定了执行顺序，仍要逐个确认顶点与片元程序、资源布局和固定状态。
 
 1. **已验证语义走内置实现。** 将 [WallpaperShaderSource](../../Effects/Wallpapers/WallpaperShaderSource.cs) 的运算注册为带版本和适用条件的实现。输入声明、资源布局、参数和开关均匹配才可选择。现有像素着色器布局只接收可无损映射到 t0 至 t3 的输入。超出时使用新版根签名、连续描述符表和独立布局版本键，保留粒子顶点阶段的资源绑定。新布局不可用时拒绝该变体，禁止截断。新入口同步 [ShaderCatalog](../../Rendering/ShaderCatalog.cs)，用现有正式构建工具预编译。末步融合与遮罩合并须先通过未优化计划的逐帧对照。
-2. **受限方言。** [前端](../../Service/WallpaperSceneDialectReader.cs)解析两个阶段、元数据、条件开关、局部函数及有限控制流，覆盖部分静态混合模式、灰度和模糊函数。[已核实的头文件函数](../../Service/WallpaperSceneDialectLibrary.cs)可展开为同一组指令。逐项检查类型、引用、采样次数及插值约束，拒绝未知语法和不受控访问。[指令生成器](../../Service/WallpaperSceneDialectHlsl.cs)在固定资源布局上构造 HLSL。只接受经过检查的操作码、数值与寄存器引用。每个程序上限为 192 条指令、16 个常量向量和 12 次采样，场景最多保留 8 种指令序列。
-3. **隔离与缓存。** [加载期编译](../../Service/WallpaperSceneDialectCompiler.cs)按构建时摘要核对工作进程和 DXC 文件，向[独立工作进程](../../Build/WallpaperShaderWorker/WallpaperShaderWorker.csproj)传入有界指令，双方独立生成并校验源码标识。[进程约束](../../Service/WallpaperSceneDialectIsolation.cs)包括低完整性受限令牌、单进程 Job、192 MiB 内存、3 秒 CPU 及 5 秒等待上限。动态字节码只在进程内缓存，最多 32 项。键包含生成源码、入口、目标、编译器版本与选项，手动重建会使旧缓存失效。[GPU 方言后端](../../Effects/Wallpapers/WallpaperSceneGpuEffect.Dialect.cs)按程序及目标格式在初始化时创建管线和常量缓冲。逐帧不编译、不查磁盘缓存。
-4. **设备回退。** 上传纹理前预检当前设备对 SM6 和实际目标格式管线的支持。预检失败且有项目路径时，[加载器](../../Service/WallpaperBitmapDecoder.cs)关闭方言后重新解析，核对入口、主声明、属性及宿主需求。无法取得可用的原生计划时保留加载快照，只使用已验证的替代算子，缺少安全替代的层整体跳过。
-5. **宿主数据。** 时间、帧间隔、指针位置、上一帧位置与纹理尺寸由宿主提供。缺少真实按键输入时按未按下处理并报告近似。二维层的屏幕到局部变换按实际图层的平移、缩放、旋转与视差求逆，局部 FBO 不改变变换基准。该约定不能替代任意三维透视矩阵。
+2. **受限方言。** [前端](../../Service/WallpaperSceneDialectReader.cs)解析两个阶段、元数据、条件开关、局部函数及有限控制流，覆盖部分静态混合模式、灰度、线性和径向模糊函数。[已核实的头文件函数](../../Service/WallpaperSceneDialectLibrary.cs)可展开为同一组指令。逐项检查类型、引用、采样次数及插值约束，拒绝未知语法和不受控访问。[表达式处理](../../Service/WallpaperSceneDialectExpressions.cs)合并来自同一 SSA 寄存器的通道选择，保留乱序与重复分量，不跨采样、条件或舍入边界移动浮点运算。[指令生成器](../../Service/WallpaperSceneDialectHlsl.cs)在固定资源布局上构造 HLSL。只接受经过检查的操作码、数值与寄存器引用。每个程序上限为 192 条指令、48 个常量向量和 12 个常规采样点，场景最多保留 8 种指令序列。13 点滤镜仅在同槽各次独立采样恰好使用一次且权重归一时放行。[循环检查](../../Service/WallpaperSceneDialectControl.cs)区分可展开的固定循环与特定片元递推。后者每轮一次采样，最多 64 次迭代，检查携带的状态、退出条件和最坏采样成本，禁止任意动态循环。
+3. **隔离与缓存。** [加载期编译](../../Service/WallpaperSceneDialectCompiler.cs)按构建时摘要核对工作进程和 DXC 文件，通过 [Shader 协议 v6](../../Service/WallpaperSceneDialectShader.cs) 向[独立编译进程](../../Build/WallpaperShaderWorker/WallpaperShaderWorker.csproj)传入有界指令。双方独立生成完整 HLSL，核对采样成本和指纹。[进程约束](../../Service/WallpaperSceneDialectIsolation.cs)包括低完整性受限令牌、单进程 Job、192 MiB 内存、3 秒 CPU 及 5 秒等待上限。动态字节码只在进程内缓存，最多 32 项。键包含生成源码、入口、目标、编译器版本与选项，手动重建会使旧缓存失效。[GPU 方言后端](../../Effects/Wallpapers/WallpaperSceneGpuEffect.Dialect.cs)在初始化时创建常量缓冲和管线。动态 PSO 限当前设备与场景，键包含方言版本、根签名版本、四边形或蒙皮顶点布局、程序标识和目标格式。逐帧不编译、不查磁盘缓存。
+4. **设备回退。** 上传纹理前预检当前设备对 SM6 和实际目标格式管线的支持。预检失败且有项目路径时，[加载器](../../Service/WallpaperBitmapDecoder.cs)关闭方言后先解码候选计划。入口、主声明、尺寸、属性、输入需求与编译代际匹配后，候选才能接管当前参数源。无法取得可用的原生计划时保留加载快照，只使用已验证的替代算子，缺少安全替代的层整体跳过。
+5. **宿主数据。** 时间、帧间隔、指针位置、上一帧位置与纹理尺寸由宿主提供。着色器按键状态按未按下处理，不复用脚本的点击队列。二维层的屏幕到局部变换按实际图层的平移、缩放、旋转、剪切与视差求逆，局部 FBO 不改变变换基准。该约定不能替代任意三维透视矩阵。
+6. **动态材质。** [绑定器](../../Service/WallpaperSceneMaterialBindings.cs)按效果实例、原操作与材质序号匹配参数，仅把当前 pass 实际解析的别名连到同一值。兼容 `rayintensity` 和旧 `ray_intensity`，以及光束强度和 `alpha` 的 `ui_editor_properties_` 标签。自定义键 `ab` 与 `a_b` 仍独立。常量绑定留在实际绘制步骤上，同名材质或共用字节码不会共享控制器。支持部分标量、颜色和向量的逐分量轨道，未动画的分量保留初值。脚本可控制已绑定轨道、通过材质对象跨层写值。原生透明度和光束强度另有专用入口。名称与宽度不匹配、起始暂停却无控制器等情况需在下发时处理。最终以当帧上传的常量和像素为准。
+7. **频谱。** [方言音频数组](../../Service/WallpaperSceneDialectAudio.cs)接受左右各 16、32 或 64 段，常量索引仅保留所需的四段一组，逐像素索引须能证明边界并为整组数组预留常量。脚本和材质在同一次帧准备中共用 [SpectrumAnalyzer](../../Audio/SpectrumAnalyzer.cs) 的读取租约，按需读取同一发布帧的平均、左、右声道。使用现有线性频段分组，原版的频率尺度、增益及平滑曲线仍待校准。
 
 把纹理物理大小、逻辑画布、图集页与裁剪 UV、局部效果大小、输出像素分开。显式记录过滤、寻址、通道、色域、传递函数、直色或预乘。遮罩、流向、法线按数据采样。现有 `LayerPS` 处理 sRGB 预乘输入，在直色上染色，再转线性预乘写 FP16。对新 pass 分别确认计算空间、量化位置、混合、剔除、深度测试和写入，最后沿用宿主的 SDR 或 HDR10 编码。
 
-### 当前分别检查的三类预算
+### 各阶段的预算与回退
 
 | 检查点 | 口径与超限处理 |
 |---|---|
 | [加载时试排](../../Service/WallpaperSceneBudget.cs) | 每层最多 12 个下发效果，全场最多 128 个效果步骤，计入背景捕获、复制与历史提交。临时目标与持久纹理共用 128 个槽、20 × 1,024² 像素及 80 MiB 估算容量。每张纹理向上对齐到 64 KiB，实际驱动占用另测。按各步目标尺寸计工作量及采样，光束与方言共用采样预算。整层被拒绝时回滚本层新增的绘制预算 |
 | 历史初始化 | 首帧或历史失效后，每个需初始化的物理槽只清除一次，共享槽不重复清除。清除开销受上述槽数、像素和容量上限约束，独立于常规帧的 128 步和 64 × 1,024² 像素工作量预算。旧值交换所需的快照与最终写回均按逐帧复制计费 |
 | [解码后预检](../../Service/WallpaperSceneUpload.cs) | 按最终纹理对象去重。按实际存储行数和 256 字节对齐的行距计上传缓冲，BC1 按块计行。检查 256 MiB 上限、描述符容量和最多一个流式纹理。超限在创建 GPU 资源前拒绝场景 |
-| [末步物理投影](../../Effects/Wallpapers/WallpaperSceneGpuEffect.Graph.cs) | 按顺序估计末步滤镜和方言的投影面积，方言再乘以采样次数，最低按一次计算。总上限为 64 × 1,024²，动态缩放按整屏预留。超限时普通图片的无掩码纯平滑可保留完整前序结果，其他不具备安全替代结果的层整体跳过。`TerminalFilters` 记录计费量、跳过的图和层 |
+| [末步物理投影](../../Effects/Wallpapers/WallpaperSceneGpuEffect.Graph.cs) | 按渲染尺寸、缩放、剪切与平面透视估算面积，再乘实际采样次数。可能改变覆盖范围的动态缩放按整屏预留。总上限 64 × 1,024² 次采样。窗口尺寸或适应方式改变后重算。普通图像的无掩码平滑可回退至完整前序结果，可选的独立递推可回退至原图，缺少安全替代时跳过整层 |
+| [蒙皮](../../Effects/Wallpapers/WallpaperSceneGpuEffect.Skin.cs) | 网格变形后按三角形投影补计重叠成本，预留不足时回退或跳过，不提交被拒绝层的历史。另查 `AdditionalSkinSamples`、`OmittedSkinFilters` |
+| [动态层](../../Effects/Wallpapers/WallpaperSceneGpuEffect.Dynamic.cs) | 预载模板与静态层共享纹理、粒子和发射器预算。新增实例按投影面积及采样数另行限额，超额跳过并计入 `DynamicBudgetSkips`。静态遮罩的中间目标也受尺寸与总像素约束 |
 
-还应分别核算视图、临时峰值、历史、粒子和文字成本。不得把只取首 pass 的输出标为完整。
+**深度遍历。** 先安排常规末步和完整递推。若已接纳的蒙皮滤镜可能追加采样，则保留余量。否则仅对仍超额、可独立旁路的单步图像效果检查[受控深度遍历](../../Service/WallpaperSceneDialectHlsl.cs)。要求直线步进、独立正深度减量和单个未经修改的采样通道。按余量从 2 至 4 个区间中点采样，估计首次交点，最终图像仍按全分辨率取样。余量不足时沿用回退。该近似不用于任意反馈或累积循环，深度突变和高对比边缘仍可能出现明显误差。
 
-## 5. 共用一套对象、时钟与属性
+**预算诊断。** 加载时区分不同着色器程序数量超限与图资源或采样成本不足。同一操作可改走原生近似，转译拒绝数无法反映这一差异。运行时 `TerminalFilters` 分列采样计费、近似图、旁路图和跳过层。验收应同时核对执行路径、输出尺寸和回读结果。
 
-图层、效果、材质参数、时间轴、文本、粒子系统都通过带代际的句柄和类型化属性槽访问同一个场景实例。保留原始单位、坐标系、局部变换、数值范围与写入来源。相机和父变换只在求值后映射到输出。图像、文字、粒子及嵌入媒体都向渲染图提供带尺寸与时戳的资源。现有全画幅单视频分流仅在能证明无合成依赖时保留。
+[显隐控制](../../Service/WallpaperSceneAnimation.cs)只给能安全旁路的效果预留开关。隐藏时保留图的输入、输出和必要的中间量化，避免前后步骤被错误合并。含跨帧反馈的效果不能任意切换。优先为已可见的效果保留预算。不能把只执行首步的输出标为完整。
 
-**真实的联合依赖。** 同一作品中两个图像层的内置透明度效果，各自的 alpha 参数同时绑定了初始暂停的往返动画和用户属性脚本。脚本要取得动画句柄并控制播放。[ReadAnimation](../../Service/WallpaperSceneAnimation.cs) 和 [WallpaperScript.Compile](../../Service/WallpaperScriptBindings.cs) 已能联合处理部分标量轨道。播放、暂停和停止只作用于当前属性上已声明的轨道。尚无任意脚本执行、动态媒体纹理或完整计时器宿主。动画和脚本冲突时的优先级、插值及截断位置须分别校准。
+[场景泛光](../../Service/WallpaperSceneBloom.cs)按作品的 `general.bloom` 创建，[GPU 后处理](../../Effects/Wallpapers/WallpaperSceneGpuEffect.Bloom.cs)在 FP16 场景上过滤并叠加。作品的 `general.hdr` 决定参数分支，显示器 SDR / HDR10 输出切换不会重定向脚本写入。部分强度、阈值等标量可由脚本或轨道控制。关闭时不分配泛光链。
 
-**语言与宿主。** 同一批工坊主场景中，44 项含 867 个脚本字段，按原始文本去重为 505 种。去掉注释和字符串后，313 个脚本字段（25 项）出现重构前基线缺少的直接成员或事件名。这里只做词法筛查，未判定控制流可达性，不代表运行失败率。现有[脚本编译器](../../Service/WallpaperScriptCompiler.cs)可保留已证明等价的纯表达式。若扩展 JS 语言支持，仍须实现 [SceneScript 的对象和事件](https://docs.wallpaperengine.io/en/scene/scenescript/reference.html)。
+## 5. 场景状态、脚本与绘制
 
-先验证低权限隔离进程在 MSIX 与 NativeAOT 下的可部署性。单个解释器由单线程持有，只暴露白名单模块和句柄，禁止任意文件、网络、命令、动态代码及原生指针访问。限制堆栈、内存、步数、计时器、事件队列与动态对象数。校验跨进程消息的代际、长度和数值，超时中止并降级。隔离不成立时保持禁用。
+### 参数随窗口和项目保存
 
-**时序。** 全部图层装载后执行 [init](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/init.html)。[applyUserProperties](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/applyUserProperties.html) 在 `init` 之后首次接收全量、后续通常只接收变化项。按 [IScene](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IScene.html) 的约定，销毁请求立即影响枚举和数量，实际移除延至本帧所有脚本更新完成。其余事件顺序分别记录为已验证或待验证。统一推进时间轴、指针与媒体事件、文字更新、粒子发射与有序算子、材质参数。区分场景时间、系统时间与媒体位置，暂停、跳转和恢复可重放。
+[作品参数](../../ViewModel/SettingViewModel.SceneProperties.cs)按项目声明显示开关、滑块、颜色、选项和文本。[条件求值](../../Service/WallpaperPropertyCondition.cs)只处理受支持的表达式，不执行脚本。八种界面语言都提供分组及恢复默认提示。表单标题与选项来自项目。覆盖值保存在窗口的 `AppSettings.VideoProperties`，经 `DataJsonService` 与 `SettingsJsonContext` 映射至 `SaveSetting`。旧配置缺少此项时使用项目默认值，恢复只清除本窗口当前项目的覆盖，不改写项目文件。
+
+[参数源](../../Service/WallpaperPropertySource.cs)为加载、设备重建与方言回退提供同一选择下的值。声明绑定、编译常量和本地表达式所用的静态项变化时，合并短时间内的编辑后重新加载。其余项发布类型化快照。首次 [init](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/init.html) 结束后，[applyUserProperties](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/applyUserProperties.html) 接收全量，后续按变化分批发送。颜色传 RGB 向量，按键名和类型校验。只有成功入队才推进已发送位置，快速修改可合并。语言和输出尺寸变化分别走 `applyGeneralSettings` 与 `resizeScreen`。
+
+### 执行边界和时序
+
+重构前同批工坊主场景中，44 项含 867 个脚本字段，按原始文本去重为 505 种。其中 25 项的 313 个字段出现当时基线缺少的成员或事件名。词法筛查无法判定控制流可达性，不能换算为运行失败率。
+
+- [加载器](../../Service/WallpaperScriptModules.cs)将脚本、对象和受支持的绑定投影为会话数据。[本地编译器](../../Service/WallpaperScriptCompiler.cs)继续处理简单表达式。[独立进程](../../Build/WallpaperSceneWorker/Worker.c)与 Folia 共用仓库内的 [QuickJS-ng v0.19.0 源码](../../External/Folia/NOTICE.md#quickjs-ng)，每个会话单线程持有自己的解释器，按 ES 模块隔离局部变量，`shared` 只在本场景会话内共享。[七个内嵌资源](../../Build/WallpaperSceneWorker/Scene.rc)中只有 WEMath、WEColor、WEVector 可由作品导入，Host、SceneGraph、Matrix 和 Tween 仅供内部使用。限制动态代码、栈、堆、执行时间、定时器和动态对象。存储仅在会话内有效，不提供任意文件、网络、命令或原生指针接口。
+- [正式构建](../../Rendering/WallpaperSceneWorker.targets)用 MSVC x64 生成 Worker，随应用分发并嵌入其摘要。[会话](../../Service/WallpaperScriptSession.cs)启动前校验文件，使用无附加能力的 AppContainer 和单进程 Job。隔离、完整性校验或启动失败时不在主进程执行项目 JavaScript，可用的本地表达式和保存值仍可绘制。着色器编译使用另一套加载期进程。
+- **SceneScript IPC v5** 将初始化数据与有界帧区分离。核验版本、代际、序号、长度及绑定、原始对象、动态槽、骨骼和文字槽数量。JS 操作的是副本。宿主校验返回数值、拓扑和 UTF-16 长度与编码，再交给渲染线程。文字尾区按需保留，动态槽在前，静态槽按绑定顺序排列。动态记录按类型复用字段。文字槽携带有效宽度、行数限制和省略标志，粒子槽承载模拟速率、亮度、透明度、大小、数量与归一化颜色。未设置颜色和显式黑色分别编码。拒绝旧版帧、非有限数与错用保留字段。禁止旧字符串或无效返回污染下一帧。
+- [脚本播放器](../../Service/WallpaperScriptPlayer.cs)先应用最近完成的回复，再异步提交。首次回复前可见保存值或本地结果。脚本帧与呈现帧不强制一一对应。等候会话名额时不回放旧输入。已运行的会话用预分配队列合并纯时间帧、累加时间差，为离散事件预留位置。队列仍溢出时停止该会话。正常关闭尝试 `destroy`，超时和异常退出不能保证回调完成。
+- [宿主](../../Build/WallpaperSceneWorker/Host.js)按场景步长推进静音音轨，刷新频谱、推进补间动画并分发设置变化，处理定时器、媒体、指针和 `update`，再推进声明轨道并发布结果。定时器跟随场景时间，日期来自本地时钟，媒体位置来自播放时钟。以上为本项目的执行顺序，和原版的逐帧时序仍需校准。
+- 切换时撤销旧输入、停止生产，保留 [GpuGraphics](../../Rendering/GpuGraphics.cs) 与 [IGpuVisualizerEffect](../../Rendering/IGpuVisualizerEffect.cs) 的帧完成和失败通知。渲染线程在安全边界回收 GPU 资源，设备重建重新绑定。窗口关闭请求停止会话，[应用退出](../../App.xaml.cs)在窗口收尾后异步等待运行与排队任务结束。UI 线程不等待 GPU 或同步 Join。渲染线程的分配分别测量，不能外推至解释器、字形或媒体线程。
+
+### 引擎、补间和数学约定
+
+- [IEngine](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IEngine.html) 以桌面壁纸环境回答设备查询，不区分小组件与桌面壁纸。横竖屏使用当前输出尺寸，正方形按横屏处理。删除对象后，图层及所属效果与材质引用即时失效。`openUserShortcut` 返回 false，不触发系统操作。
+- [engine.animate](../../Build/WallpaperSceneWorker/Tween.js) 可用对象和属性名，或 getter 与 setter，控制有限标量及同维向量。支持可选起点、秒或毫秒、延迟、线性和三种二次缓动。场景暂停时冻结。替换同一目标会取消旧动画，旧取消函数不能停止新动画。回调可启动新动画，当前帧剩余时间不重复计入。
+- 对已绑定对象，补间开始写入后暂时接管属性，声明轨道仍独立计时。完成帧保留终值，下一帧交还运行中的轨道。延迟期间、取消或控制器失败时不拦截轨道采样。普通 JS 对象、间接属性名和 getter/setter 仍须实际写到已预留的渲染槽才可见。
+- [Vec2](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/Vec2.html)、[Vec3](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/Vec3.html) 和 [Vec4](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/Vec4.html) 支持分量运算、有限性检查、GLSL 取模和步进。零向量归一化产生的非有限值不能写入位置。[矩阵实现](../../Build/WallpaperSceneWorker/Matrix.js)为 [Mat3](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/Mat3.html) 和 [Mat4](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/Mat4.html) 提供列主序右乘、点和方向变换、逆与分解。角度用度，合成顺序 T×R×S，欧拉角按 Rz×Ry×Rx，`lookAt` 使用右手系。奇异矩阵求逆报错。分解只适用于非退化且无剪切的变换。缓动曲线与矩阵约定仍需和原版校准。
+
+### 输入权限与隐私
+
+[窗口输入](../../Canvas/CanvasPanel.SceneInputs.cs)按活动状态、实际脚本导出和材质需求订阅。[输入绑定](../../Service/WallpaperScriptInputs.cs)随场景、播放器和授权代际更新。暂停、切换或终止后按剩余需求撤销订阅。提交和 IPC 投递前复核授权，清理过期的待发数据。撤销不能收回已交给工作进程的帧。音频只借用现有分析器的发布缓冲，不跨线程保留 Span，不在效果内另开采集。
+
+- 指针位置可用于视差和命中，点击仅来自未锁定小组件渲染面的鼠标左键事件。锁定或桌面壁纸模式不监听点击。取消按压、离开和授权重置不能合成点击。按键事件坐标只供脚本使用，粒子和着色器继续使用连续指针。
+- [媒体源](../../Services/WallpaperMediaSource.cs)按需向回调提供状态、标题、艺术家、专辑、位置、时长与封面配色。过滤疑似路径或 URL 的文本。封面提色异步执行，迟到结果须核对当前曲目。脚本拿不到封面像素、媒体流或播放器标识。
+- [声音层](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/ISoundLayer.html)可控制静音播放、暂停和停止。[时长读取](../../Service/WallpaperSoundDuration.cs)只检查部分 WAV、FLAC、Ogg 和 MP3 的计时结构。无法计时的音轨剔除并报告，隐藏时冻结，随机等待和恢复为近似。不会解码播放、混音或单独申请音频采集。
+
+### 从脚本值到可见像素
+
+依次核实模块加载、回调调用、目标写入、渲染槽接受、实际常量或几何变化、最终可见像素。任何一步成功都不能代替后一步。`HostOnly` 允许脚本维护内部状态或控制其他图层，当前属性本身没有直接绘制出口。隐藏、遮罩、遮挡、预算与回退也可能使有效写入没有可见差异。
+
+| 对象 | 实际消费与限制 |
+|---|---|
+| [时间轴与事件](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/animationEvent.html) | 支持部分属性、材质、图集与平面剪辑的播放、暂停、停止、跳帧和速率控制。按已投影属性轨道跨过的标记派发同层事件，传当前值并接收返回值。暂停和单独跳帧不补发标记。不能推及 MDL 事件、状态机或相机路径 |
+| [动画层](../../Service/WallpaperSceneSkin.cs) | 同一剪辑的播放位置、速率、可见性和混合权重 `blend` 共用控制状态，单项回调失败不清空其他有效控制。无有效回复时按本地时间与 `rate` 采样，`startpaused` 保持起点。未进入蒙皮计划的控制器可仅维护脚本状态 |
+| [二维位置](../../Service/WallpaperScriptPose.cs) | 非均匀父缩放叠加子旋转会产生剪切，只累加角度和缩放会错位。沿父链保留带符号的二维仿射变换，在图层锚点、视差和相机投影中保留两轴信息。命中与局部坐标反向变换，逻辑画布和裁剪纹理边界分开。图片、文字或父层的初始缩放为零时，若脚本或关键帧可恢复，保留局部尺寸与绑定，缩放恢复后再绘制 |
+| [正面图片的透视投影](../../Service/WallpaperSceneProjection.cs) | 子层世界 Z 为父层 Z 加上局部 Z 乘父层 Z 缩放。正对相机且开启透视时，以画布中心为基准，用 `F/(F−Z)` 同时缩放位置偏移和尺寸，F 为焦距，Z 为世界深度。原图、克隆、原层命中与预算沿用同一投影。近远裁剪为近似，图片的 X/Y 轴倾斜及父级三维关节旋转仍不支持 |
+| [附件](../../Service/WallpaperSceneRig.cs)与[蒙皮](../../Service/WallpaperSceneSkin.cs) | 支持部分 MDLV0023 平面骨架。子图和发射器使用附件及父骨骼变换，不能直接放在父图原点。[GPU 绘制](../../Effects/Wallpapers/WallpaperSceneGpuEffect.Skin.cs)使用采样姿态与逆绑定变换按顶点权重混合。脚本初始读取绑定姿态，后续读取提交帧的骨骼快照。剪辑或网格无效时可保留已验证的静态附件。三维旋转、额外变形目标及未知版本仍有限制 |
+| [ILayer 附件查询](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/ILayer.html) | `getAttachmentIndex` 按名称查找，未找到返回 −1。[宿主](../../Build/WallpaperSceneWorker/Host.js)的 `getAttachmentMatrix`、`getAttachmentOrigin` 和 `getAttachmentAngles` 按名称或索引组合附件、骨骼和父层变换，读取提交帧的世界姿态，不额外推进动画。缺少挂点时取图层自身变换。镜像、剪切或退化时从 Mat4 可用平面轴估算 Z 角，双轴塌缩时取本层角度，并记录 `Api` 限制。未支持完整三维角度分解 |
+| [图像纹理查询](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IImageLayer.html) | [加载器](../../Service/WallpaperScriptModules.cs)按原始声明序号 `SourceIndex` 区分同 ID 或无 ID 的图像。已确认的静态图片调用 `getVideoTexture` 和 `getTextureAnimation` 均返回 `null`，不记能力缺口。已绑定的图集返回实际动画控制器。流式图片和图集克隆没有独立控制器时，视频查询返回空，动画查询记录 `Animation`。无法判明来源且无控制器时，两项查询分别记录 `Api` 和 `Animation`，均返回空 |
+| [动态图层](../../Service/WallpaperSceneDynamic.cs) | [IScene](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IScene.html) 的注册、创建、克隆、排序和销毁限预载模板及可独立移动的叶层。销毁立即影响枚举，帧末发布结构。图片按各轴读取缩放前的声明尺寸，缺失轴取图集逻辑尺寸或原图尺寸，避免克隆重复乘以缩放。带父级的克隆不接纳。图片可复用基础纹理、静态遮罩和受限的单步终端方言。克隆可独立变换和着色，共享原型材质脚本，不能重建任意脚本上下文、父子链或历史图 |
+| [文字与布局](../../Service/WallpaperSceneTextLayout.cs) | 脚本每槽最多 256 个 UTF-16 码元。按字素定宽，字号改变单格宽度，图层缩放不改变换行。原层须在声明时启用 `limitwidth` 且 `maxwidth` 为正才会自动换行。动态模板还能实时更新行数限制和省略标志。原层命中沿用提交时已完成的布局，排除空行和短行外侧。UV 按最宽行和总行数归一，事件局部位置仍按声明尺寸换算。模板没有独立脚本命中回调。ASCII 预制，其他字形由[后台缓存](../../Service/WallpaperSceneGlyphs.cs)按需生成并限量上传，未就绪可见占位符。系统字体、双向排版和富文本仍有差异 |
+| [粒子实例](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IParticleSystemInstance.html) | [实例控制](../../Service/WallpaperParticleControls.cs)中 `count` 缩放连续发射量，不改变瞬发数量。`rate` 控制模拟时钟。出生时采样 `size`、`colorn`、亮度和透明度，之后仍应用寿命曲线。旧式[双色距离场材质](../../Service/WallpaperParticleMaterials.cs)按声明与采样契约识别，读取直色红通道及两种用户颜色 |
+| [发射器与空间](../../Effects/Wallpapers/WallpaperSceneGpuEffect.ParticleSpace.cs) | 常驻发射器逐帧更新姿态。局部粒子随发射器变换，世界空间粒子按出生姿态进入世界，后续移动发射器只改变新粒子的出生位置。发射器倾角与图片透视分开处理。播放、暂停、停止及手动发射限受支持的独立发射器与模板。绳索和子发射器仅覆盖部分控制，不能动态扩大粒子池 |
+
+[SceneScript API](https://docs.wallpaperengine.io/en/scene/scenescript/reference.html) 仅部分接入。可独立播放的单层视频没有提供通用脚本视频纹理。完整的三维模型、相机、路径、灯光和编辑器接口仍缺少对应宿主。
 
 **粒子算子验收。** 构造两个只有非零初速度的粒子系统，第二个多一个重力和阻力均为零的 Movement 算子。固定父级、相机、种子和步长。按[粒子算子说明](https://docs.wallpaperengine.io/en/scene/particles/component/operator.html)，前者位置不应随初速度改变，后者应匀速移动。分别比较模拟位置和投影结果，避免用一个无条件速度积分公式替代算子表。
 
-**线程和资源所有权。** 按需订阅[媒体服务](../../Services/MediaInfoService.cs)与指针事件，音频仅从已有分析器发布的缓冲区读取。不得跨线程保留借用的 Span。逻辑工作线程通过预分配的有界槽发布带窗口、场景代际和帧号的完整快照。晚到时沿用上一完整状态并记录延迟，输入与计时器事件仍按序消费，离屏对照要求精确帧号。渲染线程只更新常量、实例和命令，目标为逐帧零托管分配，须单独测量。脚本进程的分配和 GC 独立记录。
-
-切换时取消旧代际、解绑输入、停止生产，异步等待在途工作和 GPU 队列完成后再释放资源。UI 线程不得等待 GPU 或同步 Join。保持 [GpuGraphics](../../Rendering/GpuGraphics.cs) 与 [IGpuVisualizerEffect](../../Rendering/IGpuVisualizerEffect.cs) 的帧完成和失败通知边界。设备丢失时废弃旧设备计划，从不可变声明重建资源。重试仍要核对代际。
-
 ## 6. 迁移次序与验收
 
-每个阶段保留应用内现有兼容路径。新计划先只生成并对照，再按已验证的能力选择，失败时仅回退到满足依赖的完整子图，并记录原因。沿用现有项目路径与效果 ID，不改变持久化格式。
+每个阶段保留应用内现有兼容路径。新计划先只生成并对照，再按已验证的能力选择，失败时仅回退到满足依赖的完整子图，并记录原因。沿用现有项目路径与效果 ID，新增可选的作品参数字段，保留旧配置兼容性。
 
 | 阶段 | 主要文件 | 进入下一阶段的条件 |
 |---|---|---|
@@ -223,6 +281,14 @@ return ValidateOperatorsAndPlaceTargetsOrReject()
 | 5. 扩展和发布 | `ShaderCompiler.cs`、`CanvasPanel.xaml.cs`、`SettingViewModel.Video.cs` | 隔离通过后才开放新方言。冻结版本跑留出集，执行 x64 构建和 Release NativeAOT 发布。涉及 JSON 用项目源生成上下文，新增 UI 文案同步全部语言 |
 
 每条诊断至少记录阶段、对象与组件、资源来源、操作序号、字段、原因、影响和回退。区分资源不存在、数据无效、语义未实现、预算拒绝、运行错误、能执行但未验证、像素偏差和实机显示待验。现有 `Limitations` 与 `VideoLoadResult.Limited` 继续作摘要。统计作品时按最严重结果每项只计一次，原因分布另按作品去重并注明可重叠。
+
+### 本轮证据的边界
+
+- 本机库的阶段性冷加载覆盖 130 个工坊与 16 个内置项目。该快照中工坊均可加载，内置有 7 项可加载，8 项缺少受支持的正交投影，1 项没有可绘制层。可加载包含降级和视频分流。早期离屏回读只比较当时的应用基线与阶段实现，未按最终代码重新执行全库。
+- 旧快照中的三条 LOD 拒绝只说明当时未能证明请求为基础级，未保存足够的表达式信息来判断实际级别或新路径能否接纳。后续自制 TEX 用例检查分级缓存、预算回滚和畸形数据拒绝，D3D12 离屏回读核对各级颜色、基础尺寸、双线性插值、边缘钳位及半透明像素。该探针直接编译生成的着色器，未覆盖编译进程 IPC。
+- 合成附件用例将查询结果写入另一图层的透明度，对照独立 CPU 变换和离屏回读。纹理查询用例单独检查空值、诊断与图集控制结果，未解码视频或比较画面。
+- 后续独立合成用例分别检查 SceneScript IPC v5 与 Shader v6 的协议边界、异步关闭与授权撤销、用户属性、时间轴、材质常量、左右声道、文字换行与命中、动态模板。几何对照用独立的 CPU 矩阵和覆盖计算检查父子旋转、镜像、锚点、附件和加权蒙皮，部分测试按容差排除边缘。另用解析矩形和逆投影检查克隆尺寸、动态零缩放恢复与正面图片深度。离屏还检查效果显隐、粒子出生与模拟时钟、泛光以及深度近似相对本项目完整路径的误差。早期 `HostOnly` 和模块错误记录仅供定位，不能作为当前版本的验收结论。不同阶段和探针的结果不可合并为整场通过率。
+- 对应原版的同参参考帧、终版全库复测、实机 UI、媒体及显示仍未覆盖。构建、NativeAOT 发布与打包须针对实际交付版本另验。
 
 ### 独立复核与泛化测试
 

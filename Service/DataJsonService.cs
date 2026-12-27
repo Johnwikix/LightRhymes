@@ -118,6 +118,9 @@ namespace WinExSpectrumTest.Service
             ApplyEffectSettings(runtime, settings, "rayscape");
             ApplyEffectSettings(runtime, settings, "aurora-ring");
             ApplyEffectSettings(runtime, settings, "sonic-topography");
+            // Keep project paths and text inputs local to this window. Effect presets
+            // must neither export the history nor replace it when imported.
+            runtime.RestoreVideoProperties(settings.VideoProperties);
             ApplyEffectSettings(runtime, settings, Effects.EffectRegistry.VideoEffectId);
             runtime.VisualEffect = migrateMachiToRayscape ? Effects.Rayscape.RayscapeGpuEffect.EffectId : (settings.VisualEffect ?? "aurora-ring");
             runtime.GpuQuality = GpuQualitySettings.FromSaved(settings);
@@ -466,6 +469,7 @@ namespace WinExSpectrumTest.Service
                 VisualEffect = runtime.VisualEffect == "rayscape" && runtime.PendingEffectFallback is { } previous
                     ? previous : runtime.VisualEffect,
                 VideoPath = runtime.VideoPath,
+                VideoProperties = runtime.VideoProperties,
                 VideoFit = runtime.VideoFit,
                 SonicSceneId = runtime.SonicSceneId,
                 SonicLayers = [.. runtime.SonicLayers],

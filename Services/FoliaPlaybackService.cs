@@ -582,7 +582,7 @@ internal sealed class FoliaPlaybackService
         Changed?.Invoke();
     }
 
-    private static async Task<(byte[] Bytes, int Width, int Height)> DecodeCoverAsync(IRandomAccessStreamReference? reference, CancellationToken token)
+    internal static async Task<(byte[] Bytes, int Width, int Height)> DecodeCoverAsync(IRandomAccessStreamReference? reference, CancellationToken token)
     {
         if (reference == null) return ([], 0, 0);
         try

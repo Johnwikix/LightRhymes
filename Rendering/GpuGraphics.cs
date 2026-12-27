@@ -458,6 +458,8 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             return;
         }
         if (_effect is SonicGpuEffect sonic) sonic.BindTargets(_primaryScene!, _secondScene, _reconstructed);
+        if (_effect is IGpuSceneTargetEffect direct)
+            direct.BindSceneColor(_secondScene == null ? _primaryScene : null);
         _size = size;
         _device.CreateRenderTargetView(_scene, null, Rtv(2));
         if (_secondScene != null) _device.CreateRenderTargetView(_secondScene, null, Rtv(5));

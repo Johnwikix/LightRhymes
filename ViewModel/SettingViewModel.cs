@@ -761,6 +761,7 @@ namespace WinExSpectrumTest.ViewModel
         {
             if (_disposed) return;
             _disposed = true;
+            _propertyRead?.Cancel();
             CancelWallpaperScan();
             _settingsSaveTimer.Stop();
             _settingsSaveTimer.Tick -= OnSaveSettingsTick;
@@ -788,6 +789,7 @@ namespace WinExSpectrumTest.ViewModel
                 return;
             if (name == nameof(AppSettings.VideoResult))
             {
+                if (_editingWallpaper && _editors.Length > 0 && _settings.VideoResult != null) UpdateVisibleProperties();
                 UpdateSceneLabel();
                 OnPropertyChanged(nameof(HdrStatusText));
                 OnPropertyChanged(nameof(GpuReconstructionStatus));
@@ -813,8 +815,10 @@ namespace WinExSpectrumTest.ViewModel
                 _settingsSaveTimer.Start();
             }
             if (name is nameof(SaveSetting.RayscapeParameters) or nameof(SaveSetting.SonicParameters)) return;
+            if (name == nameof(AppSettings.VideoProperties)) return;
             if (name == nameof(AppSettings.VideoPath))
             {
+                if (_editingWallpaper) _ = ReadWallpaperPropertiesAsync();
                 OnPropertyChanged(nameof(VideoSourceLabel));
                 OnPropertyChanged(nameof(HdrStatusText));
                 OnPropertyChanged(nameof(GpuReconstructionStatus));

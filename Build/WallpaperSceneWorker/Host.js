@@ -1,0 +1,1126 @@
+// The only ambient state shared across independently compiled modules is this
+// scene's API. No path, arbitrary import, native function or IPC handle is exposed.
+(function (data, inputBuffer, outputBuffer, createGraph, matrices, createTweens) {
+    'use strict';
+    const frame = new Float64Array(inputBuffer);
+    const output = new Float64Array(outputBuffer);
+    const { bindings } = data;
+    const firstText = data.limit ?? 0;
+    const textStart = 8 + 7 * bindings.length + (data.movable?.length ?? 0) + firstText * 32;
+    const characters = new Uint16Array(outputBuffer, textStart * 8);
+    // The wire header bounds the allocation. Verify its shape against the
+    // actual projected bindings before running any project module.
+    const staticSlots = bindings.reduce((count, entry) => count + (entry.width < 0 ? 1 : 0), 0);
+    const needsText = staticSlots > 0 || data.templates?.some(t => t.kind === 2);
+    if (characters.length !== (needsText ? (firstText + staticSlots) * 256 : 0))
+        throw new RangeError('Text slot mismatch.');
+    let nextText = firstText;
+    function writeText(index, value) {
+        if (value.length === 0) return true;
+        if (value.length > 256 || (index + 1) * 256 > characters.length) return false;
+        for (let i = 0; i < value.length; ++i) {
+            const c = value.charCodeAt(i);
+            if ((c < 32 && c !== 9 && c !== 10 && c !== 13) || (c >= 127 && c < 160)) return false;
+            if (c >= 0xd800 && c <= 0xdbff && !(value.charCodeAt(i+1) >= 0xdc00 && value.charCodeAt(i+1) <= 0xdfff)) return false;
+            if (c >= 0xdc00 && c <= 0xdfff && !(value.charCodeAt(i-1) >= 0xd800 && value.charCodeAt(i-1) <= 0xdbff)) return false;
+        }
+        for (let i = 0; i < value.length; ++i)
+            characters[index * 256 + i] = value.charCodeAt(i);
+        return true;
+    }
+    const axes = ['x', 'y', 'z', 'w'];
+    const finite = Number.isFinite;
+    const clamp = (a, lo, hi) => Math.min(Math.max(a, lo), hi);
+    let current = null, started = false, elapsed = 0;
+    const scripts = [], timers = new Set(), audio = new Map(), animations = [];
+    const targets = new WeakMap();
+    const status = (slot, bits) => { output[8 + 6 * bindings.length + slot.index] |= bits; };
+    const unsupported = (flag = 1) => { output[2] |= flag; };
+    // Transmit bounded numeric categories only. Errors may contain untrusted
+    // source, media metadata or arbitrary thrown objects with user getters.
+    function classify(error, slot) {
+        try {
+            const text = typeof error?.message === 'string' ? error.message.slice(0, 256) : '';
+            const trace = typeof error?.stack === 'string' ? error.stack.slice(0, 1024) : '';
+            const location = /scene\/(\d+):(\d+)/.exec(trace);
+            // One line of host declarations precedes each ES module. Match only
+            // known API tokens at the throw site, never export the line itself.
+            if (location) {
+                if (+location[1] === slot.index) status(slot, clamp(+location[2] - 1, 0, 65535) << 15);
+                const source = bindings[+location[1]]?.source;
+                const line = source?.split('\n')[+location[2] - 2] ?? '';
+                if (/createLayer|duplicateLayer|sortLayer|registerAsset/.test(line)) return 1;
+                if (/getTextureAnimation/.test(line)) return 15;
+                if (/getAnimationLayer/.test(line)) return 16;
+                if (/getAnimation|setFrame|isPlaying/.test(line)) return 2;
+                if (/Bone|Transform|Mat4/.test(line)) return 3;
+                if (/registerAudioBuffers/.test(line)) return 8;
+                if (/getLayer|getParent/.test(line)) return 17;
+                if (/getEffect|getMaterial/.test(line)) return 18;
+                if (/Video|[sS]ound/.test(line)) return 19;
+                if (/Vec\d|\.add\(|\.multiply\(|\.copy/.test(line)) return 20;
+                if (/scriptProperties|addSlider|addCombo|addColor|addText|addCheckbox/.test(line)) return 21;
+                if (/media|[tT]humbnail|[pP]layback/.test(line)) return 4;
+                if (/shared\./.test(line)) return 22;
+                if (/engine\./.test(line)) return 23;
+            }
+            if (/createLayer/.test(slot.source) && /null|undefined/.test(text)) return 24;
+            if (/createLayer|duplicateLayer|sortLayer|registerAsset/.test(text)) return 1;
+            if (/Animation|setFrame|isPlaying|\.play|\.stop/.test(text)) return 2;
+            if (/Bone|Transform|Mat4/.test(text)) return 3;
+            if (/media|Thumbnail/.test(text)) return 4;
+            if (/Timer|interval/.test(text)) return 5;
+            if (/Dynamic code|built-in SceneScript/.test(text)) return 6;
+            if (/vector|scalar|Numeric/.test(text)) return 7;
+            if (/audio/i.test(text)) return 8;
+            if (error instanceof ReferenceError) return 9;
+            if (error instanceof SyntaxError) return 10;
+            if (error instanceof RangeError) return 11;
+            if (error instanceof TypeError && /null|undefined/.test(text)) return 12;
+            if (error instanceof TypeError) return 13;
+        } catch {}
+        return 14;
+    }
+    function fail(slot, reason, error) {
+        if (slot.failed) return;
+        status(slot, reason === 1 ? 64 : reason === 3 ? 128 : 256);
+        status(slot, classify(error, slot) << 10);
+        if (!output[0]++) {
+            output[1] = slot.index;
+            output[3] = reason;
+        }
+        slot.failed = true;
+    }
+
+    class Vector {
+        constructor(n, args) {
+            let values = args;
+            if (args.length === 1) {
+                const value = args[0];
+                if (typeof value === 'string') values = value.trim().split(/\s+/);
+                else if (typeof value === 'object') values = axes.map(k => value?.[k]);
+                else values = [value, value, value, value];
+            }
+            const missing = args.length === 1 && typeof args[0] === 'string' ? NaN : 0;
+            for (let i = 0; i < n; ++i) this[axes[i]] = Number(values[i] ?? missing);
+        }
+        components() { return axes.slice(0, this.dimension).map(k => this[k]); }
+        apply(v, op) {
+            const nums = this.components().map((a, i) =>
+                typeof v === 'number' ? op(a, v) : v?.[axes[i]] == null ? a : op(a, v[axes[i]]));
+            return new this.constructor(...nums);
+        }
+        copy() { return new this.constructor(this); }
+        copyVec2() { return new Vec2(this); }
+        copyVec3() { return new Vec3(this); }
+        copyVec4() { return new Vec4(this); }
+        equals(v) { return this.components().every((a, i) => a === v[axes[i]]); }
+        add(v) { return this.apply(v, (a, b) => a + b); }
+        subtract(v) { return this.apply(v, (a, b) => a - b); }
+        multiply(v) { return this.apply(v, (a, b) => a * b); }
+        divide(v) { return this.apply(v, (a, b) => a / b); }
+        min(v) { return this.apply(v, Math.min); }
+        max(v) { return this.apply(v, Math.max); }
+        clamp(lo, hi) { return this.max(lo).min(hi); }
+        abs() { return this.apply(0, Math.abs); }
+        sign() { return this.apply(0, Math.sign); }
+        round() { return this.apply(0, Math.round); }
+        floor() { return this.apply(0, Math.floor); }
+        ceil() { return this.apply(0, Math.ceil); }
+        fract() { return this.subtract(this.floor()); }
+        isFinite() { return this.components().every(finite); }
+        negate() { return this.multiply(-1); }
+        mod(value) { return this.apply(value, (x,y) => x - y * Math.floor(x / y)); }
+        step(edge) { return this.apply(edge, (x,y) => x < y ? 0 : 1); }
+        smoothStep(min, max) {
+            const low = new this.constructor(min);
+            const range = new this.constructor(max).subtract(low);
+            return this.subtract(low).divide(range).clamp(0, 1).apply(0, t => t*t*(3-2*t));
+        }
+        mix(other, amount) { return this.add(new this.constructor(other).subtract(this).multiply(amount)); }
+        dot(v) { return this.components().reduce((s, a, i) => s + a * v[axes[i]], 0); }
+        lengthSqr() { return this.dot(this); }
+        length() { return Math.sqrt(this.lengthSqr()); }
+        normalize() { return this.divide(this.length()); }
+        distance(v) { return this.subtract(v).length(); }
+        distanceSqr(v) { return this.subtract(v).lengthSqr(); }
+        project(v) { return v.multiply(this.dot(v) / (v.lengthSqr() || 1)); }
+        reflect(v) { return this.subtract(v.multiply(2 * this.dot(v))); }
+        refract(normal, eta) {
+            const dot = this.dot(normal), k = 1 - eta * eta * (1 - dot * dot);
+            if (k < 0) return new this.constructor();
+            return this.multiply(eta).subtract(normal.multiply(eta * dot + Math.sqrt(k)));
+        }
+        angleBetween(v) {
+            const length = this.length() * v.length();
+            return length ? Math.acos(clamp(this.dot(v) / length, -1, 1)) * 180 / Math.PI : 0;
+        }
+        toString() { return this.components().join(' '); }
+    }
+    class Vec2 extends Vector {
+        constructor(...args) { super(2, args); }
+        get dimension() { return 2; }
+        perpendicular() { return new Vec2(-this.y, this.x); }
+        rotate(angle) {
+            const a = angle * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+            return new Vec2(this.x * c - this.y * s, this.x * s + this.y * c);
+        }
+    }
+    class Vec3 extends Vector {
+        constructor(...args) { super(3, args); }
+        get dimension() { return 3; }
+        cross(v) {
+            return new Vec3(this.y * v.z - this.z * v.y, this.z * v.x - this.x * v.z, this.x * v.y - this.y * v.x);
+        }
+        static fromSpherical(r, theta, phi) {
+            theta *= Math.PI / 180;
+            phi *= Math.PI / 180;
+            return new Vec3(r * Math.sin(theta) * Math.cos(phi), r * Math.cos(theta), r * Math.sin(theta) * Math.sin(phi));
+        }
+        toSpherical() {
+            const r = this.length();
+            return r ? new Vec3(r, Math.acos(clamp(this.y / r, -1, 1)) * 180 / Math.PI,
+                Math.atan2(this.z, this.x) * 180 / Math.PI) : new Vec3();
+        }
+    }
+    class Vec4 extends Vector {
+        constructor(...args) { super(4, args); }
+        get dimension() { return 4; }
+    }
+    const {Mat3, Mat4} = matrices(Vec2, Vec3, Vec4);
+    let frameReady = false;
+    function boneMatrix(rig, bone, model) {
+        if (!frameReady || rig.pose === undefined) return planar(model ? bone.model : bone.local);
+        const offset = rig.pose + 12 * rig.bones.indexOf(bone) + (model ? 6 : 0);
+        return planar(frame.subarray(offset, offset + 6));
+    }
+    function planar([a,b,c,d,x,y]) {
+        return new Mat4([a,b,0,0,c,d,0,0,0,0,1,0,x,y,0,1]);
+    }
+    function attachment(rig, key) {
+        const points = rig?.attachments;
+        if (typeof key === 'string') return points?.find(p => p.name === key);
+        if (Number.isSafeInteger(key)) return points && key >= 0 && key < points.length ? points[key] : undefined;
+        unsupported();
+    }
+    // The same local attachment transform precedes the layer's own transform
+    // both for an attached child and a direct world-space query. Read the
+    // submitted bone snapshot, never advance the animation here.
+    function attach(rig, joint, value) {
+        const local = planar(joint.local).multiply(value);
+        return joint.parent < 0 ? local : boneMatrix(rig, rig.bones[joint.parent], true).multiply(local);
+    }
+    function worldMatrix(layer, joint, angleQuery = false) {
+        let value = new Mat4();
+        for (let depth = 0; layer && depth < 32; ++depth) {
+            const entry = data.layers[originals.indexOf(layer)];
+            if (joint) value = attach(entry, joint, value);
+            const {origin:p, scale:s, angles:r} = layer;
+            if (r.x !== 0 || r.y !== 0 || (angleQuery && (s.x <= 0 || s.y <= 0))) unsupported();
+            const a = r.z * Math.PI / 180, c = Math.cos(a), t = Math.sin(a);
+            const m = planar([c*s.x,t*s.x,-t*s.y,c*s.y,p.x,p.y]);
+            m.m[10] = s.z;
+            m.m[14] = p.z;
+            value = m.multiply(value);
+            layer = layer.getParent();
+            joint = undefined;
+            if (layer && entry?.attachment) {
+                joint = attachment(data.layers[originals.indexOf(layer)], entry.attachment);
+                if (!joint) unsupported();
+            }
+        }
+        return value;
+    }
+    function attachmentAngles(layer, joint) {
+        if (!joint && !layer.getParent()) return layer.angles;
+        const [a,b,,,c,d] = worldMatrix(layer, joint, true).m;
+        const width = Math.hypot(a,b), height = Math.hypot(c,d);
+        // Use the planar Z angle from Mat4.decompose. Mark a reflected,
+        // sheared or singular basis as approximate but keep a usable Vec3.
+        if (!(a*d-b*c > 0 && Math.abs(a*c+b*d) <= 1e-6*width*height)) unsupported();
+        if (width > 0 && finite(width)) return new Vec3(0, 0, Math.atan2(b, a) * 180 / Math.PI);
+        if (height > 0 && finite(height)) return new Vec3(0, 0, Math.atan2(-c, d) * 180 / Math.PI);
+        return layer.angles;
+    }
+    const vectors = [null, null, Vec2, Vec3, Vec4];
+    function markWritten(object, key) {
+        const slots = targets.get(object)?.get(key);
+        if (slots) for (const slot of slots) status(slot, 32);
+    }
+    function field(object, key, width, value, normalize) {
+        let stored;
+        function set(v) {
+            if (width > 1) {
+                const Type = vectors[width];
+                const vector = Array.isArray(v) ? new Type(...v) : new Type(v);
+                if (!vector.components().every(finite)) throw new RangeError('Invalid vector.');
+                stored = vector;
+            } else if (width === 0) stored = Boolean(v);
+            else if (width < 0) stored = String(v).slice(0, 4096);
+            else if (finite(+v)) stored = +v;
+            else throw new RangeError('Invalid scalar.');
+            if (normalize) stored = normalize(stored);
+            markWritten(object, key);
+        }
+        set(value);
+        Object.defineProperty(object, key, {
+            enumerable: true,
+            get() { return width > 1 ? stored.copy() : stored; },
+            set
+        });
+    }
+
+    // Store valid channels from the loader. Sample by seconds, expose a fractional frame.
+    function sample(curve, t) {
+        let lo = 0, hi = curve.length - 2;
+        if (t <= curve[0]) return curve[1];
+        if (t >= curve[hi]) return curve[hi + 1];
+        while (hi - lo > 2) {
+            const mid = ((lo + hi) >> 2) * 2;
+            if (t < curve[mid]) hi = mid;
+            else lo = mid;
+        }
+        const f = (t - curve[lo]) / (curve[hi] - curve[lo]);
+        return curve[lo + 1] + f * (curve[hi + 1] - curve[lo + 1]);
+    }
+    const eventListeners = new WeakMap();
+    let eventBudget = 0;
+    function timelineMarkers(slot) {
+        const {duration, fps, mirror, loop} = slot;
+        const period = mirror ? 2 * duration : duration;
+        const points = [];
+        for (const {frame, name} of slot.markers) {
+            const offset = Math.min(frame / fps, duration);
+            points.push({offset, frame, name});
+            if (mirror && offset > 0 && offset < duration)
+                points.push({offset: period - offset, frame, name});
+        }
+        points.sort((a,b) => a.offset - b.offset);
+        return (from, to, first) => {
+            const listeners = eventListeners.get(slot.layerObject);
+            if (!listeners || !points.length) return;
+            const direction = to < from ? -1 : 1;
+            // Open at the previous position, closed at the new one. Include
+            // frame zero once when starting, and once per subsequent loop.
+            const cycles = loop ? Math.abs(Math.floor(to / period)) + 1 : 1;
+            for (let cycle = 0; cycle < Math.min(64, cycles); ++cycle) {
+                for (let j = 0; j < points.length; j++) {
+                    const marker = points[direction > 0 ? j : points.length - 1 - j];
+                    const t = marker.offset + direction * cycle * period;
+                    const travelled = direction * (t - from);
+                    if ((first ? travelled < -1e-10 : travelled <= 1e-10) || direction * (t - to) > 1e-10)
+                        continue;
+                    for (const recipient of listeners) {
+                        if (eventBudget <= 0) { unsupported(2); return; }
+                        eventBudget--;
+                        invoke(recipient, 'animationEvent', { name: marker.name, frame: marker.frame }, true);
+                    }
+                }
+            }
+            if (cycles > 64) unsupported(2);
+        };
+    }
+    function timeline(slot, clip = false) {
+        const { duration, fps, paused, tracks, loop, mirror, name } = slot;
+        const events = [];
+        const dispatch = slot.markers?.length ? timelineMarkers(slot) : null;
+        let first = true;
+        let time = 0, rate = clip ? clamp(slot.value[1], -256, 256) : 1, running = !paused;
+        function position() { return mirror && time > duration ? 2 * duration - time : time; }
+        function apply() {
+            if (clip) return;
+            const value = slot.owner[slot.key];
+            for (let i = 0; i < tracks.length; ++i) {
+                if (!tracks[i]) continue;
+                const v = sample(tracks[i], position());
+                if (slot.width === 1) slot.owner[slot.key] = v;
+                else value[axes[i]] = v;
+            }
+            if (slot.width > 1) slot.owner[slot.key] = value;
+        }
+        const handle = {
+            name, fps, duration, frameCount: duration * fps,
+            get rate() { return rate; },
+            set rate(v) {
+                if (!finite(v)) return;
+                rate = clamp(v, -256, 256);
+                if (clip) markWritten(handle, 'rate');
+            },
+            play() {
+                if (!duration) { unsupported(2); return; }
+                if (!loop && time >= duration && rate >= 0) { time = 0; first = true; apply(); }
+                running = true;
+            },
+            stop() { running = false; time = 0; first = true; apply(); },
+            pause() { running = false; },
+            isPlaying() { return running; },
+            setFrame(n) {
+                if (!duration) { unsupported(2); return; }
+                if (finite(n)) { time = clamp(n / fps, 0, duration); first = false; apply(); }
+            },
+            getFrame() { return position() * fps; }
+        };
+        if (clip) {
+            if (!duration) { running = false; unsupported(2); }
+            handle.name = slot.clipName;
+            handle.addEndedCallback = function (fn) {
+                if (!current || typeof fn !== 'function') throw new TypeError('Invalid animation callback.');
+                if (events.length >= 32) throw new RangeError('Animation callback limit.');
+                events.push({ slot: current, callback: fn });
+            };
+            field(handle, 'visible', 0, slot.value[3]);
+            field(handle, 'blend', 1, slot.value[2], v => clamp(v, 0, 1));
+            slot.owner = handle;
+            slot.sample = () => new Vec4(position(), rate, handle.blend, +handle.visible);
+        }
+        Object.freeze(handle);
+        animations.push({ owner: slot.owner, key: slot.key, aliases: slot.aliases, handle, advance(dt) {
+            if (!running) return;
+            const previous = time;
+            let next = time + dt * rate;
+            if (dispatch && loop) {
+                const boundary = Math.round(next / duration) * duration;
+                if (Math.abs(next - boundary) < 1e-10) next = boundary;
+            }
+            time = next;
+            const ended = rate > 0 && time >= duration || rate < 0 && time <= 0;
+            if (loop) {
+                const length = mirror ? 2 * duration : duration;
+                if (time < 0 || time >= length) time = ((time % length) + length) % length;
+            } else if (ended) {
+                time = clamp(time, 0, duration);
+                running = false;
+            }
+            let overridden = tweens.overrides(slot.owner, slot.key);
+            if (slot.aliases) for (const name of slot.aliases) overridden ||= tweens.overrides(slot.owner, name);
+            if (!overridden) apply();
+            if (dispatch) {
+                const starting = first;
+                first = false;
+                dispatch(previous, loop ? next : time, starting);
+            }
+            if (ended) {
+                const count = events.length;
+                for (let i = 0; i < count; ++i) invoke(events[i].slot, events[i].callback);
+            }
+        }});
+        return handle;
+    }
+    function findAnimation(owner, name) {
+        const match = animations.find(a => (!owner || owner === a.owner || owner.instance === a.owner) &&
+            (name === undefined ? current?.key === a.key : name === a.key || a.aliases?.includes(name) || name === a.handle.name));
+        if (!match) unsupported(2);
+        return match?.handle ?? null;
+    }
+    function find(items, index) {
+        if (typeof index === 'number') return items[index] ?? null;
+        return items.find(v => v?.name === index) ?? items.find(v => v?.id != null && String(v.id) === index) ?? null;
+    }
+    const newObject = (id, name) => ({ id, name, getAnimation(key) { return findAnimation(this, key); } });
+    const clips = data.layers.map(() => []);
+    const overrides = data.layers.map(() => newObject(0, 'instanceoverride'));
+    const textures = new Map();
+    function textureTimeline(slot) {
+        const ends = slot.atlas, count = ends.length, duration = ends[count - 1];
+        let seconds = 0, running = true, rate = 1;
+        let sharedTime = 0;
+        const handle = Object.freeze({
+            duration, frameCount: count, fps: count / duration,
+            get rate() { return rate; },
+            set rate(n) { if (finite(n)) rate = clamp(n, -256, 256); },
+            play() { running = true; },
+            pause() { running = false; },
+            stop() { running = false; seconds = 0; },
+            join() { running = true; seconds = sharedTime; rate = 1; },
+            isPlaying() { return running; },
+            getFrame() {
+                let lo = 0, hi = count - 1;
+                while (lo < hi) {
+                    const mid = (lo + hi) >> 1;
+                    if (seconds < ends[mid]) hi = mid;
+                    else lo = mid + 1;
+                }
+                return lo;
+            },
+            setFrame(n) {
+                if (!finite(n)) return;
+                n = clamp(n, 0, count - 1);
+                const i = Math.floor(n);
+                seconds = i ? ends[i - 1] : 0;
+            }
+        });
+        textures.set(slot.layer, handle);
+        slot.sample = () => seconds;
+        animations.push({ owner: slot.owner, key: slot.key, handle, advance(dt) {
+            sharedTime = (sharedTime + dt) % duration;
+            if (running) {
+                seconds = (seconds + dt * rate) % duration;
+                if (seconds < 0) seconds += duration;
+            }
+        }});
+    }
+    const ISoundLayer = Object.freeze({
+        PLAYBACK_LOOP: 'loop', PLAYBACK_RANDOM: 'random', PLAYBACK_SINGLE: 'single'
+    });
+    const sounds = new Map();
+    // The app keeps wallpapers muted. Advance on scene time only, with the
+    // same suspend and rate policy as property animation. No decoder or device.
+    function soundTransport(object, config, byId, parent) {
+        unsupported(512);
+        const clips = config.durations;
+        const chain = [object];
+        while (parent != null && chain.length <= 32) {
+            const i = byId.get(parent);
+            if (i === undefined || chain.includes(originals[i])) break;
+            chain.push(originals[i]);
+            parent = data.layers[i].parent;
+        }
+        const available = parent == null && clips.length > 0;
+        if (!available) unsupported(1024);
+        const visible = () => chain.every(o => o.visible !== false && !removed.has(o));
+        field(object, 'volume', 1, config.volume, n => clamp(n, 0, 1));
+        for (const key of ['mintime', 'maxtime', 'mindistance', 'attenuation'])
+            field(object, key, 1, config[key], n => clamp(n, 0, 1e15));
+        field(object, 'playbackmode', -1, config.playbackmode, mode => {
+            if (mode === 'loop' || mode === 'single' || mode === 'random') return mode;
+            unsupported(1024);
+            return '';
+        });
+        let waiting = false, paused = false, remaining = 0;
+        function start() {
+            paused = waiting = false;
+            remaining = available && object.playbackmode ? clips[Math.floor(Math.random() * clips.length)] : 0;
+        }
+        function stop() {
+            paused = waiting = false;
+            remaining = 0;
+        }
+        Object.assign(object, {
+            play() {
+                if (paused) paused = false;
+                else if (!remaining || object.playbackmode !== 'random') start();
+            },
+            pause() { if (remaining) paused = true; },
+            stop,
+            isPlaying() { return remaining > 0 && !paused && !waiting && visible(); }
+        });
+        if (!config.startsilent) start();
+        sounds.set(object, dt => {
+            if (paused || !remaining || !visible() || !(dt > 0)) return;
+            const mode = object.playbackmode;
+            if (!mode) { stop(); return; }
+            for (let i = 0; i < 64; ++i) {
+                if (dt + 1e-12 < remaining) { remaining -= dt; return; }
+                dt = Math.max(0, dt - remaining);
+                if (waiting) start();
+                else if (mode === 'single') { stop(); return; }
+                else if (mode === 'loop') {
+                    if (clips.length === 1) dt %= clips[0];
+                    start();
+                } else {
+                    const lo = object.mintime, hi = Math.max(lo, object.maxtime);
+                    remaining = lo + (hi - lo) * Math.random();
+                    waiting = true;
+                }
+            }
+            // Do not spin on tiny durations with a large catch-up interval.
+            unsupported(1024);
+            stop();
+        });
+    }
+    const owners = new WeakMap();
+    // A missing color is different from explicitly setting white. Only the
+    // latter replaces the preset's random color initializer.
+    const instanceColors = new WeakMap();
+    function particleInstance(layer, options = {}, instance) {
+        const alias = !!instance;
+        instance ??= newObject(0, 'instanceoverride');
+        Object.defineProperty(layer, 'instance', { value: instance });
+        for (const key of ['count', 'size', 'brightness', 'rate', 'alpha']) {
+            if (alias && (key === 'rate' || key === 'alpha') && Object.hasOwn(layer, key)) {
+                Object.defineProperty(instance, key, Object.getOwnPropertyDescriptor(layer, key));
+                continue;
+            }
+            const initial = options[key]?.value ?? options[key] ?? 1;
+            field(instance, key, 1, initial, n => clamp(n, 0, key === 'alpha' ? 1 : 100));
+        }
+        let assigned;
+        let color = options.colorn?.value ?? options.colorn;
+        if (typeof color === 'string') color = color.trim().split(/\s+/, 3).map(Number);
+        field(instance, 'colorn', 3, color ?? 1, v => {
+            assigned = true;
+            return new Vec3(clamp(v.x, 0, 1), clamp(v.y, 0, 1), clamp(v.z, 0, 1));
+        });
+        assigned = color != null;
+        const sample = () => assigned ? instance.colorn : new Vec3(-1, -1, -1);
+        instanceColors.set(instance, sample);
+        return sample;
+    }
+    const layers = data.layers.map((layer, index) => {
+        const effects = layer.effects.map(fx => {
+            const materials = fx.materials.map((material, i) => {
+                const object = newObject(i, material.name ?? '');
+                owners.set(object, index);
+                for (const [key, value] of Object.entries(material.fields ?? {}))
+                    if (!Object.hasOwn(object, key))
+                        field(object, key, Array.isArray(value) ? value.length : 1, value);
+                return object;
+            });
+            const effect = newObject(fx.id, fx.name);
+            owners.set(effect, index);
+            field(effect, 'visible', 0, fx.visible);
+            return Object.assign(effect, {
+                getMaterial(i = 0) { return find(materials, i); },
+                getMaterialCount() { return materials.length; },
+                setMaterialProperty(key, value) {
+                    let found = false;
+                    for (const material of materials) if (Object.hasOwn(material, key)) {
+                        material[key] = value;
+                        found = true;
+                    }
+                    if (!found) unsupported();
+                }
+            });
+        });
+        const bones = layer.bones ?? [];
+        const object = Object.assign(newObject(layer.id, layer.name), {
+            getParent() { return layer.parent == null ? null : layers.find(o => o.id === layer.parent) ?? null; },
+            getEffect(i) { return find(effects, i); },
+            getEffectCount() { return effects.length; },
+            getAnimationLayer(i) { return find(clips[index], i); },
+            getAnimationLayerCount() { return clips[index].length; },
+            getTextureAnimation() {
+                if (!textures.has(index) && layer.animatedTexture !== false) unsupported(2);
+                return textures.get(index) ?? null;
+            },
+            getAttachmentIndex(name) {
+                if (typeof name !== 'string') { unsupported(); return -1; }
+                return layer.attachments?.findIndex(p => p.name === name) ?? -1;
+            },
+            getAttachmentMatrix(key) { return worldMatrix(object, attachment(layer, key)); },
+            getAttachmentOrigin(key) { return worldMatrix(object, attachment(layer, key)).translation(); },
+            getAttachmentAngles(key) { return attachmentAngles(object, attachment(layer, key)); },
+            getBoneCount() { return bones.length; },
+            getBoneIndex(name) { return bones.findIndex(b => b.name === name); },
+            getBoneParentIndex(key) { return find(bones, key)?.parent ?? -1; },
+            getBoneTransform(key) {
+                const bone = find(bones, key);
+                return bone ? this.getTransformMatrix().multiply(boneMatrix(layer, bone, true)) : null;
+            },
+            getLocalBoneTransform(key) {
+                const bone = find(bones, key);
+                return bone ? boneMatrix(layer, bone, false) : null;
+            },
+            getTransformMatrix() { return worldMatrix(object); }
+        });
+        // Only admitted image pixels or a bound hidden atlas prove that this
+        // is a non-video image. Keep unresolved sources visible in diagnostics.
+        if (layer.animatedTexture !== undefined) object.getVideoTexture = () => {
+            if (layer.animatedTexture === null && !textures.has(index)) unsupported();
+            return null;
+        };
+        for (const [key, value] of Object.entries(layer.fields)) {
+            const width = Array.isArray(value) ? value.length : typeof value === 'boolean' ? 0 :
+                typeof value === 'string' ? -1 : 1;
+            field(object, key, width, value);
+        }
+        if (layer.instance) particleInstance(object, layer.instance, overrides[index]);
+        return object;
+    });
+    const originals = layers.slice();
+    for (let i = 0; i < originals.length; ++i) owners.set(overrides[i], i);
+    const removed = new WeakSet();
+    if (data.layers.some(o => o.sound)) {
+        const byId = new Map();
+        data.layers.forEach(({id}, i) => { if (id != null && !byId.has(id)) byId.set(id, i); });
+        data.layers.forEach(({sound, parent}, i) => {
+            if (sound) soundTransport(originals[i], sound, byId, parent);
+        });
+    }
+    function removeScripts(object) {
+        removed.add(object);
+        sounds.delete(object);
+        for (const slot of scripts) {
+            if (slot.layerObject !== object || slot.destroyed) continue;
+            invoke(slot, 'destroy');
+            slot.destroyed = true;
+        }
+        for (const timer of timers)
+            if (timer.slot.destroyed) timers.delete(timer);
+    }
+    function particlePlayback(object) {
+        let epoch = 0, state = 1, requested = 0;
+        Object.assign(object, {
+            play() { state = 1; },
+            pause() { if (state === 1) state = 2; },
+            stop() {
+                if (epoch === 2147483647) throw new RangeError('Stop limit.');
+                ++epoch;
+                state = 0;
+                requested = 0;
+            },
+            isPlaying() { return state === 1; },
+            emitParticles(n = 1) {
+                if (!Number.isInteger(n) || n < 0 || n > 4096 || requested >= 2147483647 - n)
+                    throw new RangeError('Emission limit.');
+                requested += n || 1;
+            }
+        });
+        return () => new Vec3(epoch, state, requested);
+    }
+    const graph = createGraph(data, layers, output, field, () => current, unsupported, removeScripts,
+        particlePlayback, particleInstance);
+    const thisScene = Object.freeze({
+        ...graph.api,
+        getLayer(i) { return find(layers, i); },
+        getLayerCount() { return layers.length; },
+        enumerateLayers() { return layers.slice(); },
+        getLayerIndex(layer) { return layers.indexOf(typeof layer === 'object' ? layer : find(layers, layer)); },
+        getAnimation(name) { return findAnimation(null, name); }
+    });
+    // General properties share one owner. They never contribute a layer to
+    // enumeration, hit testing or the render order.
+    const general = { ...data.general, getAnimation(key) { return findAnimation(this, key); } };
+    for (const [index, slot] of bindings.entries()) {
+        if (slot.width < 0) slot.textIndex = nextText++;
+        slot.index = index;
+        slot.layerObject = layers[slot.layer];
+        const effect = slot.effect >= 0 ? slot.layerObject.getEffect(slot.effect) : null;
+        slot.owner = slot.layer === -1 ? general :
+            slot.pass >= 0 ? effect?.getMaterial(slot.pass) : effect ?? slot.layerObject;
+        if (slot.override) slot.owner = overrides[slot.layer];
+        // The transport is projected before its optional scalar modules.
+        // All three setters feed the same packed state sampled after update.
+        if (slot.clipTarget !== undefined) slot.owner = clips[slot.layer][slot.clipTarget];
+        if (slot.override && slot.key === 'colorn') slot.sample = instanceColors.get(slot.owner);
+        if (slot.atlas) textureTimeline(slot);
+        if (!slot.owner) { fail(slot, 2); continue; }
+        if (slot.playback) {
+            slot.sample = particlePlayback(slot.owner);
+            continue;
+        }
+        if (slot.clip !== undefined) {
+            slot.duration ??= 0;
+            slot.fps ??= 0;
+            clips[slot.layer][slot.clip] = timeline(slot, true);
+        }
+        // A material's old label and its uniform name share the backing
+        // accessor, including writes from another layer and timeline samples.
+        const alias = slot.pass >= 0 ? slot.alias : undefined;
+        const key = alias && Object.hasOwn(slot.owner, alias) && !Object.hasOwn(slot.owner, slot.key)
+            ? alias : slot.key;
+        if (slot.owner === general || !Object.hasOwn(slot.owner, key))
+            field(slot.owner, key, slot.width, slot.value);
+        if (alias) {
+            // Keep the pass's exact two spellings and their editor labels.
+            // Never overwrite a distinct uniform already declared on this material.
+            const prefix = 'ui_editor_properties_';
+            const descriptor = Object.getOwnPropertyDescriptor(slot.owner, key);
+            slot.aliases = [];
+            for (const label of [slot.key, alias]) {
+                const other = label.startsWith(prefix) ? label.slice(prefix.length) : prefix + label;
+                for (const name of [label, other]) {
+                    if (!Object.hasOwn(slot.owner, name)) Object.defineProperty(slot.owner, name, descriptor);
+                    if (name !== slot.key && !slot.aliases.includes(name) &&
+                        Object.getOwnPropertyDescriptor(slot.owner, name).get === descriptor.get)
+                        slot.aliases.push(name);
+                }
+            }
+        }
+        let fields = targets.get(slot.owner);
+        if (!fields) targets.set(slot.owner, fields = new Map());
+        if (!fields.has(key)) fields.set(key, []);
+        fields.get(key).push(slot);
+        if (slot.hostOnly) unsupported(128);
+        if (slot.tracks) timeline(slot);
+    }
+
+    for (const {owner, handle} of animations) {
+        const index = owners.get(owner) ?? originals.indexOf(owner);
+        if (index >= 0) owners.set(handle, index);
+    }
+    for (const slot of bindings)
+        if (slot.clip !== undefined && slot.owner) owners.set(slot.owner, slot.layer);
+
+    function readText(offset) {
+        return String.fromCharCode(...frame.subarray(offset + 1, offset + 1 + frame[offset]));
+    }
+    const userProperties = {}, propertyNames = [];
+    for (const [name, prop] of Object.entries(data.properties)) {
+        propertyNames[prop.index] = name;
+        if (prop.type === 'color') prop.value = new Vec3(prop.value);
+        Object.defineProperty(userProperties, name, { enumerable: true,
+            get() { return prop.type === 'color' ? prop.value.copy() : prop.value; } });
+    }
+    Object.freeze(userProperties);
+    let language;
+    function settings() {
+        const changes = Object.create(null);
+        let changed = false;
+        for (let i = 0; i < frame[18]; i++) {
+            const p = 1040 + 126 * i, name = propertyNames[frame[p]], type = frame[p + 1];
+            const prop = data.properties[name];
+            if (!prop) { unsupported(1); continue; }
+            const value = type === -1 ? readText(p + 2) : type === 3
+                ? new Vec3(frame[p + 2], frame[p + 3], frame[p + 4])
+                : prop.type === 'bool' ? Boolean(frame[p + 2]) : frame[p + 2];
+            if ((prop.type === 'color') !== (type === 3) ||
+                prop.type !== 'combo' && typeof value !== typeof prop.value) {
+                unsupported(1);
+                continue;
+            }
+            if (type === 3 ? prop.value.equals(value) : prop.value === value) continue;
+            prop.value = value;
+            changes[name] = true;
+            changed = true;
+        }
+        if (!started) {
+            started = true;
+            for (const slot of scripts) invoke(slot, 'init', null, true);
+            for (const slot of scripts) invoke(slot, 'applyUserProperties', { ...userProperties });
+        } else {
+            if (changed) {
+                const keys = Object.keys(changes);
+                for (const slot of scripts) invoke(slot, 'applyUserProperties',
+                    Object.fromEntries(keys.map(key => [key, userProperties[key]])));
+            }
+            if (oldWidth !== frame[6] || oldHeight !== frame[7])
+                for (const slot of scripts) invoke(slot, 'resizeScreen', engine.screenResolution);
+        }
+        let code = (readText(1015) || data.language || 'en-us').toLowerCase();
+        if (['zh-cn','zh-sg','zh-hans'].includes(code)) code = 'zh-chs';
+        if (['zh-tw','zh-hk','zh-mo','zh-hant'].includes(code)) code = 'zh-cht';
+        if (language !== code) {
+            language = code;
+            for (const slot of scripts) invoke(slot, 'applyGeneralSettings', { language });
+        }
+    }
+    function properties(settings) {
+        const result = {};
+        let count = 0;
+        function add(config, convert) {
+            if (++count > 128 || typeof config.name !== 'string') throw new RangeError('Property limit.');
+            const item = Object.hasOwn(settings, config.name) ? settings[config.name] : undefined;
+            if (item?.user && Object.hasOwn(userProperties, item.user)) {
+                Object.defineProperty(result, config.name, { enumerable: true,
+                    get() { return convert(userProperties[item.user]); } });
+            } else {
+                Object.defineProperty(result, config.name, { enumerable: true, writable: true,
+                    value: convert(item?.value ?? item ?? config.value) });
+            }
+            return builder;
+        }
+        const builder = Object.freeze({
+            addCheckbox(config) { return add(config, Boolean); },
+            addSlider(config) { return add(config, Number); },
+            addColor(config) { return add(config, v => new Vec3(v)); },
+            addText(config) { return add(config, String); },
+            addCombo(config) { return add(config, v => v); },
+            finish() { return result; }
+        });
+        return builder;
+    }
+    function schedule(callback, delay, repeat) {
+        if (!started || !current || typeof callback !== 'function') throw new TypeError('Timer outside an event.');
+        if (timers.size >= 256) throw new RangeError('Timer limit.');
+        if (!finite(delay) || (repeat && delay <= 0)) return null;
+        const timer = { callback, slot: current, delay: Math.max(0, delay), due: elapsed + Math.max(0, delay), repeat };
+        timers.add(timer);
+        return () => timers.delete(timer);
+    }
+    function updateAudio(buffers) {
+        const n = buffers.average.length, stride = 64 / n;
+        for (let i = 0; i < n; ++i) {
+            let a = 0, l = 0, r = 0;
+            for (let k = 0; k < stride; ++k) {
+                const j = i * stride + k;
+                a += frame[800 + j];
+                l += frame[864 + j];
+                r += frame[928 + j];
+            }
+            buffers.average[i] = a / stride;
+            buffers.left[i] = l / stride;
+            buffers.right[i] = r / stride;
+        }
+    }
+    function isObjectValid(object) {
+        if (object === thisScene || object === general) return true;
+        if (!object || typeof object !== 'object') return false;
+        const parent = owners.get(object);
+        return layers.includes(parent === undefined ? object : originals[parent]);
+    }
+    const tweens = createTweens(Vector, () => ({slot: started ? current : null, now: elapsed}), invoke,
+        isObjectValid, object => owners.has(object) || removed.has(object) || graph.owns(object));
+    function portrait() {
+        if (!started) throw new TypeError('Resolution unavailable during module loading.');
+        return frame[7] > frame[6];
+    }
+    const engine = Object.freeze({
+        get runtime() { return frame[0]; },
+        get frametime() { return frame[1]; },
+        get timeOfDay() { return frame[3]; },
+        get canvasSize() { return new Vec2(frame[4], frame[5]); },
+        get screenResolution() { return new Vec2(frame[6], frame[7]); },
+        isDesktopDevice() { return true; },
+        isMobileDevice() { return false; },
+        isWallpaper() { return true; },
+        isPortrait: portrait,
+        isLandscape() { return !portrait(); },
+        isObjectValid,
+        animate: tweens.animate,
+        openUserShortcut() { unsupported(); return false; },
+        isScreensaver() { return false; },
+        isRunningInEditor() { return false; },
+        userProperties,
+        AUDIO_RESOLUTION_16: 16, AUDIO_RESOLUTION_32: 32, AUDIO_RESOLUTION_64: 64,
+        registerAudioBuffers(n) {
+            if (started || ![16, 32, 64].includes(n)) throw new RangeError('Audio registration.');
+            if (current) current.requests |= 8;
+            if (!audio.has(n)) {
+                const buffers = Object.freeze({
+                    left: new Float32Array(n), right: new Float32Array(n), average: new Float32Array(n)
+                });
+                updateAudio(buffers);
+                audio.set(n, buffers);
+            }
+            return audio.get(n);
+        },
+        setTimeout(fn, ms = 0) { return schedule(fn, ms, false); },
+        setInterval(fn, ms) { return schedule(fn, ms, true); },
+        registerAsset(path) {
+            if (started) throw new TypeError('Registration after startup.');
+            return graph.registerAsset(path);
+        }
+    });
+    const input = Object.freeze({
+        get cursorWorldPosition() {
+            if (current) current.requests |= 16;
+            return new Vec3(frame[8], frame[9], 0);
+        },
+        get cursorLeftDown() {
+            if (current) current.requests |= 4 | 16;
+            if ((frame[19] & 4) && frame[11] < 0) unsupported(4);
+            return frame[11] > 0;
+        }
+    });
+    const NativeDate = Date;
+    class SceneDate extends NativeDate {
+        constructor(...args) { super(...(args.length ? args : [frame[2]])); }
+        static now() { return frame[2]; }
+    }
+    const noop = () => {};
+    // Storage is bounded and scene-local. Never persist or consult user files.
+    const storage = new Map();
+    const localStorage = Object.freeze({
+        get(key) { unsupported(64); return storage.get(String(key)); },
+        set(key, value) {
+            unsupported(64);
+            key = String(key);
+            if (key.length > 256 || (!storage.has(key) && storage.size === 128))
+                throw new RangeError('Storage limit.');
+            storage.set(key, value);
+        },
+        remove(key) { unsupported(64); storage.delete(String(key)); },
+        clear() { unsupported(64); storage.clear(); }
+    });
+    const globals = {
+        engine, input, thisScene, Vec2, Vec3, Vec4, Mat3, Mat4, localStorage, Date: SceneDate, IScene: graph.IScene,
+        IEngineAnimationOptions: tweens.options,
+        ISoundLayer,
+        AnimationEvent: Object.freeze({ LIFECYCLE_ENTER: 'enter', LIFECYCLE_EXIT: 'exit' }),
+        MediaPlaybackEvent: Object.freeze({ PLAYBACK_STOPPED: 0, PLAYBACK_PLAYING: 1, PLAYBACK_PAUSED: 2 })
+    };
+    let shared = {};
+    Object.defineProperty(globalThis, 'shared', {
+        get() { return shared; },
+        set(value) {
+            if (!value || typeof value !== 'object') throw new TypeError('Expected shared object.');
+            shared = value;
+        }
+    });
+    // Scripts commonly mute console.log. Keep their replacements module-local
+    // and never forward strings, errors or object getters to the outer process.
+    const silent = Object.freeze({ log: noop, error: noop, warn: noop });
+    Object.defineProperty(globalThis, 'console', {
+        get() { return current ? current.logger ??= { ...silent } : silent; }
+    });
+    for (const key of ['eval', 'Function', 'SharedArrayBuffer', 'Atomics', 'WeakRef', 'FinalizationRegistry'])
+        delete globalThis[key];
+    for (const [key, value] of Object.entries(globals))
+        Object.defineProperty(globalThis, key, { value, writable: false, configurable: false });
+    for (const type of [Object, Array, Number, String, Vector, Vec2, Vec3, Vec4, Mat3, Mat4, SceneDate, NativeDate,
+        WeakMap, WeakSet,
+        Map, Set, Float32Array, Float64Array, Object.getPrototypeOf(noop).constructor]) {
+        Object.freeze(type.prototype);
+        Object.freeze(type);
+    }
+    Object.freeze(Math);
+    Object.freeze(globalThis);
+
+    function prepare(index) {
+        const slot = bindings[index];
+        current = slot;
+        return Object.freeze({ thisLayer: slot.layerObject, thisObject: slot.owner, thisProperty: slot.key,
+            createScriptProperties: () => properties(slot.options ?? {}) });
+    }
+    function install(index, module, error) {
+        const slot = bindings[index];
+        current = null;
+        if (!module) { fail(slot, 1, error); return; }
+        slot.module = module;
+        if (typeof module.animationEvent === 'function' && slot.layerObject) {
+            let listeners = eventListeners.get(slot.layerObject);
+            if (!listeners) eventListeners.set(slot.layerObject, listeners = []);
+            listeners.push(slot);
+        }
+        if (typeof module.cameraEvent === 'function') unsupported(2);
+        if (typeof module.mediaPropertiesChanged === 'function') slot.requests |= 1 | 32;
+        if (typeof module.mediaThumbnailChanged === 'function') slot.requests |= 1 | 2;
+        if (typeof module.mediaStatusChanged === 'function' || typeof module.mediaPropertiesChanged === 'function' ||
+            typeof module.mediaPlaybackChanged === 'function' || typeof module.mediaTimelineChanged === 'function')
+            slot.requests |= 1;
+        if (typeof module.cursorDown === 'function' || typeof module.cursorUp === 'function' ||
+            typeof module.cursorClick === 'function') slot.requests |= 4 | 16;
+        if (typeof module.cursorMove === 'function' || typeof module.cursorEnter === 'function' ||
+            typeof module.cursorLeave === 'function') slot.requests |= 16;
+        status(slot, 1);
+        if (!slot.failed) scripts.push(slot);
+    }
+    function invoke(slot, event, arg, write = false) {
+        if (slot.failed || slot.destroyed) return;
+        const previous = current;
+        current = slot;
+        try {
+            const fn = typeof event === 'string' ? slot.module[event] : event;
+            if (typeof fn !== 'function') return;
+            status(slot, event === 'init' ? 2 : event === 'update' ? 4 : event === 'applyUserProperties' ? 8 : 16);
+            const value = event === 'animationEvent' ? fn(arg, slot.owner[slot.key]) :
+                fn(write ? slot.owner[slot.key] : arg);
+            if (write && value !== undefined) slot.owner[slot.key] = value;
+        } catch (error) { fail(slot, 3, error); }
+        finally { current = previous; }
+    }
+    let oldX, oldY, oldWidth, oldHeight, pressed = false, lastMedia, mediaEnabled;
+    function pointer(slot) {
+        if (!slot.layerObject || !(frame[19] & 16)) return;
+        const i = 2048 + 3 * slot.index;
+        const over = frame[i] > 0;
+        const uv = new Vec2(frame[i + 1], frame[i + 2]);
+        const event = { worldPosition: input.cursorWorldPosition, uv,
+            localPosition: new Vec3(uv.multiply(slot.layerObject.size ?? 0)) };
+        if (over !== !!slot.over) invoke(slot, over ? 'cursorEnter' : 'cursorLeave', event);
+        if (over && (oldX !== frame[8] || oldY !== frame[9])) invoke(slot, 'cursorMove', event);
+        if (frame[11] < 0) {
+            slot.down = false;
+            if ((frame[19] & 4) && (slot.module.cursorDown || slot.module.cursorUp || slot.module.cursorClick))
+                unsupported(4);
+        } else if (over && frame[11] && !pressed) {
+            slot.down = true;
+            invoke(slot, 'cursorDown', event);
+        } else if (!frame[11] && pressed) {
+            if (over || slot.down) invoke(slot, 'cursorUp', event);
+            if (over && slot.down) invoke(slot, 'cursorClick', event);
+            slot.down = false;
+        }
+        slot.over = over;
+    }
+    function media() {
+        if (!(frame[19] & 1)) return;
+        if (mediaEnabled !== !!frame[12]) {
+            mediaEnabled = !!frame[12];
+            for (const slot of scripts) invoke(slot, 'mediaStatusChanged', { enabled: mediaEnabled });
+        }
+        if (!frame[12]) {
+            lastMedia = undefined;
+            if (scripts.some(s => Object.keys(s.module).some(k => k.startsWith('media')))) unsupported(8);
+            return;
+        }
+        const state = frame[13], position = frame[14], duration = frame[15], revision = frame[16];
+        const title = readText(20), artist = readText(276), albumTitle = readText(532);
+        for (const slot of scripts) {
+            if (lastMedia?.title !== title || lastMedia.artist !== artist || lastMedia.albumTitle !== albumTitle)
+                invoke(slot, 'mediaPropertiesChanged', { title, artist, albumTitle,
+                    subTitle: '', contentType: '', albumArtist: '', genres: '' });
+            if (lastMedia?.state !== state) invoke(slot, 'mediaPlaybackChanged', { state });
+            if (lastMedia?.position !== position || lastMedia.duration !== duration)
+                invoke(slot, 'mediaTimelineChanged', { position, duration });
+            if (slot.module.mediaThumbnailChanged && lastMedia?.revision !== revision) {
+                const hasThumbnail = !!frame[17];
+                const color = i => hasThumbnail ? new Vec3(frame[i], frame[i + 1], frame[i + 2]) : new Vec3();
+                if (revision && !hasThumbnail) unsupported(16);
+                invoke(slot, 'mediaThumbnailChanged', {
+                    hasThumbnail, primaryColor: color(1000), secondaryColor: color(1003),
+                    tertiaryColor: color(1006), textColor: color(1009), highContrastColor: color(1012)
+                });
+            }
+        }
+        lastMedia = { state, position, duration, revision, title, artist, albumTitle };
+    }
+    function exportValue(slot) {
+        const offset = 8 + 6 * slot.index;
+        output[offset] = 0;
+        // A failed visibility callback cannot invalidate another module's
+        // play/seek/rate/blend changes on the same clip.
+        if (slot.failed && !(slot.clip !== undefined && slot.sample)) return;
+        try {
+            const value = slot.sample ? slot.sample() : slot.owner[slot.key];
+            const n = slot.width;
+            if (n < 0) {
+                if (!writeText(slot.textIndex, value)) { status(slot, 512); unsupported(32); return; }
+                output.fill(0, offset + 2, offset + 6);
+                output[offset + 1] = -value.length - 1;
+            } else {
+                output[offset + 1] = Math.max(1, n);
+                for (let i = 0; i < Math.max(1, n); ++i) {
+                    const number = n <= 1 ? Number(value) : value[axes[i]];
+                    if (!finite(number) || Math.abs(number) > 1e15) { fail(slot, 4); return; }
+                    output[offset + 2 + i] = number;
+                }
+            }
+            output[offset] = 1;
+        } catch { fail(slot, 4); }
+    }
+    function tick() {
+        frameReady = true;
+        eventBudget = 256;
+        for (const advance of sounds.values()) advance(frame[1]);
+        elapsed += frame[1] * 1000;
+        for (const buffers of audio.values()) updateAudio(buffers);
+        tweens.advance(elapsed);
+        settings();
+        oldWidth = frame[6];
+        oldHeight = frame[7];
+        for (const timer of Array.from(timers)) {
+            if (!timers.has(timer) || timer.due > elapsed) continue;
+            if (timer.repeat && !timer.slot.failed) timer.due = elapsed + timer.delay;
+            else timers.delete(timer);
+            invoke(timer.slot, timer.callback);
+        }
+        media();
+        // Suspension may stop frames before the previous press can be canceled.
+        // Drop its capture before processing any new edges on reauthorization.
+        if (frame[1032]) {
+            pressed = false;
+            for (const slot of scripts) slot.down = false;
+        }
+        for (const slot of scripts) pointer(slot);
+        oldX = frame[8];
+        oldY = frame[9];
+        pressed = frame[11] > 0;
+        for (const slot of scripts) invoke(slot, 'update', null, true);
+        for (const animation of animations) animation.advance(frame[1]);
+        // Deleted layers, failed bindings and shorter values must not leave
+        // old media metadata or property input in the next snapshot.
+        characters.fill(0);
+        graph.publish(writeText);
+        for (const slot of bindings) exportValue(slot);
+        output[5] = 0;
+        for (const slot of scripts)
+            if (!slot.failed && !slot.destroyed) output[5] |= slot.requests;
+    }
+    function close() {
+        for (const slot of scripts) invoke(slot, 'destroy');
+        timers.clear();
+    }
+    return [prepare, install, tick, close];
+})

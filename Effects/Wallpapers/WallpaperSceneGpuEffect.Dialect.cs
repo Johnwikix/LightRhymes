@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
-using System.Text.Json;
 using System.Threading;
 using Vortice.Direct3D12;
 using Vortice.DXGI;
@@ -20,6 +19,13 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     private Dictionary<(string Key, Format Target), ID3D12PipelineState>? _dialectPipelines;
     private ID3D12RootSignature? _dialectRoot;
     private ID3D12Resource? _uniforms;
+    private Vector4* _mappedUniforms;
+    private List<MaterialUpdate>? _materialUpdates;
+    private bool _materialPending, _materialsStarted;
+    private const int UniformStride = ShaderCompiler.DialectUniformSize / 16;
+    private const int ResolutionStart = WallpaperDialectHlsl.MaxConstants;
+    private const int CropStart = ResolutionStart + 4;
+    private sealed record MaterialUpdate(int Offset, WallpaperDialect Inputs, Vector4[] Values);
     private int _uniformCount;
     private bool _shaderNeedsCursor;
     private bool _pointerContinuous;
@@ -55,7 +61,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 if (!output.TryResolve(width, height, out var spec)) throw new InvalidDataException("Shader target.");
                 var format = i == layer.Passes.Length - 1 && j == graph.Steps.Length - 1
                     ? Format.R16G16B16A16_Float : StorageFormat(spec.Format);
-                if (TryDialectPipeline(device, op, format) == null)
+                if (TryDialectPipeline(device, op, format, layer.Skin != null && format == Format.R16G16B16A16_Float) == null)
                     return false;
             }
         }
@@ -69,19 +75,15 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         DisposeDialects();
         try
         {
-            var replacement = WallpaperBitmapDecoder.LoadAsync(path, cancellation, allowDialect: false)
+            var source = _source!;
+            var replacement = WallpaperBitmapDecoder.LoadCandidateAsync(path, cancellation, allowDialect: false,
+                properties: source.PropertyPlan?.Source)
                 .GetAwaiter().GetResult();
-            cancellation.ThrowIfCancellationRequested();
-            if (_source?.Ir is not { } original || replacement.Ir is not { } current ||
-                replacement.EmbeddedVideo != null || replacement.NeedsScriptAudio != _source.NeedsScriptAudio ||
-                replacement.Width != _width || replacement.Height != _height ||
-                original.Entry != current.Entry || original.ContainerVersion != current.ContainerVersion ||
-                !SameDeclaration(original.Declaration, current.Declaration) ||
-                !SameDeclaration(original.Properties, current.Properties))
+            if (!WallpaperBitmapDecoder.TryAdoptNativePlan(source, replacement, cancellation))
                 throw new InvalidDataException("Wallpaper changed during device initialization.");
-            AppLog.Info($"Wallpaper native plan: {_source.Layers.Length} to {replacement.Layers.Length} layers on this device.");
             _source = replacement;
             NativePlanSelected = true;
+            AppLog.Info($"Wallpaper native plan: {source.Layers.Length} to {replacement.Layers.Length} layers on this device.");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException or InvalidDataException)
         {
@@ -91,21 +93,14 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         }
     }
 
-    // Optional project properties can be absent on both reads. An undefined
-    // element has no backing document and cannot be compared via DeepEquals.
-    private static bool SameDeclaration(JsonElement first, JsonElement second) =>
-        first.ValueKind == JsonValueKind.Undefined || second.ValueKind == JsonValueKind.Undefined
-            ? first.ValueKind == second.ValueKind
-            : JsonElement.DeepEquals(first, second);
-
-    private ID3D12PipelineState? TryDialectPipeline(ID3D12Device device, WallpaperDialect op, Format format)
+    private ID3D12PipelineState? TryDialectPipeline(ID3D12Device device, WallpaperDialect op, Format format, bool skin)
     {
         if (op.Program is not { } program) throw new InvalidDataException("Missing shader program.");
         try
         {
             _dialectAvailable ??= device.CheckHighestShaderModel(ShaderModel.Model6_0) >= ShaderModel.Model6_0;
             if (!_dialectAvailable.Value) return null;
-            return DialectPipeline(device, program, format);
+            return DialectPipeline(device, program, format, skin);
         }
         catch (SharpGen.Runtime.SharpGenException ex) when ((ex.HResult is
             unchecked((int)0x80070057) or unchecked((int)0x80004001) or unchecked((int)0x887A0004)
@@ -132,7 +127,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         _shaderNeedsCursor |= Array.Exists(op.Instructions, static instruction =>
             instruction.Op is WallpaperOpcode.Pointer or WallpaperOpcode.PreviousPointer);
 
-        Span<Vector4> data = stackalloc Vector4[ShaderCompiler.DialectUniformSize / 16];
+        Span<Vector4> data = stackalloc Vector4[UniformStride];
         data.Clear();
         for (int i = 0; i < op.Constants.Length; i++)
         {
@@ -155,27 +150,37 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             {
                 if (pixels.Atlas != null || pixels.Stream != null) throw new InvalidDataException();
                 slots[slot] = Upload(device, loaded, pixels);
-                data[16 + slot] = new(pixels.Width, pixels.Height, pixels.Width, pixels.Height);
+                var size = pixels.MipSource ?? (pixels.Width, pixels.Height);
+                data[ResolutionStart + slot] = new(size.Width, size.Height, size.Width, size.Height);
                 if (pixels.StoredWidth != pixels.Width || pixels.StoredHeight != pixels.Height)
-                    data[20 + slot] = new(pixels.X, pixels.Y, -pixels.Width, pixels.Height);
+                    data[CropStart + slot] = new(pixels.X, pixels.Y, -pixels.Width, pixels.Height);
             }
             else if (input.Width > 0)
             {
                 slots[slot] = input.Slot;
-                data[16 + slot] = new(input.Width, input.Height, input.Width, input.Height);
+                data[ResolutionStart + slot] = new(input.Width, input.Height, input.Width, input.Height);
                 if (input.Original) original |= bit;
                 if (input.Spec.Repeat) repeat |= bit;
                 if (input.Raw) raw |= bit;
             }
         }
 
-        _uniforms ??= device.CreateCommittedResource(new HeapProperties(HeapType.Upload), HeapFlags.None,
-            ResourceDescription.Buffer(ShaderCompiler.DialectUniformSize * WallpaperTargetPool.Capacity),
-            ResourceStates.GenericRead);
+        if (_uniforms == null)
+        {
+            _uniforms = device.CreateCommittedResource(new HeapProperties(HeapType.Upload), HeapFlags.None,
+                ResourceDescription.Buffer(ShaderCompiler.DialectUniformSize * WallpaperTargetPool.Capacity),
+                ResourceStates.GenericRead);
+            _mappedUniforms = _uniforms.Map<Vector4>(0);
+        }
         int index = _uniformCount++;
-        Vector4* mapped = _uniforms.Map<Vector4>(0);
-        try { data.CopyTo(new Span<Vector4>(mapped + index * data.Length, data.Length)); }
-        finally { _uniforms.Unmap(0); }
+        data.CopyTo(new Span<Vector4>(_mappedUniforms + index * UniformStride, UniformStride));
+        if (op.HasDynamicInputs)
+        {
+            // Retain only live bindings and immutable defaults. Pixel buffers,
+            // source declarations and program bytes can die after initialization.
+            var inputs = op with { Textures = [], Instructions = [], NativeFallback = null, Graph = null, Program = null };
+            (_materialUpdates ??= []).Add(new(index * UniformStride, inputs, new Vector4[op.Constants.Length]));
+        }
         ulong address = _uniforms.GPUVirtualAddress + (ulong)index * ShaderCompiler.DialectUniformSize;
         Format format = draw.Output is { } target ? StorageFormat(target.Spec.Format) : Format.R16G16B16A16_Float;
         uint destination = draw.Output == null ? 1u : rawOutput || format != Format.R8G8B8A8_UNorm ? 2u : 0u;
@@ -186,20 +191,41 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         };
     }
 
-    private ID3D12PipelineState DialectPipeline(ID3D12Device device, WallpaperDialectCompiler.Program program, Format format)
+    private void AdvanceMaterials(ReadOnlySpan<float> left, ReadOnlySpan<float> right)
+    {
+        if (_materialUpdates == null) return;
+        foreach (var update in _materialUpdates)
+            update.Inputs.UpdateConstants(update.Values, _seconds, _scripts, left, right);
+        _materialPending = _materialsStarted = true;
+    }
+
+    private void UploadMaterials()
+    {
+        // PrepareFrame can run before the preceding fence. Only publish the
+        // staged constants once BeginCommands has drained that submission.
+        if (!_materialPending) return;
+        foreach (var update in _materialUpdates!)
+            update.Values.AsSpan().CopyTo(new Span<Vector4>(_mappedUniforms + update.Offset, update.Values.Length));
+        _materialPending = false;
+    }
+
+    private ID3D12PipelineState DialectPipeline(ID3D12Device device, WallpaperDialectCompiler.Program program, Format format,
+        bool skin)
     {
         _dialectPipelines ??= [];
-        var key = ("WallpaperScene/dialect-v4/" + program.Key, format);
+        var key = ($"WallpaperScene/dialect-v{ShaderCompiler.DialectVersion}/root2/{(skin ? "skin" : "quad")}/" + program.Key, format);
         if (_dialectPipelines.TryGetValue(key, out var state)) return state;
         _dialectRoot ??= device.CreateRootSignature(new RootSignatureDescription1(RootSignatureFlags.None,
             [new RootParameter1(new RootConstants(0, 0, ShaderCompiler.DialectRootVectors * 4), ShaderVisibility.All),
              TextureRegister(0), TextureRegister(1), TextureRegister(2), TextureRegister(3),
-             new RootParameter1(RootParameterType.ConstantBufferView, new RootDescriptor1(1, 0), ShaderVisibility.Pixel)],
+             new RootParameter1(RootParameterType.ConstantBufferView, new RootDescriptor1(1, 0), ShaderVisibility.Pixel),
+             new RootParameter1(RootParameterType.ShaderResourceView, new RootDescriptor1(4, 0), ShaderVisibility.Vertex)],
             [Sampler(0, TextureAddressMode.Clamp), Sampler(1, TextureAddressMode.Wrap)]));
         state = device.CreateGraphicsPipelineState(new GraphicsPipelineStateDescription
         {
             RootSignature = _dialectRoot,
-            VertexShader = ShaderCompiler.Compile(ShaderCompiler.DialectVertex, "DialectVS", "vs_6_0"),
+            VertexShader = skin ? ShaderCompiler.Compile(WallpaperShaderSource.SkinVertex, "SkinVS", "vs_6_0")
+                : ShaderCompiler.Compile(ShaderCompiler.DialectVertex, "DialectVS", "vs_6_0"),
             PixelShader = program.Bytecode,
             PrimitiveTopologyType = PrimitiveTopologyType.Triangle,
             RenderTargetFormats = [format],
@@ -220,14 +246,15 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     }
 
     private void RecordDialect(ID3D12GraphicsCommandList commands, GpuDescriptorHandle descriptors,
-        in Pass pass, DialectBinding binding, Vector4 frame, Vector4* constants)
+        in Pass pass, DialectBinding binding, Vector4 frame, Vector4* constants, SkinDraw? skin, int depthProbes)
     {
         constants[3] = new((float)(_seconds % (5 * 86400)), BitConverter.UInt32BitsToSingle(binding.Original),
             BitConverter.UInt32BitsToSingle(binding.Repeat), BitConverter.UInt32BitsToSingle(binding.Destination));
         constants[4] = new(_shaderPointer, _previousPointer.X, _previousPointer.Y);
         constants[5] = new(_size.OutputWidth, _size.OutputHeight,
             (float)_size.OutputWidth / _size.OutputHeight, _frameTime);
-        constants[6] = new(BitConverter.UInt32BitsToSingle(binding.Raw), 0, 0, 0);
+        var parallax = _camera?.NormalizedPosition ?? new Vector2(.5f);
+        constants[6] = new(BitConverter.UInt32BitsToSingle(binding.Raw), parallax.X, parallax.Y, depthProbes);
         constants[7] = frame;
         commands.SetGraphicsRootSignature(_dialectRoot!);
         if (pass.Output == null) commands.SetPipelineState(pass.TargetPipeline!);
@@ -237,7 +264,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         commands.SetGraphicsRootDescriptorTable(3, descriptors + pass.PhaseMap * _stride);
         commands.SetGraphicsRootDescriptorTable(4, descriptors + pass.OpacityMap * _stride);
         commands.SetGraphicsRootConstantBufferView(5, binding.UniformAddress);
-        commands.DrawInstanced(4, 1, 0, 0);
+        if (pass.Output == null && skin != null) DrawSkin(commands, skin, 6);
+        else commands.DrawInstanced(4, 1, 0, 0);
         commands.SetGraphicsRootSignature(_root);
         if (pass.Output is { } target)
             commands.ResourceBarrierTransition(target.Texture, ResourceStates.RenderTarget, ResourceStates.PixelShaderResource);
@@ -251,6 +279,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             foreach (var state in _dialectPipelines.Values) GpuGraphics.DisposeResource(state);
             _dialectPipelines.Clear();
         }
+        if (_mappedUniforms != null)
+        {
+            _uniforms!.Unmap(0);
+            _mappedUniforms = null;
+        }
+        _materialUpdates?.Clear();
         GpuGraphics.DisposeResource(_uniforms);
         GpuGraphics.DisposeResource(_dialectRoot);
         _uniforms = null;

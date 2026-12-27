@@ -7,7 +7,7 @@ namespace WinExSpectrumTest.Model
 {
     // A manifest scan alone does not establish whether a scene can be rendered.
     internal readonly record struct VideoLoadResult(string Path, string? Error = null, bool Limited = false,
-        bool EmbeddedVideo = false);
+        bool EmbeddedVideo = false, bool UsesSchemeColor = false);
 
     public partial class AppSettings
     {
@@ -313,6 +313,47 @@ namespace WinExSpectrumTest.Model
         public string VideoPath { get => _videoPath; set => Set(ref _videoPath, value ?? ""); }
         private bool _videoFit;
         public bool VideoFit { get => _videoFit; set => Set(ref _videoFit, value); }
+
+        // Copy on write. A queued save and the scene loader may still use a
+        // previous snapshot. Only project.json paths are keys, never files to open.
+        internal Dictionary<string, Dictionary<string, string>>? VideoProperties { get; private set; }
+        internal IReadOnlyDictionary<string, string>? CurrentVideoProperties =>
+            VideoProperties?.GetValueOrDefault(VideoPath);
+
+        internal void RestoreVideoProperties(Dictionary<string, Dictionary<string, string>>? saved)
+        {
+            Dictionary<string, Dictionary<string, string>> next = new(StringComparer.OrdinalIgnoreCase);
+            if (saved != null)
+            {
+                foreach (var (path, values) in saved)
+                {
+                    if (next.Count >= 128) break;
+                    if (path.Length is 0 or > 32767 || values is not { Count: > 0 and <= 256 }) continue;
+                    Dictionary<string, string> valid = new(StringComparer.Ordinal);
+                    foreach (var (key, value) in values)
+                        if (key.Length is > 0 and <= 128 && value is { Length: <= 123 }) valid[key] = value;
+                    if (valid.Count > 0) next[path] = valid;
+                }
+            }
+            VideoProperties = next.Count == 0 ? null : next;
+        }
+
+        internal void SetVideoProperties(string path, Dictionary<string, string> overrides)
+        {
+            if (path != VideoPath || path.Length == 0 || overrides.Count > 256) return;
+            Dictionary<string, Dictionary<string, string>> next = new(StringComparer.OrdinalIgnoreCase);
+            if (overrides.Count > 0) next.Add(path, new(overrides, StringComparer.Ordinal));
+            if (VideoProperties != null)
+            {
+                foreach (var entry in VideoProperties)
+                {
+                    if (next.Count >= 128) break;
+                    if (!entry.Key.Equals(path, StringComparison.OrdinalIgnoreCase)) next.Add(entry.Key, entry.Value);
+                }
+            }
+            VideoProperties = next.Count == 0 ? null : next;
+            Changed?.Invoke(nameof(VideoProperties));
+        }
 
         // Selecting the same file again explicitly retries a failed or replaced source.
         internal void SelectVideo(string path)

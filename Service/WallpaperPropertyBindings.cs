@@ -14,9 +14,16 @@ internal sealed class WallpaperPropertyBindings
     private readonly record struct Definition(string Type, JsonElement Value);
     private readonly Dictionary<string, Definition> _definitions = new(StringComparer.Ordinal);
 
-    internal WallpaperPropertyBindings(JsonElement project)
+    internal readonly JsonElement Properties;
+    internal readonly JsonElement DeclaredProperties;
+    internal readonly WallpaperPropertyPlan? Plan;
+
+    internal WallpaperPropertyBindings(JsonElement project, WallpaperPropertyPlan? plan = null,
+        CancellationToken token = default)
     {
-        var properties = Field(Field(project, "general"), "properties");
+        Plan = plan;
+        var declared = DeclaredProperties = Field(Field(project, "general"), "properties");
+        var properties = Properties = plan?.Project(declared, token) ?? declared;
         if (properties.ValueKind != JsonValueKind.Object) return;
         foreach (var property in properties.EnumerateObject())
         {
@@ -28,7 +35,7 @@ internal sealed class WallpaperPropertyBindings
             if (property.Name is not { Length: > 0 and <= 256 } name) continue;
             var value = Field(property.Value, "value");
             string? type = Text(Field(property.Value, "type"));
-            if (type is not ("bool" or "combo" or "slider" or "color")) continue;
+            if (type is not ("bool" or "combo" or "slider" or "color" or "textinput")) continue;
             if (value.ValueKind == JsonValueKind.String && value.GetString()!.Length > 256) continue;
             _definitions[name] = new(type, value);
         }
@@ -48,7 +55,7 @@ internal sealed class WallpaperPropertyBindings
         }
         return JsonDocument.Parse(buffer.WrittenMemory);
 
-        bool Visit(JsonElement element, Utf8JsonWriter? writer, bool isAlpha = false)
+        bool Visit(JsonElement element, Utf8JsonWriter? writer, bool isAlpha = false, bool isText = false)
         {
             cancellation.ThrowIfCancellationRequested();
             if (writer != null && writer.BytesCommitted + writer.BytesPending > 32 * 1024 * 1024)
@@ -67,7 +74,7 @@ internal sealed class WallpaperPropertyBindings
                 return false;
             }
 
-            var updated = ResolveValue(element, _definitions, isAlpha);
+            var updated = ResolveValue(element, isAlpha, isText);
             if (updated.ValueKind != JsonValueKind.Undefined && writer == null) return true;
             writer?.WriteStartObject();
             foreach (var item in element.EnumerateObject())
@@ -83,7 +90,7 @@ internal sealed class WallpaperPropertyBindings
                     if (updated.ValueKind == JsonValueKind.Number) writer!.WriteNumberValue(updated.GetDouble());
                     else updated.WriteTo(writer!);
                 }
-                else if (Visit(item.Value, writer, item.NameEquals("alpha")) && writer == null) return true;
+                else if (Visit(item.Value, writer, item.NameEquals("alpha"), item.NameEquals("text")) && writer == null) return true;
             }
             writer?.WriteEndObject();
             return false;
@@ -101,13 +108,14 @@ internal sealed class WallpaperPropertyBindings
     private static readonly JsonElement One = JsonElement.Parse("1");
     private static readonly JsonElement Zero = JsonElement.Parse("0");
 
-    private static JsonElement ResolveValue(JsonElement element, Dictionary<string, Definition> definitions, bool isAlpha)
+    private JsonElement ResolveValue(JsonElement element, bool isAlpha, bool isText)
     {
         if (!element.TryGetProperty("user", out var binding) || !element.TryGetProperty("value", out var fallback)
             || Field(element, "script").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null)
             || Field(element, "animation").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null)) return default;
         string? name = Text(binding) ?? Text(Field(binding, "name"));
-        if (name == null || !definitions.TryGetValue(name, out var property)) return default;
+        if (name == null || !_definitions.TryGetValue(name, out var property)) return default;
+        Plan?.StaticKeys.Add(name);
         var (type, value) = property;
         // A definition's own "condition" controls the settings editor. Only the binding's
         // condition compares a combo's selected value with an option.
@@ -120,6 +128,8 @@ internal sealed class WallpaperPropertyBindings
             type = "bool";
         }
 
+        if (type == "textinput" && isText && Text(value) is { Length: <= WallpaperProperty.TextLimit } text &&
+            Text(fallback) is { } priorText && text != priorText) return value;
         if (type == "bool" && value.ValueKind is JsonValueKind.True or JsonValueKind.False)
         {
             if (fallback.ValueKind is JsonValueKind.True or JsonValueKind.False)
@@ -138,7 +148,7 @@ internal sealed class WallpaperPropertyBindings
         return default;
     }
 
-    private static bool TryRgb(ReadOnlySpan<char> color, out Vector3 rgb)
+    internal static bool TryRgb(ReadOnlySpan<char> color, out Vector3 rgb)
     {
         rgb = default;
         int channels = 0;

@@ -31,7 +31,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         private double _focalLength;
         private Vector2 _cameraShift;
         internal void SetCameraShift(Vector2 shift) => _cameraShift = new(shift.X, -shift.Y);
-        internal void SetProjection(double verticalSpan) => _focalLength = verticalSpan * _config.FocalScale;
+        internal void SetProjection(double verticalSpan) => _focalLength = verticalSpan * _projectionScale;
 
         // Rope edges are already positioned in world space before this divide.
         private double Project(float z)
@@ -48,7 +48,16 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         private long _lastBirth;
         private double _emissions;
         private double _lastTime;
+        private double _elapsed;
+        private WallpaperParticleControls _controls;
+        internal WallpaperParticleControls Defaults => _config.Controls;
         private int _active;
+        private float _originZ, _scaleZ;
+        private Vector2 _tilt;
+        private Vector3 _instanceColor = Vector3.One;
+        private double _projectionScale;
+        private WallpaperParticlePlayback _playback = new(0, 1, 0);
+        private int _pendingEmission;
 
         internal int First { get; }
         internal bool Additive => _config.Additive;
@@ -60,11 +69,47 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             _seed = unchecked((uint)(index + 1) * 2654435761u);
             _pool = new Sprite[config.Count];
             _dynamicRate = dynamicRate;
+            _originZ = (float)config.OriginZ;
+            _scaleZ = (float)config.ScaleZ;
+            _tilt = config.Tilt;
+            _projectionScale = config.FocalScale;
             if (config.Parent < 0 && (dynamicRate || config.EmitEveryFrame ||
-                config.Count < Math.Ceiling(config.Rate * config.Lifetime.Y)))
+                config.Count < config.Burst + Math.Ceiling(config.Rate * config.Controls.Count * config.Lifetime.Y)))
                 _deaths = new(config.Count);
             // Keep atlas metadata but release the original CPU pixel array after initialization.
             _config = config with { Pixels = config.Pixels with { Data = [] }, Normal = null };
+        }
+
+        // Standalone sprite emitters have no group or rope history to reset.
+        internal void Restart()
+        {
+            _active = 0;
+            _expiredCount = 0;
+            _lastBirth = 0;
+            _lastTime = 0;
+            _elapsed = 0;
+            _emissions = 0;
+            _deaths?.Clear();
+        }
+
+        private void ResetPlayback()
+        {
+            _playback = new(0, 1, 0);
+            _pendingEmission = 0;
+        }
+
+        internal void ApplyPlayback(WallpaperParticlePlayback next, double start)
+        {
+            if (_playback.Epoch != next.Epoch || _playback.State == 0 && next.State == 1)
+            {
+                Restart();
+                StartedAt = start;
+                _pendingEmission = 0;
+            }
+            int previous = _playback.Epoch == next.Epoch ? _playback.Requested : 0;
+            int requested = Math.Clamp(next.Requested - previous, 0, _pool.Length);
+            _pendingEmission = Math.Min(_pendingEmission + requested, _pool.Length);
+            _playback = next;
         }
 
         private static float Unit(ref uint state)
@@ -116,12 +161,14 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 var (sin, cos) = MathF.SinCos(ParticleNoise.Line(time) * MathF.PI * wind.Scale + wind.Offset);
                 velocity += new Vector3(-sin, cos, 0) * Range(wind.Speed, Unit(ref state));
             }
-            return new()
+            // Sample all randomized channels, even when a color override is
+            // active, so the remaining seed sequence stays reproducible.
+            var particle = new Sprite
             {
                 Sequence = sequence, HistorySlot = -1, Birth = birth, Life = life,
                 SpawnPosition = config.Origin + offset, Position = config.Origin + offset, Velocity = velocity,
-                Width = Range(config.Size, MathF.Pow(Unit(ref state), config.SizeExponent)),
-                Alpha = Range(config.Alpha, Unit(ref state)),
+                Width = Math.Min(65536, Range(config.Size, MathF.Pow(Unit(ref state), config.SizeExponent)) * _controls.Size),
+                Alpha = Range(config.Alpha, Unit(ref state)) * _controls.Alpha,
                 Rotation = Range(config.Rotation, Unit(ref state)),
                 Spin = Range(config.AngularVelocity, Unit(ref state)),
                 Color = Vector3.Lerp(config.Color, config.ColorMax, Unit(ref state)),
@@ -129,11 +176,17 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 Tilt = config.TiltMin + (config.TiltMax - config.TiltMin) * new Vector2(Unit(ref state), Unit(ref state)),
                 TiltSpeed = config.SpinMin + (config.SpinMax - config.SpinMin) * new Vector2(Unit(ref state), Unit(ref state))
             };
+            particle.Color = (_controls.Color ?? particle.Color) * (config.MaterialBrightness * _controls.Brightness);
+            return particle;
         }
 
         private void Advance(double now, Vector3 cursor, double rateMultiplier)
         {
-            if (now <= _lastTime) return;
+            if (now <= _lastTime)
+            {
+                if (_pendingEmission > 0) EmitRequested(now);
+                return;
+            }
             _expiredCount = 0;
             double first = Math.Max(_lastTime, now - _config.Lifetime.Y);
             int retained = 0;
@@ -146,9 +199,10 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 else Expire(ref sprite, now, cursor);
             }
             _active = retained;
-            double rate = _dynamicRate ? _config.Rate * Math.Clamp(rateMultiplier, 0, 100) : _config.Rate;
+            double rate = _config.Rate * rateMultiplier;
             if (_parent != null) EmitChildren(now, rate);
             else Emit(now, first, rate, cursor);
+            if (_pendingEmission > 0) EmitRequested(now);
             for (int i = 0; i < _active; i++)
             {
                 ref var sprite = ref _pool[i];
@@ -159,8 +213,45 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             _lastTime = now;
         }
 
+        private void EmitRequested(double now)
+        {
+            // Only independent sprite systems get a playback binding. Reuse the
+            // admitted pool, including for explicit bursts while emission is paused.
+            int requested = Math.Min(_pendingEmission, _pool.Length - _active);
+            _pendingEmission = 0;
+            while (_deaths!.TryPeek(out _, out double death) && death <= now) _deaths.Dequeue();
+            int limit = Math.Min(requested, WallpaperScene.ParticleBirthLimit(_pool.Length));
+            for (int i = 0; i < limit && _deaths.Count < _pool.Length; i++)
+            {
+                var particle = Create(-(long)_playback.Requested + i, now);
+                if (WorldSpace) PlaceInWorld(ref particle);
+                _deaths.Enqueue(0, now + particle.Life);
+                _pool[_active++] = particle;
+            }
+        }
+
         private void Emit(double now, double first, double rate, Vector3 cursor)
         {
+            if (_lastTime == 0 && _config.Burst != 0 && _playback.State == 1)
+            {
+                // emitParticles can fill the pool at simulation time zero while
+                // the clock is frozen. Those births still count at t=0 even
+                // when their lifetimes end before the first positive tick.
+                int capacity = _pool.Length - (_deaths?.Count ?? _active);
+                for (int i = 0; i < Math.Min(_config.Burst, capacity); i++)
+                {
+                    var particle = Create(i, 0);
+                    if (now >= particle.Life) continue;
+                    if (WorldSpace) PlaceInWorld(ref particle);
+                    _deaths?.Enqueue(0, particle.Life);
+                    _pool[_active++] = particle;
+                }
+            }
+            if (_config.Duration > 0)
+            {
+                if (_lastTime >= _config.Duration) return;
+                now = Math.Min(now, _config.Duration);
+            }
             // Integrate rate over this interval only. Changes, including a zero rate, must
             // neither move live particles' birth times nor discard a fractional emission.
             double previous = _emissions;
@@ -175,7 +266,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 double birth = force ? now : _dynamicRate
                     ? _lastTime + (emission + 1 - previous) / rate
                     : (emission + 1) / rate;
-                long sequence = _config.EmitEveryFrame ? _lastBirth++ : emission;
+                long sequence = _config.EmitEveryFrame ? _lastBirth++ : emission + _config.Burst;
                 // Test the cap at the time of birth, not at the end of the current frame.
                 // An expired particle can still have prevented a birth between two render calls.
                 if (_deaths != null)
@@ -265,12 +356,20 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         }
 
         internal int Write(ParticleInstance* buffer, in Layer layer, Vector3 cursor, double elapsed, double clipX, double clipY,
-            double x, double y, double sin, double cos, double opacity, ref double budget, double rateMultiplier = 1)
+            double x, double y, double sin, double cos, double opacity, ref double budget,
+            in WallpaperParticleControls controls)
         {
             var p = _config;
-            double seconds = elapsed + p.StartTime;
+            _controls = controls;
+            // Playback rate advances the entire simulation. Emission count
+            // integrates over that clock, and changing either never rewinds it.
+            double seconds = _parent?._lastTime ??
+                (controls.Rate == 1 && _lastTime == _elapsed + p.StartTime
+                    ? elapsed + p.StartTime
+                    : (_elapsed == 0 ? p.StartTime : _lastTime) + Math.Max(0, elapsed - _elapsed) * controls.Rate);
+            _elapsed = elapsed;
             BindSpace(layer, x, y, sin, cos);
-            Advance(seconds, cursor, rateMultiplier);
+            Advance(seconds, cursor, controls.Count);
             if (_config.Rope != null)
                 return WriteRope(buffer, seconds, clipX, clipY, opacity, ref budget);
             double aspect = (double)(layer.Atlas?.Height ?? layer.PixelHeight) / (layer.Atlas?.Width ?? layer.PixelWidth);
@@ -304,11 +403,23 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 Vector3 color = sprite.Color;
                 if (p.ColorChange is { } tint)
                     color *= Vector3.Lerp(tint.StartValue, tint.EndValue, Progress(tint.StartTime, tint.EndTime, fraction));
+                if (p.Palette is { } palette)
+                {
+                    color = Vector3.Lerp(palette.First, palette.Second, Math.Clamp(color.X, 0, 1));
+                    alpha *= .5;
+                    // Only the refraction shader needs the usual tangent frame.
+                    // Distance sprites use this pair for the red-channel edges.
+                    float depth = palette.WorldDepth ? instance.Projection.Z / 250 : position.Z;
+                    float t = Math.Clamp(.5f + .5f * depth, 0, 1);
+                    float curve = t * t * (3 - 2 * t);
+                    float radius = palette.WorldDepth ? .5f * curve * curve * curve : .4f * curve;
+                    instance.Tangents = new((palette.WorldDepth ? .5f : .4f) - radius, .5f + radius, 0, 0);
+                }
                 Frames(layer.Atlas, age, fraction, sprite.Random, out var current, out var next, out float blend);
                 // Single stores only: mapped upload memory may be write-combined.
                 instance.X.W = (float)alpha;
                 instance.Y.W = blend;
-                instance.Color = new(color, (float)p.Map);
+                instance.Color = new(color * _instanceColor, (float)p.Map);
                 instance.Current = current;
                 instance.Next = next;
                 buffer[First + visible++] = instance;

@@ -71,6 +71,7 @@ public sealed partial class WindowSettingsPage : UserControl
             content = deferred;
         }
         if (!ReferenceEquals(SectionHost.Content, content)) SectionHost.Content = content;
+        ViewModel?.SetWallpaperEditorActive(section == "Video");
         if (section == "Video" && ViewModel is { } vm) _ = vm.RefreshWallpapersAsync();
         else ViewModel?.CancelWallpaperScan();
     }
@@ -117,6 +118,7 @@ public sealed partial class WindowSettingsPage : UserControl
         SectionSelector.SelectionChanged -= OnSectionSelectionChanged;
         DetachRayscapePreview();
         Target.FoliaPlayback.CancelChoices();
+        ViewModel?.SetWallpaperEditorActive(false);
         ViewModel?.CancelWallpaperScan();
         ViewModel?.FlushPendingFoliaEdits();
         ViewModel = null;

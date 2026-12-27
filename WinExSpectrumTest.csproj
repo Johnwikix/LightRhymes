@@ -159,6 +159,7 @@
   <Import Project="Rendering/ShaderAssets.targets" />
   <Import Project="Rendering/DxcAssets.targets" />
   <Import Project="Rendering/WallpaperShaderWorker.targets" />
+  <Import Project="Rendering/WallpaperSceneWorker.targets" />
   <ItemGroup>
     <Content Include="External\Folia\Machi\*.bc7" Link="Assets\Machi\%(Filename)%(Extension)" TargetPath="Assets\Machi\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <Content Include="External\Folia\Machi\*.machi.br" Link="Assets\Machi\%(Filename)%(Extension)" TargetPath="Assets\Machi\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />

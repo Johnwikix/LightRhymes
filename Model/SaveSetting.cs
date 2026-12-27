@@ -130,6 +130,8 @@ namespace WinExSpectrumTest.Model
         public int BarCount { get; set; } = 512;
         public string VisualEffect { get; set; } = "aurora-ring";
         public string VideoPath { get; set; } = "";
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public Dictionary<string, Dictionary<string, string>>? VideoProperties { get; set; }
         public bool VideoFit { get; set; }
         public bool HdrEnabled { get; set; } = false;
         public float HdrWhiteNits { get; set; } = 200f;

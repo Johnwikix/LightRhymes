@@ -9,9 +9,10 @@ internal sealed partial record WallpaperScene
 {
     private sealed partial class Loader
     {
-        private WallpaperParticle? ReadParticle(JsonElement item, bool dynamicRate = false, ChildLink? child = null)
+        private WallpaperParticle? ReadParticle(JsonElement item, bool dynamicRate = false, ChildLink? child = null,
+            string? registeredPath = null)
         {
-            string path = child?.Path ?? WallpaperScenePackage.Normalize(Text(item, "particle"));
+            string path = registeredPath ?? child?.Path ?? WallpaperScenePackage.Normalize(Text(item, "particle"));
             using var file = assets.ReadJson(path) ?? throw new InvalidDataException();
             var root = file.RootElement;
             var emitter = Field(root, "emitter");
@@ -30,7 +31,7 @@ internal sealed partial record WallpaperScene
             bool triggered = child != null && child.Trigger != ParticleTrigger.Static;
             float duration = Scalar(source, "duration", 0, 0, 600);
             float instantaneous = Scalar(source, "instantaneous", 0, 0, 100_000);
-            if ((!triggered && (instantaneous != 0 || duration != 0)) || (int)instantaneous != instantaneous)
+            if ((int)instantaneous != instantaneous)
                 throw new NotSupportedException();
 
             var overrides = Field(item, "instanceoverride");
@@ -85,24 +86,32 @@ internal sealed partial record WallpaperScene
                 ParticleVector(renderer, "axis", Vector3.UnitY);
             if (axis.LengthSquared() < 1e-10f) throw new InvalidDataException();
 
-            float count = Scalar(root, "maxcount", float.NaN, 0, 1_000_000) * Multiplier(overrides, "count");
-            float rate = Scalar(source, "rate", 10, 0, 100_000) * (dynamicRate ? 1 : Multiplier(overrides, "rate"));
-            if (count < 1 || (rate == 0 && instantaneous == 0)) return null;
-            if (triggered && rope)
+            float count = Scalar(root, "maxcount", float.NaN, 0, 1_000_000);
+            float rate = Scalar(source, "rate", 10, 0, 100_000);
+            var controls = ParticleControls(overrides);
+            if (count < 1 || rate == 0 && instantaneous == 0 && !_queriesParticles) return null;
+            if (rope && (triggered || instantaneous != 0 || duration != 0))
                 throw new NotSupportedException();
             float speed = Multiplier(overrides, "speed");
             float lifetime = Multiplier(overrides, "lifetime");
-            float size = Multiplier(overrides, "size");
-            if (lifetime == 0 || size == 0) return null;
+            if (lifetime == 0 || controls.Size == 0 && !ParticleCanChange(item, "size")) return null;
+            if (controls.Count == 0 && instantaneous == 0 && !dynamicRate && !_queriesParticles) return null;
+            if (controls.Rate == 0 && !ParticleCanChange(item, "rate") && !_queriesParticles) return null;
             if (Scalar(source, "audioprocessingmode", 0) != 0)
                 _limitations |= WallpaperSceneLimitations.UnsupportedObject;
             var material = ReadParticleMaterial(Text(root, "material"));
+            if (material.Palette != null && (kind is not ("" or "sprite") || orientation != ParticleOrientation.Screen))
+                throw new NotSupportedException();
             if (rope && (material.Pixels.Atlas != null || material.Refract || material.DepthTest || material.DepthWrite ||
                 renderFlags != 0 || orientation != ParticleOrientation.Screen)) throw new NotSupportedException();
+            float startTime = Scalar(root, "starttime", 0, 0, 600);
             var particle = new WallpaperParticle(material.Pixels, (int)count, rate,
-                Scalar(root, "starttime", 0, 0, 120), default, default, default, Vector2.One, Vector3.One, 0, 1)
+                startTime, default, default, default, Vector2.One, Vector3.One, 0, 1)
             {
+                Controls = controls,
+                MaterialBrightness = material.Brightness,
                 Map = material.Map,
+                Palette = material.Palette,
                 Additive = material.Additive,
                 Refract = material.Refract,
                 RefractAmount = material.Amount,
@@ -132,8 +141,15 @@ internal sealed partial record WallpaperScene
                     : new(Scalar(source, "distancemax", 256, 0)),
                 RadialSpeed = Pair(source, "speedmin", "speedmax", 0, 0) * speed
             };
-            particle = ReadInitializers(root, particle, overrides, material.Brightness, lifetime, size, speed);
+            particle = ReadInitializers(root, particle, lifetime, speed);
+            if (particle.Size.Y * controls.Size > 65536) throw new InvalidDataException();
             particle = ReadOperators(root, particle);
+            // A long pre-roll can skip expired births only for an independent
+            // constant-rate emitter. Keep the existing birth and substep limits.
+            if (startTime > 120 && (child != null || registeredPath != null || !Empty(Field(root, "children")) ||
+                dynamicRate || rope || particle.Lifetime.Y > 120 ||
+                rate * controls.Count * startTime > ParticleBirthLimit(Math.Min((int)count, 2048))))
+                throw new NotSupportedException();
             ReadChildLinks(path, Field(root, "children"));
             return particle;
         }

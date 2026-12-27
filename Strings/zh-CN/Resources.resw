@@ -1037,7 +1037,7 @@ CPU 工作 {3:F2} ms | Present {4:F2} ms | GPU 等待 {5:F2} ms
   <data name="VideoBrowse.Content" xml:space="preserve"><value>选择文件</value></data>
   <data name="VideoLibrary.Header" xml:space="preserve"><value>Wallpaper Engine 创意工坊</value></data>
   <data name="VideoRescan.Content" xml:space="preserve"><value>重新扫描</value></data>
-  <data name="VideoCompatibility.Text" xml:space="preserve"><value>仅列出 Video 和 Scene。Scene 实验支持部分二维图层、动画、粒子折射与遮挡、视差和 SceneScript 交互。部分时钟和日期使用系统字体。复杂脚本、点击、三维模型及部分特效可能缺失或与原作不同。</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>仅列出 Video 和 Scene，均静音，不支持 Web。Scene 实验支持二维图层、动画和 SceneScript。活动场景按需读取媒体信息和音频频谱。仅解锁的小组件接收点击。复杂脚本、三维模型和部分特效可能缺失或与原作不同。</value></data>
   <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>搜索标题或工坊 ID</value></data>
   <data name="VideoAll.Content" xml:space="preserve"><value>全部类型</value></data>
   <data name="VideoOnly.Content" xml:space="preserve"><value>仅视频</value></data>
@@ -1069,4 +1069,8 @@ CPU 工作 {3:F2} ms | Present {4:F2} ms | GPU 等待 {5:F2} ms
   <data name="VideoNoMatches.Text" xml:space="preserve"><value>没有符合条件的项目。</value></data>
   <data name="VideoHdrStatus" xml:space="preserve"><value>视频输出由 Windows 媒体播放器管理。</value></data>
   <data name="VideoGpuStatus" xml:space="preserve"><value>视频壁纸不使用场景重建或渲染帧率设置。</value></data>
+  <data name="VideoProperties.Header" xml:space="preserve"><value>作品参数</value></data>
+  <data name="VideoProperties.Description" xml:space="preserve"><value>更改仅保存在当前窗口的此作品中。部分参数会重新加载场景。</value></data>
+  <data name="VideoResetProperties.Content" xml:space="preserve"><value>恢复默认</value></data>
+  <data name="VideoResetPropertiesTitle" xml:space="preserve"><value>在当前窗口恢复此作品的默认参数？</value></data>
 </root>

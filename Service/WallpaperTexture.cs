@@ -15,6 +15,9 @@ internal sealed record WallpaperPixels(int Width, int Height, byte[] Data, bool 
     internal int Y { get; init; }
     internal int StoredWidth { get; init; } = Width;
     internal int StoredHeight { get; init; } = Height;
+    // An explicit material LOD is uploaded as a standalone, uncropped image.
+    // Resolution uniforms still describe the base level of the source TEX.
+    internal (int Width, int Height)? MipSource { get; init; }
     internal int Channels { get; init; } = 4;
     // A single DXT1 atlas page may be uploaded verbatim as BC1. Storage is
     // eight bytes per 4x4 block. Alpha is either opaque or transparent black.
@@ -68,6 +71,7 @@ internal sealed class WallpaperAtlas(int width, int height, WallpaperAtlas.Frame
     internal int Width => width;
     internal int Height => height;
     internal int FrameCount => frames.Length;
+    internal ReadOnlySpan<Frame> Timeline => frames;
     internal Vector4 FrameAtIndex(int index) => frames[index].Uv;
     internal double Duration => frames[^1].End;
 
@@ -132,9 +136,11 @@ internal static partial class WallpaperTexture
     }
 
     internal static WallpaperPixels Decode(ReadOnlySpan<byte> data, int maxPixels, CancellationToken cancellation,
-        bool straightAlpha = false, bool blockCompressed = false)
+        bool straightAlpha = false, bool blockCompressed = false, int mip = 0)
     {
         cancellation.ThrowIfCancellationRequested();
+        if (mip != 0 && (mip is < 1 or > 14 || !data.StartsWith("TEXV"u8)))
+            throw new NotSupportedException("Explicit mip requires a TEX texture.");
         if (data.Length >= 2 && (data[0] == 137 || (data[0] == 0xff && data[1] == 0xd8)))
         {
             if (data.Length > MaxEncodedBytes)
@@ -158,10 +164,12 @@ internal static partial class WallpaperTexture
         if (width > storageWidth || height > storageHeight)
             throw new InvalidDataException("Image exceeds its TEX storage.");
 
-        // 仅使用静态图层的最高分辨率 mip。TEXB0003 新增图片格式，TEXB0004 另有视频标志。
+        // TEXB0003 新增图片格式，TEXB0004 另有视频标志。
         if (!data[46..53].SequenceEqual("TEXB000"u8) || data[54] != 0)
             throw new InvalidDataException("Invalid TEX container.");
         int version = data[53] - '0';
+        if (mip != 0 && (version == 1 || flags != 0 || width != storageWidth || height != storageHeight))
+            throw new NotSupportedException("Explicit mip requires an unpadded static TEX.");
         if (version == 1)
         {
             if (format != Rgba || flags != 0 || width != storageWidth || height != storageHeight ||
@@ -176,6 +184,12 @@ internal static partial class WallpaperTexture
         int codec = version >= 3 ? ReadInt(ref data) : Raw;
         if (version >= 4 && ReadInt(ref data) != 0)
             throw new NotSupportedException("Video textures are unsupported.");
+        if (mip != 0)
+        {
+            if (pages != 1 || codec != Raw)
+                throw new NotSupportedException("Explicit mip requires a single raw TEX page.");
+            return DecodeMip(data, format, width, height, mip, straightAlpha, cancellation);
+        }
         if ((flags & SpriteSheet) != 0 && codec == Raw)
             return DecodeAtlas(data, pages, format, maxPixels, cancellation, straightAlpha,
                 blockCompressed && !straightAlpha && format == Dxt1 && pages == 1);
@@ -254,12 +268,76 @@ internal static partial class WallpaperTexture
             straightAlpha: straightAlpha);
     }
 
-    private static WallpaperPixels DecodePixels(ReadOnlySpan<byte> data, int format, int storageWidth, int storageHeight,
-        int width, int height, bool compressed, int size, CancellationToken cancellation, bool compactMask = false,
-        bool straightAlpha = false)
+    // Validate the entire chain before allocating only the requested level.
+    // The base size has already passed both the storage and logical pixel caps.
+    private static WallpaperPixels DecodeMip(ReadOnlySpan<byte> data, int format, int width, int height,
+        int mip, bool straightAlpha, CancellationToken cancellation)
+    {
+        int count = ReadInt(ref data);
+        if (count <= mip || count > 1 + BitOperations.Log2((uint)Math.Max(width, height)))
+            throw new InvalidDataException("Invalid or absent TEX mip level.");
+        ReadOnlySpan<byte> payload = default;
+        bool compressed = false;
+        int selected = 0;
+        for (int i = 0; i < count; i++)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            int w = Math.Max(1, width >> i), h = Math.Max(1, height >> i);
+            if (ReadInt(ref data) != w || ReadInt(ref data) != h)
+                throw new InvalidDataException("Invalid TEX mip dimensions.");
+            int compression = ReadInt(ref data), unpacked = ReadInt(ref data), packed = ReadInt(ref data);
+            int expected = PixelBytes(format, w, h);
+            if (packed <= 0 || packed > data.Length || compression is not (0 or 1) ||
+                (compression == 0 && (packed != expected || unpacked != 0 && unpacked != expected)) ||
+                (compression == 1 && (unpacked != expected || expected > packed * 255L)))
+                throw new InvalidDataException("Invalid TEX mip size.");
+            if (i == mip)
+            {
+                payload = data[..packed];
+                compressed = compression == 1;
+                selected = expected;
+            }
+            else if (compression == 1)
+            {
+                ValidateLz4Length(data[..packed], expected, cancellation);
+            }
+            data = data[packed..];
+        }
+        if (!data.IsEmpty) throw new InvalidDataException("Unexpected TEX mip data.");
+        int levelWidth = Math.Max(1, width >> mip), levelHeight = Math.Max(1, height >> mip);
+        return DecodePixels(payload, format, levelWidth, levelHeight, levelWidth, levelHeight, compressed,
+            selected, cancellation, compactMask: true, straightAlpha: straightAlpha) with { MipSource = (width, height) };
+    }
+
+    // Validate skipped compressed levels without allocating decoded images or
+    // replaying runs. Only the count of bytes available to back-references matters.
+    private static void ValidateLz4Length(ReadOnlySpan<byte> data, int expected, CancellationToken cancellation)
+    {
+        int produced = 0;
+        while (produced < expected)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (data.IsEmpty) throw new InvalidDataException("Truncated LZ4 block.");
+            int token = data[0];
+            data = data[1..];
+            int literals = ReadLength(ref data, token >> 4, expected - produced);
+            if (data.Length < literals) throw new InvalidDataException("Truncated LZ4 run.");
+            data = data[literals..];
+            produced += literals;
+            if (produced == expected) break;
+            if (!BinaryPrimitives.TryReadUInt16LittleEndian(data, out ushort distance) ||
+                distance == 0 || distance > produced)
+                throw new InvalidDataException("Invalid LZ4 match distance.");
+            data = data[2..];
+            produced += 4 + ReadLength(ref data, token & 15, expected - produced - 4);
+        }
+        if (!data.IsEmpty) throw new InvalidDataException("Unexpected data after LZ4 block.");
+    }
+
+    private static int PixelBytes(int format, int storageWidth, int storageHeight)
     {
         int blocks = ((storageWidth + 3) / 4) * ((storageHeight + 3) / 4);
-        int expected = format switch
+        return format switch
         {
             Rgba => storageWidth * storageHeight * 4,
             Rg88 => storageWidth * storageHeight * 2,
@@ -268,6 +346,13 @@ internal static partial class WallpaperTexture
             Dxt3 or Dxt5 => blocks * 16,
             _ => throw new NotSupportedException("Unsupported TEX pixel format.")
         };
+    }
+
+    private static WallpaperPixels DecodePixels(ReadOnlySpan<byte> data, int format, int storageWidth, int storageHeight,
+        int width, int height, bool compressed, int size, CancellationToken cancellation, bool compactMask = false,
+        bool straightAlpha = false)
+    {
+        int expected = PixelBytes(format, storageWidth, storageHeight);
         if (size != expected)
             throw new InvalidDataException("Incorrect TEX pixel count.");
 

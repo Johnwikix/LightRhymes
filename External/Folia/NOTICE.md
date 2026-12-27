@@ -107,8 +107,10 @@ native scene and renders it with DirectWrite glyphs and Direct3D 12 sprites.
 
 ### QuickJS-ng
 
-Folia community mode scripting embeds [QuickJS-ng](https://github.com/quickjs-ng/quickjs)
-version `v0.19.0` (commit `1be9d97be830a174ac53ff64fa3d819d264c62df`) in
-`External/Folia/quickjs-ng/`, built without JIT or `quickjs-libc`.
-QuickJS-ng is distributed under the MIT license in `quickjs-ng/LICENSE`.
+Folia community mode scripting and the Wallpaper SceneScript worker both embed
+[QuickJS-ng](https://github.com/quickjs-ng/quickjs) version `v0.19.0`
+(commit `1be9d97be830a174ac53ff64fa3d819d264c62df`). Both builds use the same
+sources in `External/Folia/quickjs-ng/` without JIT or `quickjs-libc`.
+The MIT license in `quickjs-ng/LICENSE` is packaged once as
+`Licenses/quickjs-ng.txt` for both components.
 

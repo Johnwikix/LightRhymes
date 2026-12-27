@@ -32,6 +32,14 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             return Resolve(slot, spec);
         }
 
+        internal Target? TryRentTemplate(WallpaperTargetSpec spec)
+        {
+            int slot = _placement.Rent(spec, DrawIndex, DrawIndex + 1);
+            if (slot < 0) return null;
+            DrawIndex += 2;
+            return Resolve(slot, spec);
+        }
+
         internal Target ReserveHistory(int width, int height) =>
             Resolve(_placement.ReserveHistory(width, height), new(width, height));
 
@@ -63,42 +71,108 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     // Intermediate work is bounded in source texels by the loader. A terminal
     // kernel runs in LayerPS, at the physical render resolution instead. Choose
     // its complete graph or a safe alternative only when the projection changes.
+    private const long TerminalSampleLimit = 64L * 1024 * 1024;
+
     private sealed class ProjectedFilter(Pass[] fallback, bool dynamicScale, int samples)
     {
         internal readonly Pass[] Fallback = fallback;
         internal readonly bool DynamicScale = dynamicScale;
         internal readonly int Samples = samples;
+        internal bool Optional;
         internal bool OverBudget;
+        internal long Reserved;
+        internal int DepthSteps, Probes;
+        internal long ProjectedArea;
+        internal EffectGate? Terminal;
     }
 
-    internal readonly record struct FilterBudget(long ProjectedPixels, int OmittedGraphs, int OmittedLayers);
+    // A bypass starts at the first draw, before any scratch slot in this
+    // segment could overwrite its input. No internal version escapes the graph.
+    private sealed class EffectGate(WallpaperScript visible, int length, Pass bypass)
+    {
+        internal readonly int Length = length;
+        internal readonly Pass Bypass = bypass;
+        internal bool Hidden(WallpaperScriptPlayer? scripts) =>
+            !(scripts?.HasResult(visible) == true ? scripts[visible] : visible.Initial).Truth;
+    }
+
+    internal readonly record struct FilterBudget(long ProjectedPixels, int OmittedGraphs, int OmittedLayers)
+    {
+        internal int ApproximateGraphs { get; init; }
+    }
     internal FilterBudget TerminalFilters { get; private set; }
 
     private void SelectTerminalFilters(int width, int height)
     {
-        const long limit = 64L * 1024 * 1024;
         long used = 0;
         int omitted = 0, skipped = 0;
+        bool skinNeedsHeadroom = false;
         double sx = (double)width / _width, sy = (double)height / _height;
         double scale = _fit ? Math.Min(sx, sy) : Math.Max(sx, sy);
+        // Reserve the existing terminal chain first. A newly compiled,
+        // high-cost recurrence may consume only the remaining capacity.
+        for (int priority = 0; priority < 2; priority++)
         foreach (ref readonly var layer in _layers.AsSpan())
         {
-            if (layer.Filter is not { } filter) continue;
+            if (layer.Filter is not { } filter || filter.Optional != (priority == 1)) continue;
             // A pixel square projected onto either local axis spans at most sqrt(2)
             // pixels. Two pixels of padding cover rotation and subpixel rounding.
             // A scripted size can change each frame, so reserve the whole viewport.
-            double w = Math.Abs(layer.Width) * scale, h = Math.Abs(layer.Height) * scale;
+            double projectedScale = layer.Fullscreen ? scale : scale * _zoom;
+            if (layer.Plane.Enabled && !filter.DynamicScale)
+                projectedScale *= layer.Plane.Factor(_fit ? _height : height / scale);
+            double h = Math.Abs(layer.Height) * projectedScale;
+            double w = Math.Abs(layer.Width) * projectedScale + Math.Abs(layer.Shear) * h;
             double screen = (double)width * height;
             double pixels = filter.DynamicScale ? screen :
                 Math.Min(screen, (Math.Ceiling(w) + 2) * (Math.Ceiling(h) + 2));
+            filter.Probes = 0;
+            filter.ProjectedArea = (filter.DynamicScale || w > 0 && h > 0) && double.IsFinite(w) && double.IsFinite(h) &&
+                pixels > 0 && pixels <= TerminalSampleLimit ? (long)pixels : 0;
             pixels *= filter.Samples;
-            filter.OverBudget = !(w > 0 && h > 0 && double.IsFinite(w) && double.IsFinite(h) &&
-                pixels > 0 && pixels <= limit - used);
-            if (!filter.OverBudget) used += (long)pixels;
+            filter.OverBudget = filter.ProjectedArea == 0 || pixels > TerminalSampleLimit - used;
+            filter.Reserved = filter.OverBudget ? 0 : (long)pixels;
+            if (!filter.OverBudget)
+            {
+                used += filter.Reserved;
+                skinNeedsHeadroom |= layer.Skin != null;
+            }
             else if (filter.Fallback.Length == 0) skipped++;
             else omitted++;
         }
-        TerminalFilters = new(used, omitted, skipped);
+        // Preserve every admitted exact filter. Only a terminal passthrough
+        // can spend the remaining budget on a lower sample count. Recompute
+        // from scratch on every projection change, including a return to 1:1.
+        // Folded skins can still claim additional samples at frame time.
+        if (skinNeedsHeadroom)
+        {
+            TerminalFilters = new(used, omitted, skipped);
+            return;
+        }
+        int approximate = 0;
+        foreach (ref readonly var layer in _layers.AsSpan())
+        {
+            if (layer.Filter is not { Optional: true, OverBudget: true, DepthSteps: > 0 } filter) continue;
+            int probes = WallpaperDialectHlsl.DepthProbes(filter.DepthSteps, filter.Samples,
+                filter.ProjectedArea, TerminalSampleLimit - used);
+            if (probes == 0) continue;
+            filter.Probes = probes;
+            filter.Reserved = filter.ProjectedArea * (filter.Samples - filter.DepthSteps + probes);
+            filter.OverBudget = false;
+            used += filter.Reserved;
+            omitted--;
+            approximate++;
+        }
+        TerminalFilters = new(used, omitted, skipped) { ApproximateGraphs = approximate };
+    }
+
+    // Count actual bilinear reads in Gaussian / CombineBlur, not kernel width.
+    private static int TerminalSamples(WallpaperPass operation, in Pass draw)
+    {
+        if (operation is WallpaperDialect program) return program.Samples;
+        if (draw.Effect.X == 16) return 4;
+        int taps = draw.Effect.Z switch { 2 => 3, 1 => 4, _ => 7 };
+        return draw.Effect.X == 15 ? taps + 1 + (draw.Effect.W == 0 ? 0 : 1) : taps;
     }
 
     private ProjectedFilter PrepareFilter(ID3D12Device device, Dictionary<WallpaperPixels, int> loaded,
@@ -107,7 +181,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         // Never expose a partial composite, history update, alpha mask or cutout.
         // For plain smoothing, display the complete upstream chain at its own UV.
         Pass[] fallback = [];
-        if (layer.Source == WallpaperLayerSource.Image && pass.Graph is { History: null, Feedback.Length: 0 } &&
+        bool projected = layer.Passes.Length == 1 && WallpaperScene.ProjectedRecurrence(layer, pass);
+        if (projected || layer.Source == WallpaperLayerSource.Image && pass.Graph is { History: null, Feedback.Length: 0 } &&
             !pass.TerminalMask && pass.OpacityMask == null && (pass is WallpaperSequence sequence
                 ? Array.TrueForAll(sequence.Operators, static op => op is WallpaperBlur { Composite: 0, Mask: null })
                 : pass is WallpaperBlur { Composite: 0, Mask: null }))
@@ -116,8 +191,17 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             fallback[^1] = BuildPass(device, loaded, input.Slot, null, null, aspect)
                 with { ReadOriginal = input.Original };
         }
-        return new(fallback, layer.Layout != null || Array.Exists(layer.Scripts,
-            static script => script.Field == WallpaperField.Scale), Math.Max(1, samples));
+        bool dynamicScale = layer.Layout?.Pose.DynamicScale == true ||
+            Array.Exists(layer.Scripts, static script => script.Field == WallpaperField.Scale);
+        if (layer.Plane.Enabled && (layer.Layout != null ||
+            Array.Exists(layer.Scripts, static script => script.Field == WallpaperField.Origin)))
+            dynamicScale = true;
+        return new(fallback, dynamicScale, Math.Max(1, samples))
+        {
+            Optional = projected,
+            DepthSteps = projected && pass is WallpaperDialect op
+                ? WallpaperDialectHlsl.DepthSteps(op.Instructions) : 0
+        };
     }
 
     private Pass[] BuildLayerPlan(ID3D12Device device, Dictionary<WallpaperPixels, int> loaded,
@@ -153,8 +237,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             throw new InvalidDataException("Unsupported layer plan.");
 
         int count = capture ? 1 : 0;
-        foreach (var pass in layer.Passes)
+        for (int i = 0; i < layer.Passes.Length; i++)
+        {
+            var pass = layer.Passes[i];
             count += pass.Graph is { } plan ? plan.Steps.Length + plan.CommitCount : 1;
+            if (i + 1 < layer.Passes.Length && WallpaperScene.ForwardedColor(pass, width, height) > 0) count--;
+        }
         if (count is <= 0 or > TargetPool.Capacity + 1) throw new InvalidDataException();
         var draws = new Pass[count];
         int offset = 0;
@@ -176,6 +264,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         for (int index = 0; index < layer.Passes.Length; index++)
         {
             var pass = layer.Passes[index];
+            int start = offset;
             var graph = pass.Graph;
             if (graph == null)
             {
@@ -205,6 +294,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             else if (!graph.TryDataLayout(operators, color))
                 throw new InvalidDataException("A shader value requires incompatible storage encodings.");
             var firstDraw = pool.DrawIndex;
+            int forward = index + 1 < layer.Passes.Length ? WallpaperScene.ForwardedColor(pass, width, height) : -1;
             History? history = null;
             if (graph.History is { } temporal)
             {
@@ -234,17 +324,28 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 bool final = i == graph.Steps.Length - 1;
                 if (final && spec != full)
                     throw new InvalidDataException("The last draw must use the full layer dimensions.");
+                if (final && forward > 0)
+                {
+                    if (resources[forward].Raw || resources[forward].Spec != full ||
+                        resources[forward].Original || resources[forward].Slot < 0)
+                        throw new InvalidDataException("The forwarded input must be a full color target.");
+                    resources[step.Output] = resources[forward];
+                    continue;
+                }
                 bool seeded = graph.History?.WrittenResource == step.Output;
                 if (seeded && (history == null || !declaration.Unique ||
                     step.Kind != WallpaperOperationKind.Copy || !declaration.FullColorHistory || final))
                     throw new InvalidDataException("Invalid history write.");
+                int last = forward == step.Output ? graph.Steps.Length +
+                    (layer.Passes[index + 1].Graph?.Resources[0].LastRead ?? 0) : declaration.LastRead;
                 Target? output = seeded ? history!.Target : final ? Destination(index + 1) :
-                    pool.Rent(spec, firstDraw + declaration.LastRead);
+                    pool.Rent(spec, firstDraw + last);
                 ID3D12PipelineState? dialectState = null;
                 if (operation is WallpaperDialect candidate)
                 {
                     dialectState = TryDialectPipeline(device, candidate, output is { } rendered
-                        ? StorageFormat(rendered.Spec.Format) : Vortice.DXGI.Format.R16G16B16A16_Float);
+                        ? StorageFormat(rendered.Spec.Format) : Vortice.DXGI.Format.R16G16B16A16_Float,
+                        output == null && layer.Skin != null);
                     if (dialectState == null)
                     {
                         if (candidate.NativeFallback != null && graph.Feedback.Length == 0)
@@ -348,7 +449,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 if (output == null && (draw.Program == Pipeline.Filter || operation is WallpaperDialect ||
                     operation is WallpaperBlur { Precise: true }))
                     filter = PrepareFilter(device, loaded, layer, pass, input, offset - i, aspect,
-                        operation is WallpaperDialect terminal ? terminal.Samples : 1);
+                        TerminalSamples(operation, draw));
                 // After the operation has normalized logical inputs onto physical
                 // t0/t1, bind each view's address mode independently. A copy moves
                 // texels only, so the destination keeps its own sampler policy.
@@ -363,6 +464,30 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 draws[offset++] = draw with { AddressFlags = addressFlags };
                 if (output is { } target)
                     resources[step.Output] = new(target.Slot, target.Spec, Raw: raw);
+            }
+            if (pass.Visibility is { } controller)
+            {
+                if (capture || feedback != null || graph.History != null || pass.TerminalMask || forward > 0 ||
+                    offset - start != graph.Steps.Length || input.Raw || input.Spec != full)
+                    throw new InvalidDataException("Cannot bypass this effect graph.");
+                var destination = draws[offset - 1].Output;
+                var bypass = BuildPass(device, loaded, input.Slot, null, destination, aspect)
+                    with { ReadOriginal = input.Original };
+                if (destination is { } local)
+                {
+                    // Uploaded BGRA or cropped images need the normal source UV
+                    // conversion. Consecutive full-size RGBA targets copy exactly.
+                    bypass = input.Original
+                        ? bypass with { TargetPipeline = TargetPipeline(device, bypass.Program, local.Spec.Format) }
+                        : bypass with { Program = Pipeline.Copy };
+                }
+                var gate = new EffectGate(controller, offset - start, bypass);
+                draws[start] = draws[start] with { Gate = gate };
+                if (destination == null && filter != null)
+                {
+                    filter.Terminal = gate;
+                    if (!controller.Initial.Truth) filter.Optional = true;
+                }
             }
             if (feedback != null) CommitFeedback(graph, feedback, resources, draws, ref offset);
             input = resources[graph.Steps.Length];
@@ -443,6 +568,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             if (step.Shader == "effects/godrays_cast") return draw with
             {
                 Effect = new(13, 0, rays.Samples, 0),
+                Track = rays.IntensityTrack,
+                Script = rays.IntensityScript,
                 Motion = new(rays.Origin, (float)rays.Length, rays.Directional ? 1 : 0),
                 Low = new(rays.Color, (float)(3 * rays.Intensity / rays.Samples))
             };

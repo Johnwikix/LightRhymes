@@ -1,0 +1,107 @@
+using System;
+using System.Collections.Generic;
+using Op = WinExSpectrumTest.Service.WallpaperOpcode;
+
+namespace WinExSpectrumTest.Service;
+
+// Audio arrays have fixed extents and immutable storage. Specialize the
+// validated static index at load time or reserve an entire read-only array
+// for a per-pixel bounded index. Each float4 holds four neighboring bands.
+internal sealed partial class WallpaperDialectReader
+{
+    private readonly record struct Spectrum(int Count, bool Right);
+    private readonly Dictionary<string, Spectrum> _spectra = new(StringComparer.Ordinal);
+    private Dictionary<string, Spectrum> _spectrumArguments = new(StringComparer.Ordinal);
+    private readonly List<WallpaperAudioBinding> _audioBindings = [];
+    private readonly Dictionary<Spectrum, int> _spectrumBases = [];
+
+    private static bool IsSpectrumName(string name) => name is
+        "g_AudioSpectrum16Left" or "g_AudioSpectrum16Right" or
+        "g_AudioSpectrum32Left" or "g_AudioSpectrum32Right" or
+        "g_AudioSpectrum64Left" or "g_AudioSpectrum64Right";
+
+    private void AddSpectrum(string name, int extent)
+    {
+        Require(extent is 16 or 32 or 64 &&
+            (name == "g_AudioSpectrum" + extent + "Left" || name == "g_AudioSpectrum" + extent + "Right"),
+            "unsupported spectrum declaration");
+        _spectra.Add(name, new(extent, name.EndsWith("Right", StringComparison.Ordinal)));
+    }
+
+    private bool SpectrumOf(string name, out Spectrum channel) =>
+        _spectrumArguments.TryGetValue(name, out channel) || _spectra.TryGetValue(name, out channel);
+
+    // The only supported run-time unsigned values are bounded, immutable
+    // indices. A modulo may be applied to a scalar or to an offset from an
+    // earlier index. Never interpret arbitrary integer arithmetic as float.
+    private void UnsignedIndex()
+    {
+        string name = Name();
+        Require(_vars.Count < 96 && !SpectrumOf(name, out _) && !_uniforms.ContainsKey(name) &&
+            !_slots.ContainsKey(name) && !_vars.ContainsKey(name), "index name collision");
+        Eat("=");
+        int value;
+        if (Peek == "(" && _vars.TryGetValue(_tokens[_at + 1].Text, out var prior) && prior.IndexBound > 0)
+        {
+            Eat("(");
+            Take();
+            Eat("+");
+            int offset = ConstantIndex();
+            Require(offset is >= 0 and <= 256, "index offset");
+            Eat(")");
+            value = Emit(new(Op.Add, prior.Id, Num(offset)));
+        }
+        else value = Expression(out _, 7);
+        Require(_width[value] == 1, "scalar index");
+        Eat("%");
+        int limit = ConstantIndex();
+        Require(limit is >= 1 and <= 256, "index divisor");
+        Eat(";");
+        int id = Emit(new(Op.Floor, Emit(new(Op.Fmod, value, Num(limit)))));
+        _vars.Add(name, new(1, id, 1, ReadOnly: true, IndexBound: limit));
+    }
+
+    private int SpectrumValue(Spectrum channel)
+    {
+        Eat("[");
+        if (_vars.TryGetValue(Peek, out var dynamic) && dynamic.IndexBound > 0)
+        {
+            Require(dynamic.IndexBound <= channel.Count, "spectrum index bound");
+            Take();
+            Eat("]");
+            if (!_spectrumBases.TryGetValue(channel, out int start))
+            {
+                start = _constants.Count;
+                Require(start + channel.Count / 4 <= WallpaperDialectHlsl.MaxConstants, "spectrum constant budget");
+                for (int firstBand = 0; firstBand < channel.Count; firstBand += 4)
+                    ReserveSpectrum(channel, firstBand);
+                _spectrumBases.Add(channel, start);
+            }
+            Op op = channel.Count switch { 16 => Op.Spectrum16, 32 => Op.Spectrum32, _ => Op.Spectrum64 };
+            return Emit(new(op, dynamic.Id, Index: start));
+        }
+        int index = ConstantIndex();
+        Eat("]");
+        Require((uint)index < (uint)channel.Count, "spectrum index out of range");
+        int first = index & ~3;
+        int slot = -1;
+        foreach (var item in _audioBindings)
+            if (item.Resolution == channel.Count && item.Right == channel.Right && item.Start == first)
+            {
+                slot = item.Slot;
+                break;
+            }
+        if (slot < 0) slot = ReserveSpectrum(channel, first);
+        return Part(Emit(new(Op.Constant, Index: slot)), index & 3);
+    }
+
+    private int ReserveSpectrum(Spectrum channel, int first)
+    {
+        Require(_constants.Count < WallpaperDialectHlsl.MaxConstants, "spectrum constant budget");
+        int slot = _constants.Count;
+        _constants.Add(default);
+        _audioBindings.Add(new(slot, channel.Count, first, channel.Right));
+        _dynamicSlots.Add(slot);
+        return slot;
+    }
+}

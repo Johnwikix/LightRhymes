@@ -3,41 +3,91 @@ using System.Numerics;
 
 namespace WinExSpectrumTest.Service;
 
-internal enum WallpaperField { Visible, Alpha, Color, Origin, Scale, Angles, Opacity, Rate, WaveStrength, Text, BlendMultiply }
+internal enum WallpaperField
+{
+    Visible, Alpha, Color, Origin, Scale, Angles, Opacity, Rate, WaveStrength, Text, BlendMultiply,
+    Material, AnimationLayer, TextureAnimation, ParticlePlayback, General,
+    ParticleSize, ParticleCount, ParticleColor, ParticleBrightness
+}
+
+internal sealed record WallpaperMediaPalette(Vector3 Primary, Vector3 Secondary, Vector3 Tertiary,
+    Vector3 Text, Vector3 HighContrast);
+
+internal sealed record WallpaperMediaFrame(string Title, string Artist, string Album, int State,
+    double Position, double Duration, int ThumbnailRevision = 0)
+{
+    internal WallpaperMediaPalette? Palette { get; init; }
+    internal long Timestamp { get; init; }
+    internal double Rate { get; init; } = 1;
+
+    // Keep the immutable SMTC sample across frames. A synthetic frame without an
+    // anchor supplies its exact position, even if the playback state is playing.
+    internal double At(long timestamp)
+    {
+        double value = Position;
+        if (State == 1 && Timestamp != 0)
+            value += System.Diagnostics.Stopwatch.GetElapsedTime(Timestamp, timestamp).TotalSeconds * Rate;
+        return Duration > 0 ? Math.Clamp(value, 0, Duration) : Math.Max(0, value);
+    }
+}
+
+// Only declared names are addressable. Strings are UTF-16 snapshots, never
+// mutable settings or references into the UI's property collection.
+internal readonly record struct WallpaperUserProperty(string Name, WallpaperScript.Value Value, string? Text = null);
 
 // A frame borrows a published spectrum only until evaluation returns.
 internal readonly ref struct WallpaperScriptFrame(double seconds, double delta, DateTime local,
-    Vector2 canvas, Vector2 screen, Vector2 cursor, ReadOnlySpan<float> bands, bool inside = false, WallpaperCamera? camera = null)
+    Vector2 canvas, Vector2 screen, Vector2 cursor, ReadOnlySpan<float> bands, bool inside = false, WallpaperCamera? camera = null,
+    bool? leftButton = null, WallpaperMediaFrame? media = null, ReadOnlySpan<float> left = default,
+    ReadOnlySpan<float> right = default, ReadOnlySpan<WallpaperUserProperty> changes = default, string? language = null,
+    WallpaperScriptCapabilities? granted = null, object? inputEpoch = null, double projectionHeight = 0)
 {
     internal readonly double Seconds = seconds % (5 * 86400);
+    internal readonly double PoseSeconds = seconds;
     internal readonly double Delta = delta;
     internal readonly DateTime Local = local;
     internal readonly Vector2 Canvas = canvas;
+    internal readonly double ProjectionHeight = projectionHeight > 0 ? projectionHeight : canvas.Y;
     internal readonly Vector2 Screen = screen;
     internal readonly Vector2 Cursor = cursor;
     internal readonly bool Inside = inside;
     internal readonly WallpaperCamera? Camera = camera;
+    internal readonly bool? LeftButton = leftButton;
+    internal readonly WallpaperMediaFrame? Media = media;
+    internal readonly ReadOnlySpan<float> Left = left;
+    internal readonly ReadOnlySpan<float> Right = right;
+    internal readonly ReadOnlySpan<WallpaperUserProperty> Changes = changes;
+    internal readonly string? Language = language;
+    internal readonly WallpaperScriptCapabilities? Granted = granted;
+    internal readonly object? InputEpoch = inputEpoch;
     private readonly ReadOnlySpan<float> _bands = bands;
 
     // The engine's exact filter bank differs. Group the existing linear bands from bass to treble.
-    internal double Average(int resolution, double index)
+    internal double Average(int resolution, double index) => Average(_bands, resolution, index);
+
+    internal static double Average(ReadOnlySpan<float> bands, int resolution, double index)
     {
-        if (_bands.IsEmpty) return 0;
+        if (bands.IsEmpty) return 0;
         if (!(index >= 0 && index < resolution) || index != Math.Truncate(index)) return double.NaN;
-        int n = _bands.Length / resolution;
+        int n = bands.Length / resolution;
         double sum = 0;
         int start = (int)index * n;
-        for (int j = 0; j < n; j++) sum += _bands[start + j];
+        for (int j = 0; j < n; j++) sum += bands[start + j];
         return n == 0 ? 0 : sum / n;
     }
 }
 
-/// <summary>One immutable, forward-only program for a bound property. No JS runtime or host calls.</summary>
+/// <summary>One property target with an optional fast local program and an isolated scene binding.</summary>
 internal sealed partial class WallpaperScript
 {
     internal readonly partial record struct Value(double X, double Y = 0, double Z = 0, double W = 0, int Size = 1)
     {
         internal static Value Vector(Vector2 v) => new(v.X, v.Y, Size: 2);
+        internal bool TryVector4(int width, out Vector4 result)
+        {
+            result = new((float)X, (float)Y, (float)Z, (float)W);
+            return width is >= 1 and <= 4 && Size == width && Valid;
+        }
         internal static Value Scalar(double x, int size) => new(x, x, x, x, size);
         internal Value Degrees() => new(X * 180 / Math.PI, Y * 180 / Math.PI, Z * 180 / Math.PI, Size: 3);
         internal bool Truth => Size < 0 ? TextLength != 0 : X != 0 && !double.IsNaN(X);
@@ -70,7 +120,27 @@ internal sealed partial class WallpaperScript
     internal readonly WallpaperField Field;
     internal readonly bool Audio, Cursor, Clock;
     internal Value Initial => _registers[0];
-    internal int Index { get; set; }
+    internal int Index { get; set; } = -1;
+    internal int AnimationIndex { get; set; } = -1;
+    internal readonly string[]? CompiledProperties;
+
+    internal WallpaperScript(WallpaperField field, Value initial, WallpaperScriptHints hints, int? owner,
+        WallpaperAnimation? track, bool paused)
+    {
+        Field = field;
+        _owner = owner;
+        _track = initial.Size == 1 ? track : null;
+        _startPaused = paused;
+        _references = [];
+        _dependencies = [];
+        _shared = [];
+        _slots = [];
+        _registers = [initial, initial];
+        _code = [];
+        Audio = (hints.Inputs & WallpaperScriptCapabilities.Audio) != 0;
+        Cursor = (hints.Inputs & WallpaperScriptCapabilities.Cursor) != 0;
+        Clock = hints.Clock;
+    }
 
     private WallpaperScript(Compiler compiler)
     {
@@ -81,6 +151,7 @@ internal sealed partial class WallpaperScript
         _references = [.. compiler.References];
         _dependencies = new int[_references.Length];
         _registers = [.. compiler.Registers];
+        if (compiler.UserNames.Count != 0) CompiledProperties = [.. compiler.UserNames];
         _code = [.. compiler.Code];
         _globals = compiler.Globals;
         _init = compiler.Init;
@@ -106,13 +177,17 @@ internal sealed partial class WallpaperScript
 
         internal void Initialize(in WallpaperScriptFrame frame)
         {
+            if (!program.HasLocalPlan) return;
             Execute(program._globals, frame);
             Execute(program._init, frame);
         }
-        internal void Apply(in WallpaperScriptFrame frame) => Execute(program._apply, frame);
+        internal void Apply(in WallpaperScriptFrame frame)
+        {
+            if (program.HasLocalPlan) Execute(program._apply, frame);
+        }
         internal void Advance(in WallpaperScriptFrame frame)
         {
-            Execute(program._update, frame);
+            if (program.HasLocalPlan) Execute(program._update, frame);
             if (program._track is not { } track) return;
             if (_playing && frame.Delta > 0)
             {
@@ -128,7 +203,7 @@ internal sealed partial class WallpaperScript
 
         internal void Dispatch(WallpaperScriptPlayer player, in WallpaperScriptFrame frame)
         {
-            if (program.HitRegion == null) return;
+            if (!program.HasLocalPlan || program.HitRegion == null) return;
             bool over = program.HitRegion.Contains(player, frame);
             if (over == _hovered) return;
             _hovered = over;
