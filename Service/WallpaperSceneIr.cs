@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 using System.Text.Json;
 
 namespace WinExSpectrumTest.Service;
@@ -35,7 +36,10 @@ internal sealed record WallpaperModelIr(WallpaperDeclaration Model, WallpaperMat
 internal enum WallpaperOperationKind { Draw, Copy, Swap, Unknown }
 
 internal sealed record WallpaperOperationIr(WallpaperOperationKind Kind, int OperationIndex, int MaterialIndex,
-    JsonElement Declaration, WallpaperMaterialIr? Material, JsonElement Override);
+    JsonElement Declaration, WallpaperMaterialIr? Material, JsonElement Override)
+{
+    internal bool Active { get; init; } = true;
+}
 
 internal sealed record WallpaperEffectIr(int LayerIndex, int Index, JsonElement Instance,
     WallpaperDeclaration? Descriptor, WallpaperOperationIr[] Operations,
@@ -70,7 +74,58 @@ internal sealed record WallpaperRenderGraph(WallpaperRenderStep[] Steps, Wallpap
     internal int DeferredOperation { get; init; } = -1;
     internal bool CanLower => DeferredReason == null;
     internal WallpaperHistory? History { get; init; }
+    internal WallpaperFeedback[] Feedback { get; init; } = [];
+    internal WallpaperSwap[] Swaps { get; init; } = [];
+
+    // A native color operator expects premultiplied pixels. A dialect can
+    // also use RGBA as independent numerical channels. Propagate both uses
+    // through bitwise transfers and reject ambiguous fan-out of one value.
+    internal bool TryDataLayout(ReadOnlySpan<WallpaperPass> operators, Span<bool> color)
+    {
+        if (operators.Length != Steps.Length || Resources.Length != Steps.Length + 1 ||
+            Resources.Length > WallpaperTargetPool.Capacity + 1 || color.Length < Resources.Length)
+            return false;
+        Span<bool> data = stackalloc bool[Resources.Length];
+        data.Clear();
+        color.Clear();
+        color[Steps.Length] = true;
+        for (int j = Steps.Length - 1; j >= 0; j--)
+        {
+            bool transfer = operators[j] is WallpaperCopy;
+            bool dialect = operators[j] is WallpaperDialect;
+            if (!transfer && !dialect && Feedback.Length != 0) return false;
+            if (dialect && color[j + 1] && data[j + 1] &&
+                Resources[j + 1].Format is "rgba8888" or "rgba_backbuffer") return false;
+            foreach (var edge in Steps[j].Inputs)
+            {
+                if (edge.Kind != WallpaperInputKind.Resource) continue;
+                int input = edge.Resource;
+                if ((uint)input > (uint)j) return false;
+                color[input] |= transfer ? color[j + 1] : !dialect;
+                data[input] |= transfer ? data[j + 1] : dialect;
+            }
+        }
+        return true;
+    }
+
+    // An exchange is an SSA rename. At the graph boundary each observable
+    // name receives its last value, possibly a snapshot of another old name.
+    internal int CommitCount
+    {
+        get
+        {
+            int count = 0;
+            foreach (var item in Feedback)
+                count += item.InitialSource != null ? 2 : item.WrittenResource > 0 ? 1 : 0;
+            return count;
+        }
+    }
 }
+
+internal readonly record struct WallpaperFeedback(WallpaperRenderResource Initial, bool Read,
+    int WrittenResource, string? InitialSource);
+
+internal readonly record struct WallpaperSwap(int OperationIndex, string Source, string Target);
 
 // A history read refers to the last completed frame, never a pooled temporary.
 // First input after creation/reset uses the current image as an explicit approximation.
@@ -89,7 +144,7 @@ internal enum WallpaperInputKind { Resource, History, Layer, External }
 internal readonly record struct WallpaperRenderBinding(int Slot, int Resource, bool Implicit = false,
     WallpaperInputKind Kind = WallpaperInputKind.Resource, string? Symbol = null, int? LayerId = null);
 
-internal enum WallpaperTargetFormat { Rgba8, R8, Rg8 }
+internal enum WallpaperTargetFormat { Rgba8, R8, Rg8, R16Float, Rg16Float }
 
 // This describes an actual intermediate. The source is the logical layer image
 // (or captured quad), not the current sampler, cropped storage or screen size.
@@ -100,7 +155,8 @@ internal readonly record struct WallpaperTargetSpec(int Width, int Height,
     {
         WallpaperTargetFormat.Rgba8 => 4,
         WallpaperTargetFormat.R8 => 1,
-        WallpaperTargetFormat.Rg8 => 2,
+        WallpaperTargetFormat.Rg8 or WallpaperTargetFormat.R16Float => 2,
+        WallpaperTargetFormat.Rg16Float => 4,
         _ => 0
     };
 }
@@ -111,12 +167,14 @@ internal readonly record struct WallpaperRenderResource(string Name, int Version
     // Layer color (including compose) is not a named FBO. Even a 1px layer
     // keeps its own dimensions when entering or leaving an effect.
     internal bool LayerSized { get; init; }
+    internal Vector4? Clear { get; init; }
+    internal bool CurrentImageSeed { get; init; }
 
     // The original treats dimensions above 4096 as absent. Reject them instead
     // of silently substituting an unrelated texture. Zero denotes an absent field
     // in this IR only. The reader rejects explicitly zero dimensions.
     internal bool HasSupportedLayout =>
-        Format is "rgba8888" or "rgba_backbuffer" or "r8" or "rg88" &&
+        Format is "rgba8888" or "rgba_backbuffer" or "r8" or "rg88" or "r16f" or "rg1616f" &&
         Address is null or "repeat" &&
         (Width, Height, Fit, Scale) is (0, 0, 0, >= 1 and <= byte.MaxValue)
             or (0, 0, >= 1 and <= 4096, 1)
@@ -126,7 +184,7 @@ internal readonly record struct WallpaperRenderResource(string Name, int Version
         Scale == 1 && Address == null && Format is "rgba8888" or "rgba_backbuffer";
 
     internal bool CanCopyTo(WallpaperRenderResource destination) =>
-        !LayerSized && !destination.LayerSized && !Unique &&
+        !LayerSized && !destination.LayerSized &&
         Scale == destination.Scale && Width == destination.Width && Height == destination.Height &&
         Fit == destination.Fit && Format == destination.Format;
 
@@ -143,7 +201,7 @@ internal readonly record struct WallpaperRenderResource(string Name, int Version
         }
         // History must exactly match the input. A named FBO's two-pixel
         // minimum would otherwise force a copy across incompatible extents.
-        if (Unique && (!FullColorHistory || sourceWidth < 2 || sourceHeight < 2)) return false;
+        if (CurrentImageSeed && (!FullColorHistory || sourceWidth < 2 || sourceHeight < 2)) return false;
 
         int w = Width, h = Height;
         if (Fit != 0)
@@ -170,6 +228,8 @@ internal readonly record struct WallpaperRenderResource(string Name, int Version
         {
             "r8" => WallpaperTargetFormat.R8,
             "rg88" => WallpaperTargetFormat.Rg8,
+            "r16f" => WallpaperTargetFormat.R16Float,
+            "rg1616f" => WallpaperTargetFormat.Rg16Float,
             _ => WallpaperTargetFormat.Rgba8
         };
         spec = new(Math.Max(2, w), Math.Max(2, h), format, Address == "repeat");

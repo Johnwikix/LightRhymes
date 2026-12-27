@@ -20,6 +20,8 @@ internal static class ShaderCatalog
         Pair(WallpaperShaderSource.Code, "LayerVS", "LayerPS", "EffectPS", "RayPS", "FilterPS", "CapturePS");
         Pair(WallpaperShaderSource.Code, "ParticleVS", "ParticlePS", "RefractPS");
         Pair(WallpaperShaderSource.Code, "RopeVS", "RopePS");
+        compile(ShaderCompiler.DialectVertex, "DialectVS", "vs_6_0");
+        compile(ShaderCompiler.DialectIdentity(), ShaderCompiler.DialectEntry, ShaderCompiler.DialectProfile);
         Pair(SonicTerrainSource.Code, "TerrainVS", "TerrainPS", "TerrainTemporalPS");
         Pair(SonicTerrainSource.Code, "ParticleVS", "ParticlePS");
         Pair(FoliaShaderLibrary.Background("Stage"), "Fullscreen", "PS", "CopyPS", "TemporalPS", "VignettePS", "LatentCompositePS", "BackgroundSnapshotPS", "BackgroundBlendPS");

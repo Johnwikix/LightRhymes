@@ -14,6 +14,7 @@ internal static class WallpaperBuiltinTextures
         {
             "util/noise" => "assets/materials/util/noise.tex",
             "util/black" => "assets/materials/util/black.tex",
+            "util/noflow" => "assets/materials/util/noflow.tex",
             "util/white" => "assets/materials/util/white.tex",
             "util/flatnormal" => "assets/materials/util/flatnormal.tex",
             "util/clouds_256" => "assets/materials/util/clouds_256.tex",

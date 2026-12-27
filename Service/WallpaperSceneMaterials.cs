@@ -131,9 +131,10 @@ internal sealed partial record WallpaperScene
 
     private sealed partial class Loader
     {
-        private WallpaperPass? ReadPass(WallpaperEffectIr effect, ref int operation)
+        private WallpaperPass? ReadPass(WallpaperEffectIr effect, ref int operation, bool nativeOnly = false)
         {
             var graph = effect.Graph!;
+            nativeOnly |= graph.History != null;
             var steps = graph.Steps;
             if (graph.History is { } history &&
                 (steps[history.ReadStep].Shader != "effects/motionblur_accumulation" ||
@@ -142,24 +143,50 @@ internal sealed partial record WallpaperScene
                 operation = history.ReadStep;
                 return null;
             }
+            var prepared = new WallpaperPass?[steps.Length];
+            var start = TextureCheckpoint();
+            bool nativeFallback = !nativeOnly;
+            bool upgrade = false;
             foreach (var step in steps)
             {
                 // The graph compiler has already checked the transfer type, dimensions,
                 // lifetime and absence of overrides. Copy has no shader or draw state.
                 if (step.Kind == WallpaperOperationKind.Copy) continue;
                 operation = step.OperationIndex;
-                if (!SupportedRouting(graph, step) ||
-                    !SupportedState(step.Material) || !SupportedState(step.Override) ||
-                    !SupportedOptions(step.Override, step.Shader) || !SupportedOptions(step.Material, step.Shader, step.Override) ||
-                    !SupportedInputs(step)) return null;
-                if (UserTexture(step) != null)
+                if (!SupportedState(step.Material) || !SupportedState(step.Override)) return null;
+                // A generic feedback texture holds shader data, even for RGBA8.
+                // Native color operators expect premultiplied image storage.
+                bool native = graph.Feedback.Length == 0 && SupportedRouting(graph, step) && SupportedInputs(step) &&
+                    SupportedOptions(step.Override, step.Shader) && SupportedOptions(step.Material, step.Shader, step.Override);
+                bool dynamicTexture = UserTexture(step) != null;
+                bool animated = dynamicTexture || Animated(step.Material) || Animated(step.Override);
+                if (dynamicTexture)
                     Report(effect, WallpaperSceneLimitations.Material,
                         "Dynamic texture unavailable. Using the declared static texture.", operation);
-                var compatibility = InspectShader(step);
-                if (compatibility == ShaderCompatibility.Incompatible) return null;
-                if (compatibility == ShaderCompatibility.Variant)
+                var compatibility = native ? InspectShader(step) : ShaderCompatibility.Incompatible;
+                nativeFallback &= native && compatibility != ShaderCompatibility.Incompatible;
+                if (animated && (!native || compatibility == ShaderCompatibility.Incompatible))
+                {
+                    Report(effect, WallpaperSceneLimitations.Material, "Dynamic input requires a native binding.", operation);
+                    return null;
+                }
+                if (nativeOnly && (!native || compatibility == ShaderCompatibility.Incompatible)) return null;
+                if (native && compatibility == ShaderCompatibility.Variant && step.DeclaredShader == null &&
+                    graph.History == null && graph.Feedback.Length == 0 && step.Shader != "effects/opacity")
+                    upgrade = true;
+                else if (!nativeOnly && !animated && (!native || compatibility != ShaderCompatibility.Installed) && step.DeclaredShader == null)
+                {
+                    prepared[step.Output - 1] = TryDialect(effect, step);
+                    if (native && compatibility == ShaderCompatibility.Variant &&
+                        prepared[step.Output - 1] is WallpaperDialect parsed)
+                        prepared[step.Output - 1] = parsed with { NativeFallback = ReadSingle(effect, step) };
+                    if (prepared[step.Output - 1] == null && compatibility == ShaderCompatibility.Incompatible)
+                        return null;
+                }
+                if (prepared[step.Output - 1] == null && !native) return null;
+                if (prepared[step.Output - 1] == null && compatibility == ShaderCompatibility.Variant)
                     Report(effect, WallpaperSceneLimitations.Material,
-                        "Shader source differs or lacks a reference. Using an approximate native operator.", operation);
+                        "The installed and authored shader contracts could not be proven identical.", operation);
                 CheckDynamicInputs(effect, step, step.Material);
                 CheckDynamicInputs(effect, step, step.Override);
             }
@@ -167,20 +194,53 @@ internal sealed partial record WallpaperScene
             if (graph.History is { } previous)
                 Report(effect, WallpaperSceneLimitations.Material,
                     "The first frame and resize use current pixels in place of missing history.", previous.ReadStep);
+            foreach (var item in graph.Feedback)
+                if (item.Read && item.Initial.Clear == null)
+                    Report(effect, WallpaperSceneLimitations.Material, "An undefined history starts with transparent black.");
 
             // Compile one native instruction per draw. Routing, sizes, repeated
             // operators and independent branches are properties of the graph.
-            if (steps.Length == 1) return ReadSingle(effect, steps[0]);
             var operators = new WallpaperPass[steps.Length];
             for (int i = 0; i < steps.Length; i++)
             {
                 cancellation.ThrowIfCancellationRequested();
                 operation = steps[i].OperationIndex;
-                var op = ReadSingle(effect, steps[i]);
+                var op = prepared[i] ?? ReadSingle(effect, steps[i]);
                 if (op == null) return null;
                 operators[i] = op;
             }
-            return new WallpaperSequence(operators);
+            if (steps.Length > 1 && !ValidLayout(effect, operators, operation))
+            {
+                if (!nativeFallback) return null;
+                ReleaseTextures(start);
+                return ReadPass(effect, ref operation, nativeOnly: true);
+            }
+            for (int i = 0; i < operators.Length; i++)
+                if (operators[i] is WallpaperDialect shader)
+                {
+                    operation = steps[i].OperationIndex;
+                    if (CompileDialect(effect, shader, operation) is not { } compiled)
+                    {
+                        if (!nativeFallback) return null;
+                        ReleaseTextures(start);
+                        Report(effect, WallpaperSceneLimitations.Material,
+                            "Shader compilation failed; trying the complete native approximation.", operation);
+                        return ReadPass(effect, ref operation, nativeOnly: true);
+                    }
+                    operators[i] = compiled;
+                }
+            if (upgrade && _upgrades.Count < WallpaperTargetPool.Capacity)
+                _upgrades[graph] = effect;
+            return operators.Length == 1 ? operators[0] : new WallpaperSequence(operators);
+        }
+
+        private bool ValidLayout(WallpaperEffectIr effect, WallpaperPass[] operators, int operation)
+        {
+            Span<bool> colors = stackalloc bool[WallpaperTargetPool.Capacity + 1];
+            if (effect.Graph!.TryDataLayout(operators, colors)) return true;
+            Report(effect, WallpaperSceneLimitations.Material,
+                "The graph requires incompatible color and data representations.", operation);
+            return false;
         }
 
         private static bool SupportedRouting(WallpaperRenderGraph graph, WallpaperRenderStep step)
@@ -193,6 +253,7 @@ internal sealed partial record WallpaperScene
             {
                 if (input.Kind != WallpaperInputKind.Resource) continue;
                 if ((uint)input.Resource >= (uint)step.Output) return false;
+                if (graph.Resources[input.Resource].Format is "r16f" or "rg1616f") return false;
                 if (graph.Resources[input.Resource].Format is not ("r8" or "rg88")) continue;
                 if ((step.Shader, input.Slot) is not
                     ("effects/motionblur_combine" or "effects/blur_gaussian" or "effects/blur_downsample4", 0)
@@ -202,7 +263,7 @@ internal sealed partial record WallpaperScene
             int first = step.Inputs[0].Resource;
             int second = step.Inputs.Length == 1 ? -1 : step.Inputs[1].Slot;
             if (step.Shader == "effects/motionblur_accumulation")
-                return !final && first == 0 && second == 1 && step.Inputs[1].Kind == WallpaperInputKind.History;
+                return graph.History != null && !final && first == 0 && second == 1 && step.Inputs[1].Kind == WallpaperInputKind.History;
             if (second >= 0 && step.Inputs[1].Kind != WallpaperInputKind.Resource) return false;
             return step.Shader switch
             {

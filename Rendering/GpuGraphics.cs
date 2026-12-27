@@ -448,6 +448,7 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
 
         if (_effect is ITemporalGpuEffect temporal) temporal.ConfigureTemporal(_temporal != null);
         ConfigurePipeline(options.Detail);
+        _sceneCommitted = false;
         _effect.Resize(size);
         if (_effect is SonicGpuEffect { RestoreRequired: true })
         {
@@ -618,7 +619,7 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
         if (_aaMeasureFrame && _stageOwnsReconstruction && _effect is IMachiRenderEffect timedMachi)
             timedMachi.RecordScene(_commands, Rtv(2), new(_aaQueries));
         else if (_effect is IGpuSceneTargetEffect direct)
-            direct.RecordScene(_commands, Rtv(2), _scene!);
+            RecordDirectScene(direct, elapsed);
         else
             _effect.RecordScene(_commands, Rtv(2));
         Transition(_scene!, ResourceStates.RenderTarget, ResourceStates.PixelShaderResource);
@@ -642,6 +643,24 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
     }
 
     private bool _pendingObserverNotice;
+    private bool _sceneCommitted;
+
+    private void RecordDirectScene(IGpuSceneTargetEffect effect, double elapsed)
+    {
+        // Reuse only this host's single FP16 input. The observer is signalled
+        // after its fence and only for a successful submission. Any attempted
+        // frame consumes that permission, including dropped and failed frames.
+        bool retain = _sceneCommitted && elapsed == 0 && _secondScene == null &&
+            _temporal == null && effect.CanRetainScene;
+        _sceneCommitted = false;
+        if (!retain) effect.RecordScene(_commands, Rtv(2), _scene!);
+    }
+
+    private void CompleteObservedFrame(IGpuFrameCompletionObserver observer)
+    {
+        observer.OnGpuFrameCompleted();
+        _sceneCommitted = observer is IGpuSceneTargetEffect;
+    }
 
     private bool RecordReconstruction(in TemporalFrame frame, double elapsed)
     {
@@ -857,7 +876,7 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
             if (_pendingObserverNotice && ReferenceEquals(fence, _fence))
             {
                 _pendingObserverNotice = false;
-                if (_effect is IGpuFrameCompletionObserver observer) observer.OnGpuFrameCompleted();
+                if (_effect is IGpuFrameCompletionObserver observer) CompleteObservedFrame(observer);
             }
         }
         catch (Exception ex)

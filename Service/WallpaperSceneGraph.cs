@@ -9,7 +9,7 @@ internal sealed partial record WallpaperScene
 {
     // This compiler handles resource dependencies only. The material backend still has
     // to accept every shader, fixed state, input slot and variant before a graph can run.
-    private static class GraphCompiler
+    private static partial class GraphCompiler
     {
         private static WallpaperRenderResource Incoming =>
             new("previous", 0, 1, "rgba_backbuffer", 0) { LayerSized = true };
@@ -20,7 +20,7 @@ internal sealed partial record WallpaperScene
             new([new(shader, material, default, default, [new(0, 0)], 1, 0, 0)], [Incoming, Output(0)]);
 
         internal static WallpaperRenderGraph Compile(WallpaperDeclaration descriptor,
-            WallpaperOperationIr[] operations, string scope, int? owner, out int operationIndex)
+            WallpaperOperationIr[] operations, string scope, int? owner, out int operationIndex, JsonElement combos = default)
         {
             operationIndex = -1;
             string? reason = null;
@@ -33,9 +33,7 @@ internal sealed partial record WallpaperScene
             }
             var targets = new Dictionary<string, WallpaperRenderResource>(StringComparer.Ordinal);
             var current = new Dictionary<string, int>(StringComparer.Ordinal) { ["previous"] = 0 };
-            string? persistent = null;
-            int historyRead = -1;
-            int historyWrite = -1;
+            var names = new List<string>();
             var fbos = Field(descriptor.Data, "fbos");
             if (fbos.ValueKind != JsonValueKind.Undefined)
             {
@@ -45,6 +43,7 @@ internal sealed partial record WallpaperScene
                 {
                     if (fbo.ValueKind != JsonValueKind.Object)
                         throw new InvalidDataException("Invalid render target declaration.");
+                    if (!Active(fbo, combos)) continue;
                     string name = Text(fbo, "name");
                     var target = ReadTarget(name, fbo);
                     if (name.Length is 0 or > 128 || name is "previous" or "out" ||
@@ -52,29 +51,48 @@ internal sealed partial record WallpaperScene
                         throw new InvalidDataException("Duplicate or invalid render target.");
                     if (!target.HasSupportedLayout)
                         Defer(-1, "Unsupported target dimensions, addressing or format.");
-                    if (target.Unique)
-                    {
-                        if (persistent != null || !target.FullColorHistory)
-                            Defer(-1, "History requires one full-size, non-repeating RGBA target.");
-                        persistent = name;
-                    }
+                    // Negative references are the initial values at graph entry.
+                    current.Add(name, ~names.Count);
+                    names.Add(name);
                 }
             }
-            var resources = new WallpaperRenderResource[operations.Length + 1];
+            int count = 0;
+            foreach (var op in operations)
+                if (op.Active && op.Kind != WallpaperOperationKind.Swap) count++;
+            if (count == 0) throw new NotSupportedException("No active draw operation.");
+            var resources = new WallpaperRenderResource[count + 1];
             resources[0] = Incoming;
-            var steps = new WallpaperRenderStep[operations.Length];
-            for (int i = 0; i < operations.Length; i++)
+            var steps = new WallpaperRenderStep[count];
+            var swaps = new List<WallpaperSwap>();
+            var reads = new HashSet<string>(StringComparer.Ordinal);
+            var versions = new Dictionary<string, int>(StringComparer.Ordinal);
+            int i = 0;
+            foreach (var operation in operations)
             {
-                operationIndex = i;
-                var operation = operations[i];
+                if (!operation.Active) continue;
+                operationIndex = operation.OperationIndex;
                 var declaration = operation.Declaration;
                 bool transfer = operation.Kind is WallpaperOperationKind.Copy or WallpaperOperationKind.Swap;
                 if (operation.Kind == WallpaperOperationKind.Unknown || !transfer && operation.Material == null)
                     throw new NotSupportedException("Unknown command or missing material.");
                 foreach (var field in declaration.EnumerateObject())
-                    if (transfer ? field.Name is not ("command" or "source" or "target") :
-                        field.Name is not ("material" or "target" or "bind" or "compose"))
-                        throw new NotSupportedException("Conditional or unknown render operation.");
+                    if (transfer ? field.Name is not ("command" or "source" or "target" or "conditions") :
+                        field.Name is not ("material" or "target" or "bind" or "compose" or "conditions"))
+                        throw new NotSupportedException("Unknown render operation option.");
+                string target = Text(declaration, "target");
+                if (transfer && operation.Override.ValueKind == JsonValueKind.Object)
+                    foreach (var field in operation.Override.EnumerateObject())
+                        if (!field.NameEquals("id")) Defer(operationIndex, "Ambiguous override on a transfer command.");
+                if (operation.Kind == WallpaperOperationKind.Swap)
+                {
+                    string source = Text(declaration, "source");
+                    if (source == target || !targets.TryGetValue(source, out var left) ||
+                        !targets.TryGetValue(target, out var right) || !left.CanCopyTo(right) || left.Address != right.Address)
+                        throw new NotSupportedException("Swap requires two compatible named targets.");
+                    (current[source], current[target]) = (current[target], current[source]);
+                    swaps.Add(new(operationIndex, source, target));
+                    continue;
+                }
                 var pass = default(JsonElement);
                 string shader = "";
                 if (!transfer)
@@ -85,11 +103,8 @@ internal sealed partial record WallpaperScene
                     pass = passes[0].Data;
                     shader = passes[0].Shader;
                 }
-                bool final = i == operations.Length - 1;
-                string target = Text(declaration, "target");
+                bool final = i == count - 1;
                 if (transfer && final) throw new NotSupportedException("Transfer cannot be the default output.");
-                if (operation.Kind == WallpaperOperationKind.Swap)
-                    Defer(i, "Swap requires two independently tracked writes.");
                 if (Field(declaration, "compose").ValueKind is not
                     (JsonValueKind.Undefined or JsonValueKind.True or JsonValueKind.False))
                     throw new InvalidDataException("Invalid local composition option.");
@@ -97,8 +112,6 @@ internal sealed partial record WallpaperScene
                 if (composite)
                 {
                     if (target.Length != 0 || final) throw new InvalidDataException("Invalid intermediate composition.");
-                    // Compose changes the layer-local input of subsequent operations.
-                    // Ordinary writes to named FBOs leave that input untouched.
                     resources[i + 1] = Output(i) with
                     {
                         Name = "compose",
@@ -115,62 +128,80 @@ internal sealed partial record WallpaperScene
                 {
                     if (!targets.TryGetValue(target, out var destination))
                         throw new NotSupportedException("Missing or implicit intermediate target.");
-                    int version = current.TryGetValue(target, out int prior) ? resources[prior].Version + 1 : 1;
+                    int version = versions[target] = versions.GetValueOrDefault(target) + 1;
                     resources[i + 1] = destination with { Version = version, LastRead = i };
                 }
-                var bindings = Inputs(operation, pass, current, targets, target, i, resources, owner);
+                var bindings = Inputs(operation, pass, current, targets, names, target, i, resources, owner, combos);
                 if (transfer)
                 {
-                    var source = bindings[0];
-                    var destination = resources[i + 1];
-                    if (source.Resource <= 0 || !resources[source.Resource].CanCopyTo(destination))
-                        Defer(i, "Copy requires a compatible local source and destination.");
-                    if (operation.Override.ValueKind == JsonValueKind.Object)
-                        foreach (var field in operation.Override.EnumerateObject())
-                            if (!field.NameEquals("id")) Defer(i, "Ambiguous override on a transfer command.");
-                }
-                if (resources[i + 1].Unique)
-                {
-                    if (operation.Kind != WallpaperOperationKind.Copy || historyWrite >= 0 || historyRead < 0)
-                        Defer(i, "Persistent targets require one copy after the history read.");
-                    historyWrite = i + 1;
+                    if (!targets.TryGetValue(Text(declaration, "source"), out var origin) ||
+                        !origin.CanCopyTo(resources[i + 1]))
+                        Defer(operationIndex, "Copy requires a compatible local source and destination.");
                 }
                 foreach (var input in bindings)
                 {
-                    if (input.Kind == WallpaperInputKind.History)
-                    {
-                        if (input.Symbol != persistent)
-                            Defer(i, "A non-exclusive target is read before its first write.");
-                        else if (historyRead >= 0 || input.Slot != 1 || transfer)
-                            Defer(i, "Unsupported history read or slot.");
-                        historyRead = i;
-                    }
-                    if (input.Resource >= 0 && resources[input.Resource].Unique)
-                        Defer(i, "Reading a persisted output in the same frame is unsupported.");
-                    if (input.Kind == WallpaperInputKind.External) Defer(i, "Unresolved external target.");
-                    if (input.Kind == WallpaperInputKind.Layer) Defer(i, "Layer input requires a separate producer.");
+                    if (input.Kind == WallpaperInputKind.History) reads.Add(input.Symbol!);
+                    if (input.Kind == WallpaperInputKind.External) Defer(operationIndex, "Unresolved external target.");
+                    if (input.Kind == WallpaperInputKind.Layer) Defer(operationIndex, "Layer input requires a separate producer.");
                 }
                 steps[i] = new(shader, pass, operation.Override, declaration, bindings, i + 1,
-                    operation.OperationIndex, operation.MaterialIndex, scope, operation.Kind);
+                    operationIndex, operation.MaterialIndex, scope, operation.Kind);
                 if (composite) current["previous"] = i + 1;
                 else if (!final) current[target] = i + 1;
+                i++;
             }
-            if (persistent != null && (historyRead < 0 || historyWrite < 0))
-                Defer(-1, "Unpaired persistent resource.");
+
+            // Keep the established accumulation contract (first frame seeded by
+            // the current image) separate from a declared clear or raw feedback.
+            WallpaperHistory? history = null;
+            if (swaps.Count == 0 && reads.Count == 1)
+            {
+                for (i = 0; i < steps.Length; i++)
+                {
+                    var step = steps[i];
+                    if (step.Inputs is not [_, { Kind: WallpaperInputKind.History, Slot: 1, Symbol: string symbol }] ||
+                        !step.Shader.EndsWith("/motionblur_accumulation", StringComparison.Ordinal) ||
+                        targets[symbol] is not { Unique: true, FullColorHistory: true, Clear: null }) continue;
+                    int write = current[symbol];
+                    if (write <= i + 1 || steps[write - 1].Kind != WallpaperOperationKind.Copy ||
+                        resources[write].Version != 1 || resources[write].LastRead != write - 1) continue;
+                    int references = 0;
+                    foreach (var other in steps)
+                        foreach (var input in other.Inputs)
+                            if (input.Kind == WallpaperInputKind.History) references++;
+                    if (references != 1) continue;
+                    history = new(symbol, i, write);
+                    resources[write] = resources[write] with { CurrentImageSeed = true };
+                }
+            }
+            var feedback = new List<WallpaperFeedback>();
+            foreach (string name in names)
+                if (current[name] < 0 && names[~current[name]] != name)
+                    reads.Add(names[~current[name]]);
+            foreach (string name in names)
+            {
+                if (history?.Name == name) continue;
+                int version = current[name];
+                string? initial = version < 0 && names[~version] != name ? names[~version] : null;
+                if (version > 0 || initial != null || reads.Contains(name))
+                    feedback.Add(new(targets[name], reads.Contains(name), Math.Max(version, 0), initial));
+            }
             return new(steps, resources)
             {
                 DeferredReason = reason,
                 DeferredOperation = deferred,
-                History = persistent != null && historyRead >= 0 && historyWrite > 0
-                    ? new(persistent, historyRead, historyWrite) : null
+                History = history,
+                Feedback = [.. feedback],
+                Swaps = [.. swaps]
             };
         }
 
         private static WallpaperRenderResource ReadTarget(string name, JsonElement fbo)
         {
             foreach (var field in fbo.EnumerateObject())
-                if (field.Name is not ("name" or "scale" or "format" or "fit" or "width" or "height" or "unique" or "uvs"))
-                    throw new NotSupportedException("Target requires an unknown condition or option.");
+                if (field.Name is not ("name" or "scale" or "format" or "fit" or "width" or "height" or
+                    "unique" or "uvs" or "clear" or "conditions"))
+                    throw new NotSupportedException("Unknown render target option.");
             var format = Field(fbo, "format");
             int divisor = Dimension("scale", 1);
             int width = Dimension("width"), height = Dimension("height"), fit = Dimension("fit");
@@ -182,7 +213,8 @@ internal sealed partial record WallpaperScene
                 throw new InvalidDataException("Invalid target format or addressing.");
             string? address = uvs.ValueKind == JsonValueKind.String ? uvs.GetString() : null;
             if (address is { Length: 0 or > 64 }) throw new InvalidDataException("Invalid target addressing.");
-            return new(name, 0, divisor, key, 0, width, height, fit, Enabled(fbo, "unique"), address);
+            return new(name, 0, divisor, key, 0, width, height, fit, Enabled(fbo, "unique"), address)
+                { Clear = ReadClear(fbo) };
 
             int Dimension(string key, int fallback = 0)
             {
@@ -196,7 +228,8 @@ internal sealed partial record WallpaperScene
 
         private static WallpaperRenderBinding[] Inputs(WallpaperOperationIr operation, JsonElement pass,
             Dictionary<string, int> current, Dictionary<string, WallpaperRenderResource> targets,
-            string target, int step, WallpaperRenderResource[] resources, int? owner)
+            List<string> names, string target, int step, WallpaperRenderResource[] resources, int? owner,
+            JsonElement combos)
         {
             const int slots = 10;
             var inputs = new List<WallpaperRenderBinding>();
@@ -209,21 +242,23 @@ internal sealed partial record WallpaperScene
             var array = Field(operation.Declaration, "bind");
             if (array.ValueKind != JsonValueKind.Undefined)
             {
-                if (array.ValueKind != JsonValueKind.Array || array.GetArrayLength() > slots)
+                if (array.ValueKind != JsonValueKind.Array || array.GetArrayLength() > 32)
                     throw new InvalidDataException("Invalid target bindings.");
                 foreach (var item in array.EnumerateArray())
                 {
+                    if (!Active(item, combos)) continue;
                     var index = Field(item, "index");
                     if (index.ValueKind != JsonValueKind.Number || !index.TryGetInt32(out int slot) ||
                         (uint)slot >= slots || (bound & (1 << slot)) != 0)
                         throw new InvalidDataException("Duplicate or invalid resource slot.");
                     foreach (var field in item.EnumerateObject())
-                        if (field.Name is not ("name" or "index"))
-                            throw new NotSupportedException("Conditional or unknown resource binding.");
+                        if (field.Name is not ("name" or "index" or "conditions"))
+                            throw new NotSupportedException("Unknown resource binding option.");
                     Bind(slot, Text(item, "name"));
                 }
             }
 
+            bool hasExplicitBindings = bound != 0;
             // Texture references can also explicitly name a render target. A missing
             // t0 is only a candidate input until lowering verifies the shader contract.
             var defaults = Field(pass, "textures");
@@ -248,8 +283,10 @@ internal sealed partial record WallpaperScene
                     foreach (var input in inputs)
                     {
                         if (input.Slot != slot) continue;
-                        duplicated = input.Symbol == value || input.Kind == WallpaperInputKind.Resource &&
-                            resources[input.Resource].Name == value;
+                        duplicated = current.TryGetValue(value, out int source) && (source >= 0
+                            ? input.Kind == WallpaperInputKind.Resource && source == input.Resource
+                            : input.Kind == WallpaperInputKind.History && input.Symbol == names[~source]) ||
+                            input.Kind is WallpaperInputKind.Layer or WallpaperInputKind.External && input.Symbol == value;
                         // The saved history texture may include an instance suffix.
                         // Keep the scoped edge. Its paired copy is verified separately.
                         if (input.Kind == WallpaperInputKind.History && input.Symbol is { } history &&
@@ -268,7 +305,7 @@ internal sealed partial record WallpaperScene
             }
             if ((bound & 1) == 0)
             {
-                if (array.ValueKind == JsonValueKind.Array && array.GetArrayLength() != 0)
+                if (hasExplicitBindings)
                     throw new NotSupportedException("Explicit target list does not supply a primary input.");
                 Bind(0, "previous", implicitInput: true);
             }
@@ -281,11 +318,14 @@ internal sealed partial record WallpaperScene
                     throw new NotSupportedException("Invalid source or simultaneous read/write.");
                 if (current.TryGetValue(name, out int index))
                 {
-                    resources[index] = resources[index] with { LastRead = step };
-                    inputs.Add(new(slot, index, implicitInput));
+                    if (index < 0)
+                        inputs.Add(new(slot, -1, false, WallpaperInputKind.History, names[~index]));
+                    else
+                    {
+                        resources[index] = resources[index] with { LastRead = step };
+                        inputs.Add(new(slot, index, implicitInput));
+                    }
                 }
-                else if (targets.ContainsKey(name))
-                    inputs.Add(new(slot, -1, false, WallpaperInputKind.History, name));
                 else if (LayerId(name) is int id)
                     inputs.Add(new(slot, -1, false, WallpaperInputKind.Layer, name, id));
                 else if (name.StartsWith("_rt_", StringComparison.Ordinal))

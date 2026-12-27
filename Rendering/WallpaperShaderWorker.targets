@@ -1,0 +1,24 @@
+<Project>
+  <PropertyGroup>
+    <_WallpaperWorkerProject>$(MSBuildThisFileDirectory)..\Build\WallpaperShaderWorker\WallpaperShaderWorker.csproj</_WallpaperWorkerProject>
+  </PropertyGroup>
+  <!-- The compiler is native even in non-AOT hosts. It runs without a .NET
+       installation and cannot inherit managed startup hooks from the host. -->
+  <Target Name="PrepareWallpaperShaderWorker" BeforeTargets="AssignTargetPaths"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(UseWallpaperShaderWorker)' != 'false'">
+    <PropertyGroup>
+      <_WorkerRoot>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'WallpaperWorker'))</_WorkerRoot>
+      <_WorkerExe>$(_WorkerRoot)\publish\WallpaperShaderWorker.exe</_WorkerExe>
+    </PropertyGroup>
+    <Exec Command="dotnet publish &quot;$(_WallpaperWorkerProject)&quot; -c Release --artifacts-path &quot;$(_WorkerRoot)\artifacts&quot; -o &quot;$(_WorkerRoot)\publish&quot; -p:NuGetAudit=false -v:quiet" />
+    <GetFileHash Files="$(_WorkerExe);$(PkgMicrosoft_Direct3D_DXC)/build/native/bin/x64/dxcompiler.dll;$(PkgMicrosoft_Direct3D_DXC)/build/native/bin/x64/dxil.dll" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_WallpaperCompilerFile" />
+    </GetFileHash>
+    <WriteLinesToFile File="$(_WorkerRoot)\worker.sha256" Lines="@(_WallpaperCompilerFile->'%(FileHash)')" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <EmbeddedResource Include="$(_WorkerRoot)\worker.sha256" LogicalName="Spectrum.WallpaperWorker.Integrity" />
+      <Content Include="$(_WorkerExe)" Link="DXC\WallpaperShaderWorker.exe" TargetPath="DXC\WallpaperShaderWorker.exe"
+               CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    </ItemGroup>
+  </Target>
+</Project>

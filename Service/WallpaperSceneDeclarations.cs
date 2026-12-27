@@ -85,6 +85,7 @@ internal sealed partial record WallpaperScene
                 layers[index] = new(index, id, parentId, item, model, effects);
                 index++;
             }
+            GraphCompiler.LinkSharedTargets(layers);
             return new(entry, assets.ContainerVersion, properties, original, layers);
         }
 
@@ -147,6 +148,7 @@ internal sealed partial record WallpaperScene
                 _remainingOperations -= count;
                 int overrideCount = overrides.ValueKind == JsonValueKind.Array ? overrides.GetArrayLength() : 0;
                 string scope = descriptor.Path[..(descriptor.Path.LastIndexOf('/') + 1)];
+                var combos = Field(instance, "combos");
                 declarations = new List<WallpaperOperationIr>(count);
                 int materialIndex = 0;
                 foreach (var op in passes.EnumerateArray())
@@ -162,12 +164,14 @@ internal sealed partial record WallpaperScene
                         _ => WallpaperOperationKind.Unknown
                     };
                     bool draw = kind == WallpaperOperationKind.Draw;
-                    var material = draw ? ReadMaterial(Text(op, "material"), scope) : null;
+                    bool active = GraphCompiler.Active(op, combos);
+                    var material = draw && active ? ReadMaterial(Text(op, "material"), scope) : null;
                     // In the inspected loader the instance array is indexed by operation.
                     // Keep the material ordinal independent. A transfer never consumes it.
                     var value = operationIndex < overrideCount ? overrides[operationIndex] : default;
-                    declarations.Add(new(kind, operationIndex, draw ? materialIndex++ : -1, op, material, value));
-                    if (value.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Object or JsonValueKind.Null))
+                    declarations.Add(new(kind, operationIndex, draw ? materialIndex++ : -1, op, material, value)
+                        { Active = active });
+                    if (active && value.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Object or JsonValueKind.Null))
                         throw new NotSupportedException("Invalid material override.");
                 }
                 operations = [.. declarations];
@@ -178,12 +182,12 @@ internal sealed partial record WallpaperScene
                 }
                 foreach (var op in operations)
                 {
-                    if (op.Kind != WallpaperOperationKind.Draw || op.Material != null) continue;
+                    if (!op.Active || op.Kind != WallpaperOperationKind.Draw || op.Material != null) continue;
                     operationIndex = op.OperationIndex;
                     file = Text(op.Declaration, "material");
                     throw new FileNotFoundException();
                 }
-                var graph = GraphCompiler.Compile(descriptor, operations, scope, id, out operationIndex);
+                var graph = GraphCompiler.Compile(descriptor, operations, scope, id, out operationIndex, combos);
                 if (!graph.CanLower && !HasLayerInput(graph))
                     Record(layerIndex, id, index, file, WallpaperSceneLimitations.Effect,
                         graph.DeferredReason!, graph.DeferredOperation);

@@ -3,6 +3,7 @@
   <ItemGroup>
     <Compile Include="../../Service/AppLog.cs" Link="Runtime/AppLog.cs" />
     <Compile Include="../../Effects/Wallpapers/WallpaperShaderSource.cs" Link="Runtime/WallpaperShaderSource.cs" />
+    <Compile Include="../../Service/WallpaperSceneDialectHlsl.cs;../../Service/WallpaperSceneDialectShader.cs" LinkBase="Runtime" />
     <PackageReference Include="Vortice.D3DCompiler" Version="3.6.2" />
     <Compile Include="../../Rendering/ShaderCompiler.cs;../../Rendering/ShaderCatalog.cs;../../Rendering/RenderCacheFile.cs;../../Rendering/ColorOutputShaderSource.cs;../../Rendering/SmaaShaderSource.cs;../../Effects/Sonic/SonicTerrainSource.cs;../../Effects/Folia/FoliaShaderLibrary.cs" LinkBase="Runtime" />
     <EmbeddedResource Include="../../Effects/Folia/Shaders/*.hlsl" LogicalName="Spectrum.Folia.%(Filename).hlsl" />

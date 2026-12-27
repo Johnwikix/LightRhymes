@@ -54,6 +54,7 @@ internal static partial class ShaderCompiler
         try
         {
             Cache.Clear();
+            Interlocked.Increment(ref DialectGeneration);
             string directory = CacheDirectory;
             RenderCacheFile.Clear(directory);
             var completed = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);

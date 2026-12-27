@@ -2,11 +2,22 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-27 Scene 接入受限着色器转译、条件和跨帧资源
+
+- `WallpaperSceneDialect*.cs`、`WallpaperSceneMaterials.cs` 和 `WallpaperSceneAnimation.cs` 校验顶点与片元程序、材质开关和输入，将受限指令转为 HLSL。超出能力时报告限制。
+- `Build/WallpaperShaderWorker`、`WallpaperShaderWorker.targets`、`ShaderCompiler.cs` 和 `ShaderCatalog.cs` 隔离加载期编译，仅传输受控指令，限制进程内字节码缓存并随手动重建失效。
+- `WallpaperSceneGraph.cs`、`WallpaperSceneFeedback.cs` 和 `WallpaperSceneIr.cs` 按实例条件筛选目标、操作与绑定，保留覆盖序号。支持版本交换和共享历史，拒绝同一输出的颜色与数据用途冲突。
+- `WallpaperSceneGpuEffect*.cs` 和 `GpuGraphics.cs` 在 D3D12 上执行方言与跨帧写回。方言内部数据和反馈保留四个独立通道，图像交界使用预乘 sRGB。暂停时可保留已完成的场景。
+- `WallpaperSceneBudget.cs` 和 `WallpaperSceneUpload.cs` 计入采样、上传、投影和反馈成本，支持单通道及双通道半浮点目标。
+- `WallpaperTexture.cs`、`WallpaperScene.cs` 和 `WallpaperBuiltinTextures.cs` 支持受限的单页恒色 TEXB0001，并在指定纹理槽缺失时查找内置常量贴图，项目资源优先。
+- `WallpaperBitmapDecoder.cs` 和 `WallpaperSceneGpuEffect.Dialect.cs` 在初始化时预检管线。设备不支持 SM6 或管线创建失败时，尝试重新加载原生计划。
+- `WallpaperSceneDialectCompiler.cs`、`WallpaperBitmapDecoder.cs` 和 `IVisualizerEffect.cs` 在加载期间遇到缓存重建时重试一次，首次使用场景前检查编译代际。
+
 ## 2026-12-27 扩展 Scene 渲染图的目标规格与采样
 
 - `WallpaperSceneIr.cs` 和 `WallpaperSceneGraph.cs` 统一解析固定尺寸、等比限幅和相对缩放，区分图层颜色与命名目标，校验复制和独占历史的尺寸与格式。
 - `WallpaperSceneBudget.cs` 和 `WallpaperSceneGpuEffect*.cs` 共用实际目标规格，按尺寸与格式复用纹理，增加 R8、RG8 管线及按输入槽选择的重复采样。
-- `WallpaperSceneMaterials.cs`、`WallpaperSceneAnimation.cs`、`WallpaperScenePrograms.cs` 和 `WallpaperShaderSource.cs` 验证单通道与双通道输入，接入闪光纹理生成与合成。未定义的非独占历史仍拒绝执行。
+- `WallpaperSceneMaterials.cs`、`WallpaperSceneAnimation.cs`、`WallpaperScenePrograms.cs` 和 `WallpaperShaderSource.cs` 验证单通道与双通道输入，接入闪光纹理生成与合成。
 
 ## 2026-12-27 Scene 加载与 D3D12 绘制改用通用场景声明和渲染图
 

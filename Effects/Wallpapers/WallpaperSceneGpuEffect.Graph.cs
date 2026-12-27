@@ -10,7 +10,9 @@ namespace WinExSpectrumTest.Effects.Wallpapers;
 internal sealed unsafe partial class WallpaperSceneGpuEffect
 {
     // Logical IDs are local to a graph. Slots identify stable SRVs on the render worker.
-    private readonly record struct Input(int Slot, WallpaperTargetSpec Spec, bool Original = false)
+    // Encoding belongs to a resource version. A physical slot can be reused
+    // first for independent channels and later for premultiplied image pixels.
+    private readonly record struct Input(int Slot, WallpaperTargetSpec Spec, bool Original = false, bool Raw = false)
     {
         internal int Width => Spec.Width;
         internal int Height => Spec.Height;
@@ -21,6 +23,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         internal const int Capacity = WallpaperTargetPool.Capacity;
         private readonly WallpaperTargetPool _placement = new();
         private readonly List<Target> _entries = [];
+        private readonly Dictionary<int, History> _persistent = [];
         internal int DrawIndex { get; set; }
 
         internal Target Rent(WallpaperTargetSpec spec, int lastRead)
@@ -31,6 +34,22 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
 
         internal Target ReserveHistory(int width, int height) =>
             Resolve(_placement.ReserveHistory(width, height), new(width, height));
+
+        internal Feedback ReserveFeedback(in WallpaperFeedback item, int width, int height)
+        {
+            if (!item.Initial.TryResolve(width, height, out var spec))
+                throw new InvalidDataException("Invalid persistent texture.");
+            int slot = _placement.ReserveFeedback(item, spec);
+            if (!_persistent.TryGetValue(slot, out var history))
+            {
+                history = new(Resolve(slot, spec), true, item.Initial.Clear ?? default);
+                _persistent.Add(slot, history);
+                (owner._histories ??= []).Add(history);
+            }
+            Target? snapshot = item.InitialSource == null ? null :
+                Resolve(_placement.Rent(spec, int.MinValue, int.MaxValue), spec);
+            return new(history, snapshot);
+        }
 
         private Target Resolve(int slot, WallpaperTargetSpec spec)
         {
@@ -44,10 +63,11 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     // Intermediate work is bounded in source texels by the loader. A terminal
     // kernel runs in LayerPS, at the physical render resolution instead. Choose
     // its complete graph or a safe alternative only when the projection changes.
-    private sealed class ProjectedFilter(Pass[] fallback, bool dynamicScale)
+    private sealed class ProjectedFilter(Pass[] fallback, bool dynamicScale, int samples)
     {
         internal readonly Pass[] Fallback = fallback;
         internal readonly bool DynamicScale = dynamicScale;
+        internal readonly int Samples = samples;
         internal bool OverBudget;
     }
 
@@ -71,6 +91,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             double screen = (double)width * height;
             double pixels = filter.DynamicScale ? screen :
                 Math.Min(screen, (Math.Ceiling(w) + 2) * (Math.Ceiling(h) + 2));
+            pixels *= filter.Samples;
             filter.OverBudget = !(w > 0 && h > 0 && double.IsFinite(w) && double.IsFinite(h) &&
                 pixels > 0 && pixels <= limit - used);
             if (!filter.OverBudget) used += (long)pixels;
@@ -81,12 +102,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     }
 
     private ProjectedFilter PrepareFilter(ID3D12Device device, Dictionary<WallpaperPixels, int> loaded,
-        WallpaperLayer layer, WallpaperPass pass, Input input, int prefixLength, float aspect)
+        WallpaperLayer layer, WallpaperPass pass, Input input, int prefixLength, float aspect, int samples)
     {
         // Never expose a partial composite, history update, alpha mask or cutout.
         // For plain smoothing, display the complete upstream chain at its own UV.
         Pass[] fallback = [];
-        if (layer.Source == WallpaperLayerSource.Image && pass.Graph?.History == null &&
+        if (layer.Source == WallpaperLayerSource.Image && pass.Graph is { History: null, Feedback.Length: 0 } &&
             !pass.TerminalMask && pass.OpacityMask == null && (pass is WallpaperSequence sequence
                 ? Array.TrueForAll(sequence.Operators, static op => op is WallpaperBlur { Composite: 0, Mask: null })
                 : pass is WallpaperBlur { Composite: 0, Mask: null }))
@@ -96,13 +117,14 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 with { ReadOriginal = input.Original };
         }
         return new(fallback, layer.Layout != null || Array.Exists(layer.Scripts,
-            static script => script.Field == WallpaperField.Scale));
+            static script => script.Field == WallpaperField.Scale), Math.Max(1, samples));
     }
 
     private Pass[] BuildLayerPlan(ID3D12Device device, Dictionary<WallpaperPixels, int> loaded,
         TargetPool pool, WallpaperLayer layer, int image, out ProjectedFilter? filter)
     {
         filter = null;
+        bool unavailable = false;
         bool capture = layer.Source != WallpaperLayerSource.Image;
         int width = capture ? layer.SourceWidth : layer.Pixels.Atlas?.Width ?? layer.Pixels.Width;
         int height = capture ? layer.SourceHeight : layer.Pixels.Atlas?.Height ?? layer.Pixels.Height;
@@ -131,7 +153,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             throw new InvalidDataException("Unsupported layer plan.");
 
         int count = capture ? 1 : 0;
-        foreach (var pass in layer.Passes) count += pass.Graph?.Steps.Length ?? 1;
+        foreach (var pass in layer.Passes)
+            count += pass.Graph is { } plan ? plan.Steps.Length + plan.CommitCount : 1;
         if (count is <= 0 or > TargetPool.Capacity + 1) throw new InvalidDataException();
         var draws = new Pass[count];
         int offset = 0;
@@ -148,6 +171,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         }
 
         Span<Input> resources = stackalloc Input[TargetPool.Capacity + 1];
+        Span<Input> bindings = stackalloc Input[4];
+        Span<bool> images = stackalloc bool[TargetPool.Capacity + 1];
         for (int index = 0; index < layer.Passes.Length; index++)
         {
             var pass = layer.Passes[index];
@@ -156,7 +181,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             {
                 // Programmatically constructed, single-operation layers can omit IR.
                 if (pass is WallpaperGodRays or WallpaperBlur or WallpaperSequence or WallpaperCopy or
-                    WallpaperAccumulation or WallpaperGlitterCombine or WallpaperBlend { Overlay: null })
+                    WallpaperAccumulation or WallpaperGlitterCombine or WallpaperDialect or WallpaperBlend { Overlay: null })
                     throw new InvalidDataException("Missing effect graph.");
                 var output = Destination(index + 1);
                 draws[offset++] = BuildPass(device, loaded, input.Slot, pass, output, aspect)
@@ -170,6 +195,15 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 (operators != null && operators.Length != graph.Steps.Length) ||
                 graph.Resources.Length > resources.Length) throw new InvalidDataException("Invalid resource table.");
             resources[0] = input;
+            var color = images[..graph.Resources.Length];
+            if (operators == null)
+            {
+                if (graph.Feedback.Length != 0 && pass is not WallpaperDialect)
+                    throw new InvalidDataException("Unsupported native feedback.");
+                color.Fill(true);
+            }
+            else if (!graph.TryDataLayout(operators, color))
+                throw new InvalidDataException("A shader value requires incompatible storage encodings.");
             var firstDraw = pool.DrawIndex;
             History? history = null;
             if (graph.History is { } temporal)
@@ -184,11 +218,13 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 history = new(pool.ReserveHistory(width, height));
                 (_histories ??= []).Add(history);
             }
+            var feedback = BindFeedback(pool, graph, width, height);
             for (int i = 0; i < graph.Steps.Length; i++, pool.DrawIndex++)
             {
                 var step = graph.Steps[i];
                 var operation = operators?[i] ?? pass;
-                if (step.Output != i + 1 || step.Inputs.Length is 0 or > 2 ||
+                if (step.Output != i + 1 || step.Inputs.Length is 0 or > 4 ||
+                    step.Inputs.Length > 2 && operation is not WallpaperDialect ||
                     step.Kind != (operation is WallpaperCopy ? WallpaperOperationKind.Copy : WallpaperOperationKind.Draw))
                     throw new InvalidDataException("Invalid render operation.");
                 var declaration = graph.Resources[step.Output];
@@ -198,39 +234,77 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 bool final = i == graph.Steps.Length - 1;
                 if (final && spec != full)
                     throw new InvalidDataException("The last draw must use the full layer dimensions.");
-                if (declaration.Unique && (history == null || step.Output != graph.History!.Value.WrittenResource ||
+                bool seeded = graph.History?.WrittenResource == step.Output;
+                if (seeded && (history == null || !declaration.Unique ||
                     step.Kind != WallpaperOperationKind.Copy || !declaration.FullColorHistory || final))
                     throw new InvalidDataException("Invalid history write.");
-                Target? output = declaration.Unique ? history!.Target : final ? Destination(index + 1) :
+                Target? output = seeded ? history!.Target : final ? Destination(index + 1) :
                     pool.Rent(spec, firstDraw + declaration.LastRead);
+                ID3D12PipelineState? dialectState = null;
+                if (operation is WallpaperDialect candidate)
+                {
+                    dialectState = TryDialectPipeline(device, candidate, output is { } rendered
+                        ? StorageFormat(rendered.Spec.Format) : Vortice.DXGI.Format.R16G16B16A16_Float);
+                    if (dialectState == null)
+                    {
+                        if (candidate.NativeFallback != null && graph.Feedback.Length == 0)
+                        {
+                            // The loader already admitted and decoded this operation
+                            // before optimizing the same step into a dialect variant.
+                            operation = candidate.NativeFallback;
+                            NativeSubstitutions++;
+                        }
+                        else unavailable = true;
+                    }
+                }
+                bindings.Clear();
                 foreach (var binding in step.Inputs)
                 {
+                    if ((uint)binding.Slot >= (uint)bindings.Length || bindings[binding.Slot].Width != 0)
+                        throw new InvalidDataException("Invalid or duplicate texture slot.");
                     if (binding is { Slot: 1, Kind: WallpaperInputKind.History } && operation is WallpaperAccumulation &&
                         history != null && graph.History is { } historyInfo &&
                         historyInfo.ReadStep == i && binding.Symbol == historyInfo.Name)
                         continue;
+                    if (binding is { Kind: WallpaperInputKind.History, Symbol: string symbol } &&
+                        operation is WallpaperDialect or WallpaperCopy && feedback != null &&
+                        feedback.TryGetValue(symbol, out var previous))
+                    {
+                        var stored = previous.History.Target;
+                        if (stored.Slot == output?.Slot) throw new InvalidDataException("Feedback alias.");
+                        bindings[binding.Slot] = new(stored.Slot, stored.Spec, Raw: true);
+                        continue;
+                    }
                     if (binding.Kind != WallpaperInputKind.Resource || (uint)binding.Resource >= (uint)step.Output ||
                         graph.Resources[binding.Resource].LastRead < i ||
                         output?.Slot == resources[binding.Resource].Slot)
                         throw new InvalidDataException("Invalid resource lifetime or feedback.");
-                    if (resources[binding.Resource].Spec.Format != WallpaperTargetFormat.Rgba8 &&
+                    bindings[binding.Slot] = resources[binding.Resource];
+                    if (operation is not WallpaperDialect && resources[binding.Resource].Spec.Format != WallpaperTargetFormat.Rgba8 &&
                         (operation, binding.Slot) is not (WallpaperCopy or WallpaperSample, 0)
                             and not (WallpaperBlur { Precise: false }, 0)
                             and not (WallpaperGlitterCombine, 1))
                         throw new InvalidDataException("Incompatible channel layout.");
                 }
                 if (step.Inputs[0].Slot != 0) throw new InvalidDataException("No primary input.");
-                var primary = resources[step.Inputs[0].Resource];
+                var primary = bindings[0];
+                bool raw = operation is WallpaperCopy ? primary.Raw :
+                    operation is WallpaperDialect && !color[step.Output];
                 var draw = BuildPass(device, loaded, primary.Slot, operation, output,
                     (float)primary.Width / primary.Height)
                     with { ReadOriginal = primary.Original };
-                if (operation is WallpaperCopy)
+                if (operation is WallpaperDialect dialect)
                 {
-                    if (final || output == null || step.Inputs.Length != 1 || step.Inputs[0].Resource <= 0 ||
+                    if (!unavailable)
+                        draw = BuildDialect(device, loaded, draw, dialect, bindings, raw) with { TargetPipeline = dialectState };
+                }
+                else if (operation is WallpaperCopy)
+                {
+                    if (final || output == null || step.Inputs.Length != 1 || step.Inputs[0].Resource == 0 ||
                         primary.Width != spec.Width || primary.Height != spec.Height ||
                         primary.Spec.Format != spec.Format)
                         throw new InvalidDataException("Invalid texture copy.");
-                    draw = draw with { Program = Pipeline.Copy, History = declaration.Unique ? history : null };
+                    draw = draw with { Program = Pipeline.Copy, History = seeded ? history : null };
                 }
                 else if (operation is WallpaperAccumulation accumulation)
                 {
@@ -271,30 +345,40 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 }
                 else if (step.Inputs.Length != 1)
                     throw new InvalidDataException("Unsupported material graph.");
-                if (output == null && (draw.Program == Pipeline.Filter ||
+                if (output == null && (draw.Program == Pipeline.Filter || operation is WallpaperDialect ||
                     operation is WallpaperBlur { Precise: true }))
-                    filter = PrepareFilter(device, loaded, layer, pass, input, offset - i, aspect);
+                    filter = PrepareFilter(device, loaded, layer, pass, input, offset - i, aspect,
+                        operation is WallpaperDialect terminal ? terminal.Samples : 1);
                 // After the operation has normalized logical inputs onto physical
                 // t0/t1, bind each view's address mode independently. A copy moves
                 // texels only, so the destination keeps its own sampler policy.
                 int addressFlags = 0;
                 foreach (var binding in step.Inputs)
                 {
-                    if (binding.Kind != WallpaperInputKind.Resource) continue;
-                    var bound = resources[binding.Resource];
+                    var bound = bindings[binding.Slot];
                     if (!bound.Spec.Repeat) continue;
                     if (bound.Slot == draw.Source) addressFlags |= 2;
                     if (bound.Slot == draw.Mask) addressFlags |= 4;
                 }
                 draws[offset++] = draw with { AddressFlags = addressFlags };
                 if (output is { } target)
-                    resources[step.Output] = new(target.Slot, target.Spec);
+                    resources[step.Output] = new(target.Slot, target.Spec, Raw: raw);
             }
+            if (feedback != null) CommitFeedback(graph, feedback, resources, draws, ref offset);
             input = resources[graph.Steps.Length];
+        }
+        if (offset != draws.Length) throw new InvalidDataException("Mismatched graph command count.");
+        if (unavailable)
+        {
+            // Preserve all pool intervals but never expose a partial mask,
+            // intermediate target or history update as a substitute layer.
+            UnavailableLayers++;
+            filter = null;
+            return [];
         }
         foreach (ref var draw in draws.AsSpan())
         {
-            if (draw.Output is not { } target || draw.Program == Pipeline.Copy) continue;
+            if (draw.Output is not { } target || draw.Program == Pipeline.Copy || draw.Dialect != null) continue;
             draw = draw with { TargetPipeline = TargetPipeline(device, draw.Program, target.Spec.Format) };
         }
         if (filter != null && filter.Fallback.Length > 1)
@@ -308,9 +392,11 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             pool.Rent(full, LastReadByNextEffect(next));
     }
 
-    private sealed class History(Target target)
+    private sealed class History(Target target, bool initialize = false, Vector4 clear = default)
     {
         internal readonly Target Target = target;
+        internal readonly bool Initialize = initialize;
+        internal readonly Vector4 Clear = clear;
         internal bool Valid;
         internal bool Pending;
     }
@@ -330,7 +416,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
 
     private void RecordCopy(ID3D12GraphicsCommandList commands, in Pass pass)
     {
-        if (!_advanceHistory && pass.History is { Valid: true }) return;
+        if (!_advanceHistory && pass.History is { Valid: true } or { Initialize: true }) return;
         var source = _scratch[pass.Source - _images.Length];
         var destination = pass.Output!.Value.Texture;
         commands.ResourceBarrierTransition(source, ResourceStates.PixelShaderResource, ResourceStates.CopySource);

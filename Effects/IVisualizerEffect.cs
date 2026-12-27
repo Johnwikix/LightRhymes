@@ -106,11 +106,10 @@ namespace WinExSpectrumTest.Effects
                 {
                     // The renderer owns this factory. Don't retain CPU copies after upload.
                     // A shader or device rebuild can request another instance on its worker.
-                    var current = prepared ?? WallpaperBitmapDecoder.LoadAsync(path, token).GetAwaiter().GetResult();
-                    prepared = null;
+                    var current = WallpaperBitmapDecoder.ConsumePrepared(ref prepared, path, token);
                     if (current.EmbeddedVideo != null || current.NeedsScriptAudio != usesAudio)
                         throw new NotSupportedException("Scene requirements changed. Reload the wallpaper.");
-                    return new WallpaperSceneGpuEffect(current, pointer);
+                    return new WallpaperSceneGpuEffect(current, pointer, path, token);
                 }
             };
         }

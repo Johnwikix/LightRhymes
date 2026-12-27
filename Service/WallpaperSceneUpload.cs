@@ -69,6 +69,11 @@ internal sealed partial record WallpaperScene
                 Admit(pass.Mask);
                 Admit(pass.TimeOffset);
                 Admit(pass.OpacityMask);
+                if (pass is WallpaperDialect shader)
+                {
+                    foreach (var texture in shader.Textures) Admit(texture);
+                    if (shader.NativeFallback is { } fallback) AdmitPass(fallback);
+                }
                 if (pass is WallpaperBlend blend)
                 {
                     Admit(blend.Overlay);

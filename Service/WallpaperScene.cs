@@ -16,7 +16,7 @@ internal sealed partial record WallpaperScene
     internal static int ParticleBirthLimit(int capacity) => 256 + 8 * capacity;
 
     internal static WallpaperScene Load(string projectPath, CancellationToken cancellation,
-        Func<WallpaperPixels, CancellationToken, WallpaperPixels>? decode = null)
+        Func<WallpaperPixels, CancellationToken, WallpaperPixels>? decode = null, bool allowDialect = true)
     {
         cancellation.ThrowIfCancellationRequested();
         if (!WallpaperLibrary.IsLocalPath(projectPath) || !WallpaperLibrary.IsProjectPath(projectPath))
@@ -36,7 +36,7 @@ internal sealed partial record WallpaperScene
             var bindings = new WallpaperPropertyBindings(project.RootElement);
             using var bound = bindings.Resolve(scene.RootElement, cancellation);
             var original = scene.RootElement.Clone();
-            return new Loader(assets, cancellation, bindings, decode).Parse(entry, original,
+            return new Loader(assets, cancellation, bindings, decode, allowDialect).Parse(entry, original,
                 bound?.RootElement.Clone() ?? original, project.RootElement);
         }
         catch (Exception e) when (e is JsonException or EndOfStreamException or ArgumentException)
@@ -107,7 +107,7 @@ internal sealed partial record WallpaperScene
 
     private sealed partial class Loader(WallpaperScenePackage assets, CancellationToken cancellation,
         WallpaperPropertyBindings properties,
-        Func<WallpaperPixels, CancellationToken, WallpaperPixels>? decode = null)
+        Func<WallpaperPixels, CancellationToken, WallpaperPixels>? decode = null, bool allowDialect = true)
     {
         private readonly Dictionary<int, WallpaperObjectIr?> _objects = [];
         private readonly Dictionary<int, Pose> _parents = [];
@@ -228,6 +228,7 @@ internal sealed partial record WallpaperScene
             if (layers.Count == 0 && _video == null)
                 throw new WallpaperSceneUnsupportedException([.. _diagnostics], _omittedDiagnostics);
             FinalizeBudget(layers);
+            UpgradeDialect(layers);
             if (_parallax != null && !layers.Exists(static layer => layer.ParallaxDepth != Vector2.Zero))
                 _parallax = null;
             var scripts = CollectScripts(layers, scriptCount);
@@ -442,6 +443,7 @@ internal sealed partial record WallpaperScene
                     skipped: true);
                 return null;
             }
+            if (opacity == 0 && fade == null && !dynamicAlpha && passes.Length == 0) return null;
             if (composite) _remainingRefractions--;
             return new(pixels, x, canvasHeight - y, w, h, rotation, opacity)
             {
@@ -607,11 +609,12 @@ internal sealed partial record WallpaperScene
             return true;
         }
 
-        private string? WhiteOverride()
+        private string? WhiteOverride() => ProjectTexture("materials/util/white");
+        private string? ProjectTexture(string name)
         {
             foreach (var extension in TextureExtensions)
             {
-                string path = "materials/util/white" + extension;
+                string path = name + extension;
                 if (assets.Contains(path)) return path;
             }
             return null;
@@ -622,8 +625,8 @@ internal sealed partial record WallpaperScene
             string name = source.StartsWith("materials/", StringComparison.OrdinalIgnoreCase)
                 ? source : "materials/" + source;
             if (IsTexture(name)) return Texture(name, image) ?? Texture(source, image);
-            if (name.Equals("materials/util/white", StringComparison.OrdinalIgnoreCase) &&
-                WhiteOverride() is { } path) return Texture(path, image);
+            if (name.StartsWith("materials/util/", StringComparison.OrdinalIgnoreCase) &&
+                ProjectTexture(name) is { } path) return Texture(path, image);
             return Texture(name + ".tex", image) ?? Texture(name + ".png", image) ??
                 Texture(name + ".jpg", image) ?? Texture(name + ".jpeg", image);
         }
@@ -705,6 +708,9 @@ internal sealed partial record WallpaperScene
             var bytes = assets.ReadTexture(path) ?? (path switch
             {
                 "materials/util/noise.tex" => WallpaperBuiltinTextures.Read("util/noise", cancellation),
+                "materials/util/black.tex" when !image => WallpaperBuiltinTextures.Read("util/black", cancellation),
+                "materials/util/noflow.tex" when !image => WallpaperBuiltinTextures.Read("util/noflow", cancellation),
+                "materials/util/flatnormal.tex" when !image => WallpaperBuiltinTextures.Read("util/flatnormal", cancellation),
                 "materials/util/clouds_256.tex" => WallpaperBuiltinTextures.Read("util/clouds_256", cancellation),
                 "materials/util/perlin_256.tex" => WallpaperBuiltinTextures.Read("util/perlin_256", cancellation),
                 "materials/util/white.tex" => WallpaperBuiltinTextures.Read("util/white", cancellation),

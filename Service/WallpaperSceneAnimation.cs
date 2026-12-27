@@ -19,6 +19,7 @@ internal sealed partial record WallpaperScene
                 declarations.GetArrayLength() != effect.Operations.Length) return true;
             foreach (var operation in effect.Operations)
             {
+                if (!operation.Active) continue;
                 if (operation.Kind == WallpaperOperationKind.Unknown) return true;
                 if (operation.Kind != WallpaperOperationKind.Draw) continue;
                 if (operation.Material == null) return true;
@@ -29,13 +30,14 @@ internal sealed partial record WallpaperScene
             return false;
         }
 
-        private static bool IsFullyTransparent(WallpaperEffectIr[] effects)
+        private bool IsFullyTransparent(WallpaperEffectIr[] effects)
         {
             bool hidden = false;
             foreach (var effect in effects)
             {
                 if (Value(Field(effect.Instance, "visible")).ValueKind == JsonValueKind.False) continue;
                 if (effect.Graph is not { CanLower: true, Steps: [{ Shader: "effects/opacity" } step] }) return false;
+                if (effect.Graph.Feedback.Length != 0 || InspectShader(step) != ShaderCompatibility.Installed) return false;
                 var alpha = new EffectInputs(step).Constant("alpha");
                 if (alpha.ValueKind == JsonValueKind.Number && Number(alpha, 1) == 0) hidden = true;
             }
@@ -61,6 +63,7 @@ internal sealed partial record WallpaperScene
                     effect = ResolvePrograms(effect);
                     if (!requireComplete && DeferOptionalPass(effect, passes)) continue;
                     effect = ResolveLayerInput(effect);
+                    var beforeBindings = TextureCheckpoint();
                     if (effect.Graph is not { CanLower: true } || ReadPass(effect, ref operation) is not { } pass)
                     {
                         _limitations |= effect.Issue;
@@ -71,7 +74,7 @@ internal sealed partial record WallpaperScene
                         continue;
                     }
                     pass = pass with { Graph = effect.Graph };
-                    if (pass is WallpaperOpacity alpha && !requireComplete)
+                    if (pass is WallpaperOpacity alpha && !requireComplete && effect.Graph.Feedback.Length == 0)
                     {
                         if (FoldOpacity(passes, alpha))
                         {
@@ -87,10 +90,9 @@ internal sealed partial record WallpaperScene
                             }
                             // Apply the last mask at the unchanged output UV after the preceding effect.
                             // Interior masks must keep their position relative to any image displacement.
-                            if (passes.Count > 0 && passes[^1] is not
-                                (WallpaperSequence or WallpaperBlend or WallpaperBlur or WallpaperGlitterPrepare or
-                                 WallpaperGlitterCombine or DeferredPass) &&
-                                passes[^1].OpacityMask == null)
+                            if (passes.Count > 0 && passes[^1] is DeferredPass)
+                                _deferredMasks.Add(effect.Graph);
+                            if (passes.Count > 0 && CanAttachMask(passes[^1]))
                             {
                                 passes[^1] = passes[^1] with { OpacityMask = alpha.Mask, TerminalMask = true };
                                 opacity *= alpha.Alpha;
@@ -99,11 +101,26 @@ internal sealed partial record WallpaperScene
                             }
                         }
                     }
-                    if (!ReservePass(pass, passes.Count, width, height, requireComplete))
+                    bool fits = ReservePass(pass, passes.Count, width, height, requireComplete);
+                    // Mixing generic draws with native filters can exceed their shared
+                    // sample budget. Retry only a fully recognized native graph.
+                    if (!fits && pass is WallpaperSequence sequence && effect.Graph.Feedback.Length == 0 &&
+                        Array.Exists(sequence.Operators, static op => op is WallpaperDialect))
+                    {
+                        ReleaseTextures(beforeBindings);
+                        if (ReadPass(effect, ref operation, nativeOnly: true) is { } alternative)
+                        {
+                            pass = alternative with { Graph = effect.Graph };
+                            fits = ReservePass(pass, passes.Count, width, height, requireComplete);
+                            if (fits) Report(effect, WallpaperSceneLimitations.Material,
+                                "Using the complete native approximation to meet the draw budget.");
+                        }
+                    }
+                    if (!fits)
                     {
                         Report(effect, WallpaperSceneLimitations.Budget, "Effect draw, target or sampling budget exceeded.");
                         if (requireComplete || RequiresOutput(effect)) return null;
-                        if (pass is WallpaperGodRays or WallpaperBlur or WallpaperSequence) continue;
+                        if (pass is WallpaperGodRays or WallpaperBlur or WallpaperSequence or WallpaperDialect) continue;
                         // Stop decoding masks once no further full-size draw fits. Particle
                         // emitters and later layers share the texture budget with effects.
                         foreach (var tail in effects.AsSpan(index + 1))
@@ -131,6 +148,10 @@ internal sealed partial record WallpaperScene
             }
             return requireComplete && passes.Count == 0 ? null : [.. passes];
         }
+
+        private static bool CanAttachMask(WallpaperPass pass) => pass.OpacityMask == null && pass is not
+            (WallpaperSequence or WallpaperBlend or WallpaperBlur or WallpaperGlitterPrepare or
+                WallpaperGlitterCombine or WallpaperDialect or DeferredPass);
 
         private static bool SupportedBlend(int mode) => mode is 0 or 1 or 2 or 6 or 7 or 9 or 11 or 22 or >= 26 and <= 32;
 

@@ -162,6 +162,13 @@ internal static partial class WallpaperTexture
         if (!data[46..53].SequenceEqual("TEXB000"u8) || data[54] != 0)
             throw new InvalidDataException("Invalid TEX container.");
         int version = data[53] - '0';
+        if (version == 1)
+        {
+            if (format != Rgba || flags != 0 || width != storageWidth || height != storageHeight ||
+                width > 1024 || height > 1024)
+                throw new NotSupportedException("Unsupported legacy TEX format.");
+            return DecodeLegacyConstant(data[55..], width, height, cancellation, straightAlpha);
+        }
         if (version is < 2 or > 4)
             throw new NotSupportedException("Unsupported TEX container.");
         data = data[55..];
@@ -215,6 +222,36 @@ internal static partial class WallpaperTexture
             throw new InvalidDataException("Excessive TEX padding.");
         return DecodePixels(data, format, storageWidth, storageHeight, width, height, compression == 1, size, cancellation,
             compactMask: true, straightAlpha: straightAlpha);
+    }
+
+    // TEXB0001 stores just width, height and byte count per mip. Verify the whole
+    // chain before accepting a constant map. Lower levels may differ by rounding.
+    private static WallpaperPixels DecodeLegacyConstant(ReadOnlySpan<byte> data, int width, int height,
+        CancellationToken cancellation, bool straightAlpha)
+    {
+        if (ReadInt(ref data) != 1)
+            throw new NotSupportedException("Unsupported legacy TEX page count.");
+        int count = ReadInt(ref data);
+        if (count < 1 || count > 1 + BitOperations.Log2((uint)Math.Max(width, height)))
+            throw new InvalidDataException("Invalid legacy TEX mip count.");
+        ReadOnlySpan<byte> top = default;
+        for (int i = 0; i < count; i++)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            int w = Math.Max(1, width >> i);
+            int h = Math.Max(1, height >> i);
+            int size = w * h * 4;
+            if (ReadInt(ref data) != w || ReadInt(ref data) != h || ReadInt(ref data) != size || size > data.Length)
+                throw new InvalidDataException("Invalid legacy TEX mip.");
+            var pixels = MemoryMarshal.Cast<byte, uint>(data[..size]);
+            if (pixels.ContainsAnyExcept(pixels[0]))
+                throw new NotSupportedException("Nonconstant legacy TEX is unsupported.");
+            if (i == 0) top = data[..size];
+            data = data[size..];
+        }
+        if (!data.IsEmpty) throw new InvalidDataException("Unexpected legacy TEX data.");
+        return DecodePixels(top, Rgba, width, height, width, height, false, top.Length, cancellation,
+            straightAlpha: straightAlpha);
     }
 
     private static WallpaperPixels DecodePixels(ReadOnlySpan<byte> data, int format, int storageWidth, int storageHeight,
