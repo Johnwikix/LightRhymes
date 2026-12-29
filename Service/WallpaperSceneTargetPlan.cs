@@ -4,7 +4,8 @@ using System.Collections.Generic;
 namespace WinExSpectrumTest.Service;
 
 // Logical targets retain their own size, views and resource states. Each bit
-// reserves a whole layer, including skipped draws and conditional branches.
+// reserves one layer with a pass graph, including skipped draws and conditional
+// branches. Direct sprites and labels never rent a target or consume a bit.
 internal readonly record struct WallpaperTargetSlot(WallpaperTargetSpec Spec, int Group, UInt128 Layers);
 
 internal sealed record WallpaperTargetPlan(WallpaperTargetSlot[] Slots, WallpaperLayer[] Layers,
@@ -32,8 +33,8 @@ internal sealed partial class WallpaperTargetPool
 
     internal bool Complete => plan == null || _count == plan.Slots.Length;
 
-    internal void BeginLayer(int layerIndex, bool shareable = true) =>
-        _layer = shareable && (uint)layerIndex < Capacity ? UInt128.One << layerIndex : UInt128.MaxValue;
+    internal void BeginLayer(int graphIndex, bool shareable = true) =>
+        _layer = shareable && (uint)graphIndex < Capacity ? UInt128.One << graphIndex : UInt128.MaxValue;
 
     private bool CheckLease(int index, WallpaperTargetSpec spec, int write, int lastRead, bool first = false)
     {
@@ -150,12 +151,13 @@ internal sealed partial record WallpaperScene
 
         private static bool CanShareTargets(WallpaperLayer layer)
         {
-            if (layer is not { Source: WallpaperLayerSource.Image, Particle: null, Text: null,
+            if (layer is not { Source: WallpaperLayerSource.Image, Particle: null,
                 Lighting: null, Skin: null, Rig: null, Quad: null, Pixels.Video: null }) return false;
             foreach (var pass in layer.Passes)
             {
                 if (pass is not { Visibility: null, Graph: { History: null, Feedback.Length: 0 } graph } ||
-                    HasLayerInput(graph) || ProjectedRecurrence(layer, pass, layer.Passes.Length == 1)) return false;
+                    HasLayerInput(graph) || ProjectedRecurrence(layer, pass, layer.Passes.Length == 1) ||
+                    ProjectedColorFilter(layer, pass, layer.Passes.Length == 1)) return false;
                 foreach (var step in graph.Steps)
                     if (step.LayerTexture != null) return false;
             }
@@ -167,37 +169,63 @@ internal sealed partial record WallpaperScene
             if (pass is WallpaperSequence sequence)
                 return Array.TrueForAll(sequence.Operators, LocalInputs);
             if (pass is not WallpaperDialect program) return true;
-            if (program.Program == null || program.HasDynamicInputs || program.LitInput) return false;
+            return program.Program != null && LocalShaderInputs(program);
+        }
+
+        private static bool LocalShaderInputs(WallpaperDialect program)
+        {
+            if (program.HasDynamicInputs || program.LitInput) return false;
             foreach (var op in program.Instructions)
                 if (op.Op is WallpaperOpcode.ProjectLayer or WallpaperOpcode.ProjectedXY or
                     WallpaperOpcode.Screen or WallpaperOpcode.Ddx or WallpaperOpcode.Ddy or
                     WallpaperOpcode.Pointer or WallpaperOpcode.PreviousPointer or WallpaperOpcode.Parallax or
-                    WallpaperOpcode.Repeat) return false;
+                    WallpaperOpcode.Repeat or WallpaperOpcode.LinearGather) return false;
             return true;
         }
 
         // Run after all layers, programs, scripting and templates have had
-        // first claim. Add only static native work. Replaying the entire list
-        // keeps the original sample, work, graph and draw limits in force.
+        // first claim. Add only native work or an existing unbound text shader.
+        // Replay keeps the original sample, work, graph and draw limits in force.
         private WallpaperTargetSlot[]? RetryStorage(List<WallpaperLayer> layers, out WallpaperRenderGraph[] additions)
         {
             additions = [];
-            if (_storageRetries == null || _dynamicPlan != null || _videoSize != null ||
-                layers.Count > WallpaperTargetPool.Capacity || !FitsWithCandidate(layers, null))
+            if (_storageRetries == null && _textStorageRetries == null) return null;
+            if (_dynamicPlan != null || _videoSize != null || !FitsWithCandidate(layers, null))
+            {
+                if (_textStorageRetries != null)
+                    foreach (var retry in _textStorageRetries)
+                        Report(retry.Effect, WallpaperSceneLimitations.Budget, "Text surface requires unavailable target sharing.");
                 return null;
+            }
 
-            _targets = new(packing: true);
-            _candidateTargets = new(packing: true);
+            // Packing defers aggregate byte and pixel charges to Pack().
+            // Never let these pools escape into ordinary admission, even
+            // when every storage retry fails and there is no alias plan.
+            var committed = (_targets, _candidateTargets);
+            try
+            {
+                _targets = new(packing: true);
+                _candidateTargets = new(packing: true);
+                return TryPackStorage(layers, out additions);
+            }
+            finally
+            {
+                (_targets, _candidateTargets) = committed;
+            }
+        }
+
+        private WallpaperTargetSlot[]? TryPackStorage(List<WallpaperLayer> layers, out WallpaperRenderGraph[] additions)
+        {
             List<WallpaperRenderGraph> added = [];
             WallpaperTargetSlot[]? slots = null;
-            foreach (var (effect, before) in _storageRetries)
+            foreach (var (effect, before) in _storageRetries ?? [])
             {
                 cancellation.ThrowIfCancellationRequested();
                 int index = layers.FindIndex(layer => layer.SourceIndex == effect.LayerIndex);
                 if (index < 0) continue;
                 var layer = layers[index];
                 var passes = layer.Passes;
-                if (passes.Length is 0 or >= 12 || !CanShareTargets(layer) ||
+                if (layer.Text != null || passes.Length is 0 or >= 12 || !CanShareTargets(layer) ||
                     layer.ImageDepth.Enabled || layer.ColorBlendMode != 0 || layer.AdditionalComposition ||
                     passes[^1].TerminalMask || !Array.TrueForAll(passes, LocalInputs)) continue;
                 int insert = before == null ? passes.Length : Array.FindIndex(passes, p => ReferenceEquals(p.Graph, before));
@@ -245,6 +273,29 @@ internal sealed partial record WallpaperScene
                         layers[index] = layer;
                         ReleaseTextures(checkpoint);
                     }
+                }
+            }
+            // A text surface is cleared on every draw and fully consumed
+            // before advancing to the next layer. No alias survives the layer.
+            foreach (var (effect, pass, width, height) in _textStorageRetries ?? [])
+            {
+                cancellation.ThrowIfCancellationRequested();
+                int index = layers.FindIndex(layer => layer.SourceIndex == effect.LayerIndex && layer.Text != null);
+                if (index < 0) continue;
+                var original = layers[index];
+                if (original.Passes.Length != 0 || original.ImageDepth.Enabled || original.ColorBlendMode != 0)
+                    continue;
+                layers[index] = original with { Passes = [pass], SourceWidth = width, SourceHeight = height };
+                if (CanShareTargets(layers[index]) && FitsWithCandidate(layers, null, packing: true) &&
+                    _targets.Pack() is { } packed)
+                {
+                    slots = packed;
+                    added.Add(pass.Graph!);
+                }
+                else
+                {
+                    layers[index] = original;
+                    Report(effect, WallpaperSceneLimitations.Budget, "Text effect exceeds shared target or work limit.");
                 }
             }
             additions = [.. added];

@@ -368,6 +368,160 @@ internal static partial class WallpaperMeshShaderSource
         }
         """;
 
+    // Six independent views fit one point lamp, two three-cascade suns, or
+    // a mixture with spot lamps. A zero entry disables a light for this frame.
+    private const string ShadowLayout = """
+        cbuffer ShadowViews : register(b3)
+        {
+            row_major float4x4 shadowVP[6];
+            int4 shadowViews[4];
+            // Positive = perspective -1 / projection._43, negative =
+            // orthographic -depth / width. Last two lanes are unused.
+            float4 shadowScale[2];
+            uint atlasWidth, tileSize, layerMask;
+        };
+        """;
+
+    internal const string Caster = Interface + "\n" + ShadowLayout + "\n" + """
+        cbuffer Tile : register(b4) { uint face; };
+        struct CasterInput
+        {
+            float3 position : POSITION;
+            float2 uv : TEXCOORD0;
+            float4 color : COLOR;
+        };
+        struct CasterOutput
+        {
+            float4 clipPosition : SV_Position;
+            float2 uv : TEXCOORD0;
+            float alpha : TEXCOORD1;
+            float distanceToLight : TEXCOORD2;
+        };
+        CasterOutput CasterVS(CasterInput input)
+        {
+            CasterOutput o;
+            o.clipPosition = mul(mul(float4(input.position, 1), world), shadowVP[face]);
+            o.uv = input.uv + rimScroll.zw * eyeTime.w;
+            o.alpha = (features & 1024) ? input.color.a : 1;
+            o.distanceToLight = shadowScale[face >> 2][face & 3] > 0 ? o.clipPosition.w : o.clipPosition.z;
+            return o;
+        }
+        float ShadowOpacity(CasterOutput input)
+        {
+            // Mask tint consumes the texture and vertex alpha for color.
+            if (features & 512) return tint.a;
+            float alpha = input.alpha * tint.a;
+            if (features & 2) alpha *= SampleMap(tex0, input.uv, 1).a;
+            return alpha;
+        }
+        void CasterPS(CasterOutput input)
+        {
+            if (cutoff > 0) clip(ShadowOpacity(input) - cutoff);
+        }
+
+        RWByteAddressBuffer layerOutput : register(u1);
+        void TranslucentCasterPS(CasterOutput input)
+        {
+            uint opacity = (uint)round(255 * saturate(ShadowOpacity(input)));
+            float d = input.distanceToLight;
+            // Linear depth avoids collapsing distant layers into the last
+            // few perspective z values. Offset the footprint of the filter
+            // and the low eight mantissa bits used by transmittance.
+            float biased = d + 1.5 * fwidth(d) + max(1e-7, d * .00004);
+            if (!opacity || !isfinite(biased) || biased <= 0) return;
+            uint2 pixel = (uint2)input.clipPosition.xy;
+            uint address = 16 * (pixel.y * atlasWidth + pixel.x);
+            uint candidate = (asuint(biased) & 0xffffff00u) | (255u - opacity);
+            // Each atomic minimum keeps the nearest item seen at that
+            // position. Push only the loser forward. Equal quantized
+            // depths collapse to the strongest blocker, in either order.
+            [unroll] for (uint i = 0; i < 4; ++i)
+            {
+                uint prior;
+                layerOutput.InterlockedMin(address + 4 * i, candidate, prior);
+                if (prior == 0xffffffffu || (prior >> 8) == (candidate >> 8)) break;
+                candidate = max(candidate, prior);
+            }
+        }
+        """;
+
+    private const string Receiver = ShadowLayout + "\n" + """
+        Texture2D<float> shadowAtlas : register(t6);
+        Buffer<uint4> shadowLayers : register(t7);
+
+        // Return visibility and a normalized blocker separation. For a
+        // perspective map, (zR-zB)*wR/(-P43) = (wR-wB)/wB.
+        float2 ShadowTap(uint2 pixel, float depth, float distanceToLight, float scale, bool useLayers)
+        {
+            float z = shadowAtlas.Load(int3(pixel, 0));
+            float visibility = z < depth ? 0 : 1;
+            float gap = (depth - z) * (scale > 0 ? distanceToLight * scale : -scale);
+            [branch] if (useLayers)
+            {
+                uint4 layers = shadowLayers[pixel.y * atlasWidth + pixel.x];
+                float4 distances = asfloat(min(layers, 0x7f7fffffu) & 0xffffff00u);
+                float4 transmission = (layers & 255u) * (1.0 / 255);
+                float4 t = distances < distanceToLight ? transmission : 1;
+                visibility *= (t.x * t.y) * (t.z * t.w);
+                float delta = distanceToLight - distances.x;
+                float separation = scale > 0 ? delta / max(1e-7, distances.x) : -scale * delta;
+                gap = max(gap, separation);
+            }
+            return float2(visibility, saturate(gap));
+        }
+
+        int CubeFace(float3 delta)
+        {
+            float3 d = abs(delta);
+            if (d.x >= max(d.y, d.z)) return delta.x >= 0 ? 0 : 1;
+            if (d.y >= d.z) return delta.y >= 0 ? 2 : 3;
+            return delta.z >= 0 ? 4 : 5;
+        }
+        float Visibility(int slot, float3 position, float4 lamp)
+        {
+            int first = shadowViews[slot >> 2][slot & 3] - 1;
+            if (first < 0) return 1;
+            bool sun = lamp.w == 2;
+            if (lamp.w == 0) first += CubeFace(position - lamp.xyz);
+            [loop] for (int level = 0; level < (sun ? 3 : 1); ++level)
+            {
+                int i = first + level;
+                float4 h = mul(float4(position, 1), shadowVP[i]);
+                if (h.w <= 0 || h.z < 0 || h.z > h.w) continue;
+                float3 projected = h.xyz / h.w;
+                float extent = max(abs(projected.x), abs(projected.y));
+                if (extent >= (sun ? .99 : 1) || (sun && projected.z >= .99)) continue;
+                uint2 origin = uint2(i & 1, i >> 1) * tileSize;
+                float2 uv = (.5 + projected.xy * float2(.5, -.5)) * tileSize;
+                float2 center = floor(uv);
+                float scale = shadowScale[i >> 2][i & 3];
+                // Share the 3x3 samples between the blocker estimate and
+                // two normalized kernels. Interpolate from bilinear PCF at
+                // contact to a continuous two-texel box at a distance.
+                float2 filtered = 0, blockers = 0;
+                [unroll] for (int y = -1; y <= 1; ++y)
+                [unroll] for (int x = -1; x <= 1; ++x)
+                {
+                    float2 coord = center + float2(x,y);
+                    uint2 pixel = origin + (uint2)clamp(coord, 0, tileSize - 1);
+                    float2 tap = ShadowTap(pixel, projected.z, sun ? projected.z : h.w, scale,
+                        (layerMask & (1u << slot)) != 0);
+                    float2 d = abs(coord + .5 - uv);
+                    float2 narrow = saturate(1 - d);
+                    float2 wide = .5 * saturate(1.5 - d);
+                    float2 weights = float2(narrow.x * narrow.y, wide.x * wide.y);
+                    filtered += weights * tap.x;
+                    blockers += weights.y * (1 - tap.x) * float2(tap.y, 1);
+                }
+                float softness = blockers.x / max(1e-6, blockers.y);
+                float shadow = lerp(filtered.x, filtered.y, softness);
+                float fade = sun && level == 2 ? saturate((extent - .9) * 10) : 0;
+                return lerp(shadow, 1, fade);
+            }
+            return 1;
+        }
+        """;
+
     internal const string Code = Interface + "\n" + Lighting + "\n" + """
         // Matches MeshFeatures in the renderer.
         static const uint Albedo = 2, Lit = 4, NormalMap = 8, NormalRG = 16, NormalBC = 32;
@@ -421,19 +575,20 @@ internal static partial class WallpaperMeshShaderSource
         }
 
         // GGX normal distribution, Schlick Fresnel and separable Smith masking.
-        float3 PbrLight(float3 n, float3 v, float3 l, float3 base, float metal, float rough, float3 gloss)
+        float3 PbrLight(float3 n, float3 v, float3 l, float3 base, float metal, float rough, float3 gloss, float visibility)
         {
             float3 h = Unit(v + l);
             float nl = dot(n,l);
             if (features & DoubleLighting) nl = abs(nl);
-            float3 weight = saturate(nl);
+            float3 weight = saturate(nl * visibility);
             if (features & Gradient)
             {
-                weight = shadingRamp.SampleLevel(linearClamp, float2(nl * .5 + .5, 0), 0).rgb;
+                weight = shadingRamp.SampleLevel(linearClamp, float2(min(nl, visibility) * .5 + .5, 0), 0).rgb;
                 if (features & GrayGradient) weight = weight.rrr;
             }
             else if (nl <= 0) return 0;
-            return ShadeSurface(n, v, h, base, metal, rough, gloss, nl, weight, (features & Rim) != 0, rimScroll.xy);
+            return ShadeSurface(n, v, h, base, metal, rough, gloss * visibility, nl, weight, (features & Rim) != 0,
+                float2(rimScroll.x * visibility, rimScroll.y));
         }
 
         float3 LegacyLight(float3 n, float3 v, float3 l, float3 base, float attenuation)
@@ -501,7 +656,11 @@ internal static partial class WallpaperMeshShaderSource
                     if (features & Pbr)
                     {
                         energy *= (features & LegacyPbr) ? attenuation : pow(attenuation, source.directionExponent.w);
-                        illumination += PbrLight(n, v, l, albedo.rgb, metal, rough, gloss) * energy;
+                        float visibility = 1;
+        #ifdef MESH_SHADOWS
+                        visibility = Visibility(index, p.worldPosition, source.positionType);
+        #endif
+                        illumination += PbrLight(n, v, l, albedo.rgb, metal, rough, gloss, visibility) * energy;
                     }
                     else illumination += LegacyLight(n, v, l, albedo.rgb, attenuation) * energy;
                 }
@@ -557,5 +716,8 @@ internal static partial class WallpaperMeshShaderSource
             return MeshPS(p);
         }
         """;
+
+    internal const string ShadowCode = "#define MESH_SHADOWS 1\n" + Receiver + "\n" + Code;
+    internal const string ShadowCanvasCode = "#define MESH_SHADOWS 1\n" + Receiver + "\n" + CanvasCode;
 }
 

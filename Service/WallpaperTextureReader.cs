@@ -5,55 +5,84 @@ using System.Threading;
 namespace WinExSpectrumTest.Service;
 
 /// <summary>
-/// One producer and one render-thread consumer. Neither file access nor decompression runs
-/// on the render thread. Without a fresh request the producer stops after one strip of lookahead.
+/// A single producer serves all streaming atlases in the package. Each atlas has
+/// its own front and back strip, while decoding scratch is shared. The rendering
+/// thread only publishes requests and swaps completed buffers.
 /// </summary>
 internal sealed class WallpaperTextureReader : IDisposable
 {
-    private readonly WallpaperStreamPlan _plan;
     private readonly object _gate = new();
     private readonly CancellationTokenSource _stop = new();
-    private readonly Thread _worker;
+    private readonly Channel[] _channels;
     private volatile Exception? _error;
-    private byte[] _front = [];
-    private byte[] _back = [];
-    private int _active = -1, _ready = -1, _requested = -1;
     private bool _exited;
 
-    internal WallpaperTextureReader(WallpaperStreamPlan plan)
+    internal sealed class Channel(WallpaperStreamPlan plan)
     {
-        _plan = plan;
-        _worker = new Thread(Produce) { IsBackground = true, Name = "Wallpaper atlas" };
-        _worker.Start();
+        private WallpaperTextureReader? _owner;
+        private byte[] _front = [];
+        private byte[] _back = [];
+        private int _active = -1, _ready = -1, _requested = -1;
+        internal WallpaperStreamPlan Plan => plan;
+
+        internal void Initialize(WallpaperTextureReader owner)
+        {
+            _owner = owner;
+            _front = GC.AllocateUninitializedArray<byte>(plan.BufferSize);
+            _back = GC.AllocateUninitializedArray<byte>(plan.BufferSize);
+        }
+
+        // The returned memory stays consumer-owned until the next request on this channel.
+        internal ReadOnlySpan<byte> TryGet(int frame)
+        {
+            var owner = _owner!;
+            if (owner._error is { } error) throw new InvalidDataException("Reading wallpaper frames failed.", error);
+            int strip = plan.StripFor(frame);
+            if (strip != _requested || (strip != _active && strip != 0))
+            {
+                if (Monitor.TryEnter(owner._gate))
+                {
+                    try
+                    {
+                        _requested = strip;
+                        if (strip == 0) _active = 0;
+                        else if (_ready == strip)
+                        {
+                            (_front, _back) = (_back, _front);
+                            _active = strip;
+                            _ready = -1;
+                        }
+                        Monitor.Pulse(owner._gate);
+                    }
+                    finally { Monitor.Exit(owner._gate); }
+                }
+            }
+            if (strip != 0 && strip != _active) return default;
+            var buffer = strip == 0 ? plan.FirstStrip : _front;
+            return buffer.AsSpan(plan.Offset(frame, strip), plan.FrameBytes);
+        }
+
+        // Called under the scheduler lock. A claimed buffer cannot be swapped
+        // into the renderer while the producer is writing to it.
+        internal bool TryClaim(bool prefetch, out int strip, out byte[] output)
+        {
+            strip = prefetch ? _active + 1 : _requested;
+            output = _back;
+            if (prefetch != (_requested == _active) || strip <= 0 || strip >= plan.StripCount || strip == _ready)
+                return false;
+            _ready = -1;
+            return true;
+        }
+
+        internal void Publish(int strip) => _ready = strip;
     }
 
-    // The returned span remains owned by this reader until the next call on the same thread.
-    internal ReadOnlySpan<byte> TryGet(int frame)
+    internal WallpaperTextureReader(Channel[] channels)
     {
-        if (_error is { } error) throw new InvalidDataException("Reading wallpaper frames failed.", error);
-        int strip = _plan.StripFor(frame);
-        if (strip != _requested || (strip != _active && strip != 0))
-        {
-            if (Monitor.TryEnter(_gate))
-            {
-                try
-                {
-                    _requested = strip;
-                    if (strip == 0) _active = 0;
-                    else if (_ready == strip)
-                    {
-                        (_front, _back) = (_back, _front);
-                        _active = strip;
-                        _ready = -1;
-                    }
-                    Monitor.Pulse(_gate);
-                }
-                finally { Monitor.Exit(_gate); }
-            }
-        }
-        if (strip != 0 && strip != _active) return default;
-        var buffer = strip == 0 ? _plan.FirstStrip : _front;
-        return buffer.AsSpan(_plan.Offset(frame, strip), _plan.FrameBytes);
+        if (channels.Length is < 1 or > WallpaperStreamPlan.MaxStreams) throw new InvalidDataException();
+        _channels = channels;
+        foreach (var channel in channels) channel.Initialize(this);
+        new Thread(Produce) { IsBackground = true, Name = "Wallpaper atlas" }.Start();
     }
 
     private void Produce()
@@ -62,30 +91,42 @@ internal sealed class WallpaperTextureReader : IDisposable
         try
         {
             token.ThrowIfCancellationRequested();
-            using var file = _plan.Open();
-            token.ThrowIfCancellationRequested();
-            var packed = GC.AllocateUninitializedArray<byte>(_plan.PackedSize);
-            var raw = GC.AllocateUninitializedArray<byte>(_plan.RawSize + ushort.MaxValue);
-            token.ThrowIfCancellationRequested();
-            var front = GC.AllocateUninitializedArray<byte>(_plan.BufferSize);
-            _back = GC.AllocateUninitializedArray<byte>(_plan.BufferSize);
-            lock (_gate) _front = front;
+            using var file = _channels[0].Plan.Open();
+            int packedSize = 0, rawSize = 0;
+            foreach (var channel in _channels)
+            {
+                if (!channel.Plan.Matches(file)) throw new InvalidDataException("Atlas package changed.");
+                packedSize = Math.Max(packedSize, channel.Plan.PackedSize);
+                rawSize = Math.Max(rawSize, channel.Plan.RawSize);
+            }
+            var packed = GC.AllocateUninitializedArray<byte>(packedSize);
+            var raw = GC.AllocateUninitializedArray<byte>(rawSize + ushort.MaxValue);
+            int next = 0;
             while (true)
             {
-                int index;
+                Channel? selected = null;
+                int strip = 0;
+                byte[] output = [];
                 lock (_gate)
                 {
-                    while (true)
+                    while (selected == null)
                     {
                         if (token.IsCancellationRequested) return;
-                        index = _requested != _active ? _requested : _active + 1;
-                        if (index > 0 && index < _plan.StripCount && index != _ready) break;
-                        Monitor.Wait(_gate);
+                        // Round-robin current requests before any one-strip lookahead.
+                        for (int i = 0; i < 2 * _channels.Length; i++)
+                        {
+                            int index = (next + i) % _channels.Length;
+                            var channel = _channels[index];
+                            if (!channel.TryClaim(i >= _channels.Length, out strip, out output)) continue;
+                            selected = channel;
+                            next = (index + 1) % _channels.Length;
+                            break;
+                        }
+                        if (selected == null) Monitor.Wait(_gate);
                     }
-                    _ready = -1;
                 }
-                _plan.Decode(file, index, packed, raw, _back, token);
-                lock (_gate) _ready = index;
+                selected.Plan.Decode(file, strip, packed, raw, output, token);
+                lock (_gate) selected.Publish(strip);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -102,8 +143,7 @@ internal sealed class WallpaperTextureReader : IDisposable
 
     public void Dispose()
     {
-        // Only the producer owns the file handle. It never accesses D3D resources and can
-        // finish a pending file read independently during an effect change or shutdown.
+        // The worker owns the file and scratch memory, never the mapped uploads.
         lock (_gate)
         {
             if (_exited) return;

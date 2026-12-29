@@ -9,12 +9,44 @@ internal enum WallpaperParticleAnimation { Lifetime, RandomFrame, Sequence }
 internal enum ParticleTrigger { Static, Follow, Spawn, Death }
 internal enum ParticleOrientation { Screen, Upright, Fixed }
 
+internal readonly record struct ParticleAudio(int First, int Last, float Low, float High, float Exponent, int Mode)
+{
+    internal bool Enabled => Exponent > 0;
+
+    internal float Gain(ReadOnlySpan<float> bands)
+    {
+        if (!Enabled) return 1;
+        // The particle operator addresses two adjacent 16-float blocks
+        // inside the first 64-band plane. Its second block starts at +16,
+        // not at the shader's right channel (+64) or the 16-band reduction.
+        float peak = 0;
+        if (bands.Length >= 32)
+            for (int i = First; i <= Last; i++)
+            {
+                float value = Mode switch
+                {
+                    1 => bands[i],
+                    2 => bands[i + 16],
+                    _ => (bands[i] + bands[i + 16]) * .5f
+                };
+                peak = MathF.Max(peak, value);
+            }
+        if (High == Low) return peak >= Low ? 1 : 0;
+        float level = Math.Clamp((peak - Low) / (High - Low), 0, 1);
+        return MathF.Pow(level * level * (3 - 2 * level), Exponent);
+    }
+}
+
+internal readonly record struct ParticleSpawn(bool Box, Vector3 Origin, Vector3 Directions, Vector3 Sign,
+    Vector3 MinDistance, Vector3 MaxDistance, Vector2 RadialSpeed, ParticleAudio Audio);
+
 internal readonly record struct ParticleTurbulence(Vector2 Speed, Vector2 Phase, float Scale, float TimeScale,
-    float Offset, Vector3 Mask);
+    float Offset, Vector3 Mask, ParticleAudio Audio);
 internal readonly record struct ParticleOscillation(Vector2 Frequency, Vector2 Scale, Vector2 Phase, Vector3 Mask);
 internal readonly record struct ParticleCurve(float StartTime, float EndTime, float StartValue, float EndValue);
 internal readonly record struct ParticleColorCurve(float StartTime, float EndTime, Vector3 StartValue, Vector3 EndValue);
-internal readonly record struct ParticleAttraction(Vector3 Origin, float Scale, float Threshold, bool Cursor);
+internal readonly record struct ParticleAttraction(Vector3 Origin, float Scale, float Threshold, bool Cursor,
+    Vector3? WorldPoint);
 
 // One value per emitter per frame. Null color keeps the preset's random range.
 internal record struct WallpaperParticleControls(float Size, float Count, float Rate, float Brightness,
@@ -24,7 +56,7 @@ internal record struct WallpaperParticleControls(float Size, float Count, float 
 
     internal void Set(WallpaperField field, WallpaperScript.Value value)
     {
-        float number = (float)Math.Clamp(value.X, 0, 100);
+        float number = (float)Math.Clamp(value.X, 0, field == WallpaperField.ParticleCount ? 1000 : 100);
         switch (field)
         {
             case WallpaperField.ParticleSize: Size = number; break;
@@ -59,10 +91,10 @@ internal sealed partial record WallpaperParticle(WallpaperPixels Pixels, int Cou
     // Static points retain only birth attributes. Count still bounds all GPU writes.
     internal int StationaryCount { get; init; }
     internal bool StationaryBurst => Rate == 0 && Burst > 0 && Lifetime.X == Lifetime.Y &&
-        Rope == null && TrailLength == 0 && Gravity == default && RadialSpeed == default &&
+        Rope == null && TrailLength == 0 && Gravity == default && Spawn.RadialSpeed == default &&
         VelocityMin == default && VelocityMax == default && TurbulentVelocity == null &&
         AngularVelocity == default && AngularForce == 0 && SpinMin == default && SpinMax == default &&
-        TiltForce == default && Attraction == null && Turbulence == null && Vortex == null;
+        TiltForce == default && Attractions.Length == 0 && Turbulence.Length == 0 && Vortex == null;
     internal double FocalScale { get; init; }
     internal double OriginZ { get; init; }
     internal double ScaleZ { get; init; } = 1;
@@ -89,28 +121,34 @@ internal sealed partial record WallpaperParticle(WallpaperPixels Pixels, int Cou
     internal float SequenceMultiplier { get; init; } = 1;
     internal float TrailLength { get; init; }
     internal float TrailMaxLength { get; init; }
+    internal bool SpriteAndTrail { get; init; }
+    internal bool TrailFirst { get; init; }
+    internal int RendererCount => SpriteAndTrail ? 2 : 1;
+    internal int InstanceSlots => checked(Count * RendererCount);
     internal int Flags { get; init; }
     internal Vector3 ColorMax { get; init; } = Color;
-    internal bool Box { get; init; }
-    internal Vector3 Origin { get; init; }
-    internal Vector3 MinDistance { get; init; }
-    internal Vector3 MaxDistance { get; init; }
-    internal Vector3 Directions { get; init; } = Vector3.One;
-    internal Vector3 Sign { get; init; }
-    internal Vector2 RadialSpeed { get; init; }
+    internal ParticleSpawn Spawn { get; init; }
+    internal ParticleSpawn Secondary { get; init; }
+    internal double SecondaryFraction { get; init; }
+    internal bool NeedsAudio => Spawn.Audio.Enabled || Secondary.Audio.Enabled || Vortex?.Audio.Enabled == true ||
+        TurbulentVelocity?.Audio.Enabled == true || Array.Exists(Turbulence, static noise => noise.Audio.Enabled);
     internal Vector3 VelocityMin { get; init; }
     internal Vector3 VelocityMax { get; init; }
+    internal float VelocityExponent { get; init; } = 1;
+    internal Vector3 WindForward { get; init; } = Vector3.UnitY;
+    internal Vector3 WindAxis { get; init; } = Vector3.UnitZ;
     internal ParticleTurbulence? TurbulentVelocity { get; init; }
     internal Vector2 AngularVelocity { get; init; }
     internal Vector3 Gravity { get; init; }
     internal float Drag { get; init; }
     internal float AngularForce { get; init; }
     internal float AngularDrag { get; init; }
-    internal ParticleTurbulence? Turbulence { get; init; }
+    internal ParticleTurbulence[] Turbulence { get; init; } = [];
     internal ParticleOscillation? OscillatePosition { get; init; }
     internal ParticleOscillation? OscillateAlpha { get; init; }
     internal ParticleOscillation? OscillateSize { get; init; }
-    internal ParticleAttraction? Attraction { get; init; }
+    internal ParticleAttraction[] Attractions { get; init; } = [];
+    internal bool UsesCursor { get; init; }
     internal ParticleCurve? SizeChange { get; init; }
     internal ParticleCurve? SecondSizeChange { get; init; }
     internal ParticleCurve? AlphaChange { get; init; }

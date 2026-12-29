@@ -22,6 +22,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         // before charging the final upper bound at 27 fractional bits.
         private const int MaxScreens = 24;
         private const int MaxMeshPixels = 192 * 1024 * 1024;
+        private const double MaxMeshSamples = 384d * 1024 * 1024;
+        private const double MaxMeshWork = 16d * 1024 * 1024 * 1024;
+        private double _programSamples, _programWork;
         private const uint CoverageScale = 1u << 27;
         private const int CoverageBytes = 3 * sizeof(uint);
         private uint _coverageLimit;
@@ -139,8 +142,10 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             double native = rigid ? _remaining * .5 : Math.Min(_remaining * .5, Math.Ceiling(spritePixels));
             double reserved = pixelCost == 0 ? 0 : _remaining - native;
             _remaining -= reserved;
-            double pixels = Math.Min(reserved, 384d * 1024 * 1024 / samples);
-            pixels = Math.Min(pixels, 16d * 1024 * 1024 * 1024 / Math.Max(1, pixelCost));
+            double pixels = Math.Min(reserved, MaxMeshSamples / samples);
+            pixels = Math.Min(pixels, MaxMeshWork / Math.Max(1, pixelCost));
+            _programSamples = pixels * samples;
+            _programWork = pixels * pixelCost;
             _coverageLimit = (uint)(pixels * CoverageScale / ((double)width * height));
             // Camera padding is zeroed on initialization. A single reset covers
             // both the reflected and ordinary draws that actually run this frame.

@@ -21,6 +21,7 @@ internal sealed partial record WallpaperDynamicTemplate
     internal bool CanKeepStaticMask { get; init; }
     internal Vector2 Cell { get; init; }
     internal Vector2 AdvancePerPoint { get; init; }
+    internal WallpaperFont? Font { get; init; }
     internal WallpaperParticle? Particle { get; init; }
     internal int Emitters { get; init; }
     internal int MaximumCount { get; init; }
@@ -114,7 +115,7 @@ internal sealed partial record WallpaperScene
                     Issue("", WallpaperSceneLimitations.Font, "Dynamic text atlas unavailable.");
                 }
             }
-            int availableEmitters = Math.Max(0, 128 - layers.Count - _reservedChildren);
+            int availableEmitters = _remainingEmitters;
             foreach (var key in modelKeys)
             {
                 cancellation.ThrowIfCancellationRequested();
@@ -249,7 +250,7 @@ internal sealed partial record WallpaperScene
             // Admit original templates first. Share only unused capacity
             // between controls which could emit faster.
             int slots = 0;
-            foreach (var item in templates) slots += item.Emitters;
+            foreach (var item in templates) slots += item.Emitters * (item.Particle?.RendererCount ?? 1);
             for (int i = 0; i < templates.Count && slots > 0; i++)
             {
                 var item = templates[i];
@@ -258,10 +259,10 @@ internal sealed partial record WallpaperScene
                 if (extra > 0)
                 {
                     templates[i] = item with { Particle = particle with { Count = particle.Count + extra } };
-                    _remainingParticles -= extra * item.Emitters;
+                    _remainingParticles -= extra * item.Emitters * particle.RendererCount;
                 }
                 if (particle.Count + extra < item.MaximumCount) _limitations |= WallpaperSceneLimitations.Budget;
-                slots -= item.Emitters;
+                slots -= item.Emitters * particle.RendererCount;
             }
         }
 
@@ -274,8 +275,9 @@ internal sealed partial record WallpaperScene
             // A burst lives alongside any continuously emitted sprites. Allocate
             // all instances now and charge them against the static scene limits.
             int peak = (int)Math.Min(particle.Count, particle.Burst + Math.Ceiling(particle.Rate * particle.Lifetime.Y));
-            int count = Math.Min(Math.Min(peak, 2048), _remainingParticles);
-            int slots = count == 0 ? 0 : Math.Min(Math.Min(availableEmitters, 16), _remainingParticles / count);
+            int available = _remainingParticles / particle.RendererCount;
+            int count = Math.Min(Math.Min(peak, 2048), available);
+            int slots = count == 0 ? 0 : Math.Min(Math.Min(availableEmitters, 16), available / count);
             if (slots == 0 || count < peak)
                 Record(-1, null, -1, path, WallpaperSceneLimitations.Budget, "Dynamic particle capacity limited.",
                     stage: WallpaperDiagnosticStage.Lowering);
@@ -283,7 +285,7 @@ internal sealed partial record WallpaperScene
             int maximum = (int)Math.Min(Math.Min(2048, particle.Count),
                 particle.Burst + Math.Ceiling(particle.Rate * particle.Lifetime.Y * 4));
             particle = particle with { Count = count, FocalScale = (particle.Flags & 4) == 0 ? 0 : _particleFocalScale };
-            _remainingParticles -= slots * count;
+            _remainingParticles -= slots * particle.InstanceSlots;
             availableEmitters -= slots;
             return new(path, null, Vector2.One, WallpaperTemplateKind.Particle)
             {
@@ -318,6 +320,12 @@ internal sealed partial record WallpaperScene
 
         private WallpaperPixels DynamicPixels(WallpaperModelIr model)
         {
+            if (model is { Graph: not null, Source: WallpaperLayerSource.Image, Issue: WallpaperSceneLimitations.None,
+                TextureBinding: { Type: "system" } binding, Texture: { } path })
+            {
+                var fallback = path == "util/white" ? null : MaterialTexture(path);
+                return MediaTexture(binding, fallback) ?? throw new NotSupportedException();
+            }
             if (model is not { Graph: not null, Source: WallpaperLayerSource.Image } ||
                 model.TextureBinding != null) throw new NotSupportedException();
             var pixels = model.Texture == null ? _solid :
@@ -345,19 +353,20 @@ internal sealed partial record WallpaperScene
 
         private WallpaperDynamicTemplate TextTemplate(int? id, Vector2 size, JsonElement item)
         {
-            Vector2 cell = new(_cellWidth, _cellHeight);
-            Vector2 advance = WallpaperGlyphs.AdvancePerPoint(cell);
+            var font = _fonts.GetValueOrDefault(WallpaperScript.TextPreview(Value(Field(item, "font"))) ?? "");
+            Vector2 cell = font?.Cell ?? new(_cellWidth, _cellHeight);
+            Vector2 advance = font?.StepPerPoint ?? WallpaperGlyphs.AdvancePerPoint(cell);
             float points = (float)Math.Clamp(Number(Field(item, "pointsize"), 32), 1, 512);
             string? preview = WallpaperScript.TextPreview(Value(Field(item, "text")));
-            if (preview is { Length: > 0 and <= WallpaperScript.Value.WireLimit })
+            if (preview is { Length: > 0 and <= WallpaperScript.Value.LabelLimit })
             {
-                var measured = size / WallpaperText.Measure(preview) / points;
+                var measured = size / WallpaperText.Measure(preview, font) / points;
                 if (size.X > 0) advance.X = measured.X;
                 if (size.Y > 0) advance.Y = measured.Y;
             }
             return new("", id, size, WallpaperTemplateKind.Text)
             {
-                Pixels = _glyphs!, Cell = cell, AdvancePerPoint = advance
+                Pixels = _glyphs!, Cell = cell, AdvancePerPoint = advance, Font = font
             };
         }
 
@@ -464,7 +473,7 @@ internal sealed partial record WallpaperScene
                 var shader = baseTexture == null ? TryDialect(effect, step) :
                     BaseMaterial(effect, step, baseTexture, ref pixels, terminal: true);
                 if (shader is not { Samples: <= 4 } ||
-                    Array.Exists(shader.Instructions, static op => op.Op == WallpaperOpcode.Repeat)) return null;
+                    Array.Exists(shader.Instructions, static op => op.Op is WallpaperOpcode.Repeat or WallpaperOpcode.LinearGather)) return null;
                 for (int i = 0; i < shader.Bindings.Length; i++)
                 {
                     var input = shader.Bindings[i];

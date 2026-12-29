@@ -35,7 +35,7 @@ internal sealed record WallpaperMediaFrame(string Title, string Artist, string A
 // mutable settings or references into the UI's property collection.
 internal readonly record struct WallpaperUserProperty(string Name, WallpaperScript.Value Value, string? Text = null);
 
-// A frame borrows a published spectrum only until evaluation returns.
+// A frame borrows the renderer's prepared spectrum until evaluation returns.
 internal readonly ref struct WallpaperScriptFrame(double seconds, double delta, DateTime local,
     Vector2 canvas, Vector2 screen, Vector2 cursor, ReadOnlySpan<float> bands, bool inside = false, WallpaperCamera? camera = null,
     bool? leftButton = null, WallpaperMediaFrame? media = null, ReadOnlySpan<float> left = default,
@@ -68,18 +68,16 @@ internal readonly ref struct WallpaperScriptFrame(double seconds, double delta, 
     internal readonly object? InputEpoch = inputEpoch;
     private readonly ReadOnlySpan<float> _bands = bands;
 
-    // The engine's exact filter bank differs. Group the existing linear bands from bass to treble.
-    internal double Average(int resolution, double index) => Average(_bands, resolution, index);
+    internal double Average(int resolution, double index) => Sample(_bands, resolution, index);
+    internal double LeftBand(int resolution, double index) => Sample(Left.IsEmpty ? _bands : Left, resolution, index);
+    internal double RightBand(int resolution, double index) => Sample(Right.IsEmpty ? _bands : Right, resolution, index);
 
-    internal static double Average(ReadOnlySpan<float> bands, int resolution, double index)
+    private static double Sample(ReadOnlySpan<float> bands, int resolution, double index)
     {
-        if (bands.IsEmpty) return 0;
         if (!(index >= 0 && index < resolution) || index != Math.Truncate(index)) return double.NaN;
+        if (bands.IsEmpty) return 0;
         int n = bands.Length / resolution;
-        double sum = 0;
-        int start = (int)index * n;
-        for (int j = 0; j < n; j++) sum += bands[start + j];
-        return n == 0 ? 0 : sum / n;
+        return WallpaperSceneSpectrum.Peak(bands, (int)index * n, n);
     }
 }
 
@@ -112,7 +110,7 @@ internal sealed partial class WallpaperScript
         Add, Subtract, Multiply, Divide, Modulo, Equal, Different, Less, Greater, AtMost, AtLeast, And, Or, Select,
         Sin, Cos, Abs, Floor, Ceil, Round, Sqrt, Pow, Min, Max, Clamp, Smooth, Mix,
         Clock, Runtime, Delta, Canvas, Screen, Cursor, Date, Hour, Minute, Second, Millisecond, Day, Weekday, Month, Year,
-        Average, VectorMath, ReadLayer, ReadShared, WriteShared, Now, LocalDate, CalendarDate, Slice, TextIndex, Branch, Jump, Return,
+        Average, AudioLeft, AudioRight, VectorMath, ReadLayer, ReadShared, WriteShared, Now, LocalDate, CalendarDate, Slice, TextIndex, Branch, Jump, Return,
         Play, Pause, Stop
     }
 
@@ -204,12 +202,12 @@ internal sealed partial class WallpaperScript
                     _playing = false;
                 }
             }
-            Current = new(track.Sample(_position));
+            Current = new(track.SamplePosition(_position));
         }
 
         internal void Dispatch(WallpaperScriptPlayer player, in WallpaperScriptFrame frame)
         {
-            if (!program.HasLocalPlan || program.HitRegion == null) return;
+            if (!program.HasLocalPlan || !program.InitialSolid || program.HitRegion == null) return;
             bool over = program.HitRegion.Contains(player, frame);
             if (over == _hovered) return;
             _hovered = over;
@@ -285,6 +283,8 @@ internal sealed partial class WallpaperScript
                     Op.Delta => new(frame.Delta),
                     Op.Clock => new(frame.Local.TimeOfDay.TotalDays),
                     Op.Average => new(frame.Average(op.D, x)),
+                    Op.AudioLeft => new(frame.LeftBand(op.D, x)),
+                    Op.AudioRight => new(frame.RightBand(op.D, x)),
                     Op.Date => new(frame.Local.Ticks / TimeSpan.TicksPerMillisecond),
                     Op.Now => new((frame.Local.ToUniversalTime().Ticks - DateTime.UnixEpoch.Ticks) / TimeSpan.TicksPerMillisecond),
                     Op.LocalDate => new(LocalDate(x)),

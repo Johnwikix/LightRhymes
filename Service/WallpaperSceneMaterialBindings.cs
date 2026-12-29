@@ -14,6 +14,7 @@ internal sealed partial record WallpaperScene
         private partial void CollectMaterialPrograms(WallpaperPass pass, List<WallpaperScript> programs)
         {
             if (pass is WallpaperGodRays { IntensityScript: { } intensity }) programs.Add(intensity);
+            if (pass is WallpaperTextFilter filter) pass = filter.Inputs;
             if (pass is not WallpaperDialect shader) return;
             foreach (var input in shader.Bindings)
                 if (input.Script != null && !programs.Contains(input.Script)) programs.Add(input.Script);
@@ -56,7 +57,8 @@ internal sealed partial record WallpaperScene
                         tracks[i] = track;
                         found = true;
                     }
-                    if (!found) throw new InvalidDataException("Dialect Empty material timeline.");
+                    if (!found || paused && Array.Exists(tracks, static t => t == null))
+                        throw new InvalidDataException("Dialect Incomplete material timeline.");
                 }
 
                 var script = BindMaterial(property, key, name, initial, width, tracks, paused, effect.Instance);
@@ -67,17 +69,11 @@ internal sealed partial record WallpaperScene
                         "Material script has no executable binding.", step.OperationIndex);
                     throw new InvalidDataException("Dialect Unbound material script.");
                 }
-                if (script == null && paused)
-                {
-                    Report(effect, WallpaperSceneLimitations.Timeline,
-                        "Paused material track has no controller.", step.OperationIndex);
-                    throw new InvalidDataException("Dialect Unbound material timeline.");
-                }
                 (bindings ??= []).Add(new(slot, width, name, tracks, script));
             }
             if (shader.Audio.Length != 0)
                 Report(effect, WallpaperSceneLimitations.Material,
-                    "Audio response groups the host's linear stereo frequency bins.", step.OperationIndex);
+                    "Audio response estimates FFT magnitudes from the host's clipped stereo peaks.", step.OperationIndex);
             return bindings == null ? shader : shader with { Bindings = [.. bindings] };
         }
     }

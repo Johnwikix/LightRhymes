@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Op = WinExSpectrumTest.Service.WallpaperOpcode;
 
 namespace WinExSpectrumTest.Service;
@@ -8,10 +9,11 @@ namespace WinExSpectrumTest.Service;
 internal sealed partial class WallpaperDialectReader
 {
     private readonly Dictionary<string, int> _arrays = new(StringComparer.Ordinal);
+    private const int MaxUnrolledIterations = 16;
     private int _loopDepth;
     private bool Literal(int id, float value) => id >= 0 && _code[id].Op == Op.Literal && _code[id].Value == value;
 
-    private int ConstantIndex()
+    private int ConstantIndex(bool loopBound = false)
     {
         if (Match("int"))
         {
@@ -31,6 +33,20 @@ internal sealed partial class WallpaperDialectReader
             return (int)scalar;
         }
         string operand = Take();
+        // Some legacy loops declare float slider bounds for an int counter.
+        // Only unroll integral material values with no live writer. In
+        // particular a fractional upper bound cannot be truncated here.
+        if (loopBound && !_vars.ContainsKey(operand) && _uniforms.TryGetValue(operand, out var uniform) &&
+            uniform.Size == 1)
+        {
+            var node = _code[Uniform(operand)];
+            Require(node.Op == Op.Swizzle && _code[node.A].Op == Op.Constant, "loop bound uniform");
+            int slot = _code[node.A].Index;
+            float value = _constants[slot][node.Index & 3];
+            Require(!_dynamicSlots.Contains(slot) && value is >= 0 and <= 256 && value == (int)value,
+                "nonconstant loop bound");
+            return (int)value;
+        }
         if (int.TryParse(operand, NumberStyles.None, CultureInfo.InvariantCulture, out int index)) return index;
         if (_options.TryGetValue(operand, out index) || _defaults.TryGetValue(operand, out index))
         {
@@ -85,7 +101,15 @@ internal sealed partial class WallpaperDialectReader
                 // Inactive fragment declarations need no matching output.
                 // Any read requires the producer's definite assignment mask.
                 if (!_links.TryGetValue(key, out var link)) link = new(size);
-                // Legacy image fragments sometimes declare a wider UV than
+                // A narrower image input consumes only the producer's prefix.
+                // Preserve its assignment mask even if only XY was written.
+                if (!_mesh && size >= 2 && size < link.Width)
+                {
+                    if (link.Id >= 0)
+                        link = link with { Id = Vector(size, [link.Id]) };
+                    link = link with { Width = size, Defined = link.Defined & ((1 << size) - 1) };
+                }
+                // Legacy image fragments can also declare a wider UV than
                 // their vertex producer. Only the written lanes can be read.
                 // Keep the original register width and definite-assignment
                 // bits so a whole-vector read or any extra lane still fails.
@@ -93,6 +117,7 @@ internal sealed partial class WallpaperDialectReader
                     "varying mismatch");
                 link = link with { Width = size };
                 _vars.Add(key, link with { ReadOnly = true });
+                if (!_mesh) _fragmentInputs.Add(key);
             }
         }
     }
@@ -113,12 +138,12 @@ internal sealed partial class WallpaperDialectReader
         string counter = Name();
         Require(!_vars.ContainsKey(counter) && !_arrays.ContainsKey(counter) && !SpectrumOf(counter, out _), "loop variable");
         Eat("=");
-        int first = ConstantIndex();
+        int first = ConstantIndex(loopBound: true);
         Eat(";");
         Eat(counter);
         bool inclusive = Match("<=");
         if (!inclusive) Eat("<");
-        int end = ConstantIndex();
+        int end = ConstantIndex(loopBound: true);
         if (inclusive)
         {
             Require(end < 256, "loop bounds");
@@ -128,7 +153,13 @@ internal sealed partial class WallpaperDialectReader
         if (Match("++")) Eat(counter);
         else { Eat(counter); Eat("++"); }
         Eat(")");
-        Require(end > first && end <= 256 && end - first <= 16, "loop bounds");
+        if (first == 0 && end is >= 4 and <= WallpaperDialectHlsl.MaxIterations &&
+            !_mesh && !_vertex && _loopDepth == 1 && LinearGather(counter, end))
+        {
+            _loopDepth--;
+            return;
+        }
+        Require(end > first && end <= 256 && end - first <= MaxUnrolledIterations, "loop bounds");
         int begin = _at;
         for (int i = first; i < end; i++)
         {
@@ -141,6 +172,56 @@ internal sealed partial class WallpaperDialectReader
             _vars = outer;
         }
         _loopDepth--;
+    }
+
+    // Recognize a linearly weighted source gather. Keeping the
+    // induction and accumulation in a closed instruction avoids expanding
+    // each direction into hundreds of temporary nodes. No user loop body
+    // or identifiers reach the compiler.
+    private bool LinearGather(string counter, int count)
+    {
+        // Short loops with other fetches already fit the ordinary unroller.
+        // Keep those there: a compact gather cannot share a program with a
+        // regular sample. One helper site may still serve many directions.
+        if (count <= MaxUnrolledIterations && (_sampleSites != 1 || _blur)) return false;
+        if (CollectionsMarshal.AsSpan(_tokens)[_at..] is not
+            [
+                { Text: "{" }, { Text: "vec4" }, { Text: var tap }, { Text: "=" },
+                { Text: "texSample2D" }, { Text: "(" }, { Text: var sampler }, { Text: "," },
+                { Text: var uv }, { Text: ")" }, { Text: ";" },
+                { Text: var cursor }, { Text: "-=" }, { Text: var delta }, { Text: ";" },
+                { Text: var sum }, { Text: "+=" }, { Text: var value }, { Text: "*" },
+                { Text: "(" }, { Text: var index }, { Text: "/" }, { Text: var divisor },
+                { Text: ")" }, { Text: ";" }, { Text: "}" }, ..
+            ] ||
+            uv != cursor || tap != value || index != counter ||
+            !_slots.TryGetValue(sampler, out int slot) || slot != 0 || _vars.ContainsKey(sampler) ||
+            uv == delta || sampler == counter || _vars.Count >= 95 ||
+            !_vars.TryGetValue(uv, out var coord) || coord is not { Width: 2, Defined: 3, ReadOnly: false } ||
+            !_vars.TryGetValue(delta, out var stride) || stride is not { Width: 2, Defined: 3 } ||
+            !_vars.TryGetValue(sum, out var color) || color is not { Width: 4, Defined: 15, ReadOnly: false } ||
+            !_vars.TryGetValue(divisor, out var scale) || scale is not { Width: 1, Defined: 1, Integer: false, ReadOnly: true } ||
+            !Literal(scale.Id, count - 1))
+            return false;
+
+        // Validate the declaration and operand types with the ordinary
+        // statement parser, including all name, sampler and scope guards.
+        var outer = _vars;
+        _vars = new(outer, StringComparer.Ordinal) { [counter] = new(1, Num(0), 1, true, true) };
+        Block();
+        _vars = outer;
+        // Preserve the original unroller's final cursor for a subsequent
+        // read. Keep the subtraction order for float rounding. Unused
+        // coordinates are pruned. Longer loops require a private cursor.
+        if (count <= MaxUnrolledIterations)
+        {
+            int after = coord.Id;
+            for (int i = 0; i < count; i++) after = Emit(new(Op.Subtract, after, stride.Id));
+            _vars[uv] = Variable.Full(2, after);
+        }
+        else _vars[uv] = new(2);
+        _vars[sum] = Variable.Full(4, Emit(new(Op.LinearGather, coord.Id, stride.Id, color.Id, Index: count)));
+        return true;
     }
 
     private bool _hasRecurrence;
@@ -233,6 +314,8 @@ internal sealed partial class WallpaperDialectReader
         }
     }
 
+    private (int Result, int Basis, int Top)? _softLight;
+
     private int Blend(int mode, int basis, int top, int amount)
     {
         Require(_width[mode] == 1 && _width[basis] == 3 && _width[top] == 3 &&
@@ -245,16 +328,28 @@ internal sealed partial class WallpaperDialectReader
             0 => top,
             1 => Emit(new(Op.Min, basis, top)),
             2 => Emit(new(Op.Multiply, basis, top)),
+            3 => Burn(top),
             4 or 20 => Emit(new(Op.Max, Emit(new(Op.Subtract, Emit(new(Op.Add, basis, top)), Num(1))), Num(0))),
             6 => Emit(new(Op.Max, basis, top)),
             7 => Complement(Emit(new(Op.Multiply, Complement(basis), Complement(top)))),
+            8 => Dodge(basis, top),
             9 => Emit(new(Op.Min, Emit(new(Op.Add, basis, top)), Num(1))),
             11 => Overlay(basis, top),
             12 => SoftLight(),
             13 => Overlay(top, basis),
+            14 => VividLight(),
             15 => LinearLight(),
+            16 => Channels(top, Emit(new(Op.Min, basis, Twice(top))),
+                Emit(new(Op.Max, basis, Twice(Emit(new(Op.Subtract, top, Num(.5f))))))),
+            17 => Emit(new(Op.Step, Num(.5f), VividLight())),
             18 => Emit(new(Op.Abs, Emit(new(Op.Subtract, basis, top)))),
+            19 => Emit(new(Op.Subtract, Emit(new(Op.Add, basis, top)), Emit(new(Op.Multiply, Twice(basis), top)))),
+            21 => Dodge(Emit(new(Op.Multiply, basis, basis)), top),
+            22 => Dodge(Emit(new(Op.Multiply, top, top)), basis),
+            23 => Emit(new(Op.Add, Emit(new(Op.Subtract, Emit(new(Op.Min, basis, top)),
+                Emit(new(Op.Max, basis, top)))), Num(1))),
             24 => Emit(new(Op.Divide, Emit(new(Op.Add, basis, top)), Num(2))),
+            25 => Complement(Emit(new(Op.Abs, Emit(new(Op.Subtract, Complement(basis), top))))),
             26 or 27 or 28 or 29 => HslChannels(),
             30 => Emit(new(Op.Multiply, Emit(new(Op.Max, Part(basis, 0),
                 Emit(new(Op.Max, Part(basis, 1), Part(basis, 2))))), top)),
@@ -265,6 +360,22 @@ internal sealed partial class WallpaperDialectReader
         return Emit(new(Op.Mix, basis, color, amount));
 
         int Complement(int value) => Emit(new(Op.Subtract, Num(1), value));
+        int Twice(int value) => Emit(new(Op.Multiply, Num(2), value));
+
+        int Dodge(int value, int blend)
+        {
+            int ratio = Emit(new(Op.Divide, value, Complement(blend)));
+            return Channels(blend, blend, Emit(new(Op.Min, ratio, Num(1))), Op.Equal, 1);
+        }
+
+        int Burn(int blend)
+        {
+            int ratio = Emit(new(Op.Divide, Complement(basis), blend));
+            return Channels(blend, blend, Emit(new(Op.Max, Complement(ratio), Num(0))), Op.Equal, 0);
+        }
+
+        int VividLight() => Channels(top, Burn(Twice(top)),
+            Dodge(basis, Twice(Emit(new(Op.Subtract, top, Num(.5f))))));
 
         int HslChannels()
         {
@@ -298,15 +409,17 @@ internal sealed partial class WallpaperDialectReader
                 Emit(new(Op.Multiply, Emit(new(Op.Multiply, basis, basis)), Complement(light)))));
             int bright = Emit(new(Op.Multiply, Emit(new(Op.Sqrt, basis)), Emit(new(Op.Subtract, light, Num(1)))));
             int high = Emit(new(Op.Add, bright, Emit(new(Op.Multiply, twice, Complement(top)))));
-            return Channels(top, low, high);
+            int result = Channels(top, low, high);
+            if (!_mesh && !_vertex) _softLight = (result, basis, top);
+            return result;
         }
 
-        int Channels(int a, int low, int high)
+        int Channels(int a, int low, int high, Op comparison = Op.Less, float threshold = .5f)
         {
             Span<int> rgb = stackalloc int[3];
             for (int i = 0; i < rgb.Length; i++)
             {
-                int test = Emit(new(Op.Less, Part(a, i), Num(.5f)));
+                int test = Emit(new(comparison, Part(a, i), Num(threshold)));
                 rgb[i] = Emit(new(Op.Select, test, Part(low, i), Part(high, i)));
             }
             return Vector(3, rgb);

@@ -96,7 +96,7 @@ internal sealed partial record WallpaperScene
                 foreach (var link in links)
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    if (layers.Count + _reservedChildren >= 128 || _remainingExpansions <= 0 ||
+                    if (_remainingEmitters == 0 || _remainingExpansions <= 0 ||
                         _remainingParticles <= 0 || ancestors.Count >= 5)
                     {
                         _limitations |= WallpaperSceneLimitations.Budget;

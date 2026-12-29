@@ -7,7 +7,7 @@ namespace WinExSpectrumTest.Model
 {
     // A manifest scan alone does not establish whether a scene can be rendered.
     internal readonly record struct VideoLoadResult(string Path, string? Error = null, bool Limited = false,
-        bool EmbeddedVideo = false, bool UsesSchemeColor = false);
+        bool EmbeddedVideo = false, bool UsesSchemeColor = false, bool HasSceneSound = false);
 
     public partial class AppSettings
     {
@@ -313,6 +313,14 @@ namespace WinExSpectrumTest.Model
         public string VideoPath { get => _videoPath; set => Set(ref _videoPath, value ?? ""); }
         private bool _videoFit;
         public bool VideoFit { get => _videoFit; set => Set(ref _videoFit, value); }
+        private bool _sceneSoundEnabled;
+        public bool SceneSoundEnabled { get => _sceneSoundEnabled; set => Set(ref _sceneSoundEnabled, value); }
+        private int _sceneSoundVolume = 100;
+        public int SceneSoundVolume
+        {
+            get => _sceneSoundVolume;
+            set => Set(ref _sceneSoundVolume, Math.Clamp(value, 0, 100));
+        }
 
         // Copy on write. A queued save and the scene loader may still use a
         // previous snapshot. Only project.json paths are keys, never files to open.

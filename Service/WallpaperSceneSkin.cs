@@ -23,7 +23,8 @@ internal sealed partial record WallpaperScene
                 var tracks = Field(node.Instance, "animationlayers");
                 int count = tracks.ValueKind == JsonValueKind.Array ? tracks.GetArrayLength() : 0;
                 bool dynamic = _createsClips && rig.Clips.Length != 0;
-                if (count == 0 && !dynamic) continue;
+                bool bindOnly = count == 0 && rig is { Clips.Length: 0, Mesh: not null };
+                if (count == 0 && !dynamic && !bindOnly) continue;
                 // Skin vertices and script pose queries share an XY projection.
                 _limitations |= WallpaperSceneLimitations.Timeline;
                 if (rig.Mesh is not { } mesh || count > 16 ||
@@ -98,7 +99,7 @@ internal sealed partial record WallpaperScene
                         }
                         layer.Scripts = [.. bindings];
                     }
-                    if (count == 0 && slots.Length == 0) continue;
+                    if (count == 0 && slots.Length == 0 && !bindOnly) continue;
                     layer.Skin = new(rig, plan, layer.Pixels.Width, layer.Pixels.Height) { AnimationSlots = slots };
                     _skins.Add(id, layer.Skin);
                     vertices -= mesh.Vertices.Length;
@@ -121,11 +122,15 @@ internal sealed record WallpaperRigClip(int Id, float Fps, int Frames, string Mo
     internal double Duration => Frames / (double)Fps;
     internal string Name { get; init; } = "";
     internal bool Spatial { get; init; }
-    internal bool AuxiliaryChannels { get; init; }
+    internal float[]? BoneOpacity { get; init; }
+    internal WallpaperRig.PackedKeys? Packed { get; init; }
 
     // Each track includes the end key, including looped clips. The Z component
     // is an angle in radians, not an independent cartesian coordinate.
-    internal WallpaperBoneKey Sample(int bone, double seconds, bool transport = false)
+    internal WallpaperBoneKey Sample(int bone, double seconds, bool transport = false) =>
+        Sample(bone, seconds, transport, out _);
+
+    internal WallpaperBoneKey Sample(int bone, double seconds, bool transport, out float opacity)
     {
         if (!transport && Mode is "loop" or "mirror")
         {
@@ -137,9 +142,10 @@ internal sealed record WallpaperRigClip(int Id, float Fps, int Frames, string Mo
         double time = Math.Clamp(seconds * Fps, 0, Frames);
         int frame = Math.Min((int)time, Frames - 1);
         int first = bone * (Frames + 1) + frame;
-        var a = Keys[first];
-        var b = Keys[first + 1];
+        var a = Packed?.At(first) ?? Keys[first];
+        var b = Packed?.At(first + 1) ?? Keys[first + 1];
         float t = (float)(time - frame);
+        opacity = BoneOpacity is { } alpha ? float.Lerp(alpha[first], alpha[first + 1], t) : 1;
         return new(Vector3.Lerp(a.Pose, b.Pose, t), Vector2.Lerp(a.Scale, b.Scale, t),
             Spatial ? Vector2.Lerp(a.Tilt, b.Tilt, t) : default, float.Lerp(a.Depth, b.Depth, t));
     }
@@ -195,11 +201,13 @@ internal sealed partial record WallpaperRig
                         new(scale.X, scale.Y), tilt, origin.Z);
                 }
             }
+            float[]? opacity = null;
             if (version == 16)
             {
-                // MDLA0003 appends a scalar curve per bone. Its meaning has
-                // not been established. Validate it separately from pose data.
+                // MDLA0003 stores the skinned image's per-bone alpha in a
+                // parallel bank, with the same inclusive endpoint as the pose.
                 if (reader.Int() != 0 || reader.Byte() != 1) throw new InvalidDataException();
+                opacity = new float[keys.Length];
                 for (int bone = 0; bone < bones; bone++)
                 {
                     if (reader.Int() != 0) throw new InvalidDataException();
@@ -207,12 +215,13 @@ internal sealed partial record WallpaperRig
                     if (values.Length != frames + 1) throw new InvalidDataException();
                     foreach (float value in values)
                         if (!(value is >= 0 and <= 1)) throw new InvalidDataException();
+                    values.CopyTo(opacity.AsSpan(bone * (frames + 1)));
                 }
             }
             if (reader.ArrayIsNonzero(version switch { 23 => 35, 19 => 34, _ => 4 })) throw new InvalidDataException();
             clips[i] = new(id, fps, frames, mode, keys)
             {
-                Name = name, Spatial = spatial, AuxiliaryChannels = version == 16
+                Name = name, Spatial = spatial, BoneOpacity = opacity
             };
         }
         if (reader.Remaining != 0) throw new InvalidDataException();
@@ -307,10 +316,14 @@ internal sealed record WallpaperSkin(WallpaperRig Rig, WallpaperRigTrack[] Layer
 
     // Both the renderer and the asynchronous host read the last committed controls.
     // Parent indices are validated to precede their children when the rig is loaded.
-    internal Matrix3x2 SampleBone(int index, WallpaperScriptPlayer? player, double seconds, Span<Matrix4x4> model)
+    internal Matrix3x2 SampleBone(int index, WallpaperScriptPlayer? player, double seconds, Span<Matrix4x4> model) =>
+        SampleBone(index, player, seconds, model, out _);
+
+    internal Matrix3x2 SampleBone(int index, WallpaperScriptPlayer? player, double seconds, Span<Matrix4x4> model,
+        out float opacity)
     {
         int parent = Rig.Bones[index].Parent;
-        var local = Local(index, player, seconds);
+        var local = Local(index, player, seconds, out opacity);
         model[index] = parent < 0 ? local : local * model[parent];
         return Project(local);
     }
@@ -319,14 +332,16 @@ internal sealed record WallpaperSkin(WallpaperRig Rig, WallpaperRigTrack[] Layer
     // deformation of an image-plane point (z = 0) is projected into XY.
     internal static Matrix3x2 Project(in Matrix4x4 m) => new(m.M11, m.M12, m.M21, m.M22, m.M41, m.M42);
 
-    private Matrix4x4 Local(int bone, WallpaperScriptPlayer? player, double seconds)
+    private Matrix4x4 Local(int bone, WallpaperScriptPlayer? player, double seconds, out float opacity)
     {
+        opacity = 1;
         var bind = Rig.Bones[bone].Local;
+        if (Layers.Length == 0 && AnimationSlots.Length == 0) return new Matrix4x4(bind);
         var origin = new Vector3(bind.M31, bind.M32, MathF.Atan2(bind.M12, bind.M11));
         var result = origin;
         var scale = Vector2.One;
         var tilt = Vector2.Zero;
-        float depth = 0;
+        float depth = 0, alpha = 1;
         foreach (ref readonly var layer in Layers.AsSpan())
         {
             bool visible = layer.Visible;
@@ -349,7 +364,7 @@ internal sealed record WallpaperSkin(WallpaperRig Rig, WallpaperRigTrack[] Layer
                 }
             }
             if (!visible || blend == 0) continue;
-            Apply(layer.Clip.Sample(bone, time, transport), additive, blend);
+            Apply(layer.Clip.Sample(bone, time, transport, out var amount), amount, additive, blend);
         }
         if (player != null)
             foreach (var control in AnimationSlots)
@@ -358,8 +373,9 @@ internal sealed record WallpaperSkin(WallpaperRig Rig, WallpaperRigTrack[] Layer
                 var state = player[control];
                 if (state.W == 0 || state.Z == 0) continue;
                 var clip = Rig.Clips[(int)state.Y];
-                Apply(clip.Sample(bone, state.X, transport: true), state.W == 2, (float)state.Z);
+                Apply(clip.Sample(bone, state.X, true, out var amount), amount, state.W == 2, (float)state.Z);
             }
+        opacity = Math.Clamp(alpha, 0, 1);
         var local = Matrix4x4.CreateScale(scale.X, scale.Y, 1);
         if (tilt != Vector2.Zero)
             local *= Matrix4x4.CreateRotationX(tilt.X) * Matrix4x4.CreateRotationY(tilt.Y);
@@ -367,12 +383,13 @@ internal sealed record WallpaperSkin(WallpaperRig Rig, WallpaperRigTrack[] Layer
         local.Translation = new(result.X, result.Y, depth);
         return local;
 
-        void Apply(in WallpaperBoneKey sample, bool additive, float blend)
+        void Apply(in WallpaperBoneKey sample, float amount, bool additive, float blend)
         {
             result += (sample.Pose - (additive ? origin : result)) * blend;
             scale += (sample.Scale - (additive ? Vector2.One : scale)) * blend;
             tilt += (sample.Tilt - (additive ? Vector2.Zero : tilt)) * blend;
             depth += (sample.Depth - (additive ? 0 : depth)) * blend;
+            alpha += (amount - (additive ? 1 : alpha)) * blend;
         }
     }
 
@@ -380,7 +397,7 @@ internal sealed record WallpaperSkin(WallpaperRig Rig, WallpaperRigTrack[] Layer
     {
         var matrix = new Matrix4x4(point.Local);
         for (int bone = point.Parent; bone >= 0; bone = Rig.Bones[bone].Parent)
-            matrix *= Local(bone, player, seconds);
+            matrix *= Local(bone, player, seconds, out _);
         return Project(matrix);
     }
 }

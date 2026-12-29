@@ -33,7 +33,7 @@ internal enum WallpaperScriptGaps
 {
     None, Api = 1, Animation = 2, Button = 4, Media = 8, Thumbnail = 16,
     Glyphs = 32, VolatileStorage = 64, HostOnly = 128, Topology = 256,
-    MutedSound = 512, UnavailableSound = 1024
+    MutedSound = 512, UnavailableSound = 1024, Compatibility = 2048
 }
 
 [Flags]
@@ -41,6 +41,12 @@ internal enum WallpaperModuleState
 {
     None, Loaded = 1, Init = 2, Update = 4, Apply = 8, Event = 16, Written = 32,
     LoadError = 64, CallbackError = 128, TargetError = 256, UnsupportedText = 512
+}
+
+[Flags]
+internal enum WallpaperScriptAdaptation
+{
+    None, IdentityScale = 1, VisibleGroup = 2, OriginCallback = 4, SpriteEvents = 8
 }
 
 internal enum WallpaperModuleFailure
@@ -96,6 +102,7 @@ internal sealed class WallpaperScriptSession
     internal readonly WallpaperScript.Value[] Current;
     private char[] _currentCharacters;
     internal readonly WallpaperModuleState[] Modules;
+    internal readonly WallpaperScriptAdaptation[] Adaptations;
     internal readonly WallpaperModuleFailure[] Failures;
     internal readonly ushort[] ErrorLines;
     private readonly WallpaperTopology.Snapshot? _topology;
@@ -106,6 +113,8 @@ internal sealed class WallpaperScriptSession
     internal WallpaperScriptCapabilities Capabilities =>
         !_stopping && State == WallpaperScriptStatus.Running ? _capabilities : WallpaperScriptCapabilities.None;
     internal long Submitted => Volatile.Read(ref _submitted);
+    // Only the renderer reads the sequence associated with Current.
+    internal long Retired => _retired;
     // Coalescible edits must never consume slots reserved for pointer and media transitions.
     internal bool CanSendProperties => !_stopping && _state != WallpaperScriptStatus.Queued &&
         _submitted - _retired < QueueLength - ReservedEvents;
@@ -150,6 +159,7 @@ internal sealed class WallpaperScriptSession
         _programs = programs;
         Current = new WallpaperScript.Value[programs.Length];
         Modules = new WallpaperModuleState[programs.Length];
+        Adaptations = new WallpaperScriptAdaptation[programs.Length];
         Failures = new WallpaperModuleFailure[programs.Length];
         ErrorLines = new ushort[programs.Length];
         Array.Fill(Current, WallpaperScript.Value.Invalid);
@@ -269,6 +279,14 @@ internal sealed class WallpaperScriptSession
         input[7] = frame.Screen.Y;
         input[8] = pointer ? frame.Cursor.X : 0;
         input[9] = pointer ? frame.Cursor.Y : 0;
+        // Two reserved v5 words after the audio bands. Clip coordinates are
+        // local to the render target, independent of scene pan and zoom.
+        if (pointer && (frame.Inside || frame.CursorClip != default) &&
+            float.IsFinite(frame.CursorClip.X) && float.IsFinite(frame.CursorClip.Y))
+        {
+            input[992] = Math.Clamp((1 + frame.CursorClip.X) * .5f, 0, 1) * frame.Screen.X;
+            input[993] = Math.Clamp((1 - frame.CursorClip.Y) * .5f, 0, 1) * frame.Screen.Y;
+        }
         input[10] = _inside ? 1 : 0;
         input[11] = button is { } left ? left ? 1 : 0 : -1;
         input[12] = snapshot == null ? 0 : 1;
@@ -308,10 +326,9 @@ internal sealed class WallpaperScriptSession
         if ((grants & WallpaperScriptCapabilities.Audio) != 0)
             for (int i = 0; i < 64; i++)
             {
-                double average = frame.Average(64, i);
-                input[800 + i] = average;
-                input[864 + i] = frame.Left.IsEmpty ? average : WallpaperScriptFrame.Average(frame.Left, 64, i);
-                input[928 + i] = frame.Right.IsEmpty ? average : WallpaperScriptFrame.Average(frame.Right, 64, i);
+                input[800 + i] = frame.Average(64, i);
+                input[864 + i] = frame.LeftBand(64, i);
+                input[928 + i] = frame.RightBand(64, i);
             }
         for (int i = 0; pointer && i < _programs.Length; i++)
         {
@@ -403,6 +420,7 @@ internal sealed class WallpaperScriptSession
         if ((allowed & WallpaperScriptCapabilities.Cursor) == 0)
         {
             input[8..11].Clear();
+            input[992..994].Clear();
             input.Slice(2048, 3 * _programs.Length).Clear();
         }
         if ((allowed & WallpaperScriptCapabilities.Media) == 0) input[12..18].Clear();
@@ -637,6 +655,20 @@ internal sealed class WallpaperScriptSession
         }
     }
 
+    private static void DecodeStatus(double packed, out WallpaperModuleState state,
+        out WallpaperModuleFailure failure, out ushort line, out WallpaperScriptAdaptation adaptation)
+    {
+        // The v5 buffer is a double array. Bits 0..30 retain the complete
+        // pre-existing status. Bits 31..34 are independent recovery flags.
+        if (!(packed >= 0 && packed < (1L << 35) && packed == (long)packed)) throw new InvalidDataException();
+        long bits = (long)packed;
+        state = (WallpaperModuleState)(bits & 1023);
+        failure = (WallpaperModuleFailure)((bits >> 10) & 31);
+        line = (ushort)((bits >> 15) & 65535);
+        adaptation = (WallpaperScriptAdaptation)(bits >> 31);
+        if (failure > WallpaperModuleFailure.UnavailableTemplate) throw new InvalidDataException();
+    }
+
     private void Decode(double[] result, WallpaperScript.Value[] values, char[] storage, int nextText)
     {
         int Check(int i, int max)
@@ -649,16 +681,13 @@ internal sealed class WallpaperScriptSession
         Errors = Check(0, values.Length);
         FirstError = Check(1, values.Length - 1);
         FirstStage = Check(3, 4);
-        Gaps = (WallpaperScriptGaps)Check(2, 2047);
+        Gaps = (WallpaperScriptGaps)Check(2, 4095);
         for (int i = 0; i < values.Length; i++)
         {
             InvalidSlot = i;
             int start = 8 + 6 * i;
-            int state = Check(8 + 6 * values.Length + i, int.MaxValue);
-            Modules[i] = (WallpaperModuleState)(state & 1023);
-            Failures[i] = (WallpaperModuleFailure)((state >> 10) & 31);
-            ErrorLines[i] = (ushort)(state >> 15);
-            if (Failures[i] > WallpaperModuleFailure.UnavailableTemplate) throw new InvalidDataException();
+            DecodeStatus(result[8 + 6 * values.Length + i], out Modules[i], out Failures[i],
+                out ErrorLines[i], out Adaptations[i]);
             int textSlot = _programs[i].Field == WallpaperField.Text ? nextText++ : -1;
             if (Check(start, 1) == 0)
             {
@@ -678,6 +707,12 @@ internal sealed class WallpaperScriptSession
             else if (size != _programs[i].Initial.Size) throw new InvalidDataException();
             if (_programs[i].Field == WallpaperField.ParticlePlayback)
                 _ = WallpaperParticlePlayback.Read(value.X, value.Y, value.Z);
+            if (_programs[i].Sound is { } sound &&
+                !(value.X == (int)value.X && value.X >= 0 && value.X < sound.Clips.Length &&
+                  value.Y == (int)value.Y && value.Y >= 0 &&
+                  value.Z >= 0 && value.Z <= sound.Clips[(int)value.X].Duration &&
+                  value.W is >= 0 and <= 1))
+                throw new InvalidDataException();
             if (_programs[i].VideoDuration is > 0 and var duration)
             {
                 if (!(value.X >= 0 && value.X <= duration &&

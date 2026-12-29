@@ -157,6 +157,7 @@ namespace WinExSpectrumTest.Audio
             internal readonly float[] Right = new float[BandCount];
             internal readonly float[] Features = new float[FeatureIndex.Count];
             internal Task? CaptureStop;
+            internal int SampleRate;
             internal long PublishedTimestamp;
             internal float MeterLevel;
             internal int Users; // -1 while the capture thread is filling this slot.
@@ -177,13 +178,16 @@ namespace WinExSpectrumTest.Audio
             private bool IsCurrentCapture => _slot is not null && _slot.CaptureStop?.IsCompleted != true;
             internal ReadOnlySpan<float> CurrentFeatures => IsCurrentCapture ? _slot.Features : SilentFeatures;
             internal ReadOnlySpan<float> CurrentBands => IsCurrentCapture ? _slot.Bands : SilentBands;
-            // Observe capture shutdown once for all three views of this leased publication.
-            internal ReadOnlySpan<float> GetCurrentChannels(out ReadOnlySpan<float> left, out ReadOnlySpan<float> right)
+            // Read channel views and their format from one lease. The device
+            // property can already describe the next capture on reconnect.
+            internal int GetCurrentStereo(out ReadOnlySpan<float> left, out ReadOnlySpan<float> right,
+                out Task? captureStop)
             {
                 bool current = IsCurrentCapture;
                 left = current ? _slot.Left : SilentBands;
                 right = current ? _slot.Right : SilentBands;
-                return current ? _slot.Bands : SilentBands;
+                captureStop = current ? _slot.CaptureStop : null;
+                return current ? _slot.SampleRate : 0;
             }
             internal float MeterLevel => _slot.MeterLevel;
             internal long PublishedTimestamp => IsCurrentCapture ? _slot.PublishedTimestamp : 0;
@@ -564,6 +568,7 @@ namespace WinExSpectrumTest.Audio
                 next.MeteorCount = _meteorTriggerCount;
                 next.MeteorStrength = _meteorTriggerStrength;
                 next.CaptureStop = captureStop;
+                next.SampleRate = sampleRate;
                 next.PublishedTimestamp = Stopwatch.GetTimestamp();
                 float meanSquare = sumSquares / (2 * Math.Min(frames, FftSize));
                 next.MeterLevel = MeasureLevel(meanSquare, previous, sameCapture, next.PublishedTimestamp, seconds);

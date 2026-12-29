@@ -287,15 +287,16 @@ public sealed partial class CanvasPanel : UserControl
             bool limited = scene.Limitations != WallpaperSceneLimitations.None;
             if (scene.EmbeddedVideo is { } video)
             {
-                _settings.VideoResult = new VideoLoadResult(path, Limited: limited, EmbeddedVideo: true);
-                OpenVideo(video);
+                _settings.VideoResult = new VideoLoadResult(path, Limited: limited, EmbeddedVideo: true,
+                    HasSceneSound: scene.Sounds.Length > 0);
+                OpenVideo(video, scene.Sounds);
                 return true;
             }
             EnsureGpuHost();
             _activeGpuEffect = EffectRegistry.BindWallpaperScene(scene, path, lifetime.Token,
                 new WallpaperPointerSource(_hwnd, lifetime.Token).Sample, BindSceneInputs(scene));
             _settings.VideoResult = new VideoLoadResult(path, Limited: limited,
-                UsesSchemeColor: scene.PropertyPlan?.UsesSchemeColor == true);
+                UsesSchemeColor: scene.PropertyPlan?.UsesSchemeColor == true, HasSceneSound: scene.Sounds.Length > 0);
             return true;
         }
         catch (Exception error)
@@ -326,7 +327,7 @@ public sealed partial class CanvasPanel : UserControl
         }
     }
 
-    private void OpenVideo(byte[]? embedded = null)
+    private void OpenVideo(byte[]? embedded = null, WallpaperSound[]? sounds = null)
     {
         string path = _settings.VideoPath;
         if (path.Length == 0) return;
@@ -337,7 +338,7 @@ public sealed partial class CanvasPanel : UserControl
                 _settings.VideoResult = new VideoLoadResult(path, key, EmbeddedVideo: inScene));
             _video.SetFit(_settings.VideoFit);
             RenderHost.Children.Insert(0, _video.Root);
-            _ = _video.OpenAsync(path, embedded);
+            _ = OpenVideoSourceAsync(_video, path, embedded, sounds);
         }
         catch (Exception error)
         {
@@ -347,8 +348,19 @@ public sealed partial class CanvasPanel : UserControl
         }
     }
 
+    private async Task OpenVideoSourceAsync(VideoWallpaperHost host, string path, byte[]? embedded, WallpaperSound[]? sounds)
+    {
+        await host.OpenAsync(path, embedded);
+        if (_disposed || host != _video || sounds is not { Length: > 0 } ||
+            _settings.VideoResult is not { Error: null }) return;
+        _embeddedSounds = new(sounds, hasInterpreter: false);
+        RefreshSceneInputs();
+    }
+
     private void ReleaseVideoHost()
     {
+        _embeddedSounds = null;
+        _sceneAudio.Set(null);
         _propertyReload?.Stop();
         _sceneProperties = null;
         _deferredScene = false;
@@ -651,6 +663,7 @@ public sealed partial class CanvasPanel : UserControl
             return;
         }
         _video?.SetActive(render);
+        if (_embeddedSounds != null) RefreshSceneInputs();
         bool aurora = _activeId == AuroraRingEffect.EffectId && render;
         if (_auroraCanvas != null && _drawAurora != aurora)
         {
@@ -758,7 +771,17 @@ public sealed partial class CanvasPanel : UserControl
             return;
         }
         if (name == nameof(AppSettings.VisualEffect)) { RequestEffect(_settings.VisualEffect); return; }
-        if (name == nameof(AppSettings.VideoResult)) { UpdateHostStatus(); return; }
+        if (name == nameof(AppSettings.VideoResult))
+        {
+            if (_settings.VideoResult is not { Error: null }) _sceneAudio.Set(null);
+            UpdateHostStatus();
+            return;
+        }
+        if (name is nameof(AppSettings.SceneSoundEnabled) or nameof(AppSettings.SceneSoundVolume))
+        {
+            RefreshSceneInputs();
+            return;
+        }
         if (_sceneInputs != null && name is nameof(AppSettings.IsLocked) or nameof(AppSettings.WallpaperEnabled))
         {
             RefreshSceneInputs();
@@ -923,5 +946,6 @@ public sealed partial class CanvasPanel : UserControl
         catch (Exception ex) { App.WriteCrashLog("Aurora drain", ex.Message, ex); }
         ReleaseAuroraHost();
         await stopPlayback;
+        await _sceneAudio.Drained;
     }
 }

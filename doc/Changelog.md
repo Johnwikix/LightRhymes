@@ -2,6 +2,39 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-29 Scene 支持独立音轨、实时封面、项目字体与更多合成效果
+
+- `WallpaperAudioClip.cs`、`WallpaperAudioOutput.cs` 和 `WallpaperScriptSounds.cs` 支持独立音轨、音量动画与脚本控制，静止时等待唤醒，视频仍静音。
+- `WindowSettingsPage.xaml`、`DataJsonService.cs` 和八份 `Resources.resw` 新增每窗口声音开关和 0–100% 音量。默认关闭、音量 100%，调至零停止输出，应用效果预设不改变两项设置。
+- `WallpaperMediaSource.cs`、`WallpaperSceneMedia.cs` 和 `WallpaperSceneGpuEffect.Media.cs` 支持在图层和材质中显示当前及上一张系统媒体封面。
+- `WallpaperFontWorker` 和 `WallpaperSceneText*.cs` 隔离读取项目字体，按字形宽度布局，补充缺字并让更多文字层参与绘制。
+- `WallpaperSceneGroups.cs`、`WallpaperSceneComposition.cs` 和 `WallpaperSceneGpuEffect.Backdrop.cs` 支持透明子画布、纯色层多步效果与部分背景直读。
+- `WallpaperSceneLayerInputs.cs` 和 `WallpaperSceneGpuEffect.Graph.cs` 支持遮罩读取同帧较早捕获的背景，并按绘制顺序解析部分图层自身的纹理引用。
+- `WallpaperSceneDialectMacros.cs`、`WallpaperSceneDialectMatrix.cs` 和 `WallpaperSceneDialectQuad.cs` 扩展表达式宏、常量矩阵和四角插值，支持更多透视、点阵和 CRT 效果。
+- `WallpaperSceneDialect*.cs`、`WallpaperSceneBudget.cs` 和 `WallpaperSceneGpuEffect.Graph.cs` 扩展混色、遮罩与材质函数，恢复部分 VHS、脉冲与水波组合，按当帧投影复核采样预算。
+- `WallpaperSceneBloom.cs` 和 `WallpaperSceneGpuEffect.Bloom.cs` 分别处理普通与 HDR 泛光，按分辨率调整滤波层级。
+- `WallpaperSceneDenseRig.cs`、`WallpaperSceneSkin.cs`、`WallpaperSceneTypes.cs` 和 `Host.js` 支持密集平面骨架关键帧、逐骨骼透明度及更多属性曲线。
+- `WallpaperTextureStream.cs` 和 `WallpaperParticles.cs` 支持两套流式动画图集、精灵与拖尾同时绘制。
+- `WallpaperSceneSpectrum.cs` 和 `WallpaperParticleTypes.cs` 让材质、脚本和粒子共享按采样率估算的频谱，支持更多发射器、涡旋与湍流随声音变化。
+
+## 2026-12-28 Scene 优化材质和文字特效预算，支持半透明阴影并扩展脚本兼容范围
+
+- `WallpaperSceneDialectBinding.cs`、`WallpaperSceneBudget.cs` 和 `WallpaperSceneGpuEffect.Graph.cs` 让更多水波、抖动和闪光效果使用作品材质，按投影面积分配采样额度，保留原生回退。
+- `WallpaperSceneDialectHlsl.cs` 和 `WallpaperSceneGpuEffect.Graph.cs` 利用空闲采样额度改善部分多层深度视差，超限时减少采样或保留原图。
+- `WallpaperSceneText*.cs`、`WallpaperSceneDialectReader.cs` 和 `WallpaperSceneGpuEffect.Text.cs` 支持更多鱼眼、VHS 和透视模糊组合，减少高分辨率下文字特效回退。
+- `WallpaperSceneGpuEffect.MeshShadows.cs` 和 `WallpaperSceneMeshShader.cs` 支持刚性模型投射半透明阴影，按遮挡距离调整阴影边缘，可选阴影资源创建失败时保留常规绘制。
+- `Compatibility.js`、`Host.js` 和 `WallpaperScriptSession.cs` 兼容部分无父层、空可见组、位置拖动和精灵点击脚本，分别记录兼容处理与脚本错误。
+- `Host.js`、`Tween.js` 和 `WallpaperScriptModules.cs` 扩展补间动画的延时、完成与取消回调，提供材质状态和字体的只读查询。
+
+## 2026-12-28 Scene 扩展复杂材质、动态阴影、文字特效与脚本交互
+
+- `WallpaperSceneDialect*.cs` 和 `WallpaperSceneMaterials.cs` 支持更多混合与合成方式、闪光和多次采样，修正旧版脉冲、水波、抖动及部分材质误报。
+- `WallpaperSceneComposition.cs` 和 `WallpaperScene.cs` 支持脚本或动画控制的纯色图层和单步透明度遮罩，优先保留已有图层。
+- `WallpaperSceneSpatial*.cs`、`WallpaperSceneMesh*.cs` 和 `WallpaperSceneGpuEffect.MeshShadows.cs` 为部分刚性模型加入聚光灯、点光源和平行光的动态阴影。
+- `WallpaperSceneText*.cs` 和 `WallpaperSceneGpuEffect.Text.cs` 支持文字分色、模糊、投影与染色等特效，按字号和布局预留空间，预算不足时回退到原字。
+- `Host.js`、`SceneGraph.js` 和 `WallpaperScript*.cs` 支持按 ID 查层、枚举直接子层、控制指针命中和读取渲染区坐标，区分会话内的两种存储范围。
+- `WallpaperSceneAnimation.cs`、`WallpaperScriptBindings.cs` 和 `Host.js` 修正属性动画初始暂停时的取值，让首帧绘制、指针命中和脚本初始化使用同一组关键帧数据。
+
 ## 2026-12-27 Scene 支持三维相机、模型、光照与多层视频纹理
 
 - `WallpaperSceneCamera*.cs`、`WallpaperSceneProjection.cs` 和 `WallpaperScriptPose.cs` 支持镜头路径、相机抖动、静态自动画布和图片 X/Y 倾斜，保留自动居中图层的脚本绑定，修正多级父子变换、挂点偏移与近面裁剪。

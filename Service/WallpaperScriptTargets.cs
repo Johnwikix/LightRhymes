@@ -11,6 +11,8 @@ internal sealed partial record WallpaperScene
     {
         private readonly HashSet<(string? Name, int Index, WallpaperField Field)> _references = [];
         private readonly HashSet<JsonElement> _alphaTargets = [];
+        private readonly HashSet<JsonElement> _clickTargets = [];
+        private readonly HashSet<string> _clickNames = new(StringComparer.Ordinal);
         private readonly HashSet<(JsonElement Owner, WallpaperField Field)> _trackTargets = [];
         private static readonly WallpaperField[] TargetFields =
             [WallpaperField.Visible, WallpaperField.Alpha, WallpaperField.Origin,
@@ -70,16 +72,18 @@ internal sealed partial record WallpaperScene
         private void InspectTargets(JsonElement owner, ReadOnlySpan<char> source, bool thisObjectIsLayer)
         {
             const string animate = "engine.animate(";
+            bool sprites = source.Contains("thisScene.getSprite(", StringComparison.Ordinal);
             bool tweens = source.Contains(animate, StringComparison.Ordinal);
             bool instance = source.Contains(".instance", StringComparison.Ordinal) ||
                 Text(owner, "particle").Length != 0 && source.Contains("thisObject", StringComparison.Ordinal);
-            if (!instance && !tweens && !source.Contains('=')) return;
+            if (!instance && !tweens && !sprites && !source.Contains('=')) return;
             int instanceKeys = 0;
             if (instance)
             {
                 // Scan a module's key hints only once. A computed selector is
                 // conservative, but a named target cannot inflate every pool.
-                bool all = source.Contains("enumerateLayers", StringComparison.Ordinal);
+                bool all = source.Contains("enumerateLayers", StringComparison.Ordinal) ||
+                    source.Contains("getChildren", StringComparison.Ordinal);
                 bool self = !Empty(owner) && Text(owner, "particle").Length != 0;
                 for (int i = 0; i < ParticleKeys.Length; i++)
                 {
@@ -108,15 +112,20 @@ internal sealed partial record WallpaperScene
             int aliases = 0;
             while (_references.Count < 512)
             {
-                int start = rest.IndexOf(".getLayer", StringComparison.Ordinal);
+                int start = rest.IndexOf(sprites ? ".get" : ".getLayer", StringComparison.Ordinal);
                 if (start < 0) return;
                 var prefix = rest[..start].TrimEnd();
-                rest = rest[(start + ".getLayer".Length)..].TrimStart();
+                rest = rest[(start + ".get".Length)..];
+                bool sprite = sprites && rest.StartsWith("Sprite(") && prefix.EndsWith("thisScene");
+                if (!sprite && !rest.StartsWith("Layer", StringComparison.Ordinal)) continue;
+                rest = rest[(sprite ? "Sprite".Length : "Layer".Length)..];
+                bool byId = rest.StartsWith("ByID", StringComparison.Ordinal);
+                rest = (byId ? rest[4..] : rest).TrimStart();
                 if (rest.IsEmpty || rest[0] != '(') continue;
                 rest = rest[1..].TrimStart();
                 if (rest.IsEmpty) break;
                 string? name = null;
-                int index = -1;
+                int index = byId ? IdOnly : -1;
                 if (rest[0] is '"' or '\'')
                 {
                     char quote = rest[0];
@@ -128,6 +137,7 @@ internal sealed partial record WallpaperScene
                 }
                 else
                 {
+                    if (byId || sprite) continue;
                     int length = 0;
                     while (length < rest.Length && char.IsAsciiDigit(rest[length])) length++;
                     if (instanceKeys != 0 && length == 0)
@@ -139,6 +149,9 @@ internal sealed partial record WallpaperScene
                 }
                 if (rest.IsEmpty || rest[0] != ')') continue;
                 rest = rest[1..].TrimStart();
+                // A controller may subscribe to a sprite on another layer.
+                // Only explicit names can reserve an extra input region.
+                if (sprite && name != null && _clickNames.Count < 128) _clickNames.Add(name);
                 if (instanceKeys != 0)
                     for (int i = 0; i < ParticleKeys.Length && _instanceReferences.Count < 512; i++)
                         if ((instanceKeys & 1 << i) != 0) _instanceReferences.Add((name, index, ParticleKeys[i]));
@@ -267,21 +280,27 @@ internal sealed partial record WallpaperScene
                 source.Length > 1 && source[1] == '=' && source[0] is '+' or '-' or '*' or '/';
         }
 
+        // getLayerByID('7') must not bind a different layer named "7".
+        private const int IdOnly = -2;
+
         private void ResolveTargets()
         {
-            if (_references.Count == 0 && _effectReferences.Count == 0 && _instanceReferences.Count == 0) return;
+            if (_references.Count == 0 && _effectReferences.Count == 0 && _instanceReferences.Count == 0 && _clickNames.Count == 0) return;
             Dictionary<string, JsonElement> names = new(StringComparer.Ordinal);
             for (int i = 0; _namedLayers.At(i) is { ValueKind: not JsonValueKind.Undefined } item; i++)
                 if (Text(item, "name") is { Length: > 0 } name) names.TryAdd(name, item);
             JsonElement Resolve(string? name, int index)
             {
                 if (name == null) return _namedLayers.At(index);
-                if (!names.TryGetValue(name, out var layer) &&
-                    int.TryParse(name, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int id) &&
+                if (index != IdOnly && names.TryGetValue(name, out var layer)) return layer;
+                if (int.TryParse(name, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int id) &&
                     id.ToString(CultureInfo.InvariantCulture) == name)
-                    layer = _namedLayers.ById(id);
-                return layer;
+                    return _namedLayers.ById(id);
+                return default;
             }
+            foreach (var name in _clickNames)
+                if (names.TryGetValue(name, out var sprite) && !Empty(Field(sprite, "image")))
+                    _clickTargets.Add(sprite);
             foreach (var (name, index, effect, slot) in _effectReferences)
                 TargetEffect(Resolve(name, index), effect, slot);
             foreach (var (name, index, key) in _instanceReferences)

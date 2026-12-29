@@ -52,10 +52,15 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         private readonly Sprite[] _pool;
         private readonly PriorityQueue<byte, double>? _deaths;
         private readonly WallpaperParticle _config;
+        private readonly Vector3[] _attractionCenters;
         private readonly uint _seed;
         private readonly bool _dynamicRate;
         private long _lastBirth;
         private double _emissions;
+        private double _secondaryEmissions;
+        private float _windGain = 1;
+        private Vector2 _turbulenceGain = Vector2.One;
+        private float _primaryGain = 1, _secondaryGain = 1;
         private double _lastTime;
         private double _elapsed;
         private WallpaperParticleControls _controls;
@@ -70,11 +75,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
 
         internal int First { get; }
         internal bool Additive => _config.Additive;
-        internal bool Cursor => _config.Attraction is { Cursor: true };
+        internal bool Cursor => _config.UsesCursor;
 
         internal ParticleEmitter(WallpaperParticle config, int index, int first, bool dynamicRate)
         {
             First = first;
+            _attractionCenters = config.Attractions.Length == 0 ? [] : new Vector3[config.Attractions.Length];
             _seed = unchecked((uint)(index + 1) * 2654435761u);
             if (config.StationaryCount > 0)
             {
@@ -85,12 +91,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 _stationary = new StationarySprite[config.StationaryCount];
             }
             else _pool = new Sprite[config.Count];
-            _dynamicRate = dynamicRate;
+            _dynamicRate = dynamicRate || config.Spawn.Audio.Enabled || config.SecondaryFraction > 0;
             _originZ = (float)config.OriginZ;
             _scaleZ = (float)config.ScaleZ;
             _tilt = config.Tilt;
             _projectionScale = config.FocalScale;
-            if (_stationary == null && config.Parent < 0 && (dynamicRate || config.LimitOnePerFrame ||
+            if (_stationary == null && config.Parent < 0 && (_dynamicRate || config.LimitOnePerFrame ||
                 config.Count < config.Burst + Math.Ceiling(config.Rate * config.Controls.Count * config.Lifetime.Y)))
                 _deaths = new(config.Count);
             // Keep atlas metadata but release the original CPU pixel array after initialization.
@@ -106,6 +112,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             _lastTime = 0;
             _elapsed = 0;
             _emissions = 0;
+            _secondaryEmissions = 0;
             _deaths?.Clear();
         }
 
@@ -142,16 +149,17 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         private static Vector3 Sample(Vector3 min, Vector3 max, ref uint state) =>
             min + (max - min) * new Vector3(Unit(ref state), Unit(ref state), Unit(ref state));
 
-        private Sprite Create(long sequence, double birth)
+        private Sprite Create(long sequence, double birth, bool secondary = false)
         {
             var config = _config;
+            var spawn = secondary ? config.Secondary : config.Spawn;
             uint state = unchecked(_seed + (uint)sequence * 747796405u);
             float life = Range(config.Lifetime, MathF.Pow(Unit(ref state), config.LifetimeExponent));
             Vector3 offset;
-            if (config.Box)
+            if (spawn.Box)
             {
-                var direction = Sample(-Vector3.One, Vector3.One, ref state) * config.Directions;
-                var extent = Vector3.Abs(direction) * (config.MaxDistance - config.MinDistance) + config.MinDistance;
+                var direction = Sample(-Vector3.One, Vector3.One, ref state) * spawn.Directions;
+                var extent = Vector3.Abs(direction) * (spawn.MaxDistance - spawn.MinDistance) + spawn.MinDistance;
                 offset = new(MathF.CopySign(extent.X, direction.X), MathF.CopySign(extent.Y, direction.Y),
                     MathF.CopySign(extent.Z, direction.Z));
             }
@@ -161,29 +169,42 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 var (s, c) = MathF.SinCos(Unit(ref state) * MathF.Tau);
                 float axis = Unit(ref state) * 2 - 1;
                 float radial = MathF.Sqrt(1 - axis * axis);
-                offset = new Vector3(axis, radial * c, radial * s) * config.Directions * MathF.Cbrt(Unit(ref state));
+                offset = new Vector3(axis, radial * c, radial * s) * spawn.Directions * MathF.Cbrt(Unit(ref state));
                 float length = offset.Length();
                 if (length > 0)
-                    offset *= config.MinDistance / length + config.MaxDistance - config.MinDistance;
+                    offset *= spawn.MinDistance / length + spawn.MaxDistance - spawn.MinDistance;
             }
-            if (config.Sign.X != 0) offset.X = MathF.CopySign(offset.X, config.Sign.X);
-            if (config.Sign.Y != 0) offset.Y = MathF.CopySign(offset.Y, config.Sign.Y);
-            if (config.Sign.Z != 0) offset.Z = MathF.CopySign(offset.Z, config.Sign.Z);
-            Vector3 velocity = Sample(config.VelocityMin, config.VelocityMax, ref state);
-            if (config.RadialSpeed != Vector2.Zero && offset.LengthSquared() > 0)
-                velocity += Vector3.Normalize(offset) * Range(config.RadialSpeed, Unit(ref state));
+            if (spawn.Sign.X != 0) offset.X = MathF.CopySign(offset.X, spawn.Sign.X);
+            if (spawn.Sign.Y != 0) offset.Y = MathF.CopySign(offset.Y, spawn.Sign.Y);
+            if (spawn.Sign.Z != 0) offset.Z = MathF.CopySign(offset.Z, spawn.Sign.Z);
+            Vector3 velocity;
+            if (config.VelocityExponent == 1)
+                velocity = Sample(config.VelocityMin, config.VelocityMax, ref state);
+            else
+            {
+                float power = config.VelocityExponent;
+                var fraction = new Vector3(MathF.Pow(Unit(ref state), power), MathF.Pow(Unit(ref state), power),
+                    MathF.Pow(Unit(ref state), power));
+                velocity = config.VelocityMin + (config.VelocityMax - config.VelocityMin) * fraction;
+            }
+            if (spawn.RadialSpeed != Vector2.Zero && offset.LengthSquared() > 0)
+                velocity += Vector3.Normalize(offset) * Range(spawn.RadialSpeed, Unit(ref state));
             if (config.TurbulentVelocity is { } wind)
             {
                 float time = ((float)birth + Range(wind.Phase, Unit(ref state))) * wind.TimeScale;
                 var (sin, cos) = MathF.SinCos(ParticleNoise.Line(time) * MathF.PI * wind.Scale + wind.Offset);
-                velocity += new Vector3(-sin, cos, 0) * Range(wind.Speed, Unit(ref state));
+                var axis = config.WindAxis;
+                var forward = config.WindForward;
+                var direction = cos * forward + sin * Vector3.Cross(axis, forward) +
+                    (1 - cos) * Vector3.Dot(axis, forward) * axis;
+                velocity += direction * (Range(wind.Speed, Unit(ref state)) * _windGain);
             }
             // Sample all randomized channels, even when a color override is
             // active, so the remaining seed sequence stays reproducible.
             var particle = new Sprite
             {
                 Sequence = sequence, HistorySlot = -1, Birth = birth, Life = life,
-                SpawnPosition = config.Origin + offset, Position = config.Origin + offset, Velocity = velocity,
+                SpawnPosition = spawn.Origin + offset, Position = spawn.Origin + offset, Velocity = velocity,
                 Width = Math.Min(65536, Range(config.Size, MathF.Pow(Unit(ref state), config.SizeExponent)) * _controls.Size),
                 Alpha = Range(config.Alpha, Unit(ref state)) * _controls.Alpha,
                 Rotation = Range(config.Rotation, Unit(ref state)),
@@ -234,8 +255,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             }
             _active = retained;
             double rate = _config.Rate * rateMultiplier;
-            if (_parent != null) EmitChildren(now, rate);
-            else Emit(now, first, rate, cursor);
+            if (_parent != null) EmitChildren(now, rate * _primaryGain);
+            else if (_config.SecondaryFraction != 0) EmitPair(now, rate, cursor);
+            else Emit(now, first, rate * _primaryGain, cursor);
             if (_pendingEmission > 0) EmitRequested(now);
             for (int i = 0; i < _active; i++)
             {
@@ -261,6 +283,38 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 if (WorldSpace) PlaceInWorld(ref particle);
                 _deaths.Enqueue(0, now + particle.Life);
                 _pool[_active++] = particle;
+            }
+        }
+
+        private void EmitPair(double now, double rate, Vector3 cursor)
+        {
+            double dt = now - _lastTime;
+            double firstRate = rate * (1 - _config.SecondaryFraction) * _primaryGain;
+            double secondRate = rate * _config.SecondaryFraction * _secondaryGain;
+            double a = _emissions, b = _secondaryEmissions;
+            _emissions += firstRate * dt;
+            _secondaryEmissions += secondRate * dt;
+            long lastA = (long)_emissions, lastB = (long)_secondaryEmissions;
+            int limit = WallpaperScene.ParticleBirthLimit(_pool.Length);
+            long nextA = Math.Max((long)a, lastA - limit) + 1;
+            long nextB = Math.Max((long)b, lastB - limit) + 1;
+            // Merge births chronologically so a full shared pool rejects
+            // particles at their actual birth time regardless of frame rate.
+            while (limit-- > 0 && (nextA <= lastA || nextB <= lastB))
+            {
+                double ta = nextA <= lastA ? (nextA - a) / firstRate : double.PositiveInfinity;
+                double tb = nextB <= lastB ? (nextB - b) / secondRate : double.PositiveInfinity;
+                bool secondary = tb < ta;
+                double birth = Math.Min(now, _lastTime + Math.Min(ta, tb));
+                long sequence = secondary ? 2 * nextB++ - 1 : 2 * (nextA++ - 1);
+                while (_deaths!.TryPeek(out _, out double death) && death <= birth) _deaths.Dequeue();
+                if (_deaths.Count == _pool.Length) continue;
+                if (_active >= _pool.Length) break;
+                var sprite = Create(sequence, birth, secondary);
+                if (WorldSpace) PlaceInWorld(ref sprite);
+                _deaths.Enqueue(0, birth + sprite.Life);
+                if (now - birth < sprite.Life) _pool[_active++] = sprite;
+                else Expire(ref sprite, now, cursor);
             }
         }
 
@@ -324,7 +378,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             var p = _config;
             // Bounded substeps for pre-warm or discontinuities. Constant velocity needs only one step.
             double delta = to - from;
-            int steps = p.Turbulence == null && p.Attraction == null && p.Vortex == null && p.Gravity == Vector3.Zero &&
+            int steps = p.Turbulence.Length == 0 && p.Attractions.Length == 0 && p.Vortex == null && p.Gravity == Vector3.Zero &&
                 p.Drag == 0 && p.AngularDrag == 0 && p.AngularForce == 0 && p.TiltForce == default ? 1 :
                 Math.Clamp((int)Math.Ceiling(delta * 60 - 1e-7), 1, 240);
             float dt = (float)(delta / steps);
@@ -340,18 +394,19 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 sprite.Tilt += sprite.TiltSpeed * dt;
                 sprite.TiltSpeed *= 1 - Math.Min(.99999988f, p.AngularDrag * dt);
                 if (_vortex is { } vortex) ApplyVortex(ref sprite, vortex, dt);
-                if (p.Turbulence is { } field)
+                for (int j = 0; j < p.Turbulence.Length; j++)
                 {
+                    ref readonly var field = ref p.Turbulence[j];
                     float time = (float)(from + (i + 1) * dt);
                     var point = (sprite.Position + new Vector3(time * field.TimeScale +
                         Range(field.Phase, sprite.Random))) * field.Scale;
-                    sprite.Velocity += ParticleNoise.Field(point, field.Mask) * (Range(field.Speed, sprite.Random) * dt);
+                    sprite.Velocity += ParticleNoise.Field(point, field.Mask) *
+                        (Range(field.Speed, sprite.Random) * _turbulenceGain[j] * dt);
                 }
-                if (p.Attraction is { } attraction)
+                for (int j = 0; j < p.Attractions.Length; j++)
                 {
-                    Vector3 center = attraction.Origin + (attraction.Cursor ? cursor : Vector3.Zero);
-                    if (WorldSpace) center = Vector3.Transform(center, _model);
-                    var direction = center - sprite.Position;
+                    ref readonly var attraction = ref p.Attractions[j];
+                    var direction = _attractionCenters[j] - sprite.Position;
                     float distance = direction.Length();
                     if (distance > 0 && distance < attraction.Threshold)
                     {
@@ -402,7 +457,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
 
         internal int Write(ParticleInstance* buffer, in Layer layer, Vector3 cursor, double elapsed, double clipX, double clipY,
             double x, double y, double sin, double cos, double opacity, ref double budget,
-            in WallpaperParticleControls controls)
+            in WallpaperParticleControls controls, ReadOnlySpan<float> bands = default)
         {
             var p = _config;
             _controls = controls;
@@ -416,10 +471,33 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     : (_elapsed == 0 ? p.StartTime : _lastTime) + Math.Max(0, elapsed - _elapsed) * controls.Rate);
             _elapsed = elapsed;
             BindSpace(layer, x, y, sin, cos);
+            _primaryGain = p.Spawn.Audio.Gain(bands);
+            _secondaryGain = p.Secondary.Audio.Gain(bands);
+            if (p.TurbulentVelocity is { } wind) _windGain = wind.Audio.Gain(bands);
+            for (int j = 0; j < p.Turbulence.Length; j++) _turbulenceGain[j] = p.Turbulence[j].Audio.Gain(bands);
+            if (_vortex is { Audio.Enabled: true } vortex)
+            {
+                float gain = vortex.Audio.Gain(bands);
+                _vortex = vortex with { Speed = vortex.Speed * gain, SpeedDelta = vortex.SpeedDelta * gain };
+            }
+            if (_attractionCenters.Length != 0) BindAttractions(cursor);
             Advance(seconds, cursor, controls.Count);
             if (_config.Rope != null)
                 return WriteRope(buffer, seconds, clipX, clipY, opacity, ref budget);
             double aspect = (double)(layer.Atlas?.Height ?? layer.PixelHeight) / (layer.Atlas?.Width ?? layer.PixelWidth);
+            // Both renderers see the same pool and animation clock. Compact
+            // visible instances in renderer order into a single draw.
+            bool trail = p.TrailLength > 0 && (!p.SpriteAndTrail || p.TrailFirst);
+            int first = WriteSprites(buffer + First, layer, seconds, aspect, trail, clipX, clipY, opacity, ref budget);
+            if (!p.SpriteAndTrail) return first;
+            return first + WriteSprites(buffer + First + first, layer, seconds, aspect, !trail,
+                clipX, clipY, opacity, ref budget);
+        }
+
+        private int WriteSprites(ParticleInstance* buffer, in Layer layer, double seconds,
+            double aspect, bool trail, double clipX, double clipY, double opacity, ref double budget)
+        {
+            var p = _config;
             int visible = 0;
             Sprite point = default;
             point.Life = p.Lifetime.Y;
@@ -457,7 +535,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     var delta = PositionWave(wave, seconds - sprite.Birth, sprite.Random) - initial;
                     position += new Vector3(delta, delta.X) * wave.Mask * Range(wave.Scale, sprite.Random);
                 }
-                if (!ProjectSprite(sprite, position, size, aspect, clipX, -clipY, out var instance, ref budget)) continue;
+                if (!ProjectSprite(sprite, position, size, aspect, trail, clipX, -clipY, out var instance, ref budget)) continue;
                 Vector3 color = sprite.Color;
                 if (p.ColorChange is { } tint)
                     color *= Vector3.Lerp(tint.StartValue, tint.EndValue, Progress(tint.StartTime, tint.EndTime, fraction));
@@ -480,7 +558,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 instance.Color = new(color * _instanceColor, (float)p.Map);
                 instance.Current = current;
                 instance.Next = next;
-                buffer[First + visible++] = instance;
+                buffer[visible++] = instance;
             }
             return visible;
         }

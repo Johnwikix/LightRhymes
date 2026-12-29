@@ -11,6 +11,7 @@ namespace WinExSpectrumTest.Service;
 // Encoded 保留 PNG/JPEG，解码后使用预乘 BGRA8，单页遮罩可直接保留 R8 或 RG88。
 internal sealed record WallpaperPixels(int Width, int Height, byte[] Data, bool Encoded)
 {
+    internal WallpaperMediaSlot Media { get; init; }
     internal int X { get; init; }
     internal int Y { get; init; }
     internal int StoredWidth { get; init; } = Width;

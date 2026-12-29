@@ -60,7 +60,15 @@ internal sealed partial record WallpaperScene
 
         private ShaderCompatibility InspectShader(WallpaperRenderStep step)
         {
-            if (step.DeclaredShader != null) return ShaderCompatibility.Variant;
+            // ResolvePrograms proves the original pair of stages against a
+            // canonical installed program. Reuse only that exact proof. A
+            // subsequent change of scope or of the active mask invalidates it.
+            if (step.DeclaredShader is { } declared)
+            {
+                var alias = (step.Scope, declared, ExplicitMask(step, step.Shader));
+                return _aliases.TryGetValue(alias, out var verified) && verified == step.Shader
+                    ? ShaderCompatibility.Installed : ShaderCompatibility.Incompatible;
+            }
             var key = (step.Scope, step.Shader);
             if (_shaderProfiles.TryGetValue(key, out var result)) return result;
             return _shaderProfiles[key] = CheckProgram(step, step.Shader, step.Scope);

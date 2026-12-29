@@ -237,7 +237,8 @@ internal sealed partial record WallpaperScene
                 (!spatial || scale.Z != 0 || CanMove("c2"));
 
             bool CanMove(string channel) => spatial
-                ? TryReadAnimation(field, channel, 0, 1, 0, opacity: false, allowPaused: true, checkMotion: true, out _)
+                ? TryReadAnimation(field, channel, 0, 1, 0, opacity: false, allowPaused: true,
+                    inspectOnly: true, out _, out var sample) && sample.Moves
                 : Field(animation, channel) is { ValueKind: JsonValueKind.Array } keys &&
                     keys.GetArrayLength() is >= 2 and <= 512;
         }
@@ -253,7 +254,7 @@ internal sealed partial record WallpaperScene
             var item = node.Instance;
             for (int depth = 0; depth < 32; depth++)
             {
-                var scale = Vector(item, "scale", 1);
+                var scale = LayerVector(item, WallpaperField.Scale, 1);
                 if (scale.X == 0 || scale.Y == 0)
                 {
                     if (!CanRestoreScale(item, scale, spatial: false)) return false;
@@ -273,6 +274,7 @@ internal sealed partial record WallpaperScene
         private void LinkPoses(List<WallpaperLayer> layers, List<WallpaperScript> programs,
             WallpaperMesh[] meshes, WallpaperLight[] lights)
         {
+            bool hasGroups = layers.Exists(static layer => layer.Source == WallpaperLayerSource.Group);
             var sources = new Dictionary<int, WallpaperScript[]>();
             foreach (var layer in layers)
             {
@@ -296,7 +298,7 @@ internal sealed partial record WallpaperScene
                 var property = Field(_scriptOwner, name);
                 var animation = Field(property, "animation");
                 bool paused = Enabled(Field(animation, "options"), "startpaused");
-                var curve = ReadAnimation(property, "c0", value, 1, 0, allowPaused: _sceneHasScripts);
+                var curve = ReadAnimation(property, "c0", value, 1, 0, allowPaused: true);
                 if (curve == null || !_sceneHasScripts) return new(curve, null);
                 var binding = Bind(property, WallpaperField.Material, curve, paused, name, new(value));
                 if (binding != null)
@@ -304,7 +306,7 @@ internal sealed partial record WallpaperScene
                     binding.ExternalLayerTrack = !binding.HasSource;
                     programs.Add(binding);
                 }
-                return new(paused ? null : curve, binding);
+                return new(curve, binding);
             }
             // Share the exact parent nodes, local tracks and script slots that
             // also place images. A model can be an image's parent or vice versa.
@@ -348,7 +350,7 @@ internal sealed partial record WallpaperScene
                     var region = new WallpaperScript.Region(0, 0, area.Width, area.Height, 0, area.Depth, layout,
                         Plane: area.Plane, Fullscreen: area.Fullscreen ? area.Scripts : null);
                     foreach (var binding in area.Scripts)
-                        if (binding.Hover || binding.Cursor || binding.ReceivesButton) binding.HitRegion = region;
+                        if (binding.Hover || binding.Cursor || binding.ReceivesButton || binding.ClickTarget) binding.HitRegion = region;
                 }
             }
             for (int i = 0; i < layers.Count; i++)
@@ -377,6 +379,7 @@ internal sealed partial record WallpaperScene
                 // unavailable, keep the collapsed pose so it still suppresses
                 // submission instead of falling through to a flat rectangle.
                 if (!node.Dynamic && !node.CanTilt && !layer.ImageDepth.Enabled &&
+                    (!hasGroups || layer.Source != WallpaperLayerSource.Group && node.Parent == null) &&
                     _cameraTrack == null && _cameraRig == null && !_cameraShake.Enabled &&
                     !(layer.Lighting != null && node.Evaluate(null).Collapsed)) continue;
                 // Keep the layer identity used by the child-emitter expansion map.
@@ -443,8 +446,8 @@ internal sealed partial record WallpaperScene
                 WallpaperScript[] scripts)
             {
                 var origin = LayerOrigin(item);
-                var scale = Vector(item, "scale", 1);
-                var angles = Vector(item, "angles");
+                var scale = LayerVector(item, WallpaperField.Scale, 1);
+                var angles = LayerVector(item, WallpaperField.Angles);
                 // A bound script already owns the decoded keys. Reuse those keys
                 // for the initial local sample instead of charging them twice.
                 // Script angles use degrees. Local JSON angles use radians.

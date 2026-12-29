@@ -16,7 +16,10 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     private ID3D12PipelineState? _skinPipeline;
     private int _cornerCount;
     private double _skinPixelBudget;
-    private Vector4* _corners;
+    // Matches SkinVS. Offsets are in structured elements for both indexed
+    // triangles and authored four-corner image strips.
+    private readonly record struct SkinCorner(Vector4 PositionUv, float Opacity);
+    private SkinCorner* _corners;
     internal int RejectedSkinFrames { get; private set; }
     internal int OmittedSkinFilters { get; private set; }
     internal long AdditionalSkinSamples { get; private set; }
@@ -27,7 +30,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         internal readonly int Offset;
         private readonly Matrix3x2[] _inverseBind, _deform;
         private readonly Matrix4x4[] _pose;
-        private readonly Vector4[] _vertices;
+        private readonly SkinCorner[] _vertices;
+        private readonly float[]? _boneOpacity;
 
         internal SkinDraw(WallpaperSkin source, int offset)
         {
@@ -37,13 +41,15 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             _pose = new Matrix4x4[bones.Length];
             _inverseBind = new Matrix3x2[bones.Length];
             _deform = new Matrix3x2[bones.Length];
-            _vertices = new Vector4[source.Rig.Mesh!.Vertices.Length];
+            _vertices = new SkinCorner[source.Rig.Mesh!.Vertices.Length];
+            if (Array.Exists(source.Rig.Clips, static clip => clip.BoneOpacity != null))
+                _boneOpacity = new float[bones.Length];
             for (int i = 0; i < bones.Length; i++)
                 if (!Matrix3x2.Invert(bones[i].Model, out _inverseBind[i]))
                     throw new InvalidDataException("Invalid puppet bind transform.");
         }
 
-        internal bool Write(WallpaperScriptPlayer? scripts, double seconds, Vector4* destination,
+        internal bool Write(WallpaperScriptPlayer? scripts, double seconds, SkinCorner* destination,
             Vector4 rowX, Vector4 rowY, Vector4 rowW, int width, int height, double budget, out double projected)
         {
             projected = 0;
@@ -51,7 +57,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             var mesh = skin.Rig.Mesh!;
             for (int i = 0; i < _pose.Length; i++)
             {
-                skin.SampleBone(i, scripts, seconds, _pose);
+                skin.SampleBone(i, scripts, seconds, _pose, out float opacity);
+                if (_boneOpacity != null) _boneOpacity[i] = opacity;
                 _deform[i] = _inverseBind[i] * WallpaperSkin.Project(_pose[i]);
             }
             Vector2 normalized = new(1f / skin.Width, -1f / skin.Height);
@@ -66,7 +73,14 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 if (w.W > 0) t += Vector2.Transform(p, _deform[source.Bone3]) * w.W;
                 t *= normalized;
                 if (!(Math.Abs(t.X) <= 8 && Math.Abs(t.Y) <= 8)) return false;
-                _vertices[i] = new(t.X, t.Y, source.UV.X, source.UV.Y);
+                float opacity = 1;
+                if (_boneOpacity is { } alpha)
+                {
+                    var values = new Vector4(alpha[source.Bone0], alpha[source.Bone1],
+                        alpha[source.Bone2], alpha[source.Bone3]);
+                    opacity = Math.Clamp(Vector4.Dot(w, values), 0, 1);
+                }
+                _vertices[i] = new(new(t.X, t.Y, source.UV.X, source.UV.Y), opacity);
             }
             // Bound malformed overdraw. A valid mesh usually covers a fraction
             // of the source rectangle. Sum absolute areas to include folded faces.
@@ -75,9 +89,10 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             double dy = Math.Abs(rowX.Y) * width + Math.Abs(rowY.Y) * height;
             for (int i = 0; i < mesh.Indices.Length; i += 3)
             {
-                Vector4 a = _vertices[mesh.Indices[i]];
-                Vector4 b = _vertices[mesh.Indices[i + 1]];
-                Vector4 c = _vertices[mesh.Indices[i + 2]];
+                ref readonly var first = ref _vertices[mesh.Indices[i]];
+                ref readonly var second = ref _vertices[mesh.Indices[i + 1]];
+                ref readonly var third = ref _vertices[mesh.Indices[i + 2]];
+                Vector4 a = first.PositionUv, b = second.PositionUv, c = third.PositionUv;
                 if (rowW != Vector4.UnitZ)
                 {
                     Vector2 p = Project(a), q = Project(b), r = Project(c);
@@ -98,9 +113,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                         dy * (Math.Abs(b.Y - a.Y) + Math.Abs(c.Y - a.Y));
                 }
                 if (!(projected <= budget)) return false;
-                destination[i] = a;
-                destination[i + 1] = b;
-                destination[i + 2] = c;
+                destination[i] = first;
+                destination[i + 1] = second;
+                destination[i + 2] = third;
             }
             return true;
 
@@ -126,26 +141,48 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         if (_cornerCount == 0) return;
         _skinPipeline = CreatePipeline(device, Pipeline.Skin);
         _skinBuffer = device.CreateCommittedResource(new HeapProperties(HeapType.Upload), HeapFlags.None,
-            ResourceDescription.Buffer((ulong)(_cornerCount * sizeof(Vector4))), ResourceStates.GenericRead);
-        _corners = _skinBuffer.Map<Vector4>(0);
+            ResourceDescription.Buffer((ulong)(_cornerCount * sizeof(SkinCorner))), ResourceStates.GenericRead);
+        _corners = _skinBuffer.Map<SkinCorner>(0);
     }
 
     private bool PrepareSkinFrame(SkinDraw skin, ProjectedFilter? filter, Vector4 rowX, Vector4 rowY, Vector4 rowW,
-        ref Pass[] passes)
+        int width, int height, ref Pass[] passes, ref long frameReads, out bool recovered)
     {
+        recovered = false;
         // Check before the first command of the layer, including history writes.
         // A folded mesh can shade the same pixel many times. The viewport
         // reservation already pays for part of its weighted terminal cost.
         if (!skin.Write(_scripts, _seconds, _corners + skin.Offset, rowX, rowY, rowW,
-            _size.Width, _size.Height, _skinPixelBudget, out var pixels))
+            width, height, _skinPixelBudget, out var pixels))
         {
             RejectedSkinFrames++;
             return false;
         }
-        if (filter is { OverBudget: false })
+        long coverage = (long)Math.Ceiling(pixels);
+        if (passes.Length == 0 || filter is { NativeReplacement: true, OverBudget: true })
+        {
+            // A missing terminal has no reservation. Charge its entire
+            // deformed mesh in the active viewport (which may be a smaller
+            // group canvas), including every overlapping face. Do not clamp
+            // this sum to one screen or the undeformed image bounds.
+            recovered = _projectionLimit > 0 && filter is { OverBudget: true, Reserved: 0 } &&
+                TryAdjustProjection(filter, coverage, ref frameReads);
+            if (!recovered && passes.Length == 0) return false;
+        }
+        else if (filter is { NativeReplacement: true })
+        {
+            // Use the native effect on the same mesh if the enlarged
+            // silhouette would consume a later draw's reservation.
+            if (!TryAdjustProjection(filter, coverage, ref frameReads))
+            {
+                passes = filter.Fallback;
+                OmittedSkinFilters++;
+            }
+        }
+        else if (filter is { OverBudget: false })
         {
             double extra = Math.Max(0, Math.Ceiling(pixels * filter.Samples) - filter.Reserved);
-            if (extra <= TerminalSampleLimit - TerminalFilters.ProjectedPixels - AdditionalSkinSamples - _lightingSamples)
+            if (extra <= TerminalSampleLimit - TerminalFilters.ProjectedPixels - AdditionalSkinSamples - _lightingSamples - TextFilterSamples)
                 AdditionalSkinSamples += (long)extra;
             else if (filter.Fallback.Length > 0)
             {
@@ -166,7 +203,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     {
         // BeginCommands has retired the previous frame. A static layer owns one
         // exclusive slice and may submit exactly one final draw in this frame.
-        commands.SetGraphicsRootShaderResourceView(root, _skinBuffer!.GPUVirtualAddress + (ulong)(skin.Offset * sizeof(Vector4)));
+        commands.SetGraphicsRootShaderResourceView(root, _skinBuffer!.GPUVirtualAddress + (ulong)(skin.Offset * sizeof(SkinCorner)));
         commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
         commands.DrawInstanced((uint)skin.Source.Rig.Mesh!.Indices.Length, 1, 0, 0);
         commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleStrip);

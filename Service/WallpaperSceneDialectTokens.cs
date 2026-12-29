@@ -28,8 +28,10 @@ internal sealed partial class WallpaperDialectReader
     private readonly int _inputMask;
     private readonly HashSet<string>? _materialSwitches;
     private bool _vertex, _layerBound;
-    private bool _common, _blending, _blur, _perspective;
-    private int _blendMode;
+    private bool _common, _blending, _blur, _perspective, _composite;
+    private int _blendMode, _compositeMode, _mono;
+
+    private int _sampleSites;
     private int _at, _depth, _fuel = 16384;
 
     internal WallpaperDialectReader(string?[] textures, int inputMask, Func<string, bool> header,
@@ -115,7 +117,7 @@ internal sealed partial class WallpaperDialectReader
         {
             var declaration = code.Split([' ', '\t', ';'], StringSplitOptions.RemoveEmptyEntries);
             if (declaration is ["uniform", "sampler2D", var symbol] && TextureSlot(symbol, "", out int index) &&
-                (_inputMask & (1 << index)) == 0 && !(index == 1 && _layerBound) &&
+                (_inputMask & (1 << index)) == 0 && MediaInputs?[index] == null && !(index == 1 && _layerBound) &&
                 (_textures[index] ?? Label(meta, "default")) is { } source)
             {
                 string option = "TEX" + index + "FORMAT";
@@ -148,7 +150,7 @@ internal sealed partial class WallpaperDialectReader
         {
             var parts = code.Split([' ', '\t', ';'], StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length != 3 || parts[1] != "sampler2D" || !TextureSlot(parts[2], "", out int slot)) return;
-            value = (_inputMask & (1 << slot)) != 0 || _textures[slot] != null ||
+            value = (_inputMask & (1 << slot)) != 0 || MediaInputs?[slot] != null || _textures[slot] != null ||
                 slot == 1 && _layerBound ? 1 : 0;
             if (_options.TryGetValue(name, out int flag))
                 Require(flag is 0 or 1 && (flag == 0 || value == 1), "texture switch requires an input");
@@ -204,14 +206,16 @@ internal sealed partial class WallpaperDialectReader
         _at = 0;
         _tokens.Clear();
         _defines.Clear();
-        var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
-        var products = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        _macros.Clear();
+        _expansionFuel = 16384;
+        List<Token> row = [];
+        _sampleSites = 0;
         _integers.Clear();
         _defines.Add("HLSL", 1);
         _defines.Add("HLSL_SM40", 1);
         _integers.Add("HLSL");
         _integers.Add("HLSL_SM40");
-        _common = _blending = _blur = _perspective = false;
+        _common = _blending = _blur = _perspective = _composite = false;
         _meshHeader = false;
         Stack<Condition> frames = new();
         bool active = true;
@@ -231,7 +235,7 @@ internal sealed partial class WallpaperDialectReader
                     case "ifdef":
                     case "ifndef":
                         Require(frames.Count < 12, "preprocessor depth");
-                        bool truth = active && (parts[0] == "if" ? Test(arg) :
+                        bool truth = active && (parts[0] == "if" ? EquivalentDefinitions(lines, n, arg) || Test(arg) :
                             (parts[0] == "ifdef") == Defined(arg));
                         frames.Push(new(active, truth, false));
                         active = truth;
@@ -250,64 +254,61 @@ internal sealed partial class WallpaperDialectReader
                         active = frames.Pop().Outer;
                         break;
                     case "include" when active:
-                        Require(arg is "\"common.h\"" or "\"common_blending.h\"" or "\"common_blur.h\"" or
+                        Require(arg is "\"common.h\"" or "\"common_blending.h\"" or "\"common_blur.h\"" or "\"common_pbr.h\"" or
                             "\"common_perspective.h\"" or "\"common_composite.h\"" ||
                             arg == (_vertex ? "\"common_vertex.h\"" : "\"common_fragment.h\""),
                             "include is not a built-in");
                         Require(!_headers.Add(arg) || _header(arg[1..^1]), "include override or missing dependency");
-                        _common |= arg == "\"common.h\"";
-                        _meshHeader |= arg is "\"common_fragment.h\"" or "\"common_vertex.h\"";
-                        if (arg == "\"common_blending.h\"")
+                        _common |= arg is "\"common.h\"" or "\"common_composite.h\"";
+                        // The installed PBR header includes common.h. Neither
+                        // file is parsed as source. Active PBR calls still
+                        // require their own typed implementation.
+                        if (arg == "\"common_pbr.h\"")
                         {
-                            // The helper is specialized when its header is included.
-                            // A later macro or a call-site argument cannot change it.
-                            int mode = 0;
-                            if (_defines.TryGetValue("BLENDMODE", out float literal))
-                            {
-                                Require(_integers.Contains("BLENDMODE"), "blend mode definition");
-                                mode = (int)literal;
-                            }
-                            else if (!_options.TryGetValue("BLENDMODE", out mode))
-                                _defaults.TryGetValue("BLENDMODE", out mode);
+                            Require(!_headers.Add("\"common.h\"") || _header("common.h"), "common header override");
+                            _common = true;
+                        }
+                        _meshHeader |= arg is "\"common_fragment.h\"" or "\"common_vertex.h\"";
+                        if (arg == "\"common_composite.h\"")
+                        {
+                            Require(!_composite, "duplicate composite header");
+                            _compositeMode = HeaderSwitch("COMPOSITE");
+                            _mono = HeaderSwitch("COMPOSITEMONO");
+                            Require(_compositeMode is >= 0 and <= 3 && _mono is 0 or 1, "composite mode");
+                            _composite = true;
+                        }
+                        if (arg is "\"common_blending.h\"" or "\"common_composite.h\"")
+                        {
+                            int mode = HeaderSwitch("BLENDMODE");
                             Require(!_blending || _blendMode == mode, "conflicting blend headers");
                             _blendMode = mode;
                             _blending = true;
-                            _switches.Add("BLENDMODE");
                         }
                         _blur |= arg == "\"common_blur.h\"";
                         _perspective |= arg == "\"common_perspective.h\"";
                         break;
                     case "define" when active:
                         var def = arg.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-                        if (def.Length >= 2 && arg.AsSpan().IndexOfAny('*', '/') >= 0)
+                        // A single alias of an immutable integer combo has the
+                        // same stage-local value in expressions and conditions.
+                        // Never expand arbitrary text or follow another alias.
+                        if (def.Length == 2 && (_options.TryGetValue(def[1], out int value) ||
+                            _defaults.TryGetValue(def[1], out value)))
                         {
-                            // Products of numeric literals and trusted header
-                            // constants only. Preserve textual precedence at the
-                            // use site instead of evaluating an implicit group.
-                            Require(SwitchName(def[0]) && products.Count < 12 && !_options.ContainsKey(def[0]) &&
-                                !_defaults.ContainsKey(def[0]) && !_defines.ContainsKey(def[0]) &&
-                                !aliases.ContainsKey(def[0]) && !aliases.ContainsValue(def[0]) &&
-                                !products.ContainsKey(def[0]), "ambiguous product macro");
-                            products.Add(def[0], Product(arg.AsSpan(def[0].Length)));
+                            Require(value is >= -16777216 and <= 16777216, "combo alias range");
+                            _switches.Add(def[1]);
+                            def[1] = value.ToString(CultureInfo.InvariantCulture);
+                        }
+                        if (def.Length != 2 || !SwitchName(def[0]) ||
+                            !float.TryParse(def[1].EndsWith('f') ? def[1].AsSpan(0, def[1].Length - 1) : def[1].AsSpan(),
+                                NumberStyles.Float, CultureInfo.InvariantCulture, out var v))
+                        {
+                            DefineExpression(arg, n + 1);
                             break;
                         }
-                        // Only object-like, terminal aliases. Replace one lexical
-                        // token at a time, never expand text or nested macros.
-                        if (def.Length == 2 && SwitchName(def[0]) &&
-                            (def[0] == "fract" && def[1] == "frac" || IsSpectrumName(def[1])))
-                        {
-                            Require(aliases.Count < 12 && !products.ContainsKey(def[0]) &&
-                                !products.ContainsKey(def[1]) && !_options.ContainsKey(def[0]) &&
-                                !_defaults.ContainsKey(def[0]) && !_defines.ContainsKey(def[0]) &&
-                                !aliases.ContainsKey(def[1]) && !_defines.ContainsKey(def[1]) &&
-                                !aliases.ContainsValue(def[0]) && def[0] != def[1] &&
-                                aliases.TryAdd(def[0], def[1]), "ambiguous definition");
-                            break;
-                        }
-                        Require(def.Length == 2 && SwitchName(def[0]) && _defines.Count < 32 && !_options.ContainsKey(def[0]) &&
-                            !products.ContainsKey(def[0]) && !aliases.ContainsKey(def[0]) && !aliases.ContainsValue(def[0]) &&
-                            !_defaults.ContainsKey(def[0]) && float.TryParse(def[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var v)
-                            && Math.Abs(v) <= 1e10f && _defines.TryAdd(def[0], v), "only numeric definitions");
+                        Require(_defines.Count < 32 && !_options.ContainsKey(def[0]) && !_macros.ContainsKey(def[0]) &&
+                            !_defaults.ContainsKey(def[0]) && Math.Abs(v) <= 1e10f && _defines.TryAdd(def[0], v),
+                            "numeric definition");
                         // The expression parser uses the per-stage definition table.
                         // Never retroactively bind or shadow an earlier identifier.
                         foreach (var token in _tokens)
@@ -326,66 +327,61 @@ internal sealed partial class WallpaperDialectReader
                 continue;
             }
             if (!active) continue;
-            int i = 0;
-            while (i < line.Length)
-            {
-                int begin = i;
-                char ch = line[i++];
-                if (ch is ' ' or '\t') continue;
-                _at = _tokens.Count;
-                if (char.IsAsciiLetter(ch) || ch == '_')
-                    while (i < line.Length && (char.IsAsciiLetterOrDigit(line[i]) || line[i] == '_')) i++;
-                else if (char.IsAsciiDigit(ch) || ch == '.' && i < line.Length && char.IsAsciiDigit(line[i]))
-                {
-                    while (i < line.Length && char.IsAsciiDigit(line[i])) i++;
-                    if (ch != '.' && i < line.Length && line[i] == '.')
-                    {
-                        i++;
-                        while (i < line.Length && char.IsAsciiDigit(line[i])) i++;
-                    }
-                    if (i < line.Length && line[i] is 'e' or 'E')
-                    {
-                        i++;
-                        if (i < line.Length && line[i] is '-' or '+') i++;
-                        while (i < line.Length && char.IsAsciiDigit(line[i])) i++;
-                    }
-                    if (i < line.Length && line[i] == 'f') i++;
-                    Require(!AmbiguousInteger(line.AsSpan(begin, i - begin)), "ambiguous integer radix");
-                }
-                else if (i < line.Length && line[begin..(i + 1)] is "==" or "!=" or "<=" or ">=" or
-                    "+=" or "-=" or "*=" or "/=" or "&&" or "||" or "++" or "--") i++;
-                else Require("+-*/%<>=!(){}[];,.?:".Contains(ch), "unsupported character");
-                Require(i - begin <= 96 && _tokens.Count < 4096, "token budget");
-                string token = line[begin..i];
-                if (products.TryGetValue(token, out var expansion))
-                {
-                    Require(_tokens.Count + expansion.Length <= 4096, "expanded token budget");
-                    foreach (string term in expansion) _tokens.Add(new(term, n + 1, begin + 1));
-                }
-                else _tokens.Add(new(aliases.GetValueOrDefault(token, token), n + 1, begin + 1));
-            }
+            row.Clear();
+            _at = _tokens.Count;
+            Tokenize(line, n + 1, row, 4096);
+            Expand(row, 0);
         }
         Require(frames.Count == 0, "unterminated conditional");
         _tokens.Add(new("", lines.Length, 1));
         _at = 0;
+
+        // Built-ins specialize at the include site. A macro the expression
+        // lexer expands at use sites is not an absent (zero) header switch.
+        int HeaderSwitch(string name)
+        {
+            _switches.Add(name);
+            Require(!_macros.ContainsKey(name), "unsupported header switch expression");
+            if (!_defines.TryGetValue(name, out float literal))
+                return _options.TryGetValue(name, out int mode) ? mode : _defaults.GetValueOrDefault(name);
+            Require(_integers.Contains(name), "header switch definition");
+            return (int)literal;
+        }
     }
 
-    private string[] Product(ReadOnlySpan<char> source)
+    private void Tokenize(string line, int number, List<Token> target, int limit)
     {
-        List<string> terms = [];
-        while (true)
+        int i = 0;
+        while (i < line.Length)
         {
-            int next = source.IndexOfAny('*', '/');
-            var part = (next < 0 ? source : source[..next]).Trim();
-            Require(terms.Count < 9 && part.Length is > 0 and <= 32 &&
-                (_common && part is "M_PI" or "M_PI_HALF" or "M_PI_2" ||
-                 !AmbiguousInteger(part) && part[0] is not ('+' or '-') &&
-                 float.TryParse(part, NumberStyles.Float, CultureInfo.InvariantCulture, out float f) && Math.Abs(f) <= 1e10f),
-                 "unsupported product term");
-            terms.Add(part.ToString());
-            if (next < 0) return [.. terms];
-            terms.Add(source[next].ToString());
-            source = source[(next + 1)..];
+            int begin = i;
+            char ch = line[i++];
+            if (ch is ' ' or '\t') continue;
+            if (char.IsAsciiLetter(ch) || ch == '_')
+                while (i < line.Length && (char.IsAsciiLetterOrDigit(line[i]) || line[i] == '_')) i++;
+            else if (char.IsAsciiDigit(ch) || ch == '.' && i < line.Length && char.IsAsciiDigit(line[i]))
+            {
+                while (i < line.Length && char.IsAsciiDigit(line[i])) i++;
+                if (ch != '.' && i < line.Length && line[i] == '.')
+                {
+                    i++;
+                    while (i < line.Length && char.IsAsciiDigit(line[i])) i++;
+                }
+                if (i < line.Length && line[i] is 'e' or 'E')
+                {
+                    i++;
+                    if (i < line.Length && line[i] is '-' or '+') i++;
+                    while (i < line.Length && char.IsAsciiDigit(line[i])) i++;
+                }
+                if (i < line.Length && line[i] == 'f') i++;
+                Require(!AmbiguousInteger(line.AsSpan(begin, i - begin)), "ambiguous integer radix");
+            }
+            else if (i < line.Length && line[begin..(i + 1)] is "==" or "!=" or "<=" or ">=" or
+                "+=" or "-=" or "*=" or "/=" or "&&" or "||" or "++" or "--") i++;
+            else Require("+-*/%<>=!(){}[];,.?:".Contains(ch), "unsupported character");
+            Require(i - begin <= 96 && target.Count < limit, "token budget");
+            string token = line[begin..i];
+            target.Add(new(token, number, begin + 1));
         }
     }
 
@@ -397,7 +393,7 @@ internal sealed partial class WallpaperDialectReader
 
     private static bool SwitchName(string name)
     {
-        if (name.Length is 0 or > 96 || name is "HLSL" or "HLSL_SM40" or "HLSL_SM30" ||
+        if (name.Length is 0 or > 96 || name is "HLSL" or "HLSL_SM40" or "HLSL_SM30" or "GLSL" ||
             char.IsAsciiDigit(name[0])) return false;
         foreach (char c in name)
             if (c != '_' && !char.IsAsciiLetterOrDigit(c)) return false;
@@ -406,13 +402,13 @@ internal sealed partial class WallpaperDialectReader
 
     // The HLSL preprocessor distinguishes a missing definition from an
     // explicit zero. Do not silently choose a path for unknown host switches.
-    private bool KnownAbsent(string name) => name is "HLSL_SM30" or "VERTICAL" || _inactive.Contains(name) ||
+    private bool KnownAbsent(string name) => name is "HLSL_SM30" or "GLSL" or "VERTICAL" || _inactive.Contains(name) ||
         _materialSwitches is { Count: <= 64 } && _materialSwitches.Contains(name);
 
     private bool Defined(string name)
     {
         _switches.Add(name);
-        bool known = _options.ContainsKey(name) || _defaults.ContainsKey(name) || _defines.ContainsKey(name);
+        bool known = _options.ContainsKey(name) || _defaults.ContainsKey(name) || _defines.ContainsKey(name) || _macros.ContainsKey(name);
         Require(known || KnownAbsent(name), "unknown backend condition");
         return known;
     }
@@ -422,7 +418,15 @@ internal sealed partial class WallpaperDialectReader
         Require(depth < 10 && text.Length is > 0 and <= 256, "condition budget");
         foreach (string op in new[] { "||", "&&", "==", "!=", ">=", "<=", ">", "<" })
         {
-            int i = text.IndexOf(op, StringComparison.Ordinal);
+            int level = 0, i = -1;
+            for (int pos = 0; pos < text.Length; pos++)
+            {
+                if (text[pos] == '(') level++;
+                if (text[pos] == ')') level--;
+                Require(level >= 0, "unbalanced condition");
+                if (level == 0 && text.AsSpan(pos).StartsWith(op, StringComparison.Ordinal)) { i = pos; break; }
+            }
+            Require(level == 0, "unbalanced condition");
             if (i < 0) continue;
             var l = text[..i].Trim();
             var r = text[(i + op.Length)..].Trim();
@@ -431,6 +435,7 @@ internal sealed partial class WallpaperDialectReader
             int a = Switch(l), b = Switch(r);
             return op switch { "==" => a == b, "!=" => a != b, ">=" => a >= b, "<=" => a <= b, ">" => a > b, _ => a < b };
         }
+        if (text.StartsWith('(') && text.EndsWith(')')) return Test(text[1..^1].Trim(), depth + 1);
         if (text.StartsWith('!')) return !Test(text[1..].Trim(), depth + 1);
         if (text.StartsWith("defined(", StringComparison.Ordinal) && text.EndsWith(')'))
             return Defined(text[8..^1].Trim());
@@ -439,6 +444,7 @@ internal sealed partial class WallpaperDialectReader
 
         int Switch(string s)
         {
+            if (s.StartsWith('(') && s.EndsWith(')')) s = s[1..^1].Trim();
             _switches.Add(s);
             Require(!AmbiguousInteger(s), "ambiguous integer radix");
             if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) ||

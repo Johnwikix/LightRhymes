@@ -101,6 +101,7 @@ namespace WinExSpectrumTest.Effects
             bool usesAudio = scene.NeedsScriptAudio;
             bool usesMedia = scene.NeedsScriptMedia;
             bool usesThumbnail = scene.NeedsScriptThumbnail;
+            bool usesMediaTexture = scene.NeedsMediaTexture;
             bool usesButton = scene.NeedsScriptInput;
             return Resolve(VideoEffectId) with
             {
@@ -113,7 +114,7 @@ namespace WinExSpectrumTest.Effects
                     var current = WallpaperBitmapDecoder.ConsumePrepared(ref prepared, path, token, properties);
                     if (current.EmbeddedVideo != null || current.NeedsScriptAudio != usesAudio ||
                         current.NeedsScriptMedia != usesMedia || current.NeedsScriptThumbnail != usesThumbnail ||
-                        current.NeedsScriptInput != usesButton)
+                        current.NeedsMediaTexture != usesMediaTexture || current.NeedsScriptInput != usesButton)
                         throw new NotSupportedException("Scene requirements changed. Reload the wallpaper.");
                     WallpaperBitmapDecoder.ActivateProperties(current, token);
                     return new WallpaperSceneGpuEffect(current, pointer, path, token, inputs);

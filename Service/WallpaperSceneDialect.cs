@@ -16,34 +16,15 @@ internal sealed record WallpaperDialect(WallpaperInstruction[] Instructions, Vec
     internal bool RepeatSource { get; init; }
     internal bool CanDrawBaseImage { get; init; }
     internal WallpaperPass? NativeFallback { get; init; }
+    internal bool ReplacesNativeKernel { get; init; }
+    internal bool HasNativeTerminalMask => ReplacesNativeKernel && TerminalMask && OpacityMask != null &&
+        (TextureMask & 8) == 0 && NativeFallback is { TerminalMask: true } native &&
+        ReferenceEquals(native.OpacityMask, OpacityMask);
     internal WallpaperMaterialBinding[] Bindings { get; init; } = [];
     internal WallpaperAudioBinding[] Audio { get; init; } = [];
     internal bool HasDynamicInputs => Bindings.Length != 0 || Audio.Length != 0;
 
-    // The publication already contains independent linear FFT bins. Downsample
-    // each channel separately without changing the host's mono/features path.
-    internal static void SampleAudio(ReadOnlySpan<float> source, Span<float> destination)
-    {
-        if (destination.IsEmpty) return;
-        int n = source.Length / destination.Length;
-        if (n == 0 || source.Length % destination.Length != 0)
-        {
-            destination.Clear();
-            return;
-        }
-        for (int i = 0; i < destination.Length; i++)
-            destination[i] = Group(source, i * n, n);
-    }
-
-    private static float Group(ReadOnlySpan<float> bands, int first, int count)
-    {
-        double total = 0;
-        for (int i = first; i < first + count; i++)
-            if (float.IsFinite(bands[i])) total += bands[i];
-        return (float)Math.Clamp(total / count, 0, 1);
-    }
-
-    // Called by one renderer while holding its frame's audio lease. Neither
+    // Called by one renderer with its prepared scene spectrum. Neither
     // shared defaults nor another renderer's upload buffer are mutated.
     internal void UpdateConstants(Span<Vector4> constants, double seconds, WallpaperScriptPlayer? player,
         ReadOnlySpan<float> left, ReadOnlySpan<float> right)
@@ -52,10 +33,15 @@ internal sealed record WallpaperDialect(WallpaperInstruction[] Instructions, Vec
         foreach (var binding in Bindings)
         {
             Vector4 value = Constants[binding.Slot];
+            // The local script machine advances scalar timelines only.
+            // Until a vector result arrives (or if its worker stops), the
+            // initial register is not an animated value. Sample each authored
+            // lane on the scene clock and leave unkeyed lanes untouched.
             if (binding.Script is { Index: >= 0 } script && player != null &&
+                (binding.Tracks == null || binding.Width == 1 || player.HasResult(script)) &&
                 player[script].TryVector4(binding.Width, out var live))
                 value = live;
-            else if (binding.Script == null && binding.Tracks is { } tracks)
+            else if (binding.Tracks is { } tracks)
                 for (int i = 0; i < binding.Width; i++)
                     if (tracks[i] is { } track) value[i] = (float)track.Sample(seconds);
             for (int i = 0; i < binding.Width; i++)
@@ -69,7 +55,7 @@ internal sealed record WallpaperDialect(WallpaperInstruction[] Instructions, Vec
             Vector4 value = default;
             if (count > 0 && channel.Length % input.Resolution == 0)
                 for (int i = 0; i < 4; i++)
-                    value[(i - input.FirstLane) & 3] = Group(channel, (input.Start + i) * count, count);
+                    value[(i - input.FirstLane) & 3] = WallpaperSceneSpectrum.Peak(channel, (input.Start + i) * count, count);
             constants[input.Slot] = value;
         }
     }
@@ -81,6 +67,7 @@ internal sealed partial record WallpaperScene
     {
         get
         {
+            if (NeedsParticleAudio) return true;
             foreach (var mesh in Meshes)
                 foreach (var part in mesh.Parts)
                     if (part.Material.Program is { Bindings.Audio.Length: > 0 }) return true;

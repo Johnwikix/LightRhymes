@@ -8,6 +8,10 @@ namespace WinExSpectrumTest.Service;
 
 internal sealed partial record WallpaperScene
 {
+    internal bool NeedsParticleAudio =>
+        Array.Exists(Layers, static layer => layer.Particle?.NeedsAudio == true) ||
+        DynamicPlan is { } plan && Array.Exists(plan.Templates, static item => item.Particle?.NeedsAudio == true);
+
     private sealed partial class Loader
     {
         // Small bursts finish first, then larger ones split the unclaimed
@@ -57,18 +61,9 @@ internal sealed partial record WallpaperScene
             using var file = assets.ReadJson(path) ?? throw new InvalidDataException();
             var root = file.RootElement;
             var emitter = Field(root, "emitter");
-            if (emitter.ValueKind != JsonValueKind.Array || emitter.GetArrayLength() != 1)
+            if (emitter.ValueKind != JsonValueKind.Array || emitter.GetArrayLength() is < 1 or > 2)
                 throw new NotSupportedException();
             var source = emitter[0];
-            bool box = Text(source, "name") switch
-            {
-                "boxrandom" => true,
-                "sphererandom" => false,
-                _ => throw new NotSupportedException()
-            };
-            if (Scalar(source, "controlpoint", 0) != 0 ||
-                Scalar(source, "delay", 0) != 0 || Scalar(source, "cone", 0) != 0)
-                throw new NotSupportedException();
             bool triggered = child != null && child.Trigger != ParticleTrigger.Static;
             float rate = Scalar(source, "rate", 10, 0, 100_000);
             float instantaneous = Scalar(source, "instantaneous", 0, 0, 100_000);
@@ -77,6 +72,20 @@ internal sealed partial record WallpaperScene
             // Duration stops the rate stream, never expires the initial burst.
             bool singleBurst = rate == 0 && instantaneous > 0 && !triggered;
             float duration = Scalar(source, "duration", 0, 0, singleBurst ? 86_400 : 600);
+            float secondaryRate = 0;
+            if (emitter.GetArrayLength() == 2)
+            {
+                // Independent continuous streams share the particle pool.
+                // Bursts, event groups and ropes require different scheduling.
+                var second = emitter[1];
+                if (triggered || duration != 0 || instantaneous != 0 || rate == 0 ||
+                    Scalar(source, "flags", 0) != 0 || Scalar(second, "flags", 0) != 0 ||
+                    Scalar(second, "duration", 0) != 0 || Scalar(second, "instantaneous", 0) != 0)
+                    throw new NotSupportedException();
+                secondaryRate = Scalar(second, "rate", 10, .0001f, 100_000);
+                rate += secondaryRate;
+                if (rate > 100_000) throw new NotSupportedException();
+            }
 
             var overrides = Field(item, "instanceoverride");
             if (!Empty(overrides))
@@ -85,7 +94,9 @@ internal sealed partial record WallpaperScene
                 foreach (var field in overrides.EnumerateObject())
                 {
                     if (field.Name is not ("id" or "size" or "count" or "lifetime" or "speed" or "rate" or
-                        "alpha" or "colorn" or "color" or "brightness"))
+                        "alpha" or "colorn" or "color" or "brightness") &&
+                        !(field.Name is [.., >= '0' and <= '7'] && field.Name.Length == 13 &&
+                            field.Name.StartsWith("controlpoint", StringComparison.Ordinal)))
                         _limitations |= WallpaperSceneLimitations.UnsupportedObject;
                     if (field.Name is not ("alpha" or "rate") && !Empty(Field(field.Value, "script")))
                         _limitations |= WallpaperSceneLimitations.Script;
@@ -108,9 +119,21 @@ internal sealed partial record WallpaperScene
             JsonElement renderer = default;
             if (!Empty(renderers))
             {
-                if (renderers.ValueKind != JsonValueKind.Array || renderers.GetArrayLength() > 1)
+                if (renderers.ValueKind != JsonValueKind.Array || renderers.GetArrayLength() > 2)
                     throw new NotSupportedException();
                 if (renderers.GetArrayLength() == 1) renderer = renderers[0];
+                if (renderers.GetArrayLength() == 2)
+                {
+                    int trail = Text(renderers[0], "name") == "spritetrail" ? 0 : 1;
+                    renderer = renderers[trail];
+                    var sprite = renderers[1 - trail];
+                    if (Text(renderer, "name") != "spritetrail" || Text(sprite, "name") != "sprite" ||
+                        Text(sprite, "orientation") is not ("" or "screen") ||
+                        Text(renderer, "orientation") is not ("" or "screen") ||
+                        Scalar(renderer, "flags", 0) != 0 || Scalar(sprite, "flags", 0) != 0 ||
+                        Scalar(renderer, "length", .05f) <= 0)
+                        throw new NotSupportedException();
+                }
             }
             string kind = Text(renderer, "name");
             bool rope = kind is "rope" or "ropetrail";
@@ -134,15 +157,13 @@ internal sealed partial record WallpaperScene
             var controls = ParticleControls(overrides);
             if (count != MathF.Truncate(count)) throw new InvalidDataException();
             if (count < 1 || rate == 0 && instantaneous == 0 && !_queriesParticles) return null;
-            if (rope && (triggered || instantaneous != 0 || duration != 0))
+            if (rope && (triggered || instantaneous != 0 || duration != 0 || secondaryRate > 0))
                 throw new NotSupportedException();
             float speed = Multiplier(overrides, "speed");
             float lifetime = Multiplier(overrides, "lifetime");
             if (lifetime == 0 || controls.Size == 0 && !ParticleCanChange(item, "size")) return null;
             if (controls.Count == 0 && instantaneous == 0 && !dynamicRate && !_queriesParticles) return null;
             if (controls.Rate == 0 && !ParticleCanChange(item, "rate") && !_queriesParticles) return null;
-            if (Scalar(source, "audioprocessingmode", 0) != 0)
-                _limitations |= WallpaperSceneLimitations.UnsupportedObject;
             var material = ReadParticleMaterial(Text(root, "material"));
             if (material.Palette != null && (kind is not ("" or "sprite") || orientation != ParticleOrientation.Screen))
                 throw new NotSupportedException();
@@ -176,20 +197,15 @@ internal sealed partial record WallpaperScene
                 SequenceMultiplier = Scalar(root, "sequencemultiplier", 1, 0, 100),
                 TrailLength = kind == "spritetrail" ? Scalar(renderer, "length", .05f, 0, 100) : 0,
                 TrailMaxLength = kind == "spritetrail" ? Scalar(renderer, "maxlength", 10, 0, 1000) : 0,
-                Box = box,
-                Origin = ParticleVector(source, "origin"),
-                // Sphere defaults to a flattened volume in both scene types.
-                // Only the box enables the depth axis in a 3D project by default.
-                Directions = ParticleVector(source, "directions", box && _cameraTrack != null ? Vector3.One : new(1, 1, 0)),
-                Sign = ParticleVector(source, "sign"),
-                MinDistance = box ? ParticleVector(source, "distancemin") : new(Scalar(source, "distancemin", 0, 0)),
-                MaxDistance = box ? ParticleVector(source, "distancemax", _cameraTrack == null ? new(256, 256, 0) : Vector3.One)
-                    : new(Scalar(source, "distancemax", _cameraTrack == null ? 256 : 1, 0)),
-                RadialSpeed = Pair(source, "speedmin", "speedmax", 0, 0) * speed
+                SpriteAndTrail = !Empty(renderers) && renderers.GetArrayLength() == 2,
+                TrailFirst = kind == "spritetrail" && Text(renderers[0], "name") == "spritetrail",
+                Spawn = SpawnSource(source, speed),
+                Secondary = secondaryRate > 0 ? SpawnSource(emitter[1], speed) : default,
+                SecondaryFraction = secondaryRate > 0 ? secondaryRate / (double)rate : 0
             };
             particle = ReadInitializers(root, particle, lifetime, speed);
             if (particle.Size.Y * controls.Size > 65536) throw new InvalidDataException();
-            particle = ReadOperators(root, particle);
+            particle = ReadOperators(root, particle, overrides);
             // Long runs are safe only when no force integration or dependent
             // emission needs replay. Retain legacy fixed-pool spawner presets.
             if (particle.Lifetime.Y > 600)
@@ -208,6 +224,28 @@ internal sealed partial record WallpaperScene
                 throw new NotSupportedException();
             ReadChildLinks(path, Field(root, "children"));
             return particle;
+        }
+
+        private ParticleSpawn SpawnSource(JsonElement source, float speed)
+        {
+            bool box = Text(source, "name") switch
+            {
+                "boxrandom" => true,
+                "sphererandom" => false,
+                _ => throw new NotSupportedException()
+            };
+            if (Scalar(source, "controlpoint", 0) != 0 ||
+                Scalar(source, "delay", 0) != 0 || Scalar(source, "cone", 0) != 0)
+                throw new NotSupportedException();
+            // Sphere defaults to a flattened volume in both scene types.
+            // Only the box enables the depth axis in a 3D project by default.
+            return new(box, ParticleVector(source, "origin"),
+                ParticleVector(source, "directions", box && _cameraTrack != null ? Vector3.One : new(1, 1, 0)),
+                ParticleVector(source, "sign"),
+                box ? ParticleVector(source, "distancemin") : new(Scalar(source, "distancemin", 0, 0)),
+                box ? ParticleVector(source, "distancemax", _cameraTrack == null ? new(256, 256, 0) : Vector3.One)
+                    : new(Scalar(source, "distancemax", _cameraTrack == null ? 256 : 1, 0)),
+                Pair(source, "speedmin", "speedmax", 0, 0) * speed, ReadParticleAudio(source));
         }
 
         private static bool HasChildren(JsonElement root)

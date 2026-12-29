@@ -153,8 +153,13 @@ internal sealed partial record WallpaperScene
                         draws++;
                         drawn += 6;
                     }
+                    bool castShadow = Enabled(node.Instance, "castshadow");
+                    if (castShadow && parts.Exists(static part => !part.Material.ShadowCaster))
+                        Report(node, WallpaperSceneLimitations.Material,
+                            "Only rigid generic4/chroma4 non-additive parts can cast shadows.");
                     meshes.Add(new(node.Id, node.Index, world, data.Geometry, [.. parts])
                     {
+                        CastShadow = castShadow,
                         OcclusionTestScale = occlusion,
                         InitiallyCollapsed = collapsed,
                         Reflected = Enabled(node.Instance, "reflected"),
@@ -207,12 +212,17 @@ internal sealed partial record WallpaperScene
                 _ => throw new NotSupportedException()
             };
             var item = node.Instance;
-            if (Enabled(item, "castshadow") || Number(Field(item, "density")) > 0)
-                Report(node, WallpaperSceneLimitations.Material, "Shadow or volume lighting unavailable.");
+            bool castShadow = Enabled(item, "castshadow");
+            if (castShadow && name is "point" or "ltube")
+                Report(node, WallpaperSceneLimitations.Material, "Legacy point and tube lights have no shadow projection.");
+            if (Number(Field(item, "density")) > 0)
+                Report(node, WallpaperSceneLimitations.Material, "Volume lighting unavailable.");
             float Param(string key, double fallback, double max) =>
                 (float)Math.Clamp(Number(Field(item, key), fallback), 0, max);
-            float outer = Param("outercone", 90, 179.9);
-            float inner = Param("innercone", 60, outer);
+            float outer = Param("outercone", WallpaperLight.DefaultOuterCone, 179.9);
+            float inner = Param("innercone", WallpaperLight.DefaultInnerCone, outer);
+            if (castShadow && kind == WallpaperLightKind.Spot && outer is <= 0 or >= 90)
+                Report(node, WallpaperSceneLimitations.Material, "Spot shadow requires an outer half-angle between 0 and 90 degrees.");
             var end = kind == WallpaperLightKind.Tube ? Vector(item, "controlpoint") : default;
             // The editor exposes both cone half-angles directly in degrees.
             var axis = Vector3.TransformNormal(-Vector3.UnitZ, world);
@@ -221,6 +231,11 @@ internal sealed partial record WallpaperScene
                 MathF.Cos(inner * MathF.PI / 180), MathF.Cos(outer * MathF.PI / 180), Param("exponent", 1, 128))
             {
                 Order = node.Index,
+                CastShadow = castShadow,
+                SourceSize = name == "lpoint" ? Param("lightsourcesize", 0, 1e7) : 0,
+                Cascades = kind == WallpaperLightKind.Directional
+                    ? new(Param("cascadedistance0", 3, 1e7), Param("cascadedistance1", 10, 1e7),
+                        Param("cascadedistance2", 100, 1e7)) : default,
                 LegacyPoint = name == "point",
                 World = world,
                 TubeEnd = Vector3.Clamp(new((float)end.X, (float)end.Y, (float)end.Z), new(-1e7f), new(1e7f))

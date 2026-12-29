@@ -78,7 +78,7 @@ internal sealed partial record WallpaperScene
                 (Source(code, light.A) || Source(code, light.B)))) return false;
             int reads = 0;
             foreach (var op in code)
-                if (op is { Op: Op.Sample, Index: 0 } && ++reads > 1) return false;
+                if (op.Op == Op.LinearGather || op is { Op: Op.Sample, Index: 0 } && ++reads > 1) return false;
             return true;
         }
 
@@ -88,7 +88,8 @@ internal sealed partial record WallpaperScene
             var step = effect.Graph!.Steps[0];
             if (Animated(step.Material) ||
                 TryDialect(effect, step, imageMaterial: true, imageQuad: true) is not { } shader ||
-                !hasBackdrop && Array.Exists(shader.Instructions, static op => op is { Op: WallpaperOpcode.Sample, Index: 0 }))
+                !hasBackdrop && Array.Exists(shader.Instructions, static op =>
+                    op.Op == WallpaperOpcode.LinearGather || op is { Op: WallpaperOpcode.Sample, Index: 0 }))
                 return null;
             shader = shader with { Graph = effect.Graph };
             if (!ReservePass(shader, 0, width, height, capture: true))

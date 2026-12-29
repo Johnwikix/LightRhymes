@@ -1037,13 +1037,16 @@ CPU 工作 {3:F2} ms | Present {4:F2} ms | GPU 等待 {5:F2} ms
   <data name="VideoBrowse.Content" xml:space="preserve"><value>选择文件</value></data>
   <data name="VideoLibrary.Header" xml:space="preserve"><value>Wallpaper Engine 创意工坊</value></data>
   <data name="VideoRescan.Content" xml:space="preserve"><value>重新扫描</value></data>
-  <data name="VideoCompatibility.Text" xml:space="preserve"><value>仅列出 Video 和 Scene，均静音。不会运行网页或应用。Scene 实验支持二维图层、三维模型、视频纹理和 SceneScript。部分材质、动画或脚本可能缺失或与原作不同。活动场景按需读取媒体信息和音频频谱。只有解锁的小组件接收点击。</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>仅列出 Video 和 Scene，默认静音。不会运行网页或应用。Scene 实验支持二维图层、三维模型、视频纹理和 SceneScript。部分材质、动画或脚本可能缺失或与原作不同。活动场景按需读取媒体信息和音频频谱。只有解锁的小组件接收点击。</value></data>
   <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>搜索标题或工坊 ID</value></data>
   <data name="VideoAll.Content" xml:space="preserve"><value>全部类型</value></data>
   <data name="VideoOnly.Content" xml:space="preserve"><value>仅视频</value></data>
   <data name="VideoScenes.Content" xml:space="preserve"><value>仅场景</value></data>
   <data name="VideoUnsupported.Content" xml:space="preserve"><value>不可用</value></data>
-  <data name="VideoPlayback.Header" xml:space="preserve"><value>画面显示</value></data>
+  <data name="VideoPlayback.Header" xml:space="preserve"><value>播放设置</value></data>
+  <data name="SceneSound.Header" xml:space="preserve"><value>播放场景声音</value></data>
+  <data name="SceneSound.Description" xml:space="preserve"><value>允许此窗口播放 Scene 项目中的独立音轨。视频仍保持静音。</value></data>
+  <data name="SceneSoundVolume.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>场景音量百分比</value></data>
   <data name="VideoFit.Header" xml:space="preserve"><value>显示完整画面</value></data>
   <data name="VideoFit.Description" xml:space="preserve"><value>开启后保留黑边，关闭时等比裁剪铺满窗口。</value></data>
   <data name="VideoScanning" xml:space="preserve"><value>正在查找 Steam 库和已下载的壁纸…</value></data>

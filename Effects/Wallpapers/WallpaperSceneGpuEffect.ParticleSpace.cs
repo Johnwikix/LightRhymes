@@ -15,6 +15,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         private Matrix4x4? _world;
         private WallpaperSceneCamera _view;
         private Vector3 _canvasOrigin;
+        private Vector3 _canvasCenter;
         private Vector3 _viewOffset;
         private bool _worldCamera;
         private bool _transformCanvas;
@@ -29,6 +30,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             _transformCanvas = transformCanvas && !_worldCamera;
             _view = _transformCanvas && _focalLength > 0 ? overrideCamera : camera;
             var origin = new Vector3(width * .5f, height * .5f, 0);
+            _canvasCenter = origin;
             _canvasOrigin = _worldCamera ? origin : default;
             if (_transformCanvas)
                 _viewOffset = origin - _view.CameraPosition;
@@ -55,6 +57,29 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             _tilt = pose.Tilt;
             _world = pose.World;
             return true;
+        }
+
+        // Instance control points are in authored canvas space. Transform
+        // them once per frame, including when a scripted parent moves.
+        private void BindAttractions(Vector3 cursor)
+        {
+            for (int i = 0; i < _attractionCenters.Length; i++)
+            {
+                ref readonly var point = ref _config.Attractions[i];
+                Vector3 center = point.Origin;
+                if (point.WorldPoint is { } world)
+                {
+                    if (!_worldCamera) world -= _canvasCenter;
+                    center = WorldSpace ? world + Vector3.TransformNormal(center, _model) :
+                        Vector3.Transform(world, _inverse) + center;
+                }
+                else
+                {
+                    if (point.Cursor) center += cursor;
+                    if (WorldSpace) center = Vector3.Transform(center, _model);
+                }
+                _attractionCenters[i] = center;
+            }
         }
 
         private void BindSpace(in Layer layer, double x, double y, double sin, double cos)
@@ -84,7 +109,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     Center = Vector3.Transform(vortex.Center, model),
                     Axis = UnitOr(Vector3.TransformNormal(vortex.Axis, model), Vector3.UnitZ)
                 };
-            if (!WorldSpace && (p.TrailLength > 0 || _parent is { WorldSpace: true }) &&
+            if (!WorldSpace && (p.TrailLength > 0 || _parent is { WorldSpace: true } || p.Attractions.Length > 0) &&
                 !Matrix4x4.Invert(model, out _inverse))
                 _inverse = Matrix4x4.Identity;
             if (p.Rope != null) return;
@@ -164,7 +189,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             up = s * x + c * y;
         }
 
-        private bool ProjectSprite(in Sprite sprite, Vector3 position, double size, double aspect,
+        private bool ProjectSprite(in Sprite sprite, Vector3 position, double size, double aspect, bool trail,
             double clipX, double clipY, out ParticleInstance instance, ref double budget)
         {
             instance = default;
@@ -172,7 +197,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             var center = WorldSpace ? position : Vector3.Transform(position, _model);
             center += new Vector3(_cameraShift, 0);
             Vector3 right, up;
-            if (p.TrailLength > 0)
+            if (trail)
             {
                 float speed = sprite.Velocity.Length();
                 if (!(speed > 1e-6f)) return false;

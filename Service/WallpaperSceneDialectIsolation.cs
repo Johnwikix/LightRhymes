@@ -225,11 +225,17 @@ internal static partial class WallpaperDialectCompiler
             return Start(directory, executable, null, job, section, request, response, container.Sid);
         }
 
+        internal static SafeFileHandle StartFont(Container container, string directory, string executable,
+            SafeFileHandle job, SafeFileHandle section) =>
+            Start(directory, executable, null, job, section, sid: container.Sid);
+
         private static SafeFileHandle Start(string directory, string executable, SafeFileHandle? token,
             SafeFileHandle job, SafeFileHandle section, SafeFileHandle? request = null, SafeFileHandle? response = null, nint sid = 0)
         {
             bool interpreter = request != null && response != null;
-            int attributeCount = interpreter ? 4 : 2;
+            bool isolated = sid != 0;
+            if (!isolated && token == null) throw new NotSupportedException("Missing worker isolation.");
+            int attributeCount = isolated ? 4 : 2;
             nuint size = 0;
             InitializeProcThreadAttributeList(null, attributeCount, 0, &size);
             if (size is 0 or > 4096) throw new NotSupportedException();
@@ -243,7 +249,7 @@ internal static partial class WallpaperDialectCompiler
                 nint* handles = stackalloc nint[3] { handle, request?.DangerousGetHandle() ?? 0, response?.DangerousGetHandle() ?? 0 };
                 Require(UpdateProcThreadAttribute(list, 0, 0x20002, handles, interpreter ? 24u : 8u, 0, 0)); // HANDLE_LIST
                 Require(UpdateProcThreadAttribute(list, 0, 0x2000D, &jobHandle, 8, 0, 0)); // JOB_LIST
-                if (interpreter)
+                if (isolated)
                 {
                     nint* capabilities = stackalloc nint[3] { sid, 0, 0 };
                     Require(UpdateProcThreadAttribute(list, 0, 0x20009, capabilities, 24, 0, 0));
@@ -255,14 +261,15 @@ internal static partial class WallpaperDialectCompiler
                 const uint flags = 0x08000000 | 0x00080000 | 0x400; // NO_WINDOW | EXTENDED_STARTUPINFO | UNICODE_ENVIRONMENT
                 var command = (interpreter
                     ? FormattableString.Invariant($"WallpaperSceneWorker.exe {handle} {handles[1]} {handles[2]}\0")
-                    : "WallpaperShaderWorker.exe " + handle.ToString(CultureInfo.InvariantCulture) + "\0").ToCharArray();
+                    : (isolated ? "WallpaperFontWorker.exe " : "WallpaperShaderWorker.exe ") +
+                        handle.ToString(CultureInfo.InvariantCulture) + "\0").ToCharArray();
                 string system = Environment.SystemDirectory;
                 string environment = "PATH=" + system + "\0SystemRoot=" + System.IO.Path.GetDirectoryName(system) + "\0\0";
-                if (interpreter)
+                if (isolated)
                     environment = "LOCALAPPDATA=" + Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
                         + "\0TEMP=" + system + "\0TMP=" + system + "\0" + environment;
                 fixed (char* line = command, block = environment)
-                    Require(interpreter
+                    Require(isolated
                         ? CreateProcessW(executable, line, 0, 0, 1, flags, block, system, &startup, &info)
                         : CreateProcessAsUserW(token!, executable, line, 0, 0, 1, flags, block, directory, &startup, &info));
                 using var thread = Own(info.Thread);

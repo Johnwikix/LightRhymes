@@ -128,8 +128,9 @@ internal readonly record struct WallpaperScriptHints(string Code, WallpaperScrip
                 int end = _at;
                 while (end < text.Length && char.IsWhiteSpace(text[end])) end++;
                 if (end < text.Length && text[end] == ']' && value is "cursorLeftDown" or
-                    "cursorWorldPosition" or "registerAudioBuffers" or "timeOfDay" or
-                    "getLayer" or "getEffect" or "getMaterial" or "getTextureAnimation" or "getAnimation" or "animate")
+                    "cursorWorldPosition" or "cursorScreenPosition" or "registerAudioBuffers" or "timeOfDay" or
+                    "getLayer" or "getSprite" or "getLayerByID" or "getChildren" or "getEffect" or "getMaterial" or
+                    "getTextureAnimation" or "getAnimation" or "animate")
                 {
                     _at = end + 1;
                     Code[Code.Length - 1] = '.';
@@ -138,6 +139,8 @@ internal readonly record struct WallpaperScriptHints(string Code, WallpaperScrip
                 }
             }
             if (_export == 3) _exported = Callback(value);
+            if (After(".on(") && value is "click")
+                Inputs |= WallpaperScriptCapabilities.Button | WallpaperScriptCapabilities.Cursor;
             bool resource = value.Length <= 256 && (value.StartsWith("models/", StringComparison.OrdinalIgnoreCase) ||
                 value.StartsWith("particles/", StringComparison.OrdinalIgnoreCase)) &&
                 value.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
@@ -155,7 +158,7 @@ internal readonly record struct WallpaperScriptHints(string Code, WallpaperScrip
         }
 
         private bool AfterLiteralTarget() =>
-            After("getLayer('") || After("getEffect('") || After("setMaterialProperty('") ||
+            After("getLayer('") || After("getSprite('") || After("getLayerByID('") || After("getEffect('") || After("setMaterialProperty('") ||
             After("getAnimation('") || After("__workshopId='");
 
         private void Identifier(ReadOnlySpan<char> word)
@@ -163,7 +166,8 @@ internal readonly record struct WallpaperScriptHints(string Code, WallpaperScrip
             if (word is "animate" && After("engine.")) _animate = Code.Length;
             if (word is "Date" || word is "timeOfDay" && After("engine.")) Clock = true;
             if (word is "registerAudioBuffers" && After("engine.")) Inputs |= WallpaperScriptCapabilities.Audio;
-            if (word is "cursorWorldPosition" && After("input.")) Inputs |= WallpaperScriptCapabilities.Cursor;
+            if (word is "cursorWorldPosition" or "cursorScreenPosition" && After("input."))
+                Inputs |= WallpaperScriptCapabilities.Cursor;
             if (word is "cursorLeftDown" && After("input."))
                 Inputs |= WallpaperScriptCapabilities.Button | WallpaperScriptCapabilities.Cursor;
             if (_export == 3) _exported = Callback(word);

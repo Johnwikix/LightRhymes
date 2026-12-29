@@ -15,11 +15,6 @@ internal sealed partial class WallpaperDialectReader
     private readonly List<WallpaperAudioBinding> _audioBindings = [];
     private readonly Dictionary<Spectrum, int> _spectrumBases = [];
 
-    private static bool IsSpectrumName(string name) => name is
-        "g_AudioSpectrum16Left" or "g_AudioSpectrum16Right" or
-        "g_AudioSpectrum32Left" or "g_AudioSpectrum32Right" or
-        "g_AudioSpectrum64Left" or "g_AudioSpectrum64Right";
-
     private void AddSpectrum(string name, int extent)
     {
         Require(extent is 16 or 32 or 64 &&
@@ -65,7 +60,8 @@ internal sealed partial class WallpaperDialectReader
     {
         Eat("[");
         int source = -1;
-        if (_mesh && Peek is "int" or "CASTI")
+        bool cast = _mesh && Peek is "int" or "CASTI" || !_vertex && Peek == "int";
+        if (cast)
         {
             Take();
             Eat("(");
@@ -92,7 +88,14 @@ internal sealed partial class WallpaperDialectReader
                 _spectrumBases.Add(channel, start);
             }
             Op op = channel.Count switch { 16 => Op.Spectrum16, 32 => Op.Spectrum32, _ => Op.Spectrum64 };
-            return Emit(new(op, source, Index: start));
+            int sample = Emit(new(op, source, Index: start));
+            if (!cast || _mesh) return sample;
+            // The worker independently bounds every index before the load.
+            // Reject non-finite and out-of-channel casts as silence, instead
+            // of leaking the amplitude of band zero into an invalid lane.
+            int valid = Emit(new(Op.And, Emit(new(Op.Greater, source, Num(-1))),
+                Emit(new(Op.Less, source, Num(channel.Count)))));
+            return Emit(new(Op.Select, valid, sample, Num(0)));
         }
         int index = ConstantIndex();
         Eat("]");

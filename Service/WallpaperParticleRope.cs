@@ -11,7 +11,7 @@ internal sealed partial record WallpaperParticle
 }
 
 internal readonly record struct ParticleVortex(Vector3 Center, Vector3 Axis, float Inner, float InverseRange,
-    float Speed, float SpeedDelta, bool Planar);
+    float Speed, float SpeedDelta, bool Planar, ParticleAudio Audio);
 
 internal sealed record WallpaperRope(int Segments, int Subdivision, double Length)
 {
@@ -98,21 +98,22 @@ internal sealed partial record WallpaperScene
             return (int)value;
         }
 
-        private static ParticleVortex ReadVortex(JsonElement root, JsonElement item)
+        private ParticleVortex ReadVortex(JsonElement root, JsonElement item)
         {
             int index = RopeCount(item, "controlpoint", 0, 0, 7);
             var point = Point(Field(root, "controlpoint"), index);
             float flags = Scalar(item, "flags", 0);
-            if (flags is not (0 or 1) || Scalar(point, "flags", 0) != 0 || Scalar(item, "audioprocessingmode", 0) != 0)
+            if (flags is not (0 or 1) || Scalar(point, "flags", 0) != 0)
                 throw new NotSupportedException();
             var axis = ParticleVector(item, "axis", Vector3.UnitZ);
             axis = axis.LengthSquared() > 1e-12f ? Vector3.Normalize(axis) : Vector3.UnitZ;
-            float inner = Scalar(item, "distanceinner", float.NaN);
-            float outer = Scalar(item, "distanceouter", float.NaN);
-            float speed = Scalar(item, "speedinner", float.NaN);
-            float delta = Scalar(item, "speedouter", float.NaN) - speed;
+            bool world = _cameraTrack != null;
+            float inner = Scalar(item, "distanceinner", world ? 1 : 500);
+            float outer = Scalar(item, "distanceouter", world ? 2 : 650);
+            float speed = Scalar(item, "speedinner", world ? 1 : 2500);
+            float delta = Scalar(item, "speedouter", 0) - speed;
             return new(ParticleVector(point, "offset") + ParticleVector(item, "offset"), axis, inner,
-                outer == inner ? 0 : 1 / (outer - inner), speed, delta, flags == 1);
+                outer == inner ? 0 : 1 / (outer - inner), speed, delta, flags == 1, ReadParticleAudio(item));
         }
     }
 }

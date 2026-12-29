@@ -6,7 +6,12 @@ using System.Text.Json;
 
 namespace WinExSpectrumTest.Service;
 
-internal sealed record WallpaperSequence(WallpaperPass[] Operators) : WallpaperPass(null, 0);
+internal sealed record WallpaperSequence(WallpaperPass[] Operators) : WallpaperPass(null, 0)
+{
+    // A non-null amount marks a complete optional terminal sequence. Its
+    // final draw, plus this many local reads, require projection admission.
+    internal int? ProjectedReads { get; init; }
+}
 
 internal sealed record WallpaperCopy() : WallpaperPass(null, 0);
 internal sealed record WallpaperGlitterPrepare(double Speed, float Density) : WallpaperPass(null, Speed);
@@ -132,7 +137,7 @@ internal sealed partial record WallpaperScene
     private sealed partial class Loader
     {
         private WallpaperPass? ReadPass(WallpaperEffectIr effect, ref int operation, bool nativeOnly = false,
-            bool planOnly = false)
+            bool planOnly = false, bool deferSingleShader = false)
         {
             var graph = effect.Graph!;
             nativeOnly |= graph.History != null;
@@ -161,14 +166,18 @@ internal sealed partial record WallpaperScene
                 bool native = graph.Feedback.Length == 0 && Empty(Field(step.Material, "usershadervalues")) &&
                     SupportedRouting(graph, step) && SupportedInputs(step) &&
                     SupportedOptions(step.Override, step.Shader) && SupportedOptions(step.Material, step.Shader, step.Override);
-                bool dynamicTexture = UserTexture(step) != null;
+                bool mediaProgram = step.Shader is not ("effects/blend" or "effects/blendgradient") &&
+                    HasSystemTexture(UserTextures(step));
+                if (mediaProgram) native = false;
+                var textureBinding = mediaProgram ? null : UserTexture(step);
+                bool dynamicTexture = mediaProgram || textureBinding != null;
                 bool animated = dynamicTexture || Animated(step.Material) || Animated(step.Override);
-                if (dynamicTexture)
+                if (textureBinding?.Type == "user")
                     Report(effect, WallpaperSceneLimitations.Material,
                         "Dynamic texture unavailable. Using the declared static texture.", operation);
                 var compatibility = native ? InspectShader(step) : ShaderCompatibility.Incompatible;
                 nativeFallback &= native && compatibility != ShaderCompatibility.Incompatible;
-                if (dynamicTexture && step.LayerTexture == null && new EffectInputs(step).Texture(1) == null &&
+                if (textureBinding?.Type == "user" && step.LayerTexture == null && new EffectInputs(step).Texture(1) == null &&
                     (!native || compatibility == ShaderCompatibility.Incompatible))
                 {
                     Report(effect, WallpaperSceneLimitations.Material, "Dynamic texture requires a native binding.", operation);
@@ -197,8 +206,7 @@ internal sealed partial record WallpaperScene
                 }
                 if (prepared[step.Output - 1] == null && !native) return null;
                 if (prepared[step.Output - 1] == null && compatibility == ShaderCompatibility.Variant)
-                    Report(effect, WallpaperSceneLimitations.Material,
-                        "The installed and authored shader contracts could not be proven identical.", operation);
+                    RememberVariant(effect, step);
                 var translated = prepared[step.Output - 1] as WallpaperDialect;
                 CheckDynamicInputs(effect, step, step.Material, translated);
                 CheckDynamicInputs(effect, step, step.Override, translated);
@@ -228,7 +236,8 @@ internal sealed partial record WallpaperScene
                 ReleaseTextures(start);
                 return ReadPass(effect, ref operation, nativeOnly: true);
             }
-            if (!planOnly && !CompileOperators(effect, operators, ref operation))
+            bool defer = deferSingleShader && !nativeFallback && operators is [WallpaperDialect];
+            if (!planOnly && !defer && !CompileOperators(effect, operators, ref operation))
             {
                 if (!nativeFallback) return null;
                 ReleaseTextures(start);
@@ -243,6 +252,21 @@ internal sealed partial record WallpaperScene
 
         private bool CompileOperators(WallpaperEffectIr effect, WallpaperPass[] operators, ref int operation)
         {
+            // A single effect publishes all of its draws together. Don't
+            // spend an isolated compiler slot on the prefix of an impossible
+            // chain. Count only distinct instruction streams, as CompileDialect does.
+            if (operators.Length > 1)
+            {
+                int free = ProgramLimit - _dialectPrograms.Count - _litPrograms.Count;
+                for (int i = 0; i < operators.Length; i++)
+                {
+                    if (operators[i] is not WallpaperDialect shader || Known(shader.Instructions, i)) continue;
+                    if (--free >= 0) continue;
+                    operation = effect.Graph!.Steps[i].OperationIndex;
+                    Report(effect, WallpaperSceneLimitations.Budget, "Dialect program budget exceeded.", operation);
+                    return false;
+                }
+            }
             for (int i = 0; i < operators.Length; i++)
                 if (operators[i] is WallpaperDialect shader)
                 {
@@ -251,6 +275,16 @@ internal sealed partial record WallpaperScene
                     operators[i] = compiled;
                 }
             return true;
+
+            bool Known(WallpaperInstruction[] code, int before)
+            {
+                foreach (var previous in _dialectPrograms)
+                    if (previous.AsSpan().SequenceEqual(code)) return true;
+                for (int i = 0; i < before; i++)
+                    if (operators[i] is WallpaperDialect prior && prior.Instructions.AsSpan().SequenceEqual(code))
+                        return true;
+                return false;
+            }
         }
 
         private bool ValidLayout(WallpaperEffectIr effect, WallpaperPass[] operators, int operation)
@@ -333,7 +367,16 @@ internal sealed partial record WallpaperScene
             var values = new EffectInputs(step);
             bool gradient = step.Shader == "effects/blendgradient";
             bool routed = step.Inputs.Length == 2;
-            var image = routed ? null : step.LayerTexture ?? StaticMap(values.Texture(1) ?? "util/white");
+            var binding = UserTexture(step);
+            bool system = binding?.Type == "system";
+            var image = routed || system && binding!.Fallback == "util/white" ? null :
+                step.LayerTexture ?? StaticMap(values.Texture(1) ?? "util/white");
+            if (system)
+            {
+                if (MediaTexture(binding!, image) is { } overlay) image = overlay;
+                else Report(effect, WallpaperSceneLimitations.Material,
+                    "Media texture unavailable. Using the declared overlay.", step.OperationIndex);
+            }
             if (!routed && image is not { Atlas: null, Stream: null }) return null;
             double multiply = Math.Clamp(Param(values, "multiply", 1), 0, 1);
             var amount = BindScalar(effect, step, values.Constant("multiply"), WallpaperField.BlendMultiply, multiply);
@@ -342,7 +385,7 @@ internal sealed partial record WallpaperScene
                 values.Combo("BLENDMODE", gradient ? 0 : 2), values.Combo("WRITEALPHA") == 1,
                 Math.Clamp((float)Param(values, "gradientscale", .05), .0001f, 1))
             {
-                TextureBinding = UserTexture(step),
+                TextureBinding = binding,
                 MultiplyTrack = amount.Track,
                 MultiplyScript = amount.Script
             };
@@ -350,10 +393,7 @@ internal sealed partial record WallpaperScene
 
         private static WallpaperTextureBinding? UserTexture(WallpaperRenderStep step)
         {
-            var material = Field(step.Material, "usertextures");
-            var bindings = Field(step.Override, "usertextures");
-            if (Empty(bindings)) bindings = material;
-            else if (!Empty(material)) throw new NotSupportedException();
+            var bindings = UserTextures(step);
             if (Empty(bindings)) return null;
             // The static image in slot 1 belongs to the material, including
             // packaged blend variants. Never treat a user property or system

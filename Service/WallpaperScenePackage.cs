@@ -19,7 +19,8 @@ internal sealed partial class WallpaperScenePackage : IDisposable
     private int _metadataRemaining = 16 * MiB;
     private int _texturesRemaining = 256 * MiB;
     private bool _triedStream;
-    private (string Path, WallpaperPixels Pixels)? _stream;
+    private readonly Dictionary<string, WallpaperPixels> _streams = new(StringComparer.OrdinalIgnoreCase);
+    private WallpaperStreamPlan.Budget _streamBudget;
     internal bool BudgetExceeded { get; private set; }
     internal string ContainerVersion { get; private set; } = "loose";
     internal bool IsPackage => _package != null;
@@ -138,17 +139,17 @@ internal sealed partial class WallpaperScenePackage : IDisposable
         string path = Normalize(name);
         // A rejected layer releases its texture reservation. Keep its validated
         // seek plan local to this load so a later owner can reserve it again.
-        if (_stream is { } cached)
-            return path.Equals(cached.Path, StringComparison.OrdinalIgnoreCase) &&
-                (long)cached.Pixels.Width * cached.Pixels.Height <= remainingPixels ? cached.Pixels : null;
-        if (_triedStream || !_entries.TryGetValue(path, out var entry) || entry.Size < 8 * MiB) return null;
+        if (_streams.TryGetValue(path, out var cached))
+            return (long)cached.Width * cached.Height <= remainingPixels ? cached : null;
+        if (_triedStream || _streams.Count >= WallpaperStreamPlan.MaxStreams ||
+            !_entries.TryGetValue(path, out var entry) || entry.Size < 8 * MiB) return null;
         _package.Position = _dataStart + entry.Offset;
         // Charge even a malformed payload if validation has started. Different names in an
         // untrusted package may point to the same compressed bytes. A cheap miss is free.
         _triedStream = true;
-        var pixels = WallpaperStreamPlan.TryCreate(_package, entry.Size, remainingPixels, _cancellation);
-        if (pixels == null) _triedStream = false;
-        else _stream = (path, pixels);
+        var pixels = WallpaperStreamPlan.TryCreate(_package, entry.Size, remainingPixels, _cancellation, ref _streamBudget);
+        _triedStream = false;
+        if (pixels != null) _streams.Add(path, pixels);
         return pixels;
     }
 
@@ -190,7 +191,7 @@ internal sealed partial class WallpaperScenePackage : IDisposable
 
     public void Dispose()
     {
-        _stream = null;
+        _streams.Clear();
         _package?.Dispose();
     }
 }

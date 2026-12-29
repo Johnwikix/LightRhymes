@@ -978,13 +978,16 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoBrowse.Content" xml:space="preserve"><value>Выбрать файл</value></data>
   <data name="VideoLibrary.Header" xml:space="preserve"><value>Мастерская Wallpaper Engine</value></data>
   <data name="VideoRescan.Content" xml:space="preserve"><value>Найти заново</value></data>
-  <data name="VideoCompatibility.Text" xml:space="preserve"><value>В списке только Video и Scene, оба без звука. Веб-проекты и приложения не запускаются. В Scene экспериментально поддерживаются 2D-слои, 3D-модели, видеотекстуры и SceneScript. Некоторые материалы, анимации или скрипты могут отсутствовать или отличаться от оригинала. При необходимости активные сцены могут читать метаданные медиа и спектр звука. Щелчки получают только разблокированные виджеты.</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>В списке только Video и Scene, по умолчанию без звука. Веб-проекты и приложения не запускаются. В Scene экспериментально поддерживаются 2D-слои, 3D-модели, видеотекстуры и SceneScript. Некоторые материалы, анимации или скрипты могут отсутствовать или отличаться от оригинала. При необходимости активные сцены могут читать метаданные медиа и спектр звука. Щелчки получают только разблокированные виджеты.</value></data>
   <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>Название или ID в Мастерской</value></data>
   <data name="VideoAll.Content" xml:space="preserve"><value>Все типы</value></data>
   <data name="VideoOnly.Content" xml:space="preserve"><value>Видео</value></data>
   <data name="VideoScenes.Content" xml:space="preserve"><value>Сцены</value></data>
   <data name="VideoUnsupported.Content" xml:space="preserve"><value>Недоступные</value></data>
-  <data name="VideoPlayback.Header" xml:space="preserve"><value>Изображение</value></data>
+  <data name="VideoPlayback.Header" xml:space="preserve"><value>Воспроизведение</value></data>
+  <data name="SceneSound.Header" xml:space="preserve"><value>Воспроизводить звуки сцены</value></data>
+  <data name="SceneSound.Description" xml:space="preserve"><value>Разрешить этому окну воспроизводить отдельные звуковые дорожки проектов Scene. Видео останутся без звука.</value></data>
+  <data name="SceneSoundVolume.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Громкость сцены в процентах</value></data>
   <data name="VideoFit.Header" xml:space="preserve"><value>Показывать целиком</value></data>
   <data name="VideoFit.Description" xml:space="preserve"><value>При необходимости добавляются чёрные полосы. Отключите, чтобы обрезать изображение до размеров окна.</value></data>
   <data name="VideoScanning" xml:space="preserve"><value>Поиск библиотек Steam и загруженных обоев…</value></data>

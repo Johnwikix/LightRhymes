@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -16,6 +17,10 @@ internal sealed record WallpaperText(WallpaperScript? Script, WallpaperScript.Va
     // Uniform alpha commutes with glyph coverage. A mask or a filter would
     // need a separate rasterized text surface and its own texture coordinates.
     internal WallpaperOpacity? Opacity { get; init; }
+    internal WallpaperFont? Font { get; init; }
+    // Optional physical capacity. SourceWidth/Height remain the authored
+    // effect resolution for pixel radii, offsets and transparent padding.
+    internal (int Width, int Height)? RasterSize { get; init; }
 
     internal double OpacityFactor(WallpaperScriptPlayer? player, double seconds)
     {
@@ -36,18 +41,18 @@ internal sealed record WallpaperText(WallpaperScript? Script, WallpaperScript.Va
         var limits = Limits;
         if (WidthScript is { Index: >= 0 } width && player != null)
             limits = limits with { Width = (float)Math.Clamp(player[width].X, 0, 32768) };
-        return new(value, AlignX, AlignY, scale, AdvanceWidth * scale, limits);
+        return new(value, AlignX, AlignY, scale, AdvanceWidth * scale, limits, Font);
     }
 
-    internal static Vector4 Frame(char character, bool expanded)
+    internal static Vector4 Frame(char character, int rows)
     {
         int cell = character - ' ';
-        int rows = expanded ? Rows : AsciiRows;
         return new((float)(cell % Columns) / Columns, (float)(cell / Columns) / rows, 1f / Columns, 1f / rows);
     }
 
-    internal static Vector4 WideFrame(int slot) =>
-        new((float)(2 * slot % Columns) / Columns, (float)(AsciiRows + 2 * slot / Columns) / Rows, 2f / Columns, 1f / Rows);
+    internal static Vector4 WideFrame(int slot, int rows) =>
+        new((float)(2 * slot % Columns) / Columns, (float)(rows - Rows + AsciiRows + 2 * slot / Columns) / rows,
+            2f / Columns, 1f / rows);
 
     // Preserve the existing monospace advance for clocks. One wide cluster
     // occupies two cells, regardless of how many UTF-16 code units encode it.
@@ -62,9 +67,20 @@ internal sealed record WallpaperText(WallpaperScript? Script, WallpaperScript.Va
             cluster.Contains('\ufe0f') ? 2 : 1;
     }
 
-    internal static Vector2 Measure(ReadOnlySpan<char> text)
+    internal static float MeasureAdvance(ReadOnlySpan<char> cluster, WallpaperFont? font)
     {
-        int columns = 1, lines = 1, column = 0;
+        if (font != null)
+        {
+            float width = font.Lookup(cluster).Advance;
+            if (width > 0) return width;
+        }
+        return Advance(cluster);
+    }
+
+    internal static Vector2 Measure(ReadOnlySpan<char> text, WallpaperFont? font = null)
+    {
+        float columns = 0, column = 0;
+        int lines = 1;
         while (!text.IsEmpty)
         {
             int n = StringInfo.GetNextTextElementLength(text);
@@ -75,12 +91,12 @@ internal sealed record WallpaperText(WallpaperScript? Script, WallpaperScript.Va
             }
             else
             {
-                column += Advance(text[..n]);
+                column += MeasureAdvance(text[..n], font);
                 columns = Math.Max(columns, column);
             }
             text = text[n..];
         }
-        return new(columns, lines);
+        return new(columns > 0 ? columns : 1, lines);
     }
 }
 
@@ -110,15 +126,36 @@ internal sealed partial record WallpaperScene
         private WallpaperPixels? _glyphs;
         private bool _glyphsUnavailable;
         private int _textLayers;
+        private int _remainingTextLayout = GlyphLimit;
+        private List<WallpaperObjectIr>? _extraLabels;
+        private bool _admittingLabels;
         private float _cellWidth, _cellHeight;
+
+        private static int TextLayoutCost(in WallpaperScript.Value value) =>
+            Math.Max(WallpaperText.Columns, value.TextLength);
+
+        private static bool ScriptedLabel(JsonElement item)
+        {
+            foreach (var field in item.EnumerateObject())
+                if (Field(field.Value, "script").ValueKind == JsonValueKind.String) return true;
+            return false;
+        }
 
         private WallpaperLayer? ReadTextLayer(WallpaperObjectIr node, double canvasHeight)
         {
             var item = node.Instance;
             if (_glyphsUnavailable) return null;
-            if (_textLayers >= 64 || _glyphs == null && _remainingPixels < WallpaperGlyphs.PixelCount / 4)
+            if (_textLayers >= 64 && !_admittingLabels)
             {
-                _limitations |= WallpaperSceneLimitations.Budget;
+                // Preserve the original priority tier, including hidden labels
+                // which can become visible on the first script callback.
+                (_extraLabels ??= []).Add(node);
+                return null;
+            }
+            if (_remainingSources == 0 && (_glyphs == null || !_sharedSprites.Contains(_glyphs)) ||
+                _glyphs == null && _remainingPixels < WallpaperGlyphs.PixelCount / 4)
+            {
+                Report(node, WallpaperSceneLimitations.Budget, "Glyph atlas exceeds texture budget.", skipped: true);
                 return null;
             }
             var property = Field(item, "text");
@@ -130,6 +167,8 @@ internal sealed partial record WallpaperScene
             }
             _scriptOwner = item;
             var initial = WallpaperScript.InitialFor(property, WallpaperField.Text);
+            if (!initial.Valid && !scripted && WallpaperScript.TextPreview(Value(property)) is { } label)
+                initial = WallpaperScript.Value.Label(label);
             if (!initial.Valid)
             {
                 Report(node, WallpaperSceneLimitations.Font, "Invalid or oversized text preview.", skipped: !scripted);
@@ -145,6 +184,15 @@ internal sealed partial record WallpaperScene
                 _pendingLayers.Add(node);
                 return null;
             }
+            // Even an empty live label requires a layout and may wake up later.
+            // Keep the original 128 logical slots for long or initially hidden
+            // previews. Beyond that use only leftover layout work, charging at
+            // least one row per label (256 max). Live coverage is checked at draw.
+            if (_textLayers >= SourceLimit && TextLayoutCost(initial) > _remainingTextLayout)
+            {
+                Report(node, WallpaperSceneLimitations.Budget, "Text layout budget exceeded.", skipped: true);
+                return null;
+            }
             var bindings = BindLayer(item, false);
             var pose = ReadPose(item, out _, dynamicVisibility: Array.Exists(bindings, static b => b.Field == WallpaperField.Visible));
             if (!AdmitPose(node, pose)) return null;
@@ -153,46 +201,64 @@ internal sealed partial record WallpaperScene
             var size = Vector(item, "size");
             Span<char> sample = stackalloc char[initial.TextLength];
             initial.CopyCharacters(sample);
-            Vector2 units = WallpaperText.Measure(sample);
             if (GlyphAtlas() is not { } glyphs) return null;
+            var font = _fonts.GetValueOrDefault(WallpaperScript.TextPreview(Value(Field(item, "font"))) ?? "");
+            Vector2 units = WallpaperText.Measure(sample, font);
+            var cell = font?.Cell ?? new(_cellWidth, _cellHeight);
             var pointSize = Field(item, "pointsize");
             float points = (float)Math.Clamp(Number(pointSize, 32), 1, 512);
-            var fallback = WallpaperGlyphs.AdvancePerPoint(new(_cellWidth, _cellHeight)) * points;
+            var fallback = (font?.StepPerPoint ?? WallpaperGlyphs.AdvancePerPoint(cell)) * points;
+            var widthField = Field(item, "maxwidth");
+            bool limitWidth = Enabled(item, "limitwidth");
+            float widthLimit = limitWidth ? (float)Math.Clamp(Number(widthField), 0, 32768) : 0;
+            int rowLimit = Enabled(item, "limitrows") ? (int)Math.Clamp(Number(Field(item, "maxrows"), 16), 1, 256) : 256;
+            var limits = new WallpaperTextLimits(widthLimit, rowLimit, Enabled(item, "limituseellipsis"));
             double advance = size.X > 0 && !sample.IsEmpty ? size.X / units.X : fallback.X;
+            if (font != null && (widthLimit > 0 && units.X * fallback.X > widthLimit || units.Y > rowLimit))
+            {
+                // The saved box already contains the wrapped preview. Fitting
+                // the unbroken string to its width would collapse all rows.
+                advance = fallback.X;
+                var flow = new WallpaperTextFlow(initial, 0, 0, 1, advance, limits, font);
+                Span<WallpaperTextFlow.Element> elements = stackalloc WallpaperTextFlow.Element[sample.Length + 3];
+                Span<WallpaperTextFlow.Line> lines = stackalloc WallpaperTextFlow.Line[sample.Length + 1];
+                units.Y = flow.Arrange(sample, elements, lines, out _);
+            }
             double lineHeight = size.Y > 0 && !sample.IsEmpty ? size.Y / units.Y : fallback.Y;
             double w = advance * pose.ScaleX;
             double h = lineHeight * pose.ScaleY;
             if (!(Math.Abs(w == 0 ? advance : w) is > 0 and <= 8192 &&
                 Math.Abs(h == 0 ? lineHeight : h) is > 0 and <= 16384))
                 throw new NotSupportedException();
-            var color = Vector(item, "color", 1);
+            var color = LayerVector(item, WallpaperField.Color, 1);
             float brightness = (float)Math.Clamp(Number(Field(item, "brightness"), 1), 0, 100);
             float alignX = Text(item, "horizontalalign") switch { "left" => 0, "right" => 1, _ => .5f };
             float alignY = Text(item, "verticalalign") switch { "top" => .5f, "bottom" => -.5f, _ => 0 };
             var sizeScript = _writesPointSize || Field(pointSize, "script").ValueKind == JsonValueKind.String
                 ? Bind(pointSize, WallpaperField.Material, name: "pointsize", supplied: new(points)) : null;
-            var widthField = Field(item, "maxwidth");
-            bool limitWidth = Enabled(item, "limitwidth");
-            float widthLimit = limitWidth ? (float)Math.Clamp(Number(widthField), 0, 32768) : 0;
             var widthScript = limitWidth && (_writesMaxWidth || Field(widthField, "script").ValueKind == JsonValueKind.String)
                 ? Bind(widthField, WallpaperField.Material, name: "maxwidth", supplied: new(widthLimit)) : null;
             if (script != null) bindings = [.. bindings, script];
             if (sizeScript != null) bindings = [.. bindings, sizeScript];
             if (widthScript != null) bindings = [.. bindings, widthScript];
-            int rowLimit = Enabled(item, "limitrows") ? (int)Math.Clamp(Number(Field(item, "maxrows"), 16), 1, 256) : 256;
-            // No package fonts or rich layout are loaded for text layers.
-            _limitations |= WallpaperSceneLimitations.Font;
+            if (font == null)
+                Report(node, WallpaperSceneLimitations.Font, "Font unavailable. Using system glyphs.");
+            else if (!font.Covers(sample))
+                Report(node, WallpaperSceneLimitations.Font, "Preview contains glyphs outside the loaded font.");
+            // Late strings may require fallback, and no bidirectional shaping
+            // or styled blocks are inferred from a successful face load.
+            if (script != null || Enabled(item, "blockalign") || Enabled(item, "opaquebackground") ||
+                sample.ContainsAnyInRange('\u0590', '\u0dff') || sample.ContainsAnyInRange('\ufb1d', '\ufdff'))
+                _limitations |= WallpaperSceneLimitations.Font;
             var opacity = ReadTextOpacity(node);
-            if (opacity == null && Field(item, "effects") is { ValueKind: JsonValueKind.Array } fx && fx.GetArrayLength() != 0)
-                _limitations |= WallpaperSceneLimitations.Effect;
             var alpha = Field(item, "alpha");
-            double baseline = Math.Clamp(Number(alpha, 1), 0, 1);
-            _textLayers++;
+            double baseline = LayerAlpha(alpha);
             return new(glyphs, pose.X, canvasHeight - pose.Y, w, h, -pose.Angle * 180 / Math.PI, baseline)
             {
                 OpacityAnimation = ReadAnimation(alpha, "c0", baseline, 1, 0, opacity: true),
-                Text = new(script, initial, alignX, alignY, _cellWidth, _cellHeight, sizeScript, points,
-                    advance, widthScript, new(widthLimit, rowLimit, Enabled(item, "limituseellipsis"))) { Opacity = opacity },
+                Text = new(script, initial, alignX, alignY, cell.X, cell.Y, sizeScript, points,
+                    advance, widthScript, limits)
+                    { Opacity = opacity, Font = font },
                 Shear = pose.Shear,
                 Plane = new(Enabled(item, "perspective") ? _particleFocalScale : 0, pose.Z),
                 LocalSize = (advance, lineHeight),
@@ -248,7 +314,7 @@ internal sealed partial record WallpaperScene
                 _limitations |= WallpaperSceneLimitations.Budget;
                 return null;
             }
-            var glyphs = WallpaperGlyphs.Create(out _cellWidth, out _cellHeight);
+            var glyphs = PrepareFonts(WallpaperGlyphs.Create(out _cellWidth, out _cellHeight));
             if (!ReserveTexture(glyphs)) return null;
             _glyphsUnavailable = false;
             return _glyphs = glyphs;
@@ -263,12 +329,11 @@ internal static unsafe partial class WallpaperGlyphs
     private const string Gdi = "gdi32.dll";
     private const int CellWidth = 64, CellHeight = 96;
     private const int Width = CellWidth * WallpaperText.Columns, Height = CellHeight * WallpaperText.AsciiRows;
-    internal const int ExpandedHeight = CellHeight * WallpaperText.Rows;
     internal const int PixelCount = Width * Height;
 
     // GDI was asked for an em of 72 pixels. Scene point sizes use 96 scene units per inch.
-    internal static Vector2 AdvancePerPoint(Vector2 cell) =>
-        new Vector2(CellWidth / cell.X, CellHeight / cell.Y) * (96f / (72 * 72));
+    internal static Vector2 AtlasAdvance(Vector2 cell) => new(CellWidth / cell.X, CellHeight / cell.Y);
+    internal static Vector2 AdvancePerPoint(Vector2 cell) => AtlasAdvance(cell) * (96f / (72 * 72));
 
     internal static WallpaperPixels Create(out float cellWidth, out float cellHeight)
     {

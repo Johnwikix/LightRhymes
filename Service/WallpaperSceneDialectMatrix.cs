@@ -7,10 +7,10 @@ namespace WinExSpectrumTest.Service;
 
 internal sealed partial class WallpaperDialectReader
 {
-    private readonly Dictionary<string, (int X, int Y, int Z)> _matrices = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (int X, int Y, int Z, int At)> _matrices = new(StringComparer.Ordinal);
     private readonly HashSet<string> _directions = new(StringComparer.Ordinal);
 
-    // A constant matrix has three row uniforms. The original identifier never
+    // A constant matrix has three coefficient uniforms. The original identifier never
     // reaches HLSL. The vertex stage may carry homogeneous coordinates across
     // the rasterizer; division by a varying w must stay in the fragment stage.
     private void Matrix()
@@ -40,9 +40,14 @@ internal sealed partial class WallpaperDialectReader
         }
         var matrix = MatrixExpression(0);
         Eat(";");
+        ConstantMatrix(symbol, matrix);
+    }
+
+    private void ConstantMatrix(string symbol, Matrix4x4 matrix)
+    {
         Require(_constants.Count <= WallpaperDialectHlsl.MaxConstants - 3, "matrix budget");
         _matrices.Add(symbol, (Row(matrix.M11, matrix.M12, matrix.M13),
-            Row(matrix.M21, matrix.M22, matrix.M23), Row(matrix.M31, matrix.M32, matrix.M33)));
+            Row(matrix.M21, matrix.M22, matrix.M23), Row(matrix.M31, matrix.M32, matrix.M33), _at));
 
         int Row(float x, float y, float z)
         {
@@ -73,6 +78,19 @@ internal sealed partial class WallpaperDialectReader
         if (Match("mat3"))
         {
             Eat("(");
+            if (!_vertex && !_mesh && Size(Peek) != 3 && !_uniforms.ContainsKey(Peek))
+            {
+                // Desktop mat3 takes rows in constructor order. Store the
+                // transpose for mul(vector, matrix), as in the vec3 form.
+                Span<float> m = stackalloc float[9];
+                for (int k = 0; k < m.Length; k++)
+                {
+                    if (k != 0) Eat(",");
+                    m[k] = FixedComponent();
+                }
+                Eat(")");
+                return new(m[0], m[3], m[6], 0, m[1], m[4], m[7], 0, m[2], m[5], m[8], 0, 0, 0, 0, 1);
+            }
             var a = FixedVector(3);
             Eat(",");
             var b = FixedVector(3);
@@ -94,6 +112,15 @@ internal sealed partial class WallpaperDialectReader
         return Homography(corners);
     }
 
+    private float FixedComponent()
+    {
+        var component = _code[Expression()];
+        bool negative = component.Op == Op.Negative;
+        if (negative) component = _code[component.A];
+        Require(component.Op == Op.Literal, "constant matrix component");
+        return negative ? -component.Value : component.Value;
+    }
+
     private Vector4 FixedVector(int size)
     {
         if (Size(Peek) == size)
@@ -104,11 +131,7 @@ internal sealed partial class WallpaperDialectReader
             for (int i = 0; i < size; i++)
             {
                 if (i != 0) Eat(",");
-                var component = _code[Expression()];
-                bool negative = component.Op == Op.Negative;
-                if (negative) component = _code[component.A];
-                Require(component.Op == Op.Literal, "constant matrix component");
-                value[i] = negative ? -component.Value : component.Value;
+                value[i] = FixedComponent();
             }
             Eat(")");
             return value;

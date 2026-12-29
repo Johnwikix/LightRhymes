@@ -95,6 +95,7 @@ internal sealed partial record WallpaperScene
                 !thisObjectIsLayer && source.Contains("thisObject.", StringComparison.Ordinal))
                 InspectMaterialWrites(source);
             bool crossLayer = source.Contains("getLayer", StringComparison.Ordinal) ||
+                source.Contains("getChildren", StringComparison.Ordinal) ||
                 source.Contains("getActiveCamera", StringComparison.Ordinal) ||
                 source.Contains("enumerateLayers", StringComparison.Ordinal);
             _writesPointSize |= WritesTextField("pointsize");
@@ -226,6 +227,7 @@ internal sealed partial record WallpaperScene
                      (_queriesWorld || _cameraAncestors.Contains(owner)));
             if (field == WallpaperField.Visible && Value(property).ValueKind == JsonValueKind.False)
                 return _visibilityTargets.Contains(owner);
+            if (field == WallpaperField.Visible && _clickTargets.Contains(owner)) return true;
             if (field == WallpaperField.Alpha && Text(owner, "particle").Length != 0 &&
                 InstanceTarget(owner, "alpha")) return true;
             if (field == WallpaperField.Alpha && Number(property, 1) == 0) return _alphaTargets.Contains(owner);
@@ -265,16 +267,25 @@ internal sealed partial record WallpaperScene
         private WallpaperAnimation?[]? ReadScriptTracks(JsonElement property, WallpaperField field,
             WallpaperScript.Value initial)
         {
+            var animation = Field(property, "animation");
+            bool paused = Enabled(Field(animation, "options"), "startpaused");
+            if (paused && !CompleteChannels(animation, initial.Size))
+            {
+                _limitations |= WallpaperSceneLimitations.Timeline;
+                return null;
+            }
+            int remaining = _remainingFrames;
             var tracks = new WallpaperAnimation?[initial.Size];
             double factor = field == WallpaperField.Angles ? 180 / Math.PI : 1;
             for (int i = 0; i < tracks.Length; i++)
             {
                 string channel = i switch { 0 => "c0", 1 => "c1", 2 => "c2", _ => "c3" };
-                if (Empty(Field(Field(property, "animation"), channel))) continue;
+                if (Empty(Field(animation, channel))) continue;
                 tracks[i] = ReadAnimation(property, channel, initial.At(i), factor, 0,
                     opacity: field == WallpaperField.Alpha, allowPaused: true);
                 if (tracks[i] == null)
                 {
+                    _remainingFrames = remaining;
                     _limitations |= WallpaperSceneLimitations.Timeline;
                     return null;
                 }
@@ -378,9 +389,10 @@ internal sealed partial record WallpaperScene
                 if (!hasScript && tracks == null) return;
                 var paused = Enabled(Field(Field(prop, "animation"), "options"), "startpaused");
                 if (Bind(prop, field, tracks?[0], paused, key, initial, effect, tracks) is not { } controller) return;
-                controller.HostOnly = _cameraRig == null || Empty(Field(_scriptOwner, "camera")) ||
+                bool soundControl = sound || key == "playbackmode" && !Empty(Field(_scriptOwner, "sound"));
+                controller.HostOnly = !soundControl && (_cameraRig == null || Empty(Field(_scriptOwner, "camera")) ||
                     field is not (WallpaperField.Visible or WallpaperField.Origin or WallpaperField.Angles or
-                        WallpaperField.Scale) && key is not ("fov" or "zoom");
+                        WallpaperField.Scale) && key is not ("fov" or "zoom"));
                 controller.Index = -1;
                 programs.Add(controller);
             }
@@ -413,6 +425,7 @@ internal sealed partial record WallpaperScene
                 foreach (var layer in layers) BindVideo(layer.Pixels.Video);
                 if (_dynamicPlan != null)
                     foreach (var template in _dynamicPlan.Templates) BindVideo(template.Pixels.Video);
+                BindSounds(ordered);
                 var all = ordered.ToArray();
                 all[0].Package = BuildModules(all, layers);
                 Record(-1, null, -1, "", WallpaperSceneLimitations.Script,
@@ -642,14 +655,23 @@ internal sealed partial record WallpaperScene
                 if (Field(item, "parent").ValueKind == JsonValueKind.Number)
                     json.WriteNumber("parent", Number(Field(item, "parent")));
                 json.WriteStartObject("fields");
+                json.WriteBoolean("solid", Value(Field(item, "solid")).ValueKind != JsonValueKind.False);
                 if (Text(item, "light") is "point" or "lpoint" or "lspot" or "ltube" or "ldirectional")
                 {
                     json.WriteString("light", Text(item, "light"));
                     json.WriteNumber("intensity", Number(Field(item, "intensity"), 1));
                     json.WriteNumber("radius", Number(Field(item, "radius"), 1));
                     json.WriteNumber("exponent", Number(Field(item, "exponent"), 1));
-                    json.WriteNumber("innercone", Number(Field(item, "innercone"), 60));
-                    json.WriteNumber("outercone", Number(Field(item, "outercone"), 90));
+                    json.WriteNumber("innercone", Number(Field(item, "innercone"), WallpaperLight.DefaultInnerCone));
+                    json.WriteNumber("outercone", Number(Field(item, "outercone"), WallpaperLight.DefaultOuterCone));
+                    if (Text(item, "light") == "ldirectional")
+                    {
+                        json.WriteNumber("cascadedistance0", Number(Field(item, "cascadedistance0"), 3));
+                        json.WriteNumber("cascadedistance1", Number(Field(item, "cascadedistance1"), 10));
+                        json.WriteNumber("cascadedistance2", Number(Field(item, "cascadedistance2"), 100));
+                    }
+                    if (Text(item, "light") == "lpoint")
+                        json.WriteNumber("lightsourcesize", Number(Field(item, "lightsourcesize"), 0));
                     var endpoint = WallpaperScript.InitialFor(Field(item, "controlpoint"), WallpaperField.Material);
                     WriteValue("controlpoint", endpoint is { Valid: true, Size: 3 } ? endpoint : new(0, Size: 3));
                 }
@@ -661,17 +683,27 @@ internal sealed partial record WallpaperScene
                     if (!Empty(alternate)) prop = alternate;
                     var initial = InitialField(item, prop, field);
                     if (!initial.Valid) continue;
+                    // Layers without script slots are still visible through
+                    // getLayer and the initial configuration used by clones.
+                    if (TryPausedStart(prop, field, field == WallpaperField.Angles
+                        ? WallpaperScript.InitialFor(prop, WallpaperField.Material) : initial, out var start))
+                        initial = field == WallpaperField.Angles ? start.Degrees() : start;
                     if (field == WallpaperField.Visible) json.WriteBoolean(key, initial.Truth);
                     else WriteValue(key, initial);
                 }
                 if (WallpaperScript.TextPreview(Value(Field(item, "text"))) is { } text)
                 {
                     json.WriteString("text", text);
+                    if (Text(item, "font") is { Length: > 0 and <= 256 } font) json.WriteString("font", font);
                     foreach (string key in (ReadOnlySpan<string>)["limitwidth", "limitrows", "limituseellipsis"])
                         if (!Empty(Field(item, key))) json.WriteBoolean(key, Enabled(item, key));
                 }
                 foreach (string key in (ReadOnlySpan<string>)["horizontalalign", "verticalalign", "alignment"])
+                {
                     if (Text(item, key) is { Length: > 0 } label) json.WriteString(key, label);
+                    else if (key == "alignment" ? !Empty(Field(item, "image")) : !Empty(Field(item, "text")))
+                        json.WriteString(key, "center");
+                }
                 foreach (string key in (ReadOnlySpan<string>)["pointsize", "maxwidth", "maxrows", "brightness"])
                     if (!Empty(Field(item, key))) json.WriteNumber(key, Number(Field(item, key)));
                 if (output != null) WriteValue("parallaxDepth", WallpaperScript.Value.Vector(output.ParallaxDepth));
@@ -710,7 +742,8 @@ internal sealed partial record WallpaperScene
                         {
                             foreach (var op in declared)
                                 if (op.Kind == WallpaperOperationKind.Draw)
-                                    WriteMaterial(op.Override, Text(op.Declaration, "material"));
+                                    WriteMaterial(op.Override, Text(op.Declaration, "material"),
+                                        op.Material?.Passes is [var first, ..] ? first.Data : default);
                         }
                         else if (Field(fx, "passes") is { ValueKind: JsonValueKind.Array } passes)
                             foreach (var step in passes.EnumerateArray()) WriteMaterial(step, Text(step, "name"));
@@ -719,10 +752,21 @@ internal sealed partial record WallpaperScene
                         json.WriteEndObject();
                         index++;
 
-                        void WriteMaterial(JsonElement step, string name)
+                        void WriteMaterial(JsonElement step, string name, JsonElement settings = default)
                         {
                             json.WriteStartObject();
                             json.WriteString("name", name);
+                            if (!Empty(settings))
+                            {
+                                json.WriteStartObject("settings");
+                                foreach (string key in (ReadOnlySpan<string>)["blending", "colorwrite", "depthtest", "depthwrite", "cullmode"])
+                                {
+                                    var label = Text(step, key);
+                                    if (label.Length == 0) label = Text(settings, key);
+                                    if (label.Length is > 0 and <= 32) json.WriteString(key, label);
+                                }
+                                json.WriteEndObject();
+                            }
                             json.WriteStartObject("fields");
                             if (Field(step, "constantshadervalues") is { ValueKind: JsonValueKind.Object } values)
                                 foreach (var value in values.EnumerateObject())
@@ -756,6 +800,7 @@ internal sealed partial record WallpaperScene
                 var prop = info.Property;
                 json.WriteStartObject();
                 json.WriteNumber("layer", layer);
+                if (program.ClickTarget && program.HitRegion != null) json.WriteBoolean("clickTarget", true);
                 if (info.MeshPart >= 0) json.WriteNumber("meshPart", info.MeshPart);
                 if (program.CameraChannel >= 0) json.WriteNumber("cameraChannel", program.CameraChannel);
                 if (program.VideoDuration > 0) json.WriteNumber("videoDuration", program.VideoDuration);
@@ -837,6 +882,26 @@ internal sealed partial record WallpaperScene
                     foreach (var track in info.Tracks)
                     {
                         if (track == null) { json.WriteNullValue(); continue; }
+                        if (track.Fps > 0)
+                        {
+                            json.WriteStartObject();
+                            json.WriteNumber("fps", track.Fps);
+                            json.WriteBoolean("opacity", track.ClampOpacity);
+                            json.WriteStartArray("keys");
+                            foreach (ref readonly var key in track.Frames.AsSpan())
+                            {
+                                json.WriteNumberValue(key.Frame);
+                                json.WriteNumberValue(key.Value);
+                                json.WriteNumberValue(key.Back.X);
+                                json.WriteNumberValue(key.Back.Y);
+                                json.WriteNumberValue(key.Front.X);
+                                json.WriteNumberValue(key.Front.Y);
+                                json.WriteBooleanValue(key.Step);
+                            }
+                            json.WriteEndArray();
+                            json.WriteEndObject();
+                            continue;
+                        }
                         json.WriteStartArray();
                         foreach (var key in track.Frames)
                         {

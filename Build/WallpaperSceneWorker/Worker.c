@@ -201,7 +201,8 @@ static int run(JSRuntime *rt, JSContext *ctx, Budget *budget, Header *wire, HAND
         asset(ctx, 105, "graph", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT),
         asset(ctx, 106, "matrix", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT),
         asset(ctx, 107, "tween", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT),
-        asset(ctx, 108, "camera", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT) };
+        asset(ctx, 108, "camera", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT),
+        asset(ctx, 109, "compatibility", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT) };
     const int argc = (int)(sizeof(args) / sizeof(args[0]));
     JSValue factory = asset(ctx, 101, "host", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT);
     JSValue host = JS_UNDEFINED, tick = JS_UNDEFINED, close = JS_UNDEFINED;

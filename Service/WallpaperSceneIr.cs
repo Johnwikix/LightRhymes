@@ -18,6 +18,7 @@ internal sealed record WallpaperObjectIr(int Index, int? Id, int? ParentId, Json
     WallpaperModelIr? Model, WallpaperEffectIr[] Effects)
 {
     internal WallpaperMeshIr? Mesh { get; init; }
+    internal bool TransformOnly { get; init; }
 }
 
 internal sealed record WallpaperMeshIr(string Path, int Skin, bool Sprite = false);
@@ -100,7 +101,7 @@ internal sealed record WallpaperRenderGraph(WallpaperRenderStep[] Steps, Wallpap
         for (int j = Steps.Length - 1; j >= 0; j--)
         {
             bool transfer = operators[j] is WallpaperCopy;
-            bool dialect = operators[j] is WallpaperDialect;
+            bool dialect = operators[j] is WallpaperDialect or WallpaperAxisFilter;
             if (!transfer && !dialect && Feedback.Length != 0) return false;
             if (dialect && color[j + 1] && data[j + 1] &&
                 Resources[j + 1].Format is "rgba8888" or "rgba_backbuffer") return false;

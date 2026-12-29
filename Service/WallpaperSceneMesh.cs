@@ -32,6 +32,9 @@ internal sealed record WallpaperMesh(int? SourceId, int Order, Matrix4x4 World, 
     internal const int MaxTextures = 256;
     internal const int MaxVertexWork = 192 * 1024 * 1024;
     internal bool Reflected { get; init; }
+    internal bool CastShadow { get; init; }
+    internal WallpaperSpatialInput? ShadowInput { get; set; }
+    internal bool MayCastShadow => CastShadow || ShadowInput != null;
     internal bool Perspective { get; init; }
     internal float? OcclusionTestScale { get; init; }
     internal bool InitiallyCollapsed { get; init; }
@@ -82,6 +85,14 @@ internal sealed record WallpaperMeshMaterial(string Shader, WallpaperPixels?[] T
     internal bool DoubleSided { get; init; }
     internal bool DetailInAlpha { get; init; }
     internal bool Lighting { get; init; }
+    internal bool ReceiveShadows { get; init; } = true;
+    // Restrict depth submission to stock programs with the same rigid
+    // vertex transform. Additive passes have no obscuring surface.
+    internal bool ShadowCaster => ProgramPath == null && Program == null &&
+        Shader is "generic4" or "chroma4" && ReflectionSlot != 0 &&
+        Blend != WallpaperMeshBlend.Additive;
+    internal bool ShadowReceiver => ReceiveShadows && Lighting && ProgramPath == null && Program == null &&
+        Shader is "generic4" or "chroma4";
     internal bool Lightmap { get; init; }
     internal bool NormalMap { get; init; }
     internal bool VertexColor { get; init; }
@@ -105,8 +116,20 @@ internal enum WallpaperLightKind { Point, Spot, Directional, Tube }
 internal sealed record WallpaperLight(WallpaperLightKind Kind, Vector3 Position, Vector3 Direction,
     Vector3 Color, float Intensity, float Radius, float InnerCone, float OuterCone, float Exponent)
 {
+    internal const int DefaultInnerCone = 20, DefaultOuterCone = 30;
     internal int Order { get; init; } = -1;
     internal bool LegacyPoint { get; init; }
+    internal bool CastShadow { get; init; }
+    internal float SourceSize { get; init; }
+    internal Vector3 Cascades { get; init; } = new(3, 10, 100);
+    internal WallpaperSpatialInput? ShadowInput { get; set; }
+    internal int ShadowFaces => LegacyPoint || (!CastShadow && ShadowInput == null) ? 0 : Kind switch
+    {
+        WallpaperLightKind.Spot => 1,
+        WallpaperLightKind.Directional => 3,
+        WallpaperLightKind.Point => 6,
+        _ => 0
+    };
     internal Matrix4x4 World { get; init; } = Matrix4x4.Identity;
     internal Vector3 TubeEnd { get; init; }
     internal WallpaperScriptPose? Pose { get; set; }

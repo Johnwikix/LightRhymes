@@ -6,3 +6,4 @@
 106 RCDATA "Matrix.js"
 107 RCDATA "Tween.js"
 108 RCDATA "Camera.js"
+109 RCDATA "Compatibility.js"

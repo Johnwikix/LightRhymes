@@ -87,6 +87,7 @@ internal sealed partial record WallpaperScene
                 var skin = Value(Field(item, "skin"));
                 layers[index] = new(index, id, parentId, item, model, effects)
                 {
+                    TransformOnly = id != null && IsTransformNode(item),
                     Mesh = mesh.Length != 0 ? new(mesh, skin.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
                         ? 0 : skin.ValueKind == JsonValueKind.Number && skin.TryGetInt32(out int slot) ? slot : -1)
                         : sprite.Length != 0 && image.Length == 0 ? new(sprite, 0, Sprite: true) : null
@@ -95,6 +96,29 @@ internal sealed partial record WallpaperScene
             }
             GraphCompiler.LinkSharedTargets(layers);
             return new(entry, assets.ContainerVersion, properties, original, layers);
+        }
+
+        // A null object is a named coordinate system. "solid" controls pointer
+        // interaction and does not by itself request a solid-colour image.
+        private static bool IsTransformNode(JsonElement item)
+        {
+            bool transform = false;
+            foreach (var field in item.EnumerateObject())
+            {
+                switch (field.Name)
+                {
+                    case "origin" or "angles" or "scale" or "parent" or "attachment":
+                        transform = true;
+                        break;
+                    case "id" or "name" or "visible" or "parallaxDepth" or "solid" or "locktransforms":
+                        break;
+                    case "disablepropagation" when Value(field.Value).ValueKind == JsonValueKind.False:
+                        break;
+                    default:
+                        return false;
+                }
+            }
+            return transform;
         }
 
         private static bool IsDeclarationError(Exception error) =>
@@ -257,9 +281,13 @@ internal sealed partial record WallpaperScene
                         GraphCompiler.Source("flat"), null);
                 throw new FileNotFoundException();
             }
-            if (Enabled(model.Data, "projectlayer"))
+            // The built-in project layer is an auto-sized composition using
+            // the scene framebuffer. A nested source needs its own scope.
+            if (Enabled(model.Data, "projectlayer") && (!Enabled(model.Data, "passthrough") ||
+                !Enabled(model.Data, "autosize") || Enabled(model.Data, "fullscreen") ||
+                model.Origin != WallpaperAssetOrigin.Installation))
                 return new(model, null, null, null, Issue: WallpaperSceneLimitations.UnsupportedObject,
-                    Reason: "Project layer requires a separate composition scope.");
+                    Reason: "Unrecognized project composition source.");
             string name = Text(model.Data, "material");
             var material = ReadMaterial(name) ?? throw new FileNotFoundException();
             if (material.Passes.Length != 1)

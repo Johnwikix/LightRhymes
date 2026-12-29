@@ -17,8 +17,8 @@ internal static class ShaderCatalog
         Pair(ColorOutputShaderSource.Source, "VS", "Encode", "PrepareAA", "EncodePrepared", "CompositeGenerationOverlay");
         compile(ColorOutputShaderSource.Fxaa(), "EncodeAA", "ps_5_0");
         Pair(SmaaShaderSource.Load(), "VS", "Edges", "Weights", "Blend");
-        Pair(WallpaperShaderSource.Code, "LayerVS", "DirectLayerPS", "DirectEffectPS", "LayerPS", "EffectPS",
-            "RayPS", "FilterPS", "CapturePS", "BloomPS");
+        Pair(WallpaperShaderSource.Code, "LayerVS", "TextCoveragePS", "DirectLayerPS", "DirectEffectPS", "LayerPS", "EffectPS",
+            "RayPS", "FilterPS", "CapturePS", "BloomPS", "ChannelShiftPS", "TextShadowPS", "AxisFilterPS");
         compile(WallpaperShaderSource.LitImage, "LitLayerPS", "ps_5_0");
         compile(WallpaperShaderSource.LitImage, "ReflectionMipPS", "ps_5_0");
         compile(WallpaperShaderSource.Canvas, "CanvasLayerPS", "ps_5_0");
@@ -32,6 +32,9 @@ internal static class ShaderCatalog
         Pair(WallpaperShaderSource.Code, "ParticleVS", "ParticlePS", "RefractPS", "DistanceSpritePS");
         Pair(WallpaperShaderSource.Code, "RopeVS", "RopePS");
         Pair(WallpaperMeshShaderSource.Code, "MeshVS", "MeshPS");
+        Pair(WallpaperMeshShaderSource.Caster, "CasterVS", "CasterPS", "TranslucentCasterPS");
+        compile(WallpaperMeshShaderSource.ShadowCode, "MeshPS", "ps_5_0");
+        compile(WallpaperMeshShaderSource.ShadowCanvasCode, "CanvasMeshPS", "ps_5_0");
         compile(WallpaperMeshShaderSource.BillboardQuery, "BillboardQueryVS", "vs_5_0");
         compile(WallpaperMeshShaderSource.CanvasCode, "CanvasMeshPS", "ps_5_0");
         compile(WallpaperMeshShaderSource.Guard, "MeshGuard", "gs_6_0");

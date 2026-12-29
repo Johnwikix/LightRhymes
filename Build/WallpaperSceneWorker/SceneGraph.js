@@ -8,9 +8,16 @@
     const templates = data.templates ?? [], assets = new Map();
     const limit = data.limit ?? 0;
     const byId = new Map();
-    if (limit) originals.forEach((layer, i) => {
-        if (data.layers[i].id != null) byId.set(data.layers[i].id, layer);
+    originals.forEach((layer, i) => {
+        const id = data.layers[i].id;
+        if (id != null && !byId.has(id)) byId.set(id, layer);
     });
+    function children(parent) {
+        if (!indices.has(parent) || pending.has(parent) || !layers.includes(parent)) return [];
+        const id = data.layers[indices.get(parent)].id;
+        if (id == null) return [];
+        return layers.filter(layer => (data.layers[indices.get(layer)] ?? dynamic.get(layer)?.prototype)?.parent === id);
+    }
     const IScene = Object.freeze({ BEFORE: 'before', AFTER: 'after' });
     let nextId = -1, operations = 0;
     const reject = () => { unsupported(256); return null; };
@@ -92,6 +99,7 @@
         const layer = {
             name: String(parameters.name ?? '').slice(0, 256),
             getParent() { return parent; },
+            getChildren() { return []; },
             getTransformMatrix() { return worldMatrix(layer, undefined, false, prototype); },
             getEffect() { return null; },
             getEffectCount() { return 0; },
@@ -109,7 +117,7 @@
         const values = {
             origin: [3, [0,0,0]], scale: [3, 1], angles: [3, 0], alpha: [1, 1],
             color: [3, 1], size: [2, [def.width, def.height]], parallaxDepth: [2, 0],
-            alignment: [-1, 'center'], visible: [0, true], perspective: [0, false]
+            alignment: [-1, 'center'], visible: [0, true], solid: [0, true], perspective: [0, false]
         };
         if (def.kind === 2) Object.assign(values, {
             text: [-1, ''], pointsize: [1, 32], horizontalalign: [-1, 'center'], verticalalign: [-1, 'center'],
@@ -124,12 +132,22 @@
         if (def.kind === 3) {
             fields.instanceoverride = { ...(parameters.instanceoverride ?? parameters.instance ?? {}) };
             const color = particleInstance(layer, fields.instanceoverride);
-            dynamic.set(layer, { template, fields, playback: particlePlayback(layer), color });
+            dynamic.set(layer, { template, fields, prototype, playback: particlePlayback(layer), color });
         } else dynamic.set(layer, { template, fields, prototype });
         layers.splice(position, 0, layer);
         return layer;
     }
     const api = {
+        getLayerByID(id) {
+            if (typeof id !== 'string' || id.length > 11) return null;
+            const n = Number(id);
+            if (!Number.isInteger(n) || String(n) !== id) return null;
+            const layer = byId.get(n);
+            if (layer) return layers.includes(layer) ? layer : null;
+            if (n < 0) for (const candidate of dynamic.keys())
+                if (candidate.id === n && !pending.has(candidate)) return candidate;
+            return null;
+        },
         createLayer: create,
         getInitialLayerConfig: config,
         duplicateLayer(arg) {
@@ -233,5 +251,6 @@
         output[4] = count;
         operations = 0;
     }
-    return { api, IScene, publish, registerAsset, owns: o => indices.has(o) || dynamic.has(o) };
+    return { api, IScene, publish, registerAsset, children, pending,
+        owns: o => indices.has(o) || dynamic.has(o) };
 })

@@ -2782,6 +2782,17 @@
                                 <controls:SettingsCard x:Uid="VideoFit">
                                     <ToggleSwitch IsOn="{x:Bind ViewModel.VideoFit, Mode=TwoWay}" />
                                 </controls:SettingsCard>
+                                <controls:SettingsCard x:Uid="SceneSound" Visibility="{x:Bind ViewModel.HasSceneSound, Mode=OneWay}">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="12">
+                                        <Slider x:Uid="SceneSoundVolume" Width="132" Minimum="0" Maximum="100"
+                                            StepFrequency="1" VerticalAlignment="Center"
+                                            Value="{x:Bind ViewModel.SceneSoundVolume, Mode=TwoWay}" />
+                                        <TextBlock Width="44" VerticalAlignment="Center"
+                                            Text="{x:Bind ViewModel.SceneSoundVolumeLabel, Mode=OneWay}" />
+                                        <ToggleSwitch VerticalAlignment="Center"
+                                            IsOn="{x:Bind ViewModel.SceneSoundEnabled, Mode=TwoWay}" />
+                                    </StackPanel>
+                                </controls:SettingsCard>
                             </controls:SettingsExpander.Items>
                         </controls:SettingsExpander>
                     </StackPanel>

@@ -18,11 +18,14 @@ internal sealed class WallpaperScriptInputs(Action<WallpaperScriptInputs> enqueu
         if (Interlocked.Exchange(ref _pending, 1) == 0) enqueue(this);
     }
 
-    internal Binding Attach(WallpaperScriptPlayer? player, bool materialAudio)
+    internal Binding Attach(WallpaperScriptPlayer? player, bool materialAudio, WallpaperSound[]? sounds = null,
+        bool mediaTexture = false)
     {
         var binding = new Binding(this, player?.Session,
             (player?.LocalCapabilities ?? WallpaperScriptCapabilities.None) |
-            (materialAudio ? WallpaperScriptCapabilities.Audio : WallpaperScriptCapabilities.None));
+            (materialAudio ? WallpaperScriptCapabilities.Audio : WallpaperScriptCapabilities.None) |
+            (mediaTexture ? WallpaperScriptCapabilities.Media | WallpaperScriptCapabilities.Thumbnail : 0),
+            sounds, mediaTexture);
         player?.Session?.SetInputEpoch(null);
         var previous = Interlocked.Exchange(ref _current, binding);
         previous?.Dispose();
@@ -32,18 +35,20 @@ internal sealed class WallpaperScriptInputs(Action<WallpaperScriptInputs> enqueu
     }
 
     internal sealed class Access(WallpaperScriptCapabilities channels,
-        Func<WallpaperMediaFrame?>? readMedia, WallpaperScriptButtons? buttons)
+        Func<WallpaperMediaFrame?>? readMedia, WallpaperScriptButtons? buttons,
+        Func<WallpaperArtwork?>? readArtwork = null)
     {
         // Only the identity travels with a queued frame. It cannot retain a
         // media reader, event queue, or any other window-owned resources.
         internal readonly object Epoch = new();
         internal readonly WallpaperScriptCapabilities Channels = channels;
         internal readonly Func<WallpaperMediaFrame?>? ReadMedia = readMedia;
+        internal readonly Func<WallpaperArtwork?>? ReadArtwork = readArtwork;
         internal readonly WallpaperScriptButtons? Buttons = buttons;
     }
 
     internal sealed class Binding(WallpaperScriptInputs owner, WallpaperScriptSession? session,
-        WallpaperScriptCapabilities local) : IWallpaperScriptObserver, IDisposable
+        WallpaperScriptCapabilities local, WallpaperSound[]? sounds, bool mediaTexture) : IWallpaperScriptObserver, IDisposable
     {
         private volatile Access? _access;
         private readonly Lock _gate = new();
@@ -51,6 +56,13 @@ internal sealed class WallpaperScriptInputs(Action<WallpaperScriptInputs> enqueu
         internal WallpaperScriptCapabilities Requested =>
             local | (session?.Capabilities ?? WallpaperScriptCapabilities.None);
         internal Access? Granted => _access;
+        internal bool MediaTexture { get; } = mediaTexture;
+        internal WallpaperSoundState? Sound { get; } = sounds is { Length: > 0 } ? new(sounds, session != null, session) : null;
+
+        internal void PublishSounds()
+        {
+            if (session != null && _access != null) Sound?.Publish(session);
+        }
 
         internal void Grant(Access? access)
         {
@@ -64,7 +76,9 @@ internal sealed class WallpaperScriptInputs(Action<WallpaperScriptInputs> enqueu
 
         public void ScriptStateChanged(WallpaperScriptSession sender)
         {
-            if (sender == session && owner.Current == this) owner.Notify();
+            if (sender != session || owner.Current != this) return;
+            if (sender.Stopped) Sound?.StopInterpreter();
+            owner.Notify();
         }
 
         public void Dispose()
@@ -73,6 +87,7 @@ internal sealed class WallpaperScriptInputs(Action<WallpaperScriptInputs> enqueu
             {
                 if (_disposed) return;
                 _disposed = true;
+                Sound?.StopInterpreter();
                 session?.SetInputEpoch(null);
                 session?.Observe(null);
                 _access = null;

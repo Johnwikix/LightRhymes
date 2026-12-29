@@ -39,7 +39,9 @@ internal sealed partial record WallpaperScene
             // randomized endpoints before material brightness and life curves.
             Vector3? color = !Empty(Field(obj, "colorn")) ? ParticleColor(obj, "colorn", 1) :
                 !Empty(Field(obj, "color")) ? ParticleColor(obj, "color", 255) : null;
-            return new(Multiplier(obj, "size"), Multiplier(obj, "count"), Multiplier(obj, "rate"),
+            // This scales birth frequency, never the reserved pool. Legacy
+            // exports can request hundreds of births per interval.
+            return new(Multiplier(obj, "size"), Scalar(obj, "count", 1, 0, 1000), Multiplier(obj, "rate"),
                 Multiplier(obj, "brightness"), color);
         }
 
@@ -83,7 +85,7 @@ internal sealed partial record WallpaperScene
                 bool paused = Enabled(Field(animation, "options"), "startpaused");
                 if (Bind(property, field, startPaused: paused, supplied: initial, tracks: tracks) is not { } slot)
                     continue;
-                if (!paused) slot.ParticleTracks = tracks;
+                slot.ParticleTracks = tracks;
                 (bindings ??= []).Add(slot);
             }
         }

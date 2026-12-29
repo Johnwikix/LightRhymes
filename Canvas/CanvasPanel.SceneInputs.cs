@@ -15,13 +15,16 @@ public sealed partial class CanvasPanel
     private WallpaperScriptInputs.Binding? _recipient;
     private Channels _enabledChannels;
     private bool _inputsActive;
+    private WallpaperSoundState? _embeddedSounds;
+    private readonly WallpaperAudioOutput _sceneAudio = new(static error => AppLog.Caught(error, "Scene audio output"));
     private WallpaperScriptButtons? _sceneButtons;
     private bool _buttonsActive;
     private uint? _pressedPointer;
 
     private WallpaperScriptInputs? BindSceneInputs(WallpaperScene scene)
     {
-        if (scene.Scripts.Length == 0 && !scene.NeedsMaterialAudio) return null;
+        if (scene.Scripts.Length == 0 && !scene.NeedsMaterialAudio && scene.Sounds.Length == 0 &&
+            !scene.NeedsMediaTexture) return null;
         var queue = DispatcherQueue;
         return _sceneInputs = new(source => queue.TryEnqueue(() =>
         {
@@ -47,6 +50,10 @@ public sealed partial class CanvasPanel
     {
         var recipient = _inputsActive && CanRender && _sceneLifetime?.IsCancellationRequested == false
             ? _sceneInputs?.Current : null;
+        // Output is an explicit per-window choice. It never grants a script
+        // access to WASAPI loopback or any of the private input channels.
+        _sceneAudio.Set(_settings.SceneSoundEnabled && CanRender && _settings.VideoResult is { Error: null }
+            ? _embeddedSounds ?? recipient?.Sound : null, _settings.SceneSoundVolume);
         var channels = recipient?.Requested ?? Channels.None;
         // Use only routed events on our render surface. A locked widget and a
         // click-through desktop must never sample clicks intended for other apps.
@@ -65,11 +72,12 @@ public sealed partial class CanvasPanel
         }
 
         const Channels media = Channels.Media | Channels.Thumbnail;
-        if ((channels & media) != (_enabledChannels & media))
+        if ((channels & media) != (_enabledChannels & media) || recipient?.MediaTexture != _recipient?.MediaTexture)
         {
             _sceneMedia?.SetActive(false);
             _sceneMedia = (channels & Channels.Media) != 0
-                ? new(App.MediaInfoService.Wallpaper, (channels & Channels.Thumbnail) != 0) : null;
+                ? new(App.MediaInfoService.Wallpaper, (channels & Channels.Thumbnail) != 0,
+                    recipient?.MediaTexture == true) : null;
             _sceneMedia?.SetActive(true);
         }
         _recipient = recipient;
@@ -81,7 +89,8 @@ public sealed partial class CanvasPanel
             UpdateCaptureActivity();
         }
         if (_captureLease == null) channels &= ~Channels.Audio;
-        recipient?.Grant(new(channels, _sceneMedia == null ? null : _sceneMedia.Read, _sceneButtons));
+        recipient?.Grant(new(channels, _sceneMedia == null ? null : _sceneMedia.Read, _sceneButtons,
+            _sceneMedia == null || !recipient.MediaTexture ? null : _sceneMedia.ReadArtwork));
     }
 
     private void SetSceneButtons(bool buttons)

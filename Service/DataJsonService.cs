@@ -121,6 +121,9 @@ namespace WinExSpectrumTest.Service
             // Keep project paths and text inputs local to this window. Effect presets
             // must neither export the history nor replace it when imported.
             runtime.RestoreVideoProperties(settings.VideoProperties);
+            // Imported effect presets cannot grant audio output to this window.
+            runtime.SceneSoundVolume = settings.SceneSoundVolume;
+            runtime.SceneSoundEnabled = settings.SceneSoundEnabled;
             ApplyEffectSettings(runtime, settings, Effects.EffectRegistry.VideoEffectId);
             runtime.VisualEffect = migrateMachiToRayscape ? Effects.Rayscape.RayscapeGpuEffect.EffectId : (settings.VisualEffect ?? "aurora-ring");
             runtime.GpuQuality = GpuQualitySettings.FromSaved(settings);
@@ -471,6 +474,8 @@ namespace WinExSpectrumTest.Service
                 VideoPath = runtime.VideoPath,
                 VideoProperties = runtime.VideoProperties,
                 VideoFit = runtime.VideoFit,
+                SceneSoundEnabled = runtime.SceneSoundEnabled,
+                SceneSoundVolume = runtime.SceneSoundVolume,
                 SonicSceneId = runtime.SonicSceneId,
                 SonicLayers = [.. runtime.SonicLayers],
                 SonicParameters = runtime.GetSavedSonicParameters(),

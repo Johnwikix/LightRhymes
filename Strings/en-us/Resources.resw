@@ -1037,13 +1037,16 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoBrowse.Content" xml:space="preserve"><value>Choose file</value></data>
   <data name="VideoLibrary.Header" xml:space="preserve"><value>Wallpaper Engine Workshop</value></data>
   <data name="VideoRescan.Content" xml:space="preserve"><value>Rescan</value></data>
-  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Only Video and Scene projects are listed. Both are muted. Web and application projects never run. Scene support for 2D layers, 3D models, video textures and SceneScript is experimental. Some materials, animations or scripts may be missing or differ. Active scenes can read media metadata and the audio spectrum as needed. Only unlocked widgets receive clicks.</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Only Video and Scene projects are listed. Both are muted by default. Web and application projects never run. Scene support for 2D layers, 3D models, video textures and SceneScript is experimental. Some materials, animations or scripts may be missing or differ. Active scenes can read media metadata and the audio spectrum as needed. Only unlocked widgets receive clicks.</value></data>
   <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>Search by title or Workshop ID</value></data>
   <data name="VideoAll.Content" xml:space="preserve"><value>All types</value></data>
   <data name="VideoOnly.Content" xml:space="preserve"><value>Videos</value></data>
   <data name="VideoScenes.Content" xml:space="preserve"><value>Scenes</value></data>
   <data name="VideoUnsupported.Content" xml:space="preserve"><value>Unavailable</value></data>
-  <data name="VideoPlayback.Header" xml:space="preserve"><value>Picture</value></data>
+  <data name="VideoPlayback.Header" xml:space="preserve"><value>Playback</value></data>
+  <data name="SceneSound.Header" xml:space="preserve"><value>Play scene sounds</value></data>
+  <data name="SceneSound.Description" xml:space="preserve"><value>Allow this window to play separate audio tracks from Scene projects. Videos stay muted.</value></data>
+  <data name="SceneSoundVolume.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Scene volume in percent</value></data>
   <data name="VideoFit.Header" xml:space="preserve"><value>Fit entire picture</value></data>
   <data name="VideoFit.Description" xml:space="preserve"><value>Keep black bars if needed. Turn off to crop and fill the window.</value></data>
   <data name="VideoScanning" xml:space="preserve"><value>Finding Steam libraries and local wallpapers…</value></data>

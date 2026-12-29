@@ -39,6 +39,18 @@ public partial class SettingViewModel
     public string VideoSourceLabel => _settings.VideoPath.Length == 0
         ? _strings.GetString("VideoChooseHint") : _settings.VideoPath;
     public bool VideoFit { get => _settings.VideoFit; set => _settings.VideoFit = value; }
+    public bool HasSceneSound => _settings.VideoResult is { HasSceneSound: true, Error: null } result &&
+        result.Path == _settings.VideoPath;
+    public bool SceneSoundEnabled { get => _settings.SceneSoundEnabled; set => _settings.SceneSoundEnabled = value; }
+    public double SceneSoundVolume
+    {
+        get => _settings.SceneSoundVolume;
+        set
+        {
+            if (_isInitialized && double.IsFinite(value)) _settings.SceneSoundVolume = (int)Math.Clamp(Math.Round(value), 0, 100);
+        }
+    }
+    public string SceneSoundVolumeLabel => $"{_settings.SceneSoundVolume}%";
     public string VideoNotice => _settings.VideoResult?.Error is { } key ? _strings.GetString(key)
         : _settings.VideoResult is { Limited: true } ? _strings.GetString("VideoSceneLimited") : "";
     public bool HasVideoNotice => _settings.VideoResult is { Error: not null } or { Limited: true };

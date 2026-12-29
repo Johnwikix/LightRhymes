@@ -87,6 +87,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 }
                 foreach (var input in change.Inputs)
                     UpdateParameter(ref model, input.Field, input.Read(scripts, seconds));
+                if (draw.ShadowCoverage != null) draw.Shadow = ProjectionMode(model);
                 if (draw.Sprite != null) UpdateBillboard(draw, draw.Sprite, camera, ref model);
                 *(Model*)(_mapped + change.Offset) = model;
             }
@@ -150,6 +151,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             }
             var color = source.Color;
             var tubeEnd = source.TubeEnd;
+            var cascades = source.Cascades;
+            float size = source.SourceSize;
             float radius = source.Radius, intensity = source.Intensity, exponent = source.Exponent;
             float inner = source.InnerCone, outer = source.OuterCone;
             foreach (var input in source.Inputs)
@@ -163,12 +166,19 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     case SpatialField.Exponent: exponent = Math.Clamp(value.X, 0, 128); break;
                     case SpatialField.InnerCone: inner = Cosine(value.X); break;
                     case SpatialField.OuterCone: outer = Cosine(value.X); break;
+                    case SpatialField.LightSourceSize: size = Math.Clamp(value.X, 0, 1e7f); break;
+                    case SpatialField.Cascade0: cascades.X = Math.Clamp(value.X, 0, 1e7f); break;
+                    case SpatialField.Cascade1: cascades.Y = Math.Clamp(value.X, 0, 1e7f); break;
+                    case SpatialField.Cascade2: cascades.Z = Math.Clamp(value.X, 0, 1e7f); break;
                     case SpatialField.TubeEnd:
                         tubeEnd = Vector3.Clamp(new(value.X, value.Y, value.Z), new(-1e7f), new(1e7f));
                         break;
                 }
             }
             if (source.Kind == WallpaperLightKind.Tube) direction = Vector3.Transform(tubeEnd, world);
+            _shadows?.UpdateLight(index, position, direction, world, outer, radius, size, cascades,
+                visible && intensity > 0 && color != Vector3.Zero &&
+                (source.ShadowInput == null || source.ShadowInput.Read(scripts, seconds).X != 0));
             for (int view = 0; view < CameraCount; view++)
             {
                 var light = (Vector4*)(_mapped + view * CameraBytes) + 8 + 4 * index;

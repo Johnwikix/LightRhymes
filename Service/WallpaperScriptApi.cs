@@ -327,11 +327,19 @@ internal sealed partial class WallpaperScript
             }
             if (name == _audio)
             {
-                Need("."); Need("average"); Need("[");
+                Need(".");
+                var channel = Name() switch
+                {
+                    "average" => Op.Average,
+                    "left" => Op.AudioLeft,
+                    "right" => Op.AudioRight,
+                    _ => throw Unsupported()
+                };
+                Need("[");
                 int index = Expression();
                 Need("]");
                 Audio = true;
-                return Emit(Op.Average, index, d: _resolution);
+                return Emit(channel, index, d: _resolution);
             }
             if (name == "Math" || name == _math)
             {

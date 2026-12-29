@@ -10,6 +10,56 @@ internal sealed partial record WallpaperScene
 {
     private sealed partial class Loader
     {
+        private bool CanReadBackdrop(WallpaperObjectIr node) =>
+            node.Model is { Source: WallpaperLayerSource.Compose or WallpaperLayerSource.Fullscreen,
+                Texture: null, ImageProgram: null, ImageDepth.Enabled: false } &&
+            (Empty(Field(node.Instance, "copybackground")) || Enabled(node.Instance, "copybackground")) &&
+            Number(Field(node.Instance, "colorBlendMode")) == 0 && Empty(Field(node.Instance, "parent")) &&
+            (node.Id is not int key || !_parentIds.Contains(key));
+
+        private bool UnfilteredComposition(WallpaperObjectIr node)
+        {
+            if (node.Model is not { Model.Origin: WallpaperAssetOrigin.Installation,
+                    Material: { Origin: WallpaperAssetOrigin.Installation, Passes: [var pass] },
+                    TextureBinding: null, ImageProgram: null, Issue: WallpaperSceneLimitations.None } ||
+                pass.Shader is not ("passthrough" or "composelayer") ||
+                assets.Contains($"shaders/{pass.Shader}.vert") || assets.Contains($"shaders/{pass.Shader}.frag"))
+                return false;
+            var item = node.Instance;
+            foreach (var field in item.EnumerateObject())
+            {
+                switch (field.Name)
+                {
+                    case "image" or "id" or "name" or "parent" or "alignment" or "castshadow" or "solid" or
+                        "disablepropagation" or "clampuvs" or "parallaxDepth" or "perspective" or "size" or
+                        "origin" or "angles" or "scale" or "visible":
+                        // Hierarchy, visibility and pointer controllers are bound independently.
+                        continue;
+                    // A saved-off stack is the same identity until a project
+                    // property reload. Runtime visibility writers still need a gate.
+                    case "effects" when field.Value.ValueKind == JsonValueKind.Array &&
+                        field.Value.GetArrayLength() == node.Effects.Length &&
+                        Array.TrueForAll(node.Effects, effect => !Switchable(effect) &&
+                            Value(Field(effect.Instance, "visible")).ValueKind == JsonValueKind.False):
+                    case "copybackground" when field.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
+                    case "colorBlendMode" or "brightness" when field.Value.ValueKind == JsonValueKind.Number:
+                    case "alpha" or "color":
+                        continue;
+                    default:
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        private bool IdentityComposition(JsonElement item) =>
+            Number(Field(item, "colorBlendMode")) == 0 && Number(Field(item, "brightness"), 1) == 1 &&
+            Field(item, "alpha").ValueKind is JsonValueKind.Number or JsonValueKind.Undefined &&
+            Field(item, "color").ValueKind is JsonValueKind.String or JsonValueKind.Undefined &&
+            Number(Field(item, "alpha"), 1) == 1 && Vector(item, "color", 1) == (1, 1, 1) &&
+            !NeedsWriteSlot(item, Field(item, "color"), WallpaperField.Color) &&
+            !NeedsWriteSlot(item, Field(item, "alpha"), WallpaperField.Alpha);
+
         private bool AdditionalComposition(WallpaperObjectIr node)
         {
             if (node.Model == null && Text(node.Instance, "shape") == "quad") return true;
@@ -20,10 +70,106 @@ internal sealed partial record WallpaperScene
             return model.Source switch
             {
                 WallpaperLayerSource.Fullscreen => model.ImageProgram != null || !Enabled(node.Instance, "copybackground"),
+                WallpaperLayerSource.Compose => Enabled(model.Model.Data, "projectlayer") ||
+                    !Enabled(node.Instance, "copybackground") || Enabled(node.Instance, "perspective") ||
+                    Number(Field(node.Instance, "colorBlendMode")) != 0 || node.Index == 0,
                 WallpaperLayerSource.Image => !Empty(Field(node.Instance, "parent")) ||
                     Number(Field(node.Instance, "colorBlendMode")) != 0,
                 _ => false
             };
+        }
+
+        private bool TryReadSolid(WallpaperObjectIr node, WallpaperScript[] bindings,
+            WallpaperAnimation? fade, out WallpaperPass? mask, out bool rasterize)
+        {
+            mask = null;
+            rasterize = false;
+            var item = node.Instance;
+            var instance = Field(item, "instance");
+            if (!Empty(instance))
+            {
+                var textures = Field(instance, "textures");
+                var combos = Field(instance, "combos");
+                if (textures.ValueKind != JsonValueKind.Array || textures.GetArrayLength() != 1 ||
+                    textures[0].ValueKind != JsonValueKind.String || textures[0].GetString() != "util/white" ||
+                    !Empty(Field(instance, "usertextures")) || !Empty(Field(instance, "constantshadervalues")) ||
+                    combos.ValueKind != JsonValueKind.Object || Number(Field(combos, "version")) != 2) return false;
+                foreach (var combo in combos.EnumerateObject())
+                    if (!combo.NameEquals("version")) return false;
+            }
+            // Only the built-in flat material has a uniform input. Custom
+            // instance materials and geometry can instead be control layers.
+            if (node.Model is not ({ Model.Origin: WallpaperAssetOrigin.Intrinsic } or
+                { Material: { Origin: WallpaperAssetOrigin.Installation, Passes: [{ Shader: "flat" or
+                    "genericimage2" or "genericimage4" }] }, Graph.Steps: [{ Shader: "flat" }] }) ||
+                assets.Contains("shaders/flat.vert") || assets.Contains("shaders/flat.frag") ||
+                !Empty(Field(item, "animationlayers"))) return false;
+            if (node.Model.Material?.Passes is [{ Shader: var shader }] &&
+                (assets.Contains($"shaders/{shader}.vert") || assets.Contains($"shaders/{shader}.frag"))) return false;
+            if (PlainSolid(item) && !Array.Exists(node.Effects, Switchable)) return true;
+
+            foreach (var field in item.EnumerateObject())
+            {
+                bool scripted = !Empty(Field(field.Value, "script"));
+                bool animated = !Empty(Field(field.Value, "animation"));
+                if (!scripted && !animated) continue;
+                if (!scripted && field.NameEquals("alpha") && fade != null) continue;
+                bool bound = false;
+                foreach (var binding in bindings)
+                {
+                    if (!field.NameEquals(FieldName(binding.Field)) || scripted && !binding.HasSource ||
+                        !_declarations.TryGetValue(binding, out var entry)) continue;
+                    bound = !animated || entry.Tracks != null &&
+                        Array.Exists(entry.Tracks, static track => track != null);
+                    break;
+                }
+                if (!bound && (scripted || !StaticPausedLayerField(item, field))) return false;
+            }
+
+            // A uniform flat source is one white texel. A single opacity
+            // operation samples its independent mask at the final layer UV,
+            // so no image-sized intermediate or approximate bypass is needed.
+            WallpaperEffectIr? opacity = null;
+            foreach (var effect in node.Effects)
+            {
+                if (Switchable(effect))
+                {
+                    rasterize = true;
+                    return true;
+                }
+                if (Value(Field(effect.Instance, "visible")).ValueKind == JsonValueKind.False) continue;
+                if (opacity != null)
+                {
+                    rasterize = true;
+                    return true;
+                }
+                opacity = ResolvePrograms(effect);
+            }
+            if (opacity == null) return true;
+            if (opacity.Graph is not { CanLower: true, History: null, Feedback.Length: 0,
+                    Steps: [{ Shader: "effects/opacity" } step] } graph ||
+                !ExplicitMask(step, step.Shader) || UserTexture(step) != null || MappedValues(step) ||
+                Animated(step.Material) || Animated(step.Override) ||
+                step.DeclaredShader == null && CheckProgram(step, step.Shader, "effects/opacity/", mask: true)
+                    != ShaderCompatibility.Installed)
+            {
+                rasterize = true;
+                return true;
+            }
+            int operation = -1;
+            if (ReadPass(opacity, ref operation, nativeOnly: true) is not WallpaperOpacity { Mask: not null } pass)
+                return false;
+            mask = pass with { Graph = graph };
+            return true;
+        }
+
+        private bool StaticPausedLayerField(JsonElement item, JsonProperty field)
+        {
+            foreach (var candidate in LayerFields)
+                if (field.NameEquals(FieldName(candidate)))
+                    return !NeedsWriteSlot(item, field.Value, candidate) && TryPausedStart(field.Value, candidate,
+                        WallpaperScript.InitialFor(field.Value, WallpaperField.Material), out _);
+            return false;
         }
 
         // Direct effects get a planar quad whose local unit is the projection
@@ -72,6 +218,7 @@ internal sealed partial record WallpaperScene
             int operation = -1;
             if (ReadPass(effect, ref operation, planOnly: true) is not WallpaperDialect shader ||
                 Array.Exists(shader.Instructions, static op =>
+                    op.Op == WallpaperOpcode.LinearGather ||
                     op.Index == 0 && op.Op is WallpaperOpcode.Sample or WallpaperOpcode.Resolution))
             {
                 Report(node, WallpaperSceneLimitations.Effect, "Direct effect requires a self-contained shader.", skipped: true);
@@ -90,10 +237,10 @@ internal sealed partial record WallpaperScene
                 if (!ReserveTexture(white)) return null;
                 _solid = white;
             }
-            var color = Vector(item, "color", 1);
+            var color = LayerVector(item, WallpaperField.Color, 1);
             float brightness = (float)Math.Clamp(Number(Field(item, "brightness"), 1), 0, 100);
             var alpha = Field(item, "alpha");
-            double opacity = Math.Clamp(Number(alpha, 1), 0, 1);
+            double opacity = LayerAlpha(alpha);
             return new(_solid, pose.X, height - pose.Y, height * pose.ScaleX, height * pose.ScaleY,
                 -pose.Angle * 180 / Math.PI, opacity)
             {
@@ -113,7 +260,7 @@ internal sealed partial record WallpaperScene
         {
             var field = Field(node.Instance, "colorBlendMode");
             double value = Number(field);
-            if (value == 0) return 0;
+            if (value == 0 && Empty(Field(field, "script")) && Empty(Field(field, "animation"))) return 0;
             int mode = (int)value;
             if (mode != value || !SupportedBlend(mode) || !Empty(Field(field, "script")) ||
                 !Empty(Field(field, "animation")))
@@ -132,8 +279,9 @@ internal sealed partial record WallpaperScene
 
         private void BindLayerBlends(WallpaperObjectIr[] objects, List<WallpaperLayer> layers)
         {
-            // Resolve the final shader first. A custom terminal writes directly
-            // to the scene with its own root signature and cannot read this SRV.
+            // Give existing native captures priority. Both terminal pipelines
+            // now read the same snapshot, including a shader's native fallback.
+            for (int round = 0; round < 2; round++)
             for (int i = 0; i < layers.Count; i++)
             {
                 var layer = layers[i];
@@ -142,11 +290,8 @@ internal sealed partial record WallpaperScene
                 var node = objects[layer.SourceIndex];
                 if (node.Model?.Texture == null || Number(Field(node.Instance, "colorBlendMode")) == 0)
                     continue;
-                if (layer.Passes is [.., WallpaperDialect or WallpaperSequence { Operators: [.., WallpaperDialect] }])
-                {
-                    Report(node, WallpaperSceneLimitations.Material, "Custom terminal does not support layer blending.");
-                    continue;
-                }
+                bool translated = layer.Passes is [.., WallpaperDialect or WallpaperSequence { Operators: [.., WallpaperDialect] }];
+                if (translated != (round == 1)) continue;
                 int mode = LayerBlend(node, solid: false);
                 if (mode > 0) layers[i] = layer with { ColorBlendMode = mode };
             }

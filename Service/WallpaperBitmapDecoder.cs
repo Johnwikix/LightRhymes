@@ -78,6 +78,7 @@ internal static class WallpaperBitmapDecoder
             candidate.EmbeddedVideo != null || candidate.NeedsScriptAudio != source.NeedsScriptAudio ||
             candidate.NeedsScriptMedia != source.NeedsScriptMedia ||
             candidate.NeedsScriptThumbnail != source.NeedsScriptThumbnail ||
+            candidate.NeedsMediaTexture != source.NeedsMediaTexture ||
             candidate.NeedsScriptInput != source.NeedsScriptInput ||
             candidate.Width != source.Width || candidate.Height != source.Height ||
             original.Entry != current.Entry || original.ContainerVersion != current.ContainerVersion ||

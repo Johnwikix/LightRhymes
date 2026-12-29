@@ -15,11 +15,12 @@ internal static partial class ShaderCompiler
     internal const string DialectEntry = "DialectPS";
     internal const string DialectVertex = """
         cbuffer Layer : register(b0) { float4 rowX, rowY, parameters[6], rowZ, rowW; };
-        struct Vertex { float4 position : SV_Position; float2 uv : TEXCOORD0; float2 clipZW : SV_ClipDistance0; };
+        struct Vertex { float4 position : SV_Position; float2 uv : TEXCOORD0; float boneOpacity : TEXCOORD1; float2 clipZW : SV_ClipDistance0; };
         Vertex DialectVS(uint id : SV_VertexID)
         {
             Vertex output;
             output.uv = float2(id & 1, id >> 1);
+            output.boneOpacity = 1;
             float3 local = float3(output.uv - 0.5, 1);
             output.position = float4(dot(rowX.xyz, local), dot(rowY.xyz, local),
                 dot(rowZ.xyz, local), dot(rowW.xyz, local));
@@ -30,10 +31,10 @@ internal static partial class ShaderCompiler
         }
         """;
     internal const string DialectProfile = "ps_6_0";
-    internal const int DialectVersion = 8;
+    internal const int DialectVersion = 14;
     internal const int MeshDialectVersion = 0x4D530001;
-    internal const int LitImageVersion = 0x4C490002;
-    internal const int CanvasDepthVersion = 0x43440002;
+    internal const int LitImageVersion = 0x4C490004;
+    internal const int CanvasDepthVersion = 0x43440008;
     internal const int DialectRootVectors = 13;
     internal const int DialectHeader = 64;
     internal const int DialectCapacity = 256 * 1024;
@@ -93,12 +94,15 @@ internal static partial class ShaderCompiler
         var (entry, profile) = DialectTarget(stage);
         string prefix = stage switch
         {
-            WallpaperDialectStage.Image => "wallpaper/8",
-            WallpaperDialectStage.LitImage => "wallpaper/lit-image/2",
-            WallpaperDialectStage.CanvasImage => "wallpaper/canvas-image/2",
-            WallpaperDialectStage.CanvasMeshPixel => "wallpaper/canvas-mesh/2",
-            _ => "wallpaper/mesh/1"
+            WallpaperDialectStage.Image => "wallpaper/",
+            WallpaperDialectStage.LitImage => "wallpaper/lit-image/",
+            WallpaperDialectStage.CanvasImage => "wallpaper/canvas-image/",
+            WallpaperDialectStage.CanvasMeshPixel => "wallpaper/canvas-mesh/",
+            _ => "wallpaper/mesh/"
         };
+        // The high word identifies the family. Use the wire revision in
+        // the cache key even when an existing IR emits identical HLSL.
+        prefix += (ProtocolVersion(stage) & 0xffff).ToString(System.Globalization.CultureInfo.InvariantCulture);
         return SHA256.HashData(Encoding.UTF8.GetBytes(prefix + "/dxc-1.9.2609.5/-O3/-Gis/-HV2021/" +
             entry + "/" + profile + "\n" + source));
     }
@@ -145,11 +149,11 @@ internal static partial class ShaderCompiler
         """ + "\n";
 
     private const string CanvasImagePixel = """
-        float4 CanvasDialectPS(float4 position : SV_Position, float2 uv : TEXCOORD0,
+        float4 CanvasDialectPS(float4 position : SV_Position, float2 uv : TEXCOORD0, float boneOpacity : TEXCOORD1,
             out float depth : SV_Depth) : SV_Target
         {
             depth = CanvasDepth(position, -rowZ.w);
-            return DialectPS(position, uv);
+            return DialectPS(position, uv, boneOpacity);
         }
         """;
 
@@ -308,9 +312,81 @@ internal static partial class ShaderCompiler
         float4 Evaluate(float2 uv) {
         """ + "\n";
 
-    private const string Epilogue = "\n" + """
+    // Native and translated layer terminals share one color-space and
+    // opacity contract. t5 is reserved for the host's immediate snapshot,
+    // outside the four sampler slots addressable by authored instructions.
+    internal const string WallpaperLayerBlend = """
+        Texture2D<float4> backdrop : register(t5);
+
+        float3 HslComponents(float3 rgb)
+        {
+            float hi = max(rgb.r, max(rgb.g, rgb.b));
+            float lo = min(rgb.r, min(rgb.g, rgb.b));
+            float range = hi - lo;
+            float lightness = 0.5 * (hi + lo);
+            if (range <= 1e-6) return float3(0, 0, lightness);
+            float hue = hi == rgb.r ? (rgb.g - rgb.b) / range :
+                hi == rgb.g ? 2 + (rgb.b - rgb.r) / range : 4 + (rgb.r - rgb.g) / range;
+            return float3(frac(hue / 6), range / max(1e-6, 1 - abs(2 * lightness - 1)), lightness);
         }
-        float4 DialectPS(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+
+        float3 BlendRgb(float3 a, float3 b, float mode)
+        {
+            if (mode == 1) return min(a, b);
+            if (mode == 2) return a * b;
+            if (mode == 6) return max(a, b);
+            if (mode == 7) return a + b - a * b;
+            if (mode == 9) return saturate(a + b);
+            if (mode == 11) return lerp(2 * a * b, 1 - 2 * (1 - a) * (1 - b), step(0.5, a));
+            if (mode == 12)
+                return a + (2 * b - 1) * lerp(a * (1 - a), sqrt(a) - a, step(0.5, b));
+            if (mode == 14)
+            {
+                float3 burn = saturate(1 - (1 - a) / max(2 * b, 1e-6)) * sign(b);
+                float3 dodge = max(step(1, b), saturate(a / max(2 - 2 * b, 1e-6)));
+                return lerp(burn, dodge, step(0.5, b));
+            }
+            if (mode == 22) return max(step(1, a), saturate(b * b / max(1e-6, 1 - a)));
+            if (mode >= 26 && mode <= 29)
+            {
+                float3 hsl = HslComponents(a);
+                float3 other = HslComponents(b);
+                if (mode == 26 || mode == 28) hsl.x = other.x;
+                if (mode == 27 || mode == 28) hsl.y = other.y;
+                if (mode == 29) hsl.z = other.z;
+                float3 rgb = saturate(abs(frac(hsl.x + float3(0, 2, 1) / 3) * 6 - 3) - 1);
+                return hsl.z + (rgb - 0.5) * (1 - abs(2 * hsl.z - 1)) * hsl.y;
+            }
+            if (mode == 30) return max(a.r, max(a.g, a.b)) * b;
+            if (mode == 31) return a + b;
+            if (mode == 32) return a * (1 + b);
+            return b;
+        }
+
+        float3 SrgbToLinear(float3 value)
+        {
+            return lerp(value / 12.92, pow((value + 0.055) / 1.055, 2.4), step(0.04045, value));
+        }
+
+        float4 CompositeLayer(float4 position, float3 srgb, float alpha)
+        {
+            uint flags = (uint)rowY.w;
+            [branch] if (flags >= 2u)
+            {
+                // Sample at the rasterized destination, independent of local UV,
+                // atlas crop, depth projection and clipping. The scene starts
+                // opaque. Apply authored alpha once, in the shader's RGB space.
+                float3 base = max(backdrop.Load(int3(position.xy, 0)).rgb, 0);
+                float3 under = lerp(base * 12.92, 1.055 * pow(base, 1.0 / 2.4) - 0.055, step(0.0031308, base));
+                float3 rgb = lerp(under, BlendRgb(under, srgb, flags >> 1), alpha);
+                return float4(min(65504, SrgbToLinear(max(rgb, 0))), 1);
+            }
+            return float4(min(65504, SrgbToLinear(srgb)) * alpha, alpha);
+        }
+        """ + "\n";
+
+    private const string Epilogue = "\n}\n" + WallpaperLayerBlend + """
+        float4 DialectPS(float4 position : SV_Position, float2 uv : TEXCOORD0, float boneOpacity : TEXCOORD1) : SV_Target
         {
             float4 color = Evaluate(uv);
             if (!all(isfinite(color))) return 0;
@@ -318,10 +394,9 @@ internal static partial class ShaderCompiler
             if (terminal == 0)
                 return clamp(float4(color.rgb * saturate(color.a), saturate(color.a)), -65504, 65504);
             float3 v = saturate(color.rgb * tint.rgb);
-            float3 linearColor = lerp(v / 12.92, pow((v + 0.055) / 1.055, 2.4), step(0.04045, v));
-            float alpha = saturate(color.a) * rowX.w;
-            [branch] if (rowY.w == 1) alpha *= tex3.SampleLevel(linearClamp, uv, 0).r;
-            return float4(linearColor * alpha, alpha);
+            float alpha = saturate(color.a) * rowX.w * boneOpacity;
+            [branch] if (((uint)rowY.w & 1u) != 0) alpha *= tex3.SampleLevel(linearClamp, uv, 0).r;
+            return CompositeLayer(position, v, alpha);
         }
         """;
 }

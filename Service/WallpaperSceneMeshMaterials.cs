@@ -183,6 +183,7 @@ internal sealed partial record WallpaperScene
                 DoubleSided = Text(pass, "cullmode") == "nocull",
                 DetailInAlpha = generic && Combo("DETAILINALPHA") != 0,
                 Lighting = generic && (layout & 2) != 0 && Combo("LIGHTING", 1) != 0,
+                ReceiveShadows = shader is "generic4" or "chroma4" && Combo("RECEIVESHADOWS", 1) != 0,
                 Lightmap = generic && (layout & 32) != 0 && Combo("LIGHTMAP") != 0 && maps[normal ? 2 : 1] != null,
                 NormalMap = normal && maps[1] != null && (layout & 4) != 0,
                 NormalFormat = Combo("TEX1FORMAT", maps[1]?.TextureFormat ?? 0),

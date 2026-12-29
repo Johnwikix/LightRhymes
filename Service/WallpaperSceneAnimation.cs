@@ -8,11 +8,33 @@ namespace WinExSpectrumTest.Service;
 
 internal sealed partial record WallpaperScene
 {
+    // A device may reject a shader after the project has changed on disk.
+    // Authorize a bypass only against this snapshot's original declarations.
+    // A base material, generated quad, linked input or required opacity pass
+    // is not an optional effect over an independently drawable color image.
+    internal bool CanBypassImageEffect(WallpaperLayer layer, WallpaperPass pass)
+    {
+        if (Ir == null || (uint)layer.SourceIndex >= (uint)Ir.Objects.Length ||
+            layer is not { Source: WallpaperLayerSource.Image, Particle: null, Text: null, Rig: null,
+                Skin: null, Quad: null, Lighting: null, ImageDepth.Enabled: false, ColorBlendMode: 0,
+                AdditionalComposition: false, Pixels: { Channels: 4, StraightAlpha: false, GlyphCoverage: false },
+                SourceGraph.Steps: [{ Shader: "genericimage" or "genericimage2" or "genericimage3" or "genericimage4" }] } ||
+            pass is not { Graph: { Feedback.Length: 0, History: null }, Visibility: null }) return false;
+
+        var node = Ir.Objects[layer.SourceIndex];
+        if (node.Model is not { Source: WallpaperLayerSource.Image, Issue: WallpaperSceneLimitations.None,
+                Texture: not null, ImageProgram: null, TextureBinding: null, Lighting: false } model ||
+            !ReferenceEquals(model.Graph, layer.SourceGraph)) return false;
+        foreach (var effect in node.Effects)
+            if (ReferenceEquals(effect.Graph, pass.Graph)) return !Loader.RequiresOutput(effect);
+        return false;
+    }
+
     private sealed partial class Loader
     {
         // A failed or truncated declaration must never turn a masked image into an
         // unmasked draw. Only a complete, known non-opacity stack may be skipped.
-        private static bool RequiresOutput(WallpaperEffectIr effect)
+        internal static bool RequiresOutput(WallpaperEffectIr effect)
         {
             var declarations = Field(effect.Descriptor?.Data ?? default, "passes");
             if (effect.Operations.Length == 0 || declarations.ValueKind != JsonValueKind.Array ||
@@ -65,10 +87,11 @@ internal sealed partial record WallpaperScene
         }
 
         private WallpaperPass[]? ReadPasses(WallpaperEffectIr[] effects, int width, int height,
-            ref double opacity, bool hasFade, bool requireComplete = false)
+            ref double opacity, bool hasFade, bool requireComplete = false, bool group = false)
         {
             if (effects.Length == 0) return requireComplete ? null : [];
             List<WallpaperPass> passes = [];
+            List<(int Index, WallpaperEffectIr Effect)>? uncompiled = null;
             for (int index = 0; index < effects.Length; index++)
             {
                 var effect = effects[index];
@@ -86,7 +109,7 @@ internal sealed partial record WallpaperScene
                     // A linked local image is unresolved until its producer has
                     // been validated. It can still carry a bypass controller if
                     // that validation leaves an ordinary, stateless draw.
-                    if (toggle && (requireComplete && effects.Length != 1 ||
+                    if (toggle && (requireComplete && !group && effects.Length != 1 ||
                         effect.Graph is not { History: null, Feedback.Length: 0 } graph ||
                         !graph.CanLower && !HasLayerInput(graph)))
                     {
@@ -102,19 +125,21 @@ internal sealed partial record WallpaperScene
                     if (!requireComplete && DeferOptionalPass(effect, passes)) continue;
                     effect = ResolveLayerInput(effect);
                     var beforeBindings = TextureCheckpoint();
-                    if (effect.Graph is not { CanLower: true } || ReadPass(effect, ref operation) is not { } pass)
+                    if (effect.Graph is not { CanLower: true } ||
+                        ReadPass(effect, ref operation, deferSingleShader: requireComplete) is not { } pass)
                     {
                         _limitations |= effect.Issue;
                         if (effect.Graph is { CanLower: true } || effect.Issue == WallpaperSceneLimitations.None)
                             Report(effect, WallpaperSceneLimitations.Effect,
                                 "Unsupported shader, bindings or material variant.", operation);
-                        if (requireComplete || RequiresOutput(effect)) return null;
+                        if (RequiresOutput(effect) || requireComplete && !CanKeepGroup(index, effect)) return null;
                         continue;
                     }
                     var visibility = toggle ? BindEffectVisibility(effect, !hidden) : null;
                     if (hidden && visibility == null) return null;
                     pass = pass with { Graph = effect.Graph, Visibility = visibility };
-                    if (pass is WallpaperOpacity { Visibility: null } alpha && !requireComplete && effect.Graph.Feedback.Length == 0)
+                    if (pass is WallpaperOpacity { Visibility: null } alpha && effect.Graph.Feedback.Length == 0 &&
+                        (!requireComplete || group && passes.Count != 0 && index == effects.Length - 1))
                     {
                         if (FoldOpacity(passes, alpha))
                         {
@@ -142,6 +167,24 @@ internal sealed partial record WallpaperScene
                         }
                     }
                     bool fits = ReservePass(pass, passes.Count, width, height, requireComplete);
+                    if (!fits && _programBudgetHit && requireComplete && !group &&
+                        WallpaperLayerMix.Match(pass) is { } mix)
+                    {
+                        pass = mix;
+                        fits = ReservePass(pass, passes.Count, width, height, capture: true);
+                    }
+                    // A complete capture can run out of translated programs even
+                    // when both adjacent color targets and the sample still fit.
+                    // Require an unconditional successor: this kernel never draws
+                    // a terminal layer, an atlas, a mask or a background snapshot.
+                    if (!fits && _programBudgetHit && requireComplete && !group && passes.Count != 0 &&
+                        index + 1 < effects.Length && !Switchable(effects[index + 1]) &&
+                        Value(Field(effects[index + 1].Instance, "visible")).ValueKind != JsonValueKind.False &&
+                        WallpaperScroll.Match(pass) is { } scroll)
+                    {
+                        pass = scroll;
+                        fits = ReservePass(pass, passes.Count, width, height, capture: true);
+                    }
                     // Mixing generic draws with native filters can exceed their shared
                     // sample budget. Retry only a fully recognized native graph.
                     if (!fits && pass is WallpaperSequence sequence && effect.Graph.Feedback.Length == 0 &&
@@ -159,6 +202,7 @@ internal sealed partial record WallpaperScene
                     if (!fits)
                     {
                         Report(effect, WallpaperSceneLimitations.Budget, "Effect draw, target or sampling budget exceeded.");
+                        if (CanKeepGroup(index, effect)) continue;
                         if (requireComplete || RequiresOutput(effect)) return null;
                         if (pass is WallpaperGodRays or WallpaperBlur or WallpaperSequence or WallpaperDialect) continue;
                         // Stop decoding masks once no further full-size draw fits. Particle
@@ -169,6 +213,8 @@ internal sealed partial record WallpaperScene
                         RememberStorageRetry(effect, before: null);
                         break;
                     }
+                    if (pass is WallpaperDialect { Program: null })
+                        (uncompiled ??= []).Add((passes.Count, effect));
                     passes.Add(pass);
                     retained = true;
                 }
@@ -187,12 +233,34 @@ internal sealed partial record WallpaperScene
                     if (!retained) ReleaseTextures(checkpoint);
                 }
             }
+            // A capture cannot publish a prefix. Hold compiler slots until
+            // every required draw fits, otherwise an unrenderable background
+            // can evict an independent image's final multi-pass program.
+            if (uncompiled != null)
+            {
+                foreach (var (index, effect) in uncompiled)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    var shader = (WallpaperDialect)passes[index];
+                    if (CompileDialect(effect, shader, shader.Graph!.Steps[0].OperationIndex) is not { } compiled)
+                        return null;
+                    passes[index] = compiled;
+                }
+            }
             return requireComplete && passes.Count == 0 ? null : [.. passes];
+
+            // A transparent group owns actual child content. A failed optional
+            // last filter must not discard an already complete opacity stack
+            // and let those children escape onto the scene unmasked.
+            bool CanKeepGroup(int index, WallpaperEffectIr effect) =>
+                group && index == effects.Length - 1 && passes.Count > 0 &&
+                effect.Graph is { History: null, Feedback.Length: 0, Steps.Length: 1 } &&
+                !RequiresOutput(effect);
         }
 
         private static bool CanAttachMask(WallpaperPass pass) => pass.Visibility == null && pass.OpacityMask == null && pass is not
             (WallpaperSequence or WallpaperBlend or WallpaperBlur or WallpaperGlitterPrepare or
-                WallpaperGlitterCombine or WallpaperDialect or DeferredPass);
+                WallpaperGlitterCombine or WallpaperDialect or WallpaperScroll or DeferredPass);
 
         private static bool SupportedBlend(int mode) => mode is 0 or 1 or 2 or 6 or 7 or 9 or 11 or 12 or 14 or 22 or >= 26 and <= 32;
 
@@ -226,7 +294,7 @@ internal sealed partial record WallpaperScene
             bool paused = Enabled(Field(animation, "options"), "startpaused");
             bool hasScript = !Empty(Field(property, "script"));
             bool external = WritesMaterial(FieldName(field)) || WantsTrack(property, FieldName(field));
-            var track = ReadAnimation(property, "c0", baseline, 1, 0, opacity: true, allowPaused: hasScript || external);
+            var track = ReadAnimation(property, "c0", baseline, 1, 0, opacity: true, allowPaused: true);
             var script = Bind(property, field, track, paused, effect: effect.Instance,
                 supplied: external && !hasScript ? new(baseline) : null);
             if (script != null)
@@ -236,11 +304,11 @@ internal sealed partial record WallpaperScene
             }
             if (hasScript || external)
                 Report(effect, WallpaperSceneLimitations.Script,
-                    "Unsupported scalar script. Retaining only the declared value or unpaused track.", step.OperationIndex);
-            if (!Empty(animation) && (paused || track == null))
+                    "Unsupported scalar script. Retaining the declared value or track.", step.OperationIndex);
+            if (!Empty(animation) && track == null)
                 Report(effect, WallpaperSceneLimitations.Timeline,
-                    "Paused or unsupported timeline. Retaining the declared value.", step.OperationIndex);
-            return (paused ? null : track, null);
+                    "Unsupported timeline. Retaining the declared value.", step.OperationIndex);
+            return (track, null);
         }
 
         private WallpaperPass? ReadSingle(WallpaperEffectIr effect, WallpaperRenderStep step)
@@ -406,9 +474,9 @@ internal sealed partial record WallpaperScene
                 if (script != null) IdentifyMaterial(script, effect, step);
                 if (script == null && !Empty(Field(property, "script")))
                     Report(effect, WallpaperSceneLimitations.Script, "Material script has no executable binding.", step.OperationIndex);
-                if (!Empty(animation) && (track == null || paused && script == null))
-                    Report(effect, WallpaperSceneLimitations.Timeline, "Invalid or paused material timeline.", step.OperationIndex);
-                if (paused || script != null) track = null;
+                if (!Empty(animation) && track == null)
+                    Report(effect, WallpaperSceneLimitations.Timeline, "Invalid material timeline.", step.OperationIndex);
+                if (script != null) track = null;
             }
             return new WallpaperGodRays(light ? Mask(values, 1) : null,
                 noise ? Param(values, "noisespeed", .15) : 0,
@@ -472,12 +540,61 @@ internal sealed partial record WallpaperScene
         private static double Param(EffectInputs values, string key, double fallback) =>
             Math.Clamp(Number(values.Constant(key), fallback), -10000, 10000);
 
-        // Interpret numeric keys only. A paused track requires an explicit controller.
+        private static bool CompleteChannels(JsonElement animation, int width) =>
+            width is >= 1 and <= 4 && !Empty(Field(animation, "c0")) &&
+            !Empty(Field(animation, "c1")) == (width >= 2) &&
+            !Empty(Field(animation, "c2")) == (width >= 3) &&
+            !Empty(Field(animation, "c3")) == (width >= 4);
+
+        // A paused timeline holds its time-zero sample, even before a worker
+        // starts or when there is no script at all. Inspect the whole property
+        // before changing geometry. Relative keys still use the exported value.
+        private bool TryPausedStart(JsonElement property, WallpaperField field, WallpaperScript.Value baseline,
+            out WallpaperScript.Value start)
+        {
+            start = baseline;
+            var animation = Field(property, "animation");
+            if (!Enabled(Field(animation, "options"), "startpaused") || !baseline.Valid ||
+                field is not (WallpaperField.Alpha or WallpaperField.Origin or WallpaperField.Angles or
+                    WallpaperField.Color or WallpaperField.Scale) ||
+                baseline.Size != (field == WallpaperField.Alpha ? 1 : 3) ||
+                !CompleteChannels(animation, baseline.Size)) return false;
+            var value = baseline;
+            for (int i = 0; i < baseline.Size; i++)
+            {
+                string channel = i switch { 0 => "c0", 1 => "c1", _ => "c2" };
+                if (!TryReadAnimation(property, channel, baseline.At(i), 1, 0, field == WallpaperField.Alpha,
+                    allowPaused: true, inspectOnly: true, out _, out var sample)) return false;
+                value = value.Set(i, sample.First);
+            }
+            start = value;
+            return true;
+        }
+
+        private double LayerAlpha(JsonElement property)
+        {
+            TryPausedStart(property, WallpaperField.Alpha, new(Number(property, 1)), out var value);
+            return Math.Clamp(value.X, 0, 1);
+        }
+
+        private (double X, double Y, double Z) LayerVector(JsonElement item, WallpaperField field, double fallback = 0)
+        {
+            string key = FieldName(field);
+            var vector = Vector(item, key, fallback);
+            TryPausedStart(Field(item, key), field, new(vector.X, vector.Y, vector.Z, Size: 3), out var value);
+            return (value.X, value.Y, value.Z);
+        }
+
         private WallpaperAnimation? ReadAnimation(JsonElement property, string channel, double baseline,
             double scale, double offset, bool opacity = false, bool allowPaused = false)
         {
-            TryReadAnimation(property, channel, baseline, scale, offset, opacity, allowPaused,
-                checkMotion: false, out var track);
+            if (!TryReadAnimation(property, channel, baseline, scale, offset, opacity, allowPaused,
+                inspectOnly: false, out var track, out _))
+            {
+                var animation = Field(property, "animation");
+                if (!Empty(Field(animation, channel)) && (allowPaused || !Enabled(Field(animation, "options"), "startpaused")))
+                    _limitations |= WallpaperSceneLimitations.Timeline;
+            }
             return track;
         }
 
@@ -485,45 +602,82 @@ internal sealed partial record WallpaperScene
         // bound yet. Inspect those keys under the same rules without reserving
         // frames twice or creating a second key buffer.
         private bool TryReadAnimation(JsonElement property, string channel, double baseline,
-            double scale, double offset, bool opacity, bool allowPaused, bool checkMotion, out WallpaperAnimation? track)
+            double scale, double offset, bool opacity, bool allowPaused, bool inspectOnly, out WallpaperAnimation? track,
+            out (double First, bool Moves) sample)
         {
             track = null;
+            sample = default;
             var animation = Field(property, "animation");
             var keys = Field(animation, channel);
-            if (keys.ValueKind != JsonValueKind.Array || keys.GetArrayLength() is < 2 or > 512 ||
-                !checkMotion && keys.GetArrayLength() > _remainingFrames) return false;
+            if (keys.ValueKind != JsonValueKind.Array || keys.GetArrayLength() is < 1 or > 512 ||
+                !inspectOnly && keys.GetArrayLength() > _remainingFrames) return false;
             var options = Field(animation, "options");
+            bool paused = Enabled(options, "startpaused");
             double fps = Number(Field(options, "fps"));
             double length = Number(Field(options, "length"));
             string mode = Text(options, "mode");
             if (fps is < .01 or > 1000 || length < 1 || length / fps > 86400 ||
-                mode is not ("loop" or "mirror" or "single") || !allowPaused && Enabled(options, "startpaused")) return false;
+                mode is not ("loop" or "mirror" or "single") || !allowPaused && paused) return false;
             if (Enabled(animation, "relative")) offset = baseline;
-            List<WallpaperKeyframe>? frames = checkMotion ? null : new(keys.GetArrayLength());
-            bool moves = false;
+            List<WallpaperKeyframe>? frames = inspectOnly ? null : new(keys.GetArrayLength());
             int count = 0;
+            bool curved = false;
+            bool integerFrames = length == (int)length;
             TimeSpan previous = default;
             foreach (var key in keys.EnumerateArray())
             {
                 double frame = Number(Field(key, "frame"), -1);
-                if (frame < 0 || frame > length) continue;
+                if (frame < 0 || frame > length)
+                {
+                    if (paused) return false;
+                    continue;
+                }
                 double value = Number(Field(key, "value"), double.NaN) * scale + offset;
                 if (!(Math.Abs(value) <= 1_000_000)) return false;
                 TimeSpan time = TimeSpan.FromSeconds(frame / fps);
                 if (count > 0 && time <= previous) return false;
-                count++;
+                if (opacity) value = Math.Clamp(value, 0, 1);
+                if (count++ == 0) sample.First = value;
                 previous = time;
-                moves |= value != baseline;
-                frames?.Add(new(time, opacity ? Math.Clamp(value, 0, 1) : value));
+                sample.Moves |= value != baseline;
+                integerFrames &= frame == (int)frame;
+                var front = Field(key, "front");
+                var back = Field(key, "back");
+                bool step = Enabled(key, "step");
+                curved |= !Empty(front) || !Empty(back) || step;
+                if (!TryHandle(front, scale, out var outgoing) || !TryHandle(back, scale, out var incoming))
+                    return false;
+                sample.Moves |= outgoing.Y != 0 || incoming.Y != 0;
+                frames?.Add(new(time, value)
+                {
+                    Frame = (int)frame, Back = incoming, Front = outgoing, Step = step
+                });
             }
-            if (count < 2) return false;
-            if (frames == null) return moves;
+            // Constant axes of a multi-channel property may have a single key.
+            if (count == 0 || curved && !integerFrames) return false;
+            if (frames == null) return true;
             TimeSpan duration = TimeSpan.FromSeconds(length / fps);
             if (mode == "loop" && frames[^1].Time < duration && frames.Count < _remainingFrames &&
-                Enabled(options, "wraploop")) frames.Add(new(duration, frames[0].Value));
+                Enabled(options, "wraploop")) frames.Add(frames[0] with { Time = duration, Frame = (int)length });
             _remainingFrames -= frames.Count;
-            track = new(duration, mode != "single", mode == "mirror", [.. frames]);
+            track = new(duration, mode != "single", mode == "mirror", [.. frames])
+            {
+                StartPaused = paused, Fps = curved ? fps : 0, ClampOpacity = opacity
+            };
             return true;
+
+            static bool TryHandle(JsonElement handle, double factor, out Vector2 tangent)
+            {
+                tangent = default;
+                if (Empty(handle)) return true;
+                if (handle.ValueKind != JsonValueKind.Object) return false;
+                if (!Enabled(handle, "enabled")) return true;
+                double x = Number(Field(handle, "x"), double.NaN);
+                double y = Number(Field(handle, "y"), double.NaN) * factor;
+                if (!(Math.Abs(x) <= 2 && Math.Abs(y) <= 1_000_000)) return false;
+                tangent = new((float)x, (float)y);
+                return true;
+            }
         }
     }
 }

@@ -15,7 +15,7 @@ internal sealed partial record WallpaperScene(int Width, int Height, WallpaperLa
     internal double Zoom { get; init; } = 1;
 }
 
-internal enum WallpaperLayerSource { Image, Compose, Fullscreen }
+internal enum WallpaperLayerSource { Image, Compose, Fullscreen, Fill, Transparent, Group }
 
 [Flags]
 internal enum WallpaperSceneLimitations
@@ -44,10 +44,15 @@ internal sealed record WallpaperLayer(WallpaperPixels Pixels, double CenterX, do
     internal int ColorBlendMode { get; init; }
     internal Vector2[]? Quad { get; init; }
     internal bool AdditionalComposition { get; init; }
+    internal bool ReadBackdrop { get; init; }
     internal WallpaperImageLighting? Lighting { get; init; }
     internal WallpaperRenderGraph? SourceGraph { get; init; }
     internal int SourceWidth { get; init; }
     internal int SourceHeight { get; init; }
+    internal bool RasterizeText => Text != null && Passes.Length != 0;
+    internal bool LocalSource => Source != WallpaperLayerSource.Image || RasterizeText;
+    internal int EffectWidth => LocalSource ? Text?.RasterSize?.Width ?? SourceWidth : Pixels.Atlas?.Width ?? Pixels.Width;
+    internal int EffectHeight => LocalSource ? Text?.RasterSize?.Height ?? SourceHeight : Pixels.Atlas?.Height ?? Pixels.Height;
     internal WallpaperAnimation? RotationAnimation { get; init; }
     internal WallpaperAnimation? OpacityAnimation { get; init; }
     internal WallpaperAnimation? TranslateXAnimation { get; init; }
@@ -86,6 +91,7 @@ internal abstract record WallpaperPass(WallpaperPixels? Mask, double Speed)
 internal sealed record WallpaperWaves(WallpaperPixels? Mask, double Direction, double Speed, double Scale,
     double Strength, double Exponent = 1) : WallpaperPass(Mask, Speed)
 {
+    internal float? LegacyPerspective { get; init; }
     internal WallpaperScript? StrengthScript { get; init; }
     internal WallpaperAnimation? StrengthTrack { get; init; }
     internal WallpaperSecondaryWave? Secondary { get; init; }
@@ -102,6 +108,7 @@ internal sealed record WallpaperShake(WallpaperPixels? Mask, double Speed, doubl
 internal sealed record WallpaperPulse(WallpaperPixels? Mask, double Speed, double Phase, double Amount,
     Vector2 Bounds, double Power, Vector3 Low, Vector3 High, bool Alpha, bool Color) : WallpaperPass(Mask, Speed)
 {
+    internal bool SinePhase { get; init; }
     internal double NoiseAmount { get; init; }
     internal double NoiseSpeed { get; init; }
     internal int Mode { get; init; } = 9;
@@ -140,11 +147,25 @@ internal sealed record WallpaperFlow(WallpaperPixels? Mask, double Speed, double
 internal sealed record WallpaperRipple(WallpaperPixels? Mask, double Speed, double Strength, double Scale,
     double Ratio, double ScrollSpeed, double Direction) : WallpaperPass(Mask, Speed);
 
-internal readonly record struct WallpaperKeyframe(TimeSpan Time, double Value);
+internal readonly record struct WallpaperKeyframe(TimeSpan Time, double Value)
+{
+    internal int Frame { get; init; }
+    internal Vector2 Back { get; init; }
+    internal Vector2 Front { get; init; }
+    internal bool Step { get; init; }
+}
 
 internal sealed record WallpaperAnimation(TimeSpan Duration, bool Loop, bool AutoReverse, WallpaperKeyframe[] Frames)
 {
-    internal double Sample(double seconds)
+    internal bool StartPaused { get; init; }
+    internal double Fps { get; init; }
+    internal bool ClampOpacity { get; init; }
+
+    // Renderer clocks have no playback controls. Only a controller can
+    // advance or seek past the initial sample of a paused track.
+    internal double Sample(double seconds) => StartPaused ? Frames[0].Value : SamplePosition(seconds);
+
+    internal double SamplePosition(double seconds)
     {
         double duration = Duration.TotalSeconds;
         if (Loop) seconds %= AutoReverse ? 2 * duration : duration;
@@ -158,7 +179,43 @@ internal sealed record WallpaperAnimation(TimeSpan Duration, bool Loop, bool Aut
             if (seconds < Frames[mid].Time.TotalSeconds) hi = mid;
             else lo = mid;
         }
-        double t = (seconds - Frames[lo].Time.TotalSeconds) / (Frames[hi].Time - Frames[lo].Time).TotalSeconds;
-        return Frames[lo].Value + (Frames[hi].Value - Frames[lo].Value) * t;
+        ref readonly var a = ref Frames[lo];
+        ref readonly var b = ref Frames[hi];
+        if (Fps == 0)
+        {
+            double t = (seconds - a.Time.TotalSeconds) / (b.Time - a.Time).TotalSeconds;
+            return a.Value + (b.Value - a.Value) * t;
+        }
+        // Scene curves are evaluated at integer frames. Fractional playback
+        // blends the adjacent frame values, even next to a stepped key.
+        double frame = Math.Clamp(seconds * Fps - a.Frame, 0, b.Frame - a.Frame);
+        int lower = (int)frame;
+        double value = Evaluate(a, b, lower);
+        if (lower < frame) value += (Evaluate(a, b, lower + 1) - value) * (frame - lower);
+        return ClampOpacity ? Math.Clamp(value, 0, 1) : value;
+    }
+
+    private static double Evaluate(in WallpaperKeyframe a, in WallpaperKeyframe b, int frame)
+    {
+        int length = b.Frame - a.Frame;
+        if (frame >= length) return b.Value;
+        if (frame == 0 || b.Step || a.Value == b.Value && a.Front.Y == 0 && b.Back.Y == 0) return a.Value;
+        // The editor stores X in half-intervals and Y as an absolute offset.
+        // Bound inversion work even for a degenerate tangent or long track.
+        double t = 0, step = .4995;
+        for (int i = 0; i < 35; i++)
+        {
+            double x = Bezier(0, .5 * a.Front.X, 1 + .5 * b.Back.X, 1, t) * length;
+            if (Math.Abs(x - frame) < .01) break;
+            t += x > frame ? -step : step;
+            step *= .5;
+        }
+        return Bezier(a.Value, a.Value + a.Front.Y, b.Value + b.Back.Y, b.Value, t);
+    }
+
+    private static double Bezier(double a, double b, double c, double d, double t)
+    {
+        double u = 1 - t;
+        return u * u * u * a + 3 * u * u * t * b + 3 * u * t * t * c + t * t * t * d;
     }
 }

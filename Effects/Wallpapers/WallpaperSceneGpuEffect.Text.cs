@@ -11,13 +11,21 @@ namespace WinExSpectrumTest.Effects.Wallpapers;
 internal sealed unsafe partial class WallpaperSceneGpuEffect
 {
     private GlyphCache? _glyphCache;
+    private Vector4 _glyphTexel;
+    private int _glyphRows;
+    private bool _missingFaceGlyph;
     internal int TextBudgetSkips { get; private set; }
+    internal int TextEffectFallbacks { get; private set; }
+    internal long TextFilterSamples { get; private set; }
+    internal long TextLocalSamples { get; private set; }
+    private int _textLocalLimit;
+    internal int TextEffectBudgetSkips { get; private set; }
     internal int GlyphUploads => _glyphCache?.Uploads ?? 0;
-    internal bool GlyphFallback => _glyphCache?.Fallback ?? false;
+    internal bool GlyphFallback => _missingFaceGlyph || _glyphCache?.Fallback == true;
     private int _remainingGlyphs;
     private float _remainingTextArea;
 
-    private sealed class GlyphCache(int imageSlot) : IDisposable
+    private sealed class GlyphCache(int imageSlot, int prefixHeight) : IDisposable
     {
         private const int Count = WallpaperText.Capacity;
         private const int Width = WallpaperGlyphs.WideWidth, Height = WallpaperGlyphs.WideHeight;
@@ -63,7 +71,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     Offset = (ulong)offset, Footprint = new(Format.R8_UNorm, Width, Height, 1, Pitch)
                 };
                 uint x = (uint)(slot % (WallpaperText.Columns / 2) * Width);
-                uint y = (uint)((WallpaperText.AsciiRows + slot / (WallpaperText.Columns / 2)) * Height);
+                uint y = (uint)(prefixHeight + slot / (WallpaperText.Columns / 2) * Height);
                 commands.CopyTextureRegion(new TextureCopyLocation(texture, 0), x, y, 0,
                     new TextureCopyLocation(_upload!, layout), null);
                 _ready[slot] = true;
@@ -118,8 +126,91 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         }
     }
 
+    private bool TryProjectText(Pass[] passes, ProjectedFilter filter, in WallpaperTextFlow flow,
+        WallpaperText text, in WallpaperProjectedQuad glyphs, out WallpaperTextBlock block,
+        out WallpaperProjectedQuad projection)
+    {
+        block = default;
+        projection = default;
+        // A disabled chain can use the exact original atlas path, including
+        // subpixel positions. No extra round trip through UNORM storage.
+        int i = 1;
+        while (i < passes.Length && passes[i].Gate is { } gate && gate.Hidden(_scripts))
+            i += gate.Length;
+        if (i == passes.Length) return false;
+        var target = passes[0].Output!.Value.Spec;
+        var bounds = filter.InitialText;
+        var cell = new Vector2(text.CellWidth, text.CellHeight);
+        if (text.Script != null || text.SizeScript != null || text.WidthScript != null)
+            bounds = WallpaperTextBlock.Measure(flow, cell);
+        // Even a constant string can grow on screen. Require at least the
+        // lesser of the visible pixel density and the atlas density per axis.
+        var logical = filter.LogicalTextSize;
+        var interior = logical - new Vector2(2);
+        if (text.RasterSize != null)
+            interior *= new Vector2(target.Width, target.Height) / logical;
+        var atlas = bounds.AtlasSize(cell);
+        if (interior.X < atlas.X || interior.Y < atlas.Y)
+        {
+            Vector2 scale = new(.5f * _size.Width, .5f * _size.Height);
+            var dx = new Vector2(glyphs.X.X, glyphs.Y.X);
+            var dy = new Vector2(glyphs.X.Y, glyphs.Y.Y);
+            if (glyphs.W != Vector4.UnitZ)
+            {
+                // d(X/W) = (dX - ndcX * dW) / W. On visible pixels |ndc| <= 1.
+                // Use the closest corner, clipped to the near plane.
+                var w = glyphs.W;
+                float closest = w.Z + w.X * bounds.X + w.Y * bounds.Y -
+                    .5f * (MathF.Abs(w.X) * bounds.Width + MathF.Abs(w.Y) * bounds.Height);
+                float distance = MathF.Max(glyphs.Z.W, closest);
+                if (!(distance > 0))
+                {
+                    TextEffectBudgetSkips++;
+                    return false;
+                }
+                dx = (Vector2.Abs(dx) + new Vector2(MathF.Abs(w.X))) / distance;
+                dy = (Vector2.Abs(dy) + new Vector2(MathF.Abs(w.Y))) / distance;
+            }
+            if (interior.X < MathF.Min(atlas.X, bounds.Width * (dx * scale).Length()) ||
+                interior.Y < MathF.Min(atlas.Y, bounds.Height * (dy * scale).Length()))
+            {
+                TextEffectBudgetSkips++;
+                return false;
+            }
+        }
+        // Keep a transparent logical texel on all sides for clamp addressing. The
+        // inverse transforms cancel exactly at the original text anchor.
+        var region = bounds with
+        {
+            Width = bounds.Width * logical.X / (logical.X - 2),
+            Height = bounds.Height * logical.Y / (logical.Y - 2)
+        };
+        projection = new(Expand(glyphs.X), Expand(glyphs.Y), Expand(glyphs.Z), Expand(glyphs.W));
+        long samples = (long)projection.PixelBound(_size.Width, _size.Height) * filter.Samples;
+        if (samples > TerminalSampleLimit - TerminalFilters.ProjectedPixels - AdditionalSkinSamples -
+            _lightingSamples - TextFilterSamples)
+        {
+            // Keep all existing terminal reservations intact. Charge every
+            // projected read (including the original and optional mask) to
+            // BOTH spare local limits, never just the overrun. There are no
+            // new draws, textures, shader variants or resampling steps.
+            if (!filter.PreciseTextBlur || samples > _textLocalLimit - TextLocalSamples)
+            {
+                TextEffectBudgetSkips++;
+                return false;
+            }
+            TextLocalSamples += samples;
+        }
+        else TextFilterSamples += samples;
+        block = region;
+        return true;
+
+        Vector4 Expand(Vector4 row) => new(row.X * region.Width, row.Y * region.Height,
+            row.Z + row.X * region.X + row.Y * region.Y, row.W);
+    }
+
     private void DrawText(ID3D12GraphicsCommandList commands, in WallpaperTextFlow flow,
-        Vector2 cell, Vector4* constants)
+        Vector2 cell, Vector4* constants, in WallpaperProjectedQuad projection)
     {
         if (flow.Value.TextLength == 0) return;
         Span<char> text = stackalloc char[flow.Value.TextLength];
@@ -128,7 +219,10 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         Span<WallpaperTextFlow.Line> lines = stackalloc WallpaperTextFlow.Line[text.Length + 1];
         int lineCount = flow.Arrange(text, elements, lines, out _);
         Vector4 x = constants[0], y = constants[1], z = constants[8], w = constants[9];
-        float area = Math.Abs(x.X * y.Y - x.Y * y.X) * cell.X * cell.Y * .25f;
+        // The shared glyph budget always measures the on-screen cells, even
+        // while the actual draw writes an unprojected local texture.
+        var (px, py, pz, pw) = projection;
+        float area = Math.Abs(px.X * py.Y - px.Y * py.X) * .25f;
         int start = 0;
         for (int line = 0; line < lineCount; line++)
         {
@@ -141,13 +235,21 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 left += element.Advance;
                 char ch = element.Start < 0 ? '.' : text[element.Start];
                 if (ch is ' ' or '\t' or '\u3000') continue;
-                bool wide = ch > '~' || element.Length > 1;
-                float cost = Math.Min(1, area * (wide ? 2 : 1));
-                if (w != Vector4.UnitZ)
+                var cluster = element.Start < 0 ? ".".AsSpan() : text.Slice(element.Start, element.Length);
+                var face = flow.Font?.Lookup(cluster) ?? default;
+                bool packed = face.Advance > 0;
+                if ((!packed || face.Substitute) && flow.Font != null) _missingFaceGlyph = true;
+                if (packed && face.Size == default || ch == '\u2800' && (!packed || face.Substitute)) continue;
+                bool wide = !packed && (ch > '~' || element.Length > 1);
+                float span = packed ? face.Size.X : wide ? 2 * cell.X : cell.X;
+                float height = packed ? face.Size.Y : cell.Y;
+                dx += face.Offset.X;
+                float centerY = dy + face.Offset.Y;
+                float cost = Math.Min(1, area * span * height);
+                if (pw != Vector4.UnitZ)
                 {
-                    float span = wide ? cell.X * 2 : cell.X;
-                    var glyph = new WallpaperProjectedQuad(Cell(x, span, cell.Y, dx, dy), Cell(y, span, cell.Y, dx, dy),
-                        Cell(z, span, cell.Y, dx, dy), Cell(w, span, cell.Y, dx, dy));
+                    var glyph = new WallpaperProjectedQuad(Cell(px, span, height, dx, centerY), Cell(py, span, height, dx, centerY),
+                        Cell(pz, span, height, dx, centerY), Cell(pw, span, height, dx, centerY));
                     cost = (float)(glyph.PixelBound(_size.Width, _size.Height) / ((double)_size.Width * _size.Height));
                 }
                 if (_remainingGlyphs <= 0 || cost > _remainingTextArea)
@@ -157,13 +259,14 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 }
                 _remainingGlyphs--;
                 _remainingTextArea -= cost;
-                int slot = wide && _glyphCache != null ? _glyphCache.Resolve(text.Slice(element.Start, element.Length)) : -1;
-                float extent = slot < 0 ? cell.X : cell.X * 2;
-                constants[0] = Cell(x, extent, cell.Y, dx, dy);
-                constants[1] = Cell(y, extent, cell.Y, dx, dy);
-                constants[8] = Cell(z, extent, cell.Y, dx, dy);
-                constants[9] = Cell(w, extent, cell.Y, dx, dy);
-                constants[7] = slot < 0 ? WallpaperText.Frame(wide ? '?' : ch, _glyphCache != null) : WallpaperText.WideFrame(slot);
+                int slot = wide && _glyphCache != null ? _glyphCache.Resolve(cluster) : -1;
+                if (wide && slot < 0) span = cell.X;
+                constants[0] = Cell(x, span, height, dx, centerY);
+                constants[1] = Cell(y, span, height, dx, centerY);
+                constants[8] = Cell(z, span, height, dx, centerY);
+                constants[9] = Cell(w, span, height, dx, centerY);
+                constants[7] = packed ? face.Pixels * _glyphTexel : slot < 0
+                    ? WallpaperText.Frame(wide ? '?' : ch, _glyphRows) : WallpaperText.WideFrame(slot, _glyphRows);
                 commands.SetGraphicsRoot32BitConstants(0, ConstantCount, constants, 0);
                 commands.DrawInstanced(4, 1, 0, 0);
             }

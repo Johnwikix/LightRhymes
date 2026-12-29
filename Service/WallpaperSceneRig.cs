@@ -19,7 +19,7 @@ internal sealed partial record WallpaperRig(WallpaperJoint[] Bones, WallpaperJoi
     internal WallpaperRigMesh? Mesh { get; init; }
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
-    internal static WallpaperRig Read(ReadOnlySpan<byte> data)
+    internal static WallpaperRig Read(ReadOnlySpan<byte> data, DenseInput? dense = null)
     {
         var reader = new Reader(data);
         int version = reader.StartsWith("MDLV0013\0"u8) ? 13 :
@@ -104,8 +104,20 @@ internal sealed partial record WallpaperRig(WallpaperJoint[] Bones, WallpaperJoi
             19 => "MDLA0005\0"u8,
             _ => "MDLA0006\0"u8
         };
-        if (points.Length == 0 && !reader.StartsWith(animation)) throw new InvalidDataException();
         var rig = new WallpaperRig(bones, points);
+        // A bind-only model may end immediately after MDLS. Its indexed
+        // silhouette and named joints are still used without an MDLA bank.
+        if (dense == null && version == 23 && count <= 64 && original.IsEmpty &&
+            reader.Remaining == 1 && reader.StartsWith("\0"u8))
+            return rig with { Mesh = ReadMesh(vertices, indices, ranges, count, stride) };
+        if (points.Length == 0 && !reader.StartsWith(animation)) throw new InvalidDataException();
+        if (dense != null)
+        {
+            if (version != 13 || count > 64) throw new InvalidDataException();
+            var mesh = ReadMesh(vertices, indices, ranges, count, stride);
+            dense.Skip(data.Length - reader.Remaining);
+            return rig with { Clips = dense.ReadClips(count), Mesh = mesh };
+        }
         if (reader.Remaining == 0) return rig;
         try
         {
@@ -214,9 +226,40 @@ internal sealed partial record WallpaperRig(WallpaperJoint[] Bones, WallpaperJoi
 internal sealed partial class WallpaperScenePackage
 {
     private int _rigBytes = 16 * MiB;
+    private int _denseRigInput = 96 * MiB;
 
-    internal WallpaperRig? ReadRig(string path) =>
-        Read(path, 4 * MiB, ref _rigBytes) is { } data ? WallpaperRig.Read(data) : null;
+    internal WallpaperRig? ReadRig(string path)
+    {
+        _cancellation.ThrowIfCancellationRequested();
+        string key = Normalize(path);
+        if (_package != null)
+        {
+            if (!_entries.TryGetValue(key, out var entry)) return null;
+            _package.Position = _dataStart + entry.Offset;
+            return ReadModel(_package, entry.Size);
+        }
+        if (WallpaperLibrary.ResolveAsset(_folder, key) is not { } file) return null;
+        using var stream = File.OpenRead(file);
+        return ReadModel(stream, stream.Length);
+
+        WallpaperRig ReadModel(FileStream input, long length)
+        {
+            const int limit = 4 * MiB;
+            if (length <= limit) return WallpaperRig.Read(ReadBytes(input, length, limit, ref _rigBytes));
+            // Retain the same per-model and aggregate rig reservations.
+            // Charge the full input, including failures and aliased entries.
+            if (length > 64 * MiB || length > _denseRigInput || _rigBytes < limit ||
+                !_streamBudget.TryReserveRigInput((int)length))
+            {
+                BudgetExceeded = true;
+                throw new InvalidDataException();
+            }
+            _denseRigInput -= (int)length;
+            _rigBytes -= limit;
+            var dense = new WallpaperRig.DenseInput(input, (int)length, _cancellation);
+            return WallpaperRig.Read(dense.Header, dense);
+        }
+    }
 }
 
 internal sealed partial record WallpaperScene
@@ -244,9 +287,6 @@ internal sealed partial record WallpaperScene
                     if (Array.Exists(loaded.Clips, static clip => clip.Spatial))
                         Report(node, WallpaperSceneLimitations.Timeline,
                             "Spatial bones are projected onto the image plane after hierarchy composition.");
-                    if (Array.Exists(loaded.Clips, static clip => clip.AuxiliaryChannels))
-                        Report(node, WallpaperSceneLimitations.Timeline,
-                            "Additional per-bone scalar curves are unavailable. Only transforms are sampled.");
                 }
             }
             foreach (var node in objects)

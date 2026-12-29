@@ -92,9 +92,8 @@ internal sealed partial class WallpaperScript
                         (frame.Cursor - new Vector2(shift.X, -shift.Y)) * 2 / frame.Canvas - Vector2.One;
                     if (!quad.Valid || !quad.TryLocal(ndc, out var local)) return false;
                     if (Text != null) return Text.Resolve(player).TryProject(local.X, local.Y, out uv);
-                    if (!(Math.Abs(local.X) <= .5f && Math.Abs(local.Y) <= .5f)) return false;
                     uv = local + new Vector2(.5f);
-                    return true;
+                    return Math.Abs(local.X) <= .5f && Math.Abs(local.Y) <= .5f;
                 }
                 plane = plane with { Z = pose.Z };
             }
@@ -125,9 +124,10 @@ internal sealed partial class WallpaperScript
             double localX = dx * cos + dy * sin + shear * localY;
             if (Text != null) return Text.Resolve(player).TryProject(localX / w, localY / h, out uv);
             double u = .5 + localX / w, v = .5 + localY / h;
-            if (!(u is >= 0 and <= 1 && v is >= 0 and <= 1)) return false;
-            uv = new((float)u, (float)v);
-            return true;
+            // Captured motion continues beyond the edge of the quad. Keep
+            // local coordinates separate from the press and click hit test.
+            if (float.IsFinite((float)u) && float.IsFinite((float)v)) uv = new((float)u, (float)v);
+            return u is >= 0 and <= 1 && v is >= 0 and <= 1;
         }
     }
 

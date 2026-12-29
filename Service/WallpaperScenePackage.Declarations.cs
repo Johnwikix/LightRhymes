@@ -90,13 +90,30 @@ internal sealed partial class WallpaperScenePackage
         throw new InvalidDataException("Scene declaration lookup budget exceeded.");
     }
 
-    private byte[]? ReadBuiltin(string path, ref int remaining)
+    private int _remainingFontBytes = 40 * MiB;
+
+    internal byte[]? ReadFont(string name)
+    {
+        string path = Normalize(name);
+        if (!path.StartsWith("fonts/", StringComparison.OrdinalIgnoreCase) ||
+            !(path.EndsWith(".ttf", StringComparison.OrdinalIgnoreCase) ||
+              path.EndsWith(".otf", StringComparison.OrdinalIgnoreCase))) return null;
+        ChargeLookup();
+        return Read(path, WallpaperFont.FileLimit, ref _remainingFontBytes)
+            ?? ReadBuiltin(path, ref _remainingFontBytes, font: true);
+    }
+
+    private byte[]? ReadBuiltin(string path, ref int remaining, bool font = false)
     {
         // Restrict the fallback to known asset namespaces, even for malicious references.
-        if (!path.StartsWith("effects/", StringComparison.OrdinalIgnoreCase) &&
-            !path.StartsWith("materials/", StringComparison.OrdinalIgnoreCase) &&
-            !path.StartsWith("models/", StringComparison.OrdinalIgnoreCase) &&
-            !path.StartsWith("shaders/", StringComparison.OrdinalIgnoreCase)) return null;
+        if (font)
+        {
+            if (!path.StartsWith("fonts/", StringComparison.OrdinalIgnoreCase)) return null;
+        }
+        else if (!path.StartsWith("effects/", StringComparison.OrdinalIgnoreCase) &&
+                 !path.StartsWith("materials/", StringComparison.OrdinalIgnoreCase) &&
+                 !path.StartsWith("models/", StringComparison.OrdinalIgnoreCase) &&
+                 !path.StartsWith("shaders/", StringComparison.OrdinalIgnoreCase)) return null;
         if (_installations == null)
         {
             _installations = [];
@@ -119,7 +136,7 @@ internal sealed partial class WallpaperScenePackage
             _cancellation.ThrowIfCancellationRequested();
             if (WallpaperLibrary.ResolveAsset(root, "assets/" + path) is not { } file) continue;
             using var stream = File.OpenRead(file);
-            return ReadBytes(stream, stream.Length, MaxDeclarationBytes, ref remaining);
+            return ReadBytes(stream, stream.Length, font ? WallpaperFont.FileLimit : MaxDeclarationBytes, ref remaining);
         }
         return null;
     }

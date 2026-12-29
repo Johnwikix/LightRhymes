@@ -978,13 +978,16 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoBrowse.Content" xml:space="preserve"><value>Escolher arquivo</value></data>
   <data name="VideoLibrary.Header" xml:space="preserve"><value>Oficina do Wallpaper Engine</value></data>
   <data name="VideoRescan.Content" xml:space="preserve"><value>Buscar novamente</value></data>
-  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Apenas Video e Scene aparecem na lista, ambos sem som. Projetos Web e aplicativos não são executados. O suporte do Scene a camadas 2D, modelos 3D, texturas de vídeo e SceneScript é experimental. Alguns materiais, animações ou scripts podem faltar ou variar. As cenas ativas podem ler metadados de mídia e o espectro de áudio conforme necessário. Só os widgets desbloqueados recebem cliques.</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Apenas Video e Scene aparecem na lista, ambos sem som por padrão. Projetos Web e aplicativos não são executados. O suporte do Scene a camadas 2D, modelos 3D, texturas de vídeo e SceneScript é experimental. Alguns materiais, animações ou scripts podem faltar ou variar. As cenas ativas podem ler metadados de mídia e o espectro de áudio conforme necessário. Só os widgets desbloqueados recebem cliques.</value></data>
   <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>Pesquisar título ou ID da Oficina</value></data>
   <data name="VideoAll.Content" xml:space="preserve"><value>Todos os tipos</value></data>
   <data name="VideoOnly.Content" xml:space="preserve"><value>Vídeos</value></data>
   <data name="VideoScenes.Content" xml:space="preserve"><value>Cenas</value></data>
   <data name="VideoUnsupported.Content" xml:space="preserve"><value>Indisponíveis</value></data>
-  <data name="VideoPlayback.Header" xml:space="preserve"><value>Imagem</value></data>
+  <data name="VideoPlayback.Header" xml:space="preserve"><value>Reprodução</value></data>
+  <data name="SceneSound.Header" xml:space="preserve"><value>Reproduzir sons da cena</value></data>
+  <data name="SceneSound.Description" xml:space="preserve"><value>Permitir que esta janela reproduza faixas de áudio separadas dos projetos Scene. Os vídeos continuam sem som.</value></data>
+  <data name="SceneSoundVolume.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Volume da cena em porcentagem</value></data>
   <data name="VideoFit.Header" xml:space="preserve"><value>Mostrar a imagem inteira</value></data>
   <data name="VideoFit.Description" xml:space="preserve"><value>Adiciona faixas pretas quando necessário. Desative para recortar a imagem e preencher a janela.</value></data>
   <data name="VideoScanning" xml:space="preserve"><value>Buscando bibliotecas Steam e papéis de parede locais…</value></data>

@@ -31,7 +31,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     private bool ReserveLighting(int width, int height, int lights)
     {
         long cost = (long)width * height * lights;
-        if (cost > TerminalSampleLimit - TerminalFilters.ProjectedPixels - AdditionalSkinSamples - _lightingSamples)
+        if (cost > TerminalSampleLimit - TerminalFilters.ProjectedPixels - AdditionalSkinSamples - _lightingSamples - TextFilterSamples)
         {
             ImageLightingSkips++;
             return false;

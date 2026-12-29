@@ -19,6 +19,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     internal int MeshPrograms => _meshes?.Programs ?? 0;
     internal int MeshProgramFallbacks => _meshes?.Fallbacks ?? 0;
     internal bool MeshCoverageExceeded => _meshes?.CoverageExceeded == true;
+    internal int ShadowDraws => _meshes?.ShadowDraws ?? 0;
+    internal int ShadowBudgetSkips => _meshes?.ShadowBudgetSkips ?? 0;
 
     private sealed partial class MeshRenderer : IDisposable
     {
@@ -51,7 +53,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         }
 
         private readonly record struct PipelineKey(WallpaperMeshBlend Blend, bool Test, bool Write,
-            CullMode Cull, bool Canvas);
+            CullMode Cull, bool Canvas, bool Shadows);
 
         private sealed class Draw
         {
@@ -68,6 +70,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             internal required Matrix4x4 World;
             internal required Vector3 Center;
             internal Coverage MainCoverage, MirrorCoverage;
+            internal Coverage[]? ShadowCoverage;
+            internal WallpaperSpatialInput? ShadowInput;
+            internal bool CastShadow;
+            internal ShadowMode Shadow;
+            internal bool ReceiveShadows;
+            internal CullMode Cull;
             internal Billboard? Sprite;
             internal readonly int[] Slots = new int[MapCount];
         }
@@ -162,6 +170,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             _queue = new int[count];
             _distance = new float[count];
             _signature = CreateSignature(device);
+            InitializeShadows(owner, device, scene, emptySlot + 2, count + billboards, emitted, vertexWork);
             _geometry = device.CreateCommittedResource(new HeapProperties(HeapType.Default), HeapFlags.None,
                 ResourceDescription.Buffer((ulong)_bytes), ResourceStates.CopyDest);
             _upload = device.CreateCommittedResource(new HeapProperties(HeapType.Upload), HeapFlags.None,
@@ -232,7 +241,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             bool mirrored = mesh.World.GetDeterminant() < 0;
             CullMode cull = m.DoubleSided ? CullMode.None : mirrored ? CullMode.Front : CullMode.Back;
             PipelineKey key = new(m.Blend, m.DepthTest, m.DepthWrite, cull,
-                owner._mixedDepth && (m.DepthTest || m.DepthWrite));
+                owner._mixedDepth && (m.DepthTest || m.DepthWrite), _shadows != null && m.ShadowReceiver);
             if (key.Test || key.Write) owner.RequireDepth(device);
             var center = geometry.Center(part.IndexOffset, part.IndexCount);
             bool reflected = _mirror && mesh.Reflected && m.ReflectionSlot < 0;
@@ -240,7 +249,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             {
                 Cull = cull == CullMode.None ? CullMode.None : mirrored ? CullMode.Back : CullMode.Front
             } : null;
-            var programs = PrepareStates(owner, device, key, mirror, m);
+            var programs = key.Shadows
+                ? PrepareReceiver(owner, device, ref key, mirror, m)
+                : PrepareStates(owner, device, key, mirror, m);
             var draw = new Draw
             {
                 Order = mesh.Order,
@@ -260,6 +271,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 Sort = m.Blend != WallpaperMeshBlend.Opaque,
                 Depth = key.Test || key.Write,
                 Hidden = mesh.InitiallyCollapsed,
+                Cull = cull,
+                ReceiveShadows = key.Shadows,
+                ShadowInput = mesh.ShadowInput,
+                CastShadow = mesh.CastShadow,
+                ShadowCoverage = _shadows != null && mesh.MayCastShadow && CanProject(m)
+                    ? new Coverage[_shadows.CoverageCount] : null,
                 Constants = _address + (ulong)offset
             };
             Array.Fill(draw.Slots, emptySlot);
@@ -276,6 +293,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 if (m.Reflection && draw.Uniforms == 0) draw.Slots[3] = owner._reflectionSlot;
             }
             var model = PrepareModel(m, mesh.World, mirrored, mesh.InitiallyCollapsed);
+            if (draw.ShadowCoverage != null) draw.Shadow = ProjectionMode(model);
             if (mesh.OcclusionTestScale is float scale)
                 draw.Sprite = AddBillboard(scale);
             *(Model*)(_mapped + offset) = model;
@@ -350,7 +368,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                  TextureRegister(0), TextureRegister(1), TextureRegister(2), TextureRegister(3),
                  TextureRegister(4), TextureRegister(8),
                  new RootParameter1(RootParameterType.ConstantBufferView, new RootDescriptor1(2, 0), ShaderVisibility.All),
-                 new RootParameter1(RootParameterType.UnorderedAccessView, new RootDescriptor1(0, 0), ShaderVisibility.Geometry)],
+                 new RootParameter1(RootParameterType.UnorderedAccessView, new RootDescriptor1(0, 0), ShaderVisibility.Geometry),
+                 new RootParameter1(RootParameterType.ConstantBufferView, new RootDescriptor1(3, 0), ShaderVisibility.All),
+                 TextureRegister(6),
+                 new RootParameter1(new RootConstants(4, 0, 1), ShaderVisibility.Vertex),
+                 TextureRegister(7),
+                 new RootParameter1(RootParameterType.UnorderedAccessView, new RootDescriptor1(1, 0), ShaderVisibility.Pixel)],
                 [Sampler(0, TextureAddressMode.Clamp), Sampler(1, TextureAddressMode.Wrap)]));
 
             static StaticSamplerDescription Sampler(uint register, TextureAddressMode mode) =>
@@ -367,8 +390,10 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 RootSignature = _signature,
                 VertexShader = pair?.Vertex.Bytecode ?? ShaderCompiler.Compile(WallpaperMeshShaderSource.Code, "MeshVS", "vs_5_0"),
                 PixelShader = pair?.Pixel.Bytecode ?? (key.Canvas
-                    ? ShaderCompiler.Compile(WallpaperMeshShaderSource.CanvasCode, "CanvasMeshPS", "ps_5_0")
-                    : ShaderCompiler.Compile(WallpaperMeshShaderSource.Code, "MeshPS", "ps_5_0")),
+                    ? ShaderCompiler.Compile(key.Shadows ? WallpaperMeshShaderSource.ShadowCanvasCode :
+                        WallpaperMeshShaderSource.CanvasCode, "CanvasMeshPS", "ps_5_0")
+                    : ShaderCompiler.Compile(key.Shadows ? WallpaperMeshShaderSource.ShadowCode :
+                        WallpaperMeshShaderSource.Code, "MeshPS", "ps_5_0")),
                 GeometryShader = pair == null ? default : ShaderCompiler.Compile(WallpaperMeshShaderSource.Guard, "MeshGuard", "gs_6_0"),
                 InputLayout = new InputLayoutDescription([
                     new InputElementDescription("POSITION", 0, Format.R32G32B32_Float, 0, 0),
@@ -405,7 +430,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             // nor any driver blob derived from them enters the persistent cache.
             state = pair != null ? device.CreateGraphicsPipelineState(pipeline) :
                 GpuPipelineCache.Create(device, pipeline,
-                    $"WallpaperScene/mesh-v7/{(int)key.Blend}/{key.Test}/{key.Write}/{(int)key.Cull}/{key.Canvas}");
+                    $"WallpaperScene/mesh-v9/{(int)key.Blend}/{key.Test}/{key.Write}/{(int)key.Cull}/{key.Canvas}/{key.Shadows}");
             _states.Add(identity, state);
             return state;
         }
@@ -428,7 +453,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             for (int i = 0; i < scene.Lights.Length; i++)
             {
                 var source = scene.Lights[i];
-                if (source.Pose != null || source.Inputs.Length != 0) (_lights ??= []).Add((i, source));
+                if (source.Pose != null || source.Inputs.Length != 0 || source.ShadowInput != null)
+                    (_lights ??= []).Add((i, source));
                 UpdateLight(i, source, null, 0);
             }
         }
@@ -479,6 +505,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 seconds, owner._frameTime, width, height);
             SetCamera(1, alternate.ViewProjection, alternate.CameraPosition, alternate.CanvasDistance,
                 seconds, owner._frameTime, width, height);
+            if (_shadows != null) RecordShadows(owner, commands, target, canvas);
             if (!_mirror) return;
 
             // The legacy planar reflection is a separate draw of only the marked
@@ -567,6 +594,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             if (count == 0) return;
             var views = owner._views.GetGPUDescriptorHandleForHeapStart();
             commands.SetGraphicsRootSignature(_signature!);
+            if (_shadows != null)
+            {
+                commands.SetGraphicsRootConstantBufferView(ShadowBuffer, _shadows.Constants!.GPUVirtualAddress);
+                commands.SetGraphicsRootDescriptorTable(ShadowTexture, views + owner._stride * _shadows.Slot);
+                commands.SetGraphicsRootDescriptorTable(ShadowLayers, views + owner._stride * (_shadows.Slot + 1));
+            }
             commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
             bool depthBound = false;
             for (int i = 0; i < count; i++)
@@ -626,6 +659,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             ReleaseUpload();
             DisposeCoverage();
             DisposeQueries();
+            _shadows?.Dispose();
+            _shadows = null;
             GpuGraphics.DisposeResource(_constants);
             GpuGraphics.DisposeResource(_geometry);
             GpuGraphics.DisposeResource(_signature);

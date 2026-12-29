@@ -20,8 +20,11 @@ internal sealed partial class WallpaperScript
     internal bool ReceivesThumbnail { get; private set; }
     internal bool ReceivesButton { get; private set; }
     internal bool CursorEvents { get; set; }
+    internal bool ClickTarget { get; set; }
+    internal bool InitialSolid { get; set; } = true;
     internal int CameraChannel { get; set; } = -1;
     internal double VideoDuration { get; set; }
+    internal WallpaperSound? Sound { get; set; }
     internal WallpaperRigClip[]? AnimationBank { get; set; }
 
     internal void InspectEvents(WallpaperScriptCapabilities inputs)
@@ -53,6 +56,16 @@ internal sealed partial class WallpaperScript
             return field == WallpaperField.Angles ? value.Degrees() : value;
         }
         catch (NotSupportedException) { return Value.Invalid; }
+    }
+
+    internal void InitializePaused(WallpaperAnimation?[] tracks)
+    {
+        // Called once while building the immutable program. Decode relative
+        // keys first, while Initial still holds the authored offset.
+        var value = Initial;
+        for (int i = 0; i < tracks.Length; i++)
+            if (tracks[i] is { } track) value = value.Set(i, track.Frames[0].Value);
+        _registers[0] = _registers[1] = value;
     }
 
     internal static WallpaperScript? Compile(string source, WallpaperField field, JsonElement property,
@@ -216,6 +229,7 @@ internal sealed partial record WallpaperScene
                 startPaused = Enabled(Field(animation, "options"), "startpaused");
                 script.ExternalLayerTrack = source.Length == 0;
             }
+            if (startPaused && tracks != null) script.InitializePaused(tracks);
             _declarations[script] = new(_scriptOwner, effect, property, name ?? FieldName(field), tracks, startPaused);
             script.HasSource = source.Length != 0;
             // A script can enumerate the initial property object or look up a
@@ -232,7 +246,11 @@ internal sealed partial record WallpaperScene
             }
             var hints = Hints(source);
             script.InspectEvents(hints.Inputs);
-            script.CursorEvents = hints.CursorEvents;
+            script.ClickTarget = field == WallpaperField.Visible && Empty(effect) &&
+                _clickTargets.Contains(_scriptOwner) && Field(_scriptOwner, "visible").Equals(property);
+            script.CursorEvents = hints.CursorEvents || script.ClickTarget;
+            if (script.CursorEvents)
+                script.InitialSolid = Value(Field(_scriptOwner, "solid")).ValueKind != JsonValueKind.False;
             _bindings--;
             _instructions -= script.Cost;
             return script;
@@ -353,7 +371,7 @@ internal sealed partial record WallpaperScene
                 if (layer.SourceId is int sourceId && _namedLayers.ById(sourceId) is { ValueKind: JsonValueKind.Object } item)
                     regions.TryAdd(item, region);
                 foreach (var binding in layer.Scripts)
-                    if (binding.Hover || binding.Cursor) binding.HitRegion = region;
+                    if (binding.Hover || binding.Cursor || binding.ClickTarget) binding.HitRegion = region;
             }
             // Hover is a prerequisite for linking the local fallback. Resolve
             // it before linking, then include any additional controller modules.
@@ -364,7 +382,7 @@ internal sealed partial record WallpaperScene
 
             void AttachRegion(WallpaperScript binding)
             {
-                if (binding.HitRegion == null && (binding.Hover || binding.Cursor) &&
+                if (binding.HitRegion == null && (binding.Hover || binding.Cursor || binding.ClickTarget) &&
                     _declarations.TryGetValue(binding, out var declaration) &&
                     regions.TryGetValue(declaration.Owner, out var region))
                     binding.HitRegion = region;

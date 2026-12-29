@@ -232,7 +232,7 @@ internal sealed partial record WallpaperScene
         }
 
         private (double X, double Y, double Z) LayerOrigin(JsonElement item) =>
-            _namedLayers.AutoOrigin(item) is { } origin ? (origin.X, origin.Y, origin.Z) : Vector(item, "origin");
+            _namedLayers.AutoOrigin(item) is { } origin ? (origin.X, origin.Y, origin.Z) : LayerVector(item, WallpaperField.Origin);
 
         private static bool HasCameraDriver(JsonElement owner, string key)
         {

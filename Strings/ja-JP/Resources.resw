@@ -978,13 +978,16 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoBrowse.Content" xml:space="preserve"><value>ファイルを選択</value></data>
   <data name="VideoLibrary.Header" xml:space="preserve"><value>Wallpaper Engine ワークショップ</value></data>
   <data name="VideoRescan.Content" xml:space="preserve"><value>再スキャン</value></data>
-  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Video と Scene のみを表示し、どちらも無音です。Web やアプリのプロジェクトは実行しません。Scene は 2D レイヤー、3D モデル、動画テクスチャ、SceneScript に試験的に対応しています。一部のマテリアル、アニメーション、スクリプトは再現できない場合があります。実行中のシーンは必要に応じてメディア情報と音声スペクトルを読み取ります。クリックを受け取るのはロック解除中のウィジェットのみです。</value></data>
+  <data name="VideoCompatibility.Text" xml:space="preserve"><value>Video と Scene のみを表示し、どちらも初期設定では無音です。Web やアプリのプロジェクトは実行しません。Scene は 2D レイヤー、3D モデル、動画テクスチャ、SceneScript に試験的に対応しています。一部のマテリアル、アニメーション、スクリプトは再現できない場合があります。実行中のシーンは必要に応じてメディア情報と音声スペクトルを読み取ります。クリックを受け取るのはロック解除中のウィジェットのみです。</value></data>
   <data name="VideoSearch.PlaceholderText" xml:space="preserve"><value>タイトルまたはワークショップ ID で検索</value></data>
   <data name="VideoAll.Content" xml:space="preserve"><value>すべて</value></data>
   <data name="VideoOnly.Content" xml:space="preserve"><value>動画</value></data>
   <data name="VideoScenes.Content" xml:space="preserve"><value>シーン</value></data>
   <data name="VideoUnsupported.Content" xml:space="preserve"><value>利用不可</value></data>
-  <data name="VideoPlayback.Header" xml:space="preserve"><value>画面表示</value></data>
+  <data name="VideoPlayback.Header" xml:space="preserve"><value>再生設定</value></data>
+  <data name="SceneSound.Header" xml:space="preserve"><value>シーンの音声を再生</value></data>
+  <data name="SceneSound.Description" xml:space="preserve"><value>このウィンドウで Scene プロジェクトの独立した音声トラックを再生します。動画は引き続きミュートされます。</value></data>
+  <data name="SceneSoundVolume.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>シーンの音量（パーセント）</value></data>
   <data name="VideoFit.Header" xml:space="preserve"><value>全体を表示</value></data>
   <data name="VideoFit.Description" xml:space="preserve"><value>必要に応じて黒い余白を付けます。オフにすると縦横比を保ったまま画面いっぱいに表示します。</value></data>
   <data name="VideoScanning" xml:space="preserve"><value>Steam ライブラリとダウンロード済みの壁紙を検索中…</value></data>

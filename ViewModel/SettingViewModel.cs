@@ -795,6 +795,7 @@ namespace WinExSpectrumTest.ViewModel
                 OnPropertyChanged(nameof(GpuReconstructionStatus));
                 OnPropertyChanged(nameof(VideoNotice));
                 OnPropertyChanged(nameof(HasVideoNotice));
+                OnPropertyChanged(nameof(HasSceneSound));
                 return;
             }
             if (name == nameof(AppSettings.EffectiveSonicSelection))
@@ -816,10 +817,17 @@ namespace WinExSpectrumTest.ViewModel
             }
             if (name is nameof(SaveSetting.RayscapeParameters) or nameof(SaveSetting.SonicParameters)) return;
             if (name == nameof(AppSettings.VideoProperties)) return;
+            if (name == nameof(AppSettings.SceneSoundVolume))
+            {
+                OnPropertyChanged(nameof(SceneSoundVolume));
+                OnPropertyChanged(nameof(SceneSoundVolumeLabel));
+                return;
+            }
             if (name == nameof(AppSettings.VideoPath))
             {
                 if (_editingWallpaper) _ = ReadWallpaperPropertiesAsync();
                 OnPropertyChanged(nameof(VideoSourceLabel));
+                OnPropertyChanged(nameof(HasSceneSound));
                 OnPropertyChanged(nameof(HdrStatusText));
                 OnPropertyChanged(nameof(GpuReconstructionStatus));
                 OnPropertyChanged(nameof(ActiveSceneName));

@@ -133,6 +133,8 @@ namespace WinExSpectrumTest.Model
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public Dictionary<string, Dictionary<string, string>>? VideoProperties { get; set; }
         public bool VideoFit { get; set; }
+        public bool SceneSoundEnabled { get; set; }
+        public int SceneSoundVolume { get; set; } = 100;
         public bool HdrEnabled { get; set; } = false;
         public float HdrWhiteNits { get; set; } = 200f;
         public float HdrPeakNits { get; set; } = 1000f;

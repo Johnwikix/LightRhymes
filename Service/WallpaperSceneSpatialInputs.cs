@@ -10,7 +10,7 @@ internal enum WallpaperSpatialField
     Perspective, Color, Intensity, Radius, Exponent, InnerCone, OuterCone, TubeEnd,
     Alpha, Brightness, Metallic, Roughness, Light, Reflectivity, AlphaCutoff, UvScrollSpeed,
     SpecularTint, TintFront, TintBack, TintPigmentation, TintExponent, EmissiveColor,
-    EmissiveBrightness, RimAmount, RimExponent
+    EmissiveBrightness, RimAmount, RimExponent, CastShadow, LightSourceSize, Cascade0, Cascade1, Cascade2
 }
 
 internal sealed record WallpaperSpatialInput(WallpaperSpatialField Field, WallpaperScript.Value Initial,
@@ -39,8 +39,16 @@ internal sealed partial record WallpaperScene
         private int _meshScriptCount;
         private readonly Dictionary<int, List<(int Index, JsonElement Properties)>> _modelProperties = [];
         private static readonly string[] SpatialKeys =
-            ["perspective", "intensity", "radius", "exponent", "innercone", "outercone", "controlpoint"];
+            ["perspective", "intensity", "radius", "exponent", "innercone", "outercone", "controlpoint",
+             "lightsourcesize", "cascadedistance0", "cascadedistance1", "cascadedistance2"];
         private readonly HashSet<string> _spatialWrites = new(StringComparer.Ordinal);
+
+        // The editor exposes castshadow as a declaration, but does not
+        // advertise a general script accessor. Bind only explicit tracks or
+        // scripts on that declaration, never infer writes on unrelated layers.
+        private WallpaperSpatialInput? ShadowInput(JsonElement item, bool initial, List<WallpaperScript> programs) =>
+            SpatialInput(Field(item, "castshadow"), "castshadow", WallpaperSpatialField.CastShadow,
+                new(initial ? 1 : 0), programs, writes: false);
 
         private void BindLight(JsonElement item, WallpaperLight light, List<WallpaperScript> programs)
         {
@@ -58,6 +66,16 @@ internal sealed partial record WallpaperScene
             if (light.Kind == WallpaperLightKind.Tube)
                 Add("controlpoint", WallpaperSpatialField.TubeEnd,
                     new(light.TubeEnd.X, light.TubeEnd.Y, light.TubeEnd.Z, Size: 3));
+            if (light.Kind == WallpaperLightKind.Directional)
+            {
+                Add("cascadedistance0", WallpaperSpatialField.Cascade0, new(light.Cascades.X));
+                Add("cascadedistance1", WallpaperSpatialField.Cascade1, new(light.Cascades.Y));
+                Add("cascadedistance2", WallpaperSpatialField.Cascade2, new(light.Cascades.Z));
+            }
+            if (light.Kind == WallpaperLightKind.Point && !light.LegacyPoint)
+                Add("lightsourcesize", WallpaperSpatialField.LightSourceSize, new(light.SourceSize));
+            if (light.Kind != WallpaperLightKind.Tube && !light.LegacyPoint)
+                light.ShadowInput = ShadowInput(item, light.CastShadow, programs);
             light.Inputs = [.. inputs];
 
             void Add(string name, WallpaperSpatialField field, WallpaperScript.Value initial)
@@ -73,6 +91,8 @@ internal sealed partial record WallpaperScene
         private void BindModel(JsonElement item, WallpaperMesh mesh, List<WallpaperScript> programs)
         {
             _scriptOwner = item;
+            if (Array.Exists(mesh.Parts, static part => part.Material.ShadowCaster))
+                mesh.ShadowInput = ShadowInput(item, mesh.CastShadow, programs);
             mesh.PerspectiveInput = SpatialInput(Field(item, "perspective"), "perspective",
                 WallpaperSpatialField.Perspective, new(mesh.Perspective ? 1 : 0), programs, _spatialWrites.Contains("perspective"));
             for (int i = 0; i < mesh.Parts.Length; i++)
@@ -170,8 +190,8 @@ internal sealed partial record WallpaperScene
                     _declarations[script] = _declarations[script] with { MeshPart = part, Alias = label };
                     programs.Add(script);
                 }
-                else if (paused || scripted) _limitations |= WallpaperSceneLimitations.Material;
-                (bindings ??= []).Add(new(slot, width, key, paused ? null : tracks, script));
+                else if (scripted || paused && tracks == null) _limitations |= WallpaperSceneLimitations.Material;
+                (bindings ??= []).Add(new(slot, width, key, tracks, script));
             }
             if (bindings == null) return;
             if (bindings.Exists(static input => input.Script != null)) DeclareModelMaterial(mesh.Order, part, values);
@@ -193,13 +213,12 @@ internal sealed partial record WallpaperScene
                 {
                     _declarations[program] = _declarations[program] with
                     {
-                        MeshPart = material, Boolean = field == WallpaperSpatialField.Perspective,
+                        MeshPart = material, Boolean = field is WallpaperSpatialField.Perspective or WallpaperSpatialField.CastShadow,
                         Alias = material >= 0 ? MeshLabel(key) : null
                     };
                     programs.Add(program);
                 }
             }
-            if (paused) tracks = null;
             return program == null && tracks == null ? null : new(field, initial, program, tracks);
         }
     }

@@ -262,6 +262,11 @@ internal sealed partial class WallpaperScript
                 if (_audio != null) throw Unsupported();
                 _audio = name;
                 Need("engine"); Need("."); Need("registerAudioBuffers"); Need("(");
+                if (Match(")"))
+                {
+                    _resolution = 16;
+                    return;
+                }
                 bool engine = Match("engine");
                 if (engine) Need(".");
                 string token = Pop();

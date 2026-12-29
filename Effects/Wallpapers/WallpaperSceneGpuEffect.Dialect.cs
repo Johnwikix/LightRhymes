@@ -60,17 +60,22 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     graph.Resources.Length != graph.Steps.Length + 1)
                     throw new InvalidDataException("Invalid shader resource table.");
                 var output = graph.Resources[graph.Steps[j].Output];
-                bool capture = layer.Source != WallpaperLayerSource.Image;
-                int width = capture ? layer.SourceWidth : layer.Pixels.Atlas?.Width ?? layer.Pixels.Width;
-                int height = capture ? layer.SourceHeight : layer.Pixels.Atlas?.Height ?? layer.Pixels.Height;
+                int width = layer.EffectWidth;
+                int height = layer.EffectHeight;
                 if (!output.TryResolve(width, height, out var spec)) throw new InvalidDataException("Shader target.");
                 bool terminal = i == layer.Passes.Length - 1 && j == graph.Steps.Length - 1;
-                if (op.TerminalMask && (!terminal || ops != null ||
-                    !WallpaperScene.ProjectedRecurrence(layer, op, layer.Passes.Length == 1)))
-                    throw new InvalidDataException("Unsupported masked shader terminal.");
+                if (op.TerminalMask)
+                {
+                    if (!terminal || ops != null || !op.HasNativeTerminalMask &&
+                        !WallpaperScene.ProjectedRecurrence(layer, op, layer.Passes.Length == 1))
+                        throw new InvalidDataException("Unsupported masked shader terminal.");
+                }
                 var format = terminal ? Format.R16G16B16A16_Float : StorageFormat(spec.Format);
                 if (TryDialectPipeline(device, op, format, terminal && (layer.Skin != null || layer.Quad != null),
                     terminal ? layer.ImageDepth : default) == null)
+                    return false;
+                if (i == layer.Passes.Length - 2 && layer.Passes[^1] is WallpaperSequence { ProjectedReads: not null } &&
+                    TryDialectPipeline(device, op, Format.R16G16B16A16_Float, false, default) == null)
                     return false;
             }
         }
@@ -139,7 +144,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     {
         if (op.Program is not { } program || op.Textures.Length != 4 || bindings.Length != 4 ||
             bindings[0].Width == 0 || op.TerminalMask != (op.OpacityMask != null) || op.TimeOffset != null ||
-            op.TerminalMask && (op.TextureMask != 3 || draw.Output != null || !draw.TerminalMask) ||
+            op.TerminalMask && ((op.TextureMask & 8) != 0 || draw.Output != null || !draw.TerminalMask) ||
             _uniformCount >= WallpaperTargetPool.Capacity)
             throw new InvalidDataException("Invalid shader bindings.");
         var stage = op.LitInput ? WallpaperDialectStage.LitImage : WallpaperDialectStage.Image;
@@ -252,7 +257,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         bool skin, WallpaperImageDepth depth)
     {
         _dialectPipelines ??= [];
-        var key = ($"WallpaperScene/dialect-v{ShaderCompiler.DialectVersion}/root5/projection-v4/{(skin ? "skin" : "quad")}/" +
+        var key = ($"WallpaperScene/dialect-v{ShaderCompiler.DialectVersion}/root6/projection-v5/{(skin ? "skin" : "quad")}/" +
             $"{depth.Test}/{depth.Write}/" + program.Key, format);
         if (_dialectPipelines.TryGetValue(key, out var state)) return state;
         _dialectRoot ??= device.CreateRootSignature(new RootSignatureDescription1(RootSignatureFlags.None,
@@ -260,7 +265,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
              TextureRegister(0), TextureRegister(1), TextureRegister(2), TextureRegister(3),
              new RootParameter1(RootParameterType.ConstantBufferView, new RootDescriptor1(1, 0), ShaderVisibility.Pixel),
              new RootParameter1(RootParameterType.ShaderResourceView, new RootDescriptor1(4, 0), ShaderVisibility.Vertex),
-             new RootParameter1(RootParameterType.ConstantBufferView, new RootDescriptor1(2, 0), ShaderVisibility.Pixel)],
+             new RootParameter1(RootParameterType.ConstantBufferView, new RootDescriptor1(2, 0), ShaderVisibility.Pixel),
+             TextureRegister(5)],
             [Sampler(0, TextureAddressMode.Clamp), Sampler(1, TextureAddressMode.Wrap)]));
         state = device.CreateGraphicsPipelineState(new GraphicsPipelineStateDescription
         {
@@ -294,7 +300,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
 
     private void RecordDialect(ID3D12GraphicsCommandList commands, GpuDescriptorHandle descriptors,
         in Pass pass, DialectBinding binding, Vector4 frame, Vector4* constants, SkinDraw? skin, int depthProbes,
-        int quadOffset = -1)
+        int quadOffset, int background)
     {
         constants[3] = new((float)(_seconds % (5 * 86400)), BitConverter.UInt32BitsToSingle(binding.Original),
             BitConverter.UInt32BitsToSingle(binding.Repeat), BitConverter.UInt32BitsToSingle(binding.Destination));
@@ -311,6 +317,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         commands.SetGraphicsRootDescriptorTable(2, descriptors + pass.Mask * _stride);
         commands.SetGraphicsRootDescriptorTable(3, descriptors + pass.PhaseMap * _stride);
         commands.SetGraphicsRootDescriptorTable(4, descriptors + pass.OpacityMap * _stride);
+        commands.SetGraphicsRootDescriptorTable(8, descriptors + background * _stride);
         commands.SetGraphicsRootConstantBufferView(5, binding.UniformAddress);
         if (binding.LightingOffset >= 0)
             commands.SetGraphicsRootConstantBufferView(7, _meshes!.CameraAddress(false));
@@ -319,7 +326,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         {
             if (pass.Output == null && quadOffset >= 0)
                 commands.SetGraphicsRootShaderResourceView(6,
-                    _skinBuffer!.GPUVirtualAddress + (ulong)(quadOffset * sizeof(Vector4)));
+                    _skinBuffer!.GPUVirtualAddress + (ulong)(quadOffset * sizeof(SkinCorner)));
             commands.DrawInstanced(4, 1, 0, 0);
         }
         commands.SetGraphicsRootSignature(_root);

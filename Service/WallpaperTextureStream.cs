@@ -15,6 +15,52 @@ internal sealed class WallpaperStreamPlan
     private const int MaxStrip = 48 * MiB;
     private const int MaxPages = 16;
     private const int MaxRows = 256;
+    internal const int MaxStreams = 2;
+
+    // A reader shares one producer, packed buffer and raw buffer. The front,
+    // back and startup strips remain independent, as do the GPU footprints.
+    internal struct Budget
+    {
+        private int _streams, _rows, _pages;
+        private long _input, _expanded, _retained;
+        private int _packed, _raw;
+        private double _bandwidth;
+        private const long InputLimit = 512L * MiB;
+
+        // A large rig also consumes sequential package input during load.
+        // It has no streaming texture, playback reader or frame buffers.
+        internal bool TryReserveRigInput(int bytes)
+        {
+            if (bytes <= 0 || _input + bytes > InputLimit) return false;
+            _input += bytes;
+            return true;
+        }
+
+        internal bool TryReserve(WallpaperStreamPlan plan) => TryReserve(plan._input, plan._expanded,
+            plan._pages, plan.StripCount, plan.BufferSize, plan.RawSize, plan.PackedSize, plan.FrameBytes / plan.Interval);
+
+        internal bool TryReserve(long input, long expanded, int pages, int rows, int buffer,
+            int raw, int packed, double bandwidth)
+        {
+            int maxRaw = Math.Max(_raw, raw);
+            int maxPacked = Math.Max(_packed, packed);
+            long retained = _retained + 3L * buffer;
+            if (_streams >= MaxStreams || _pages + pages > MaxPages || _rows + rows > MaxRows ||
+                _input + input > InputLimit || _expanded + expanded > 1024L * MiB ||
+                retained + maxRaw + maxPacked > 5L * MaxStrip || _bandwidth + bandwidth > 256 * MiB)
+                return false;
+            _streams++;
+            _pages += pages;
+            _rows += rows;
+            _input += input;
+            _expanded += expanded;
+            _retained = retained;
+            _raw = maxRaw;
+            _packed = maxPacked;
+            _bandwidth += bandwidth;
+            return true;
+        }
+    }
     private readonly record struct Page(int Width, int Height, int Length, long Address);
     private readonly record struct Strip(long Address, int Packed, int Remaining, int Width,
         byte[] History, WallpaperTexture.Lz4Cursor Cursor);
@@ -23,6 +69,8 @@ internal sealed class WallpaperStreamPlan
     private readonly long _length;
     private readonly DateTime _modified;
     private readonly int _width, _height, _format;
+    private readonly long _input, _expanded;
+    private readonly int _pages;
     private readonly int[] _first;
     internal int FrameBytes => _width * _height * 4;
     internal int StripCount => _strips.Length;
@@ -33,12 +81,16 @@ internal sealed class WallpaperStreamPlan
     internal int PackedSize { get; }
     internal byte[] FirstStrip { get; }
 
-    private WallpaperStreamPlan(FileStream source, int format, int width, int height, double interval, Strip[] strips, int[] first, byte[] startup)
+    private WallpaperStreamPlan(FileStream source, int format, int width, int height, double interval,
+        Strip[] strips, int[] first, byte[] startup, long input, long expanded, int pages)
     {
         _path = source.Name;
         _length = source.Length;
         _modified = File.GetLastWriteTimeUtc(_path);
         _format = format;
+        _input = input;
+        _expanded = expanded;
+        _pages = pages;
         _width = width;
         _height = height;
         _strips = strips;
@@ -60,12 +112,16 @@ internal sealed class WallpaperStreamPlan
 
     internal int Offset(int frame, int strip) => (frame - _first[strip]) * FrameBytes;
 
+    internal bool Matches(FileStream file) =>
+        string.Equals(file.Name, _path, StringComparison.OrdinalIgnoreCase) &&
+        file.Length == _length && File.GetLastWriteTimeUtc(_path) == _modified;
+
     internal FileStream Open()
     {
         var file = File.OpenRead(_path);
         try
         {
-            if (file.Length != _length || File.GetLastWriteTimeUtc(_path) != _modified)
+            if (!Matches(file))
                 throw new InvalidDataException("Atlas source changed.");
             return file;
         }
@@ -117,7 +173,8 @@ internal sealed class WallpaperStreamPlan
         }
     }
 
-    internal static WallpaperPixels? TryCreate(FileStream file, long length, int maxPixels, CancellationToken token)
+    internal static WallpaperPixels? TryCreate(FileStream file, long length, int maxPixels, CancellationToken token,
+        ref Budget budget)
     {
         // Only the bounded streaming path may cross the ordinary per-entry byte budget.
         if (length is < 128 or > 512 * MiB) return null;
@@ -182,6 +239,12 @@ internal sealed class WallpaperStreamPlan
         }
         if (n != frames || rows < 2) return null;
 
+        // Only the current row is expanded to RGBA. Count LZ4 output in its
+        // actual native format, retaining the independent per-atlas area cap.
+        long expanded = decoded / 4 * bytesPerPixel;
+        if (!budget.TryReserve(length, expanded, count, rows, peak / bytesPerPixel * 4, peak,
+            Math.Min(packedSize, MaxStrip), width * (double)height * 4 / dt)) return null;
+
         // Cold path: validate every block and retain only the dictionary at each strip boundary.
         var packed = GC.AllocateUninitializedArray<byte>(packedSize);
         var raw = GC.AllocateUninitializedArray<byte>(peak + ushort.MaxValue);
@@ -218,7 +281,7 @@ internal sealed class WallpaperStreamPlan
         }
         return new(width, height, startup.AsSpan(0, width * height * 4).ToArray(), false)
         {
-            Stream = new(file, format, width, height, dt, strips, first, startup)
+            Stream = new(file, format, width, height, dt, strips, first, startup, length, expanded, count)
         };
     }
 

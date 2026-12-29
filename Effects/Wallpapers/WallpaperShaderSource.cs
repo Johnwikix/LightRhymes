@@ -4,13 +4,15 @@ internal static class WallpaperShaderSource
 {
     internal const string SkinVertex = """
         cbuffer Layer : register(b0) { float4 rowX, rowY, parameters[6], rowZ, rowW; };
-        StructuredBuffer<float4> corners : register(t4);
-        struct Vertex { float4 position : SV_Position; float2 uv : TEXCOORD0; float2 clipZW : SV_ClipDistance0; };
+        struct SkinCorner { float4 positionUv; float opacity; };
+        StructuredBuffer<SkinCorner> corners : register(t4);
+        struct Vertex { float4 position : SV_Position; float2 uv : TEXCOORD0; float boneOpacity : TEXCOORD1; float2 clipZW : SV_ClipDistance0; };
         Vertex SkinVS(uint id : SV_VertexID)
         {
-            float4 corner = corners[id];
+            float4 corner = corners[id].positionUv;
             Vertex output;
             output.uv = corner.zw;
+            output.boneOpacity = corners[id].opacity;
             float3 local = float3(corner.xy, 1);
             output.position = float4(dot(rowX.xyz, local), dot(rowY.xyz, local),
                 dot(rowZ.xyz, local), dot(rowW.xyz, local));
@@ -38,7 +40,6 @@ internal static class WallpaperShaderSource
         Texture2D<float4> mask : register(t1);
         Texture2D<float4> phaseMap : register(t2);
         Texture2D<float4> opacityMap : register(t3);
-        Texture2D<float4> backdrop : register(t5);
         SamplerState linearClamp : register(s0);
         SamplerState linearWrap : register(s1);
 
@@ -46,6 +47,7 @@ internal static class WallpaperShaderSource
         {
             float4 position : SV_Position;
             float2 uv : TEXCOORD0;
+            float boneOpacity : TEXCOORD1;
             float2 clipZW : SV_ClipDistance0;
         };
 
@@ -53,6 +55,7 @@ internal static class WallpaperShaderSource
         {
             Vertex output;
             output.uv = float2(id & 1, id >> 1);
+            output.boneOpacity = 1;
             float3 local = float3(output.uv - 0.5, 1);
             output.position = float4(dot(rowX.xyz, local), dot(rowY.xyz, local),
                 dot(rowZ.xyz, local), dot(rowW.xyz, local));
@@ -105,50 +108,7 @@ internal static class WallpaperShaderSource
             return Primary(MappedUv(uv, image, frame));
         }
 
-        float3 HslComponents(float3 rgb)
-        {
-            float hi = max(rgb.r, max(rgb.g, rgb.b));
-            float lo = min(rgb.r, min(rgb.g, rgb.b));
-            float range = hi - lo;
-            float lightness = 0.5 * (hi + lo);
-            if (range <= 1e-6) return float3(0, 0, lightness);
-            float hue = hi == rgb.r ? (rgb.g - rgb.b) / range :
-                hi == rgb.g ? 2 + (rgb.b - rgb.r) / range : 4 + (rgb.r - rgb.g) / range;
-            return float3(frac(hue / 6), range / max(1e-6, 1 - abs(2 * lightness - 1)), lightness);
-        }
-
-        float3 BlendRgb(float3 a, float3 b, float mode)
-        {
-            if (mode == 1) return min(a, b);
-            if (mode == 2) return a * b;
-            if (mode == 6) return max(a, b);
-            if (mode == 7) return a + b - a * b;
-            if (mode == 9) return saturate(a + b);
-            if (mode == 11) return lerp(2 * a * b, 1 - 2 * (1 - a) * (1 - b), step(0.5, a));
-            if (mode == 12)
-                return a + (2 * b - 1) * lerp(a * (1 - a), sqrt(a) - a, step(0.5, b));
-            if (mode == 14)
-            {
-                float3 burn = saturate(1 - (1 - a) / max(2 * b, 1e-6)) * sign(b);
-                float3 dodge = max(step(1, b), saturate(a / max(2 - 2 * b, 1e-6)));
-                return lerp(burn, dodge, step(0.5, b));
-            }
-            if (mode == 22) return max(step(1, a), saturate(b * b / max(1e-6, 1 - a)));
-            if (mode >= 26 && mode <= 29)
-            {
-                float3 hsl = HslComponents(a);
-                float3 other = HslComponents(b);
-                if (mode == 26 || mode == 28) hsl.x = other.x;
-                if (mode == 27 || mode == 28) hsl.y = other.y;
-                if (mode == 29) hsl.z = other.z;
-                float3 rgb = saturate(abs(frac(hsl.x + float3(0, 2, 1) / 3) * 6 - 3) - 1);
-                return hsl.z + (rgb - 0.5) * (1 - abs(2 * hsl.z - 1)) * hsl.y;
-            }
-            if (mode == 30) return max(a.r, max(a.g, a.b)) * b;
-            if (mode == 31) return a + b;
-            if (mode == 32) return a * (1 + b);
-            return b;
-        }
+        """ + "\n" + Rendering.ShaderCompiler.WallpaperLayerBlend + """
 
         float2 EyePosition(float t)
         {
@@ -256,6 +216,15 @@ internal static class WallpaperShaderSource
             if (effect.x == 15) return CombineBlur(uv);
             if (effect.x == 16 || effect.x == 17) return SampleFilter(uv);
             if (effect.x == 18) return BlendLayer(uv);
+            if (effect.x == 23)
+            {
+                float4 a = ReadImage(uv);
+                float4 b = Secondary(uv);
+                float4 m = phaseMap.SampleLevel(linearClamp, MappedUv(uv, phaseMap, high), 0);
+                float weight = (m.r / max(m.a, 1e-6)) * a.a * motion.x;
+                float3 color = lerp(a.rgb / max(a.a, 1e-6), b.rgb / max(b.a, 1e-6), weight);
+                return float4(color * a.a, a.a);
+            }
             if (effect.x == 20)
             {
                 // Fold the distance to the pulse center. Smooth the pulse and
@@ -292,6 +261,13 @@ internal static class WallpaperShaderSource
             if (effect.x == 1)
             {
                 // Water travels along the declared direction and displaces perpendicular to it.
+                if (high.w == 0 && high.y == 1)
+                {
+                    float slope = high.x * abs(dot(uv - 0.5, motion.xy));
+                    float angle = phase + dot(uv, motion.xy) * (motion.z + slope) + offset;
+                    float2 axis = float2(motion.y, -motion.x);
+                    return ReadImage(uv + sin(angle) * axis * (low.w + slope) * weight);
+                }
                 float impulse = sin(phase + offset + motion.z * dot(motion.xy, uv));
                 float drift = pow(abs(impulse), motion.w) * sign(impulse) * low.w;
                 if (high.w != 0)
@@ -305,16 +281,18 @@ internal static class WallpaperShaderSource
             {
                 // The direction map stores signed RG offsets with nominal zero at 127/255.
                 float displacement;
+                const float turn = 6.28318530718;
                 if (low.z != 0)
                 {
-                    float4 angles = phase * WindFrequencies + offset;
+                    float4 angles = frac((phase / turn) * WindFrequencies) * turn + offset;
                     float4 wave = 0.5 + 0.498 * sin(angles);
                     float4 shaped = lerp(1 - pow(1 - wave, motion.x), pow(wave, motion.y), step(0, cos(angles)));
                     displacement = dot(shaped, 0.5);
                 }
                 else
                 {
-                    displacement = 0.5 + 0.498 * sin(phase + offset);
+                    float angle = effect.w == 0 ? high.y : frac((phase + offset) / turn) * turn;
+                    displacement = 0.5 + 0.498 * sin(angle);
                     displacement = cos(phase + offset) < 0 ? 1 - pow(1 - displacement, motion.x) : pow(displacement, motion.y);
                 }
                 displacement = saturate((displacement - motion.z) / (motion.w - motion.z));
@@ -417,6 +395,17 @@ internal static class WallpaperShaderSource
 
         float4 EffectPS(Vertex input) : SV_Target
         {
+            if (effect.x == 22)
+            {
+                // Preserve the dialect's frac-before-clamp and straight-color
+                // round trip, including the zero-alpha case.
+                // Preserve the separate multiply and add from DXC's -Gis
+                // path. A fused offset can drift across a texel boundary.
+                precise float2 speed = motion.xy * motion.xy;
+                precise float2 uv = frac((input.uv + speed * effect.y) * motion.zw);
+                float4 pixel = image.SampleLevel(linearClamp, MappedUv(uv, image, frame), 0);
+                return float4((pixel.rgb / max(pixel.a, 1e-6)) * pixel.a, pixel.a);
+            }
             return SampleLayer(input.uv);
         }
 
@@ -476,44 +465,63 @@ internal static class WallpaperShaderSource
             return Gaussian(uv);
         }
 
-        float3 SrgbToLinear(float3 value)
+        float3 BloomSrgb(float3 linearColor)
         {
-            return lerp(value / 12.92, pow((value + 0.055) / 1.055, 2.4), step(0.04045, value));
+            float3 c = saturate(linearColor);
+            return lerp(c * 12.92, 1.055 * pow(c, 1.0 / 2.4) - 0.055, step(0.0031308, c));
         }
 
-        // Passes 0/1 extract LDR/HDR bright areas, 2/3 resample the
-        // HDR pyramid, 4/5 blur along the LDR vertical/horizontal axes.
+        // The two LDR axes operate on the same eight-scene-pixel grid
+        // even though the first reads a quarter-size texture.
+        static const float BloomWeights[7] = {
+            0.171834, 0.156756, 0.119007, 0.075189, 0.039533, 0.017298, 0.006299
+        };
+
+        // 0/1 extract LDR/HDR, 2/3 resample the HDR pyramid,
+        // 4/5 run separable LDR blur, 6 combines in authored RGB.
         float4 BloomPS(Vertex input) : SV_Target
         {
             float2 uv = input.uv;
             float2 texel = effect.yz;
-            if (effect.x >= 4)
+            [branch] if (effect.x == 6)
             {
-                float2 axis = effect.x == 4 ? float2(0, texel.y) : float2(texel.x, 0);
-                // Bilinear sample pairs approximate a nine-tap Gaussian.
-                float3 blurred = image.SampleLevel(linearClamp, uv, 0).rgb * 0.227027;
-                blurred += 0.316216 * (image.SampleLevel(linearClamp, uv + axis * 1.384615, 0).rgb
-                    + image.SampleLevel(linearClamp, uv - axis * 1.384615, 0).rgb);
-                blurred += 0.070270 * (image.SampleLevel(linearClamp, uv + axis * 3.230769, 0).rgb
-                    + image.SampleLevel(linearClamp, uv - axis * 3.230769, 0).rgb);
+                float4 base = mask.Load(int3(int2(input.position.xy) - int2(effect.yz), 0));
+                float3 glow = image.SampleLevel(linearClamp, uv, 0).rgb;
+                float3 combined = SrgbToLinear(saturate(BloomSrgb(base.rgb) + glow));
+                return float4(max(base.rgb, combined), base.a);
+            }
+            [branch] if (effect.x >= 4)
+            {
+                float2 axis = effect.x == 4 ? float2(8 * low.x, 0) : float2(0, 8 * low.y);
+                float3 blurred = image.SampleLevel(linearClamp, uv, 0).rgb * BloomWeights[0];
+                [unroll] for (int i = 1; i <= 6; ++i)
+                    blurred += BloomWeights[i] * (image.SampleLevel(linearClamp, uv + axis * i, 0).rgb
+                        + image.SampleLevel(linearClamp, uv - axis * i, 0).rgb);
                 return float4(blurred, 0);
             }
-            float2 d = texel * (effect.x == 0 ? 1 : 0.5);
+            [branch] if (effect.x == 0)
+            {
+                float3 color = 0.25 * (BloomSrgb(image.SampleLevel(linearClamp, uv + texel, 0).rgb)
+                    + BloomSrgb(image.SampleLevel(linearClamp, uv - texel, 0).rgb)
+                    + BloomSrgb(image.SampleLevel(linearClamp, uv + float2(texel.x, -texel.y), 0).rgb)
+                    + BloomSrgb(image.SampleLevel(linearClamp, uv + float2(-texel.x, texel.y), 0).rgb));
+                color *= saturate(max(color.r, max(color.g, color.b)) - motion.y);
+                float3 saturated = 2 * color - dot(color, float3(0.2989, 0.5870, 0.1140));
+                return float4(saturate(saturated * motion.x * tint.rgb), 0);
+            }
+            float2 d = texel * 0.5;
             float3 value = 0.25 * (image.SampleLevel(linearClamp, uv + d, 0).rgb
                 + image.SampleLevel(linearClamp, uv - d, 0).rgb
                 + image.SampleLevel(linearClamp, uv + float2(d.x, -d.y), 0).rgb
                 + image.SampleLevel(linearClamp, uv + float2(-d.x, d.y), 0).rgb);
             if (effect.x >= 2) return float4(min(value * effect.w, 8192), 0);
             value = clamp(value, 0, 16);
-            if (effect.x == 0)
-                value = lerp(12.92 * value, 1.055 * pow(value, 1.0 / 2.4) - 0.055, step(0.0031308, value));
             float peak = max(value.x, max(value.y, value.z));
             float excess = peak - motion.y;
             float knee = clamp(excess + motion.z, 0, 2 * motion.z);
             float soft = knee * knee / (4 * motion.z + 1e-5);
-            float weight = effect.x == 0 ? saturate(excess) : max(soft, excess) / max(peak, 1e-5);
-            float3 glow = value * weight * motion.x * tint.rgb;
-            return float4(effect.x == 0 ? SrgbToLinear(saturate(glow)) : glow, 0);
+            float weight = max(soft, excess) / max(peak, 1e-5);
+            return float4(value * weight * motion.x * tint.rgb, 0);
         }
 
         struct ParticleInstance
@@ -653,18 +661,7 @@ internal static class WallpaperShaderSource
 
         float4 Composite(Vertex input, float3 srgb, float alpha)
         {
-            uint flags = (uint)rowY.w;
-            [branch] if (flags >= 2u)
-            {
-                // Sample at the rasterized destination, independent of local UV,
-                // atlas crop, depth projection and clipping. The scene starts
-                // opaque. Apply authored alpha once, in the shader's RGB space.
-                float3 base = max(backdrop.Load(int3(input.position.xy, 0)).rgb, 0);
-                float3 under = lerp(base * 12.92, 1.055 * pow(base, 1.0 / 2.4) - 0.055, step(0.0031308, base));
-                float3 rgb = lerp(under, BlendRgb(under, srgb, flags >> 1), alpha);
-                return float4(min(65504, SrgbToLinear(max(rgb, 0))), 1);
-            }
-            return float4(min(65504, SrgbToLinear(srgb)) * alpha, alpha);
+            return CompositeLayer(input.position, srgb, alpha);
         }
 
         float4 FinishLayer(Vertex input, float4 texel)
@@ -673,12 +670,89 @@ internal static class WallpaperShaderSource
             uint flags = (uint)rowY.w;
             if ((flags & 1u) != 0) texel *= opacityMap.Sample(linearClamp, input.uv).r;
             float3 srgb = saturate(texel.rgb * tint.rgb / max(texel.a, 1e-6));
-            return Composite(input, srgb, texel.a * rowX.w);
+            return Composite(input, srgb, texel.a * rowX.w * input.boneOpacity);
         }
 
         float4 LayerPS(Vertex input) : SV_Target
         {
             return FinishLayer(input, SampleLayer(input.uv));
+        }
+
+        // Local effect inputs store premultiplied sRGB. Put the glyph color
+        // into that input before tint/shine. Layer opacity stays on the final draw.
+        float4 TextCoveragePS(Vertex input) : SV_Target
+        {
+            return ReadImage(input.uv) * float4(saturate(tint.rgb), 1);
+        }
+
+        float3 StraightSample(float2 uv)
+        {
+            float4 p = image.SampleLevel(linearClamp, uv, 0);
+            return p.rgb / max(p.a, 1e-6);
+        }
+
+        // A fixed four-read channel displacement. Offset factors use the
+        // original straight RG at this pixel. Alpha is never displaced.
+        float4 ChannelShiftPS(Vertex input) : SV_Target
+        {
+            float4 p = image.SampleLevel(linearClamp, input.uv, 0);
+            float3 original = p.rgb / max(p.a, 1e-6);
+            float2 uv = input.uv + fmod(motion.x, motion.y) * motion.z;
+            float3 shifted;
+            shifted.r = StraightSample(uv - (low.x * original.rg + motion.w)).r;
+            shifted.g = StraightSample(uv - (low.y * original.rg + motion.w)).g;
+            shifted.b = StraightSample(uv - (low.z * original.rg + motion.w)).b;
+            float3 color = lerp(original, shifted, low.w);
+            if (!all(isfinite(color))) return 0;
+            return clamp(float4(color * saturate(p.a), saturate(p.a)), -65504, 65504);
+        }
+
+        float4 AxisTap(float2 uv)
+        {
+            if (!all(isfinite(uv))) return 0;
+            float4 p = image.SampleLevel(linearClamp, uv, 0);
+            return low.w == 0 ? float4(p.rgb / max(p.a, 1e-6), p.a) : p;
+        }
+
+        // Horizontal stores independent channels. Only the second pass
+        // converts the result back to premultiplied layer color.
+        float4 AxisFilterPS(Vertex input) : SV_Target
+        {
+            uint w, h;
+            image.GetDimensions(w, h);
+            float2 d = low.w == 0 ? float2(high.x / w, 0) : float2(0, high.y / h);
+            float2 uv = input.uv;
+            float4 c = AxisTap(uv - d * 6) * motion.x;
+            c += AxisTap(uv - d * 5) * motion.y;
+            c += AxisTap(uv - d * 4) * motion.z;
+            c += AxisTap(uv - d * 3) * motion.w;
+            c += AxisTap(uv - d * 2) * low.x;
+            c += AxisTap(uv - d) * low.y;
+            c += AxisTap(uv) * low.z;
+            c += AxisTap(uv + d) * low.y;
+            c += AxisTap(uv + d * 2) * low.x;
+            c += AxisTap(uv + d * 3) * motion.w;
+            c += AxisTap(uv + d * 4) * motion.z;
+            c += AxisTap(uv + d * 5) * motion.y;
+            c += AxisTap(uv + d * 6) * motion.x;
+            if (!all(isfinite(c))) return 0;
+            return low.w == 0 ? c : float4(c.rgb * saturate(c.a), saturate(c.a));
+        }
+
+        float4 TextShadowPS(Vertex input) : SV_Target
+        {
+            float2 offset = 0.5 + (input.uv - 0.5 + motion.xy / 100);
+            float4 p = image.SampleLevel(linearClamp, input.uv, 0);
+            float shadow = image.SampleLevel(linearClamp, offset, 0).a;
+            float3 rgb = p.rgb / max(p.a, 1e-6);
+            if (p.a <= motion.z && shadow > 0)
+            {
+                rgb = lerp(rgb, max(rgb.r, max(rgb.g, rgb.b)) * low.rgb, motion.w);
+                p.a = min(1, p.a + shadow * motion.w);
+            }
+            if (!all(isfinite(rgb))) return 0;
+            float alpha = saturate(p.a) * rowX.w;
+            return float4(SrgbToLinear(saturate(rgb * tint.rgb)) * alpha, alpha);
         }
 
         // Keep direct reads out of the effect dispatcher. On WARP a plain

@@ -26,7 +26,9 @@ internal sealed record WallpaperBloom(bool Hdr, int Levels, Vector3 Tint,
     WallpaperBloomValue HdrStrength, WallpaperBloomValue HdrThreshold,
     WallpaperBloomValue Feather, WallpaperBloomValue Scatter)
 {
-    internal const int MaxLevels = 6;
+    // A half-size input to the D3D12 pyramid can have at most 14 mips
+    // (8192 through 1). Actual dimensions and work are checked at Bind.
+    internal const int MaxLevels = 14;
 
     internal void Collect(List<WallpaperScript> programs)
     {
@@ -45,7 +47,8 @@ internal sealed record WallpaperBloom(bool Hdr, int Levels, Vector3 Tint,
 
     internal Vector4 Parameters(WallpaperScriptPlayer? player, double seconds, int levels)
     {
-        if (!Hdr) return new(Strength.Read(player, seconds, 4), Threshold.Read(player, seconds, 1), 0, 1);
+        // Older projects can exceed the current editor's strength slider.
+        if (!Hdr) return new(Strength.Read(player, seconds, 16), Threshold.Read(player, seconds, 1), 0, 1);
         float scatter = Scatter.Read(player, seconds, 2);
         float strength = HdrStrength.Read(player, seconds, 16);
         float threshold = HdrThreshold.Read(player, seconds, 16);
@@ -80,16 +83,6 @@ internal sealed partial record WallpaperScene
         private WallpaperBloom? ReadBloom(JsonElement general)
         {
             if (!Enabled(general, "bloom")) return null;
-            // Limit the approximate post-process to animated declarations.
-            // Static effects retain the existing limitation until calibrated.
-            bool animated = false;
-            foreach (var key in (ReadOnlySpan<string>)["bloomstrength", "bloomthreshold", "bloomhdrstrength",
-                "bloomhdrthreshold", "bloomhdrfeather", "bloomhdrscatter"])
-            {
-                var property = Field(general, key);
-                animated |= !Empty(Field(property, "script")) || !Empty(Field(property, "animation"));
-            }
-            if (!animated) return null;
             var checkpoint = TextureCheckpoint();
             var previous = _scriptOwner;
             _scriptOwner = default;
@@ -99,22 +92,33 @@ internal sealed partial record WallpaperScene
                 var (r, g, b) = Vector(general, "bloomtint", 1);
                 if (r is < 0 or > 1 || g is < 0 or > 1 || b is < 0 or > 1) throw new InvalidDataException();
                 var tint = new Vector3((float)r, (float)g, (float)b);
-                var iterations = Scalar(general, "bloomhdriterations", 5, 1, 64);
-                int levels = hdr ? (int)Math.Min(iterations, WallpaperBloom.MaxLevels) : 2;
-                if (hdr && iterations > levels) _limitations |= WallpaperSceneLimitations.Budget;
+                var iterations = hdr ? Scalar(general, "bloomhdriterations", 5, 1, 64) : 0;
+                int levels = hdr ? (int)Math.Min(iterations, WallpaperBloom.MaxLevels) : 3;
+                if (hdr && iterations > levels)
+                    Record(-1, null, -1, "", WallpaperSceneLimitations.Budget,
+                        "HDR bloom exceeds the maximum mip chain.", stage: WallpaperDiagnosticStage.Lowering);
                 var bloom = new WallpaperBloom(hdr, levels, tint, Read("bloomstrength", 2), Read("bloomthreshold", .65f),
                     Read("bloomhdrstrength", 2), Read("bloomhdrthreshold", 1),
                     Read("bloomhdrfeather", 0), Read("bloomhdrscatter", 1));
-                Record(-1, null, -1, "", WallpaperSceneLimitations.Effect,
-                    "Using bounded dynamic bloom in the linear scene. Filter and output transfer are approximate.",
-                    stage: WallpaperDiagnosticStage.Lowering);
+                if (hdr)
+                    Record(-1, null, -1, "", WallpaperSceneLimitations.Effect,
+                        "HDR bloom uses the linear scene pyramid. Filter and output transfer are approximate.",
+                        stage: WallpaperDiagnosticStage.Lowering);
+                foreach (var key in (ReadOnlySpan<string>)["bloom", "bloomtint", "bloomhdriterations"])
+                {
+                    var property = Field(general, key);
+                    if (!Empty(Field(property, "script")) || !Empty(Field(property, "animation")))
+                        Record(-1, null, -1, "", WallpaperSceneLimitations.Effect,
+                            "Bloom enable, tint and pyramid size use their initial values.",
+                            stage: WallpaperDiagnosticStage.Lowering);
+                }
                 return bloom;
             }
             catch (Exception error) when (IsDeclarationError(error))
             {
                 ReleaseTextures(checkpoint);
                 Record(-1, null, -1, "", WallpaperSceneLimitations.Effect,
-                    "Invalid or unsupported dynamic bloom settings.", stage: WallpaperDiagnosticStage.Lowering);
+                    "Invalid or unsupported bloom settings.", stage: WallpaperDiagnosticStage.Lowering);
                 return null;
             }
             finally { _scriptOwner = previous; }
@@ -140,7 +144,7 @@ internal sealed partial record WallpaperScene
                     script = Bind(property, WallpaperField.General, track, paused, key, new(initial));
                     if (script == null) throw new InvalidDataException();
                 }
-                return new(initial, script, paused ? null : track);
+                return new(initial, script, track);
             }
         }
     }

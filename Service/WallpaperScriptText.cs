@@ -12,6 +12,7 @@ internal sealed partial class WallpaperScript
         // reference the frame's bounded storage or an immutable loader preview.
         internal const int TextLimit = 24;
         internal const int WireLimit = 256;
+        internal const int LabelLimit = 1024;
         private readonly char[]? _wide;
         private readonly int _offset;
 
@@ -27,6 +28,11 @@ internal sealed partial class WallpaperScript
             var inline = Text(source);
             return inline.Valid ? inline : new(source.ToArray(), 0, source.Length);
         }
+
+        // Immutable loader-only labels can be longer than an IPC slot. The
+        // renderer still charges each character to its shared layout budget.
+        internal static Value Label(ReadOnlySpan<char> source) =>
+            source.Length <= LabelLimit && WellFormed(source) ? new(source.ToArray(), 0, source.Length) : Invalid;
 
         internal static Value FromWire(char[] storage, int slot, int count)
         {

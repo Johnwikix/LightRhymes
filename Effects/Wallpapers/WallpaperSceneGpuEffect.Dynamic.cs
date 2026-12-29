@@ -19,7 +19,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     internal int MaskedTemplateFallbacks { get; private set; }
 
     private readonly record struct TemplateMetrics(Vector2 Cell, Vector2 AdvancePerPoint, int Samples = 1, int Scratch = 0,
-        WallpaperScriptPose? Parent = null, WallpaperJoint? Attachment = null);
+        WallpaperScriptPose? Parent = null, WallpaperJoint? Attachment = null, WallpaperFont? Font = null);
 
     // The worker publishes a validated permutation of *declarations*. Some
     // declarations have no draws, others have a whole ordered particle family.
@@ -109,17 +109,17 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             if (template.Particle is { } particle)
             {
                 if (template.Emitters is <= 0 or > 16 || particle.Count <= 0 ||
-                    particle.Count > (4096 - particles) / template.Emitters || particle.Parent >= 0 ||
+                    particle.InstanceSlots > (4096 - particles) / template.Emitters || particle.Parent >= 0 ||
                     particle.Rope != null || particle.Refract) throw new InvalidDataException();
-                particles += particle.Count * template.Emitters;
-                _particleNeedsCursor |= particle.Attraction is { Cursor: true };
+                particles += particle.InstanceSlots * template.Emitters;
+                _particleNeedsCursor |= particle.UsesCursor;
                 draw = PrepareParticles(device, loaded, particle);
                 if (_dynamicEmitters.Length == 0) _dynamicEmitters = new ParticleEmitter[_templates.Length][];
                 var pool = _dynamicEmitters[i] = new ParticleEmitter[template.Emitters];
                 for (int j = 0; j < pool.Length; j++)
                 {
                     pool[j] = new(particle, capacity, capacity, true);
-                    capacity += particle.Count;
+                    capacity += particle.InstanceSlots;
                 }
             }
             _templates[i] = new(0, 0, 0, 0, 0, 1, null, null, null, null, Vector4.One,
@@ -128,7 +128,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 ImageDepth: ImageDepthState(device, template.ImageDepth, false), Video: _images[slot].Video);
             _metrics[i] = _metrics[i] with
             {
-                Cell = template.Cell, AdvancePerPoint = template.AdvancePerPoint,
+                Cell = template.Cell, AdvancePerPoint = template.AdvancePerPoint, Font = template.Font,
                 Parent = template.Parent, Attachment = template.Attachment
             };
         }

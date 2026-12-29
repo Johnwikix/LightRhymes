@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
 using System.Text.Json;
@@ -62,18 +63,24 @@ internal sealed partial record WallpaperScene
                         };
                         break;
                     case "velocityrandom":
-                        if (exponent != 1) _limitations |= WallpaperSceneLimitations.UnsupportedObject;
                         particle = particle with
                         {
+                            VelocityExponent = exponent,
                             VelocityMin = ParticleVector(field, "min", new(-32, -32, 0)) * speed,
                             VelocityMax = ParticleVector(field, "max", new(32, 32, 0)) * speed
                         };
                         break;
                     case "turbulentvelocityrandom":
-                        if (ParticleVector(field, "forward", Vector3.UnitY) != Vector3.UnitY ||
-                            ParticleVector(field, "right", Vector3.UnitZ) != Vector3.UnitZ)
-                            throw new NotSupportedException();
-                        particle = particle with { TurbulentVelocity = Turbulence(field, true, speed) };
+                        var forward = ParticleVector(field, "forward", Vector3.UnitY);
+                        var axis = ParticleVector(field, "right", Vector3.UnitZ);
+                        if (forward.LengthSquared() < 1e-10f || axis.LengthSquared() < 1e-10f)
+                            throw new InvalidDataException();
+                        particle = particle with
+                        {
+                            WindForward = Vector3.Normalize(forward),
+                            WindAxis = Vector3.Normalize(axis),
+                            TurbulentVelocity = Turbulence(field, true, speed)
+                        };
                         break;
                     default: throw new NotSupportedException();
                 }
@@ -105,8 +112,10 @@ internal sealed partial record WallpaperScene
             return new(from.Z, to.Z);
         }
 
-        private WallpaperParticle ReadOperators(JsonElement root, WallpaperParticle p)
+        private WallpaperParticle ReadOperators(JsonElement root, WallpaperParticle p, JsonElement overrides)
         {
+            List<ParticleTurbulence>? noise = null;
+            List<ParticleAttraction>? points = null;
             var operators = Field(root, "operator");
             if (operators.ValueKind != JsonValueKind.Array || operators.GetArrayLength() > 32)
                 throw new NotSupportedException();
@@ -146,11 +155,12 @@ internal sealed partial record WallpaperScene
                         p = p with { OscillateSize = Oscillation(item, 10, .8f, 1.2f) };
                         break;
                     case "turbulence":
-                        if (p.Turbulence != null) _limitations |= WallpaperSceneLimitations.UnsupportedObject;
-                        else p = p with { Turbulence = Turbulence(item, false, 1) };
+                        if (noise?.Count >= 2) throw new NotSupportedException();
+                        (noise ??= []).Add(Turbulence(item, false, 1));
                         break;
                     case "controlpointattract":
-                        p = p with { Attraction = Attraction(root, item) };
+                        if (points?.Count >= 8) throw new NotSupportedException();
+                        (points ??= []).Add(Attraction(root, item, overrides));
                         break;
                     case "sizechange" when p.SizeChange == null:
                         p = p with { SizeChange = Curve(item) };
@@ -171,6 +181,9 @@ internal sealed partial record WallpaperScene
                     default: throw new NotSupportedException();
                 }
             }
+            if (noise != null) p = p with { Turbulence = [.. noise] };
+            if (points != null)
+                p = p with { Attractions = [.. points], UsesCursor = points.Exists(static point => point.Cursor) };
             return p;
         }
 
@@ -183,17 +196,32 @@ internal sealed partial record WallpaperScene
                 Pair(item, "scalemin", "scalemax", low, high), Pair(item, "phasemin", "phasemax", 0, MathF.Tau),
                 ParticleVector(item, "mask", new(1, 1, 0)));
 
+        private ParticleAudio ReadParticleAudio(JsonElement item)
+        {
+            float mode = Scalar(item, "audioprocessingmode", 0);
+            if (mode == 0) return default;
+            if (mode is not (1 or 2 or 3))
+            {
+                _limitations |= WallpaperSceneLimitations.UnsupportedObject;
+                return default;
+            }
+            int first = Math.Min(15, RopeCount(item, "audioprocessingfrequencystart", 0, 0, int.MaxValue));
+            int last = Math.Min(15, RopeCount(item, "audioprocessingfrequencyend", 1, 0, int.MaxValue));
+            var range = ParticleVector(item, "audioprocessingbounds", new(.8f, 1, 0));
+            if (range.X is < 0 or > 1 || range.Y is < 0 or > 1) throw new NotSupportedException();
+            return new(Math.Min(first, last), Math.Max(first, last), range.X, range.Y,
+                Scalar(item, "audioprocessingexponent", 2, .001f, 100), (int)mode);
+        }
+
         private ParticleTurbulence Turbulence(JsonElement item, bool initializer, float speed)
         {
-            if (Scalar(item, "audioprocessingmode", 0) != 0)
-                _limitations |= WallpaperSceneLimitations.UnsupportedObject;
             return new(Pair(item, "speedmin", "speedmax", initializer ? 100 : 500, initializer ? 250 : 1000) * speed,
                 Pair(item, "phasemin", "phasemax", 0, initializer ? .1f : 0),
                 Scalar(item, "scale", initializer ? 1 : .01f), Scalar(item, "timescale", initializer ? 1 : 20),
-                Scalar(item, "offset", 0), ParticleVector(item, "mask", new(1, 1, 0)));
+                Scalar(item, "offset", 0), ParticleVector(item, "mask", new(1, 1, 0)), ReadParticleAudio(item));
         }
 
-        private static ParticleAttraction Attraction(JsonElement root, JsonElement item)
+        private static ParticleAttraction Attraction(JsonElement root, JsonElement item, JsonElement overrides)
         {
             var points = Field(root, "controlpoint");
             var index = Scalar(item, "controlpoint", 0, 0, 7);
@@ -201,9 +229,13 @@ internal sealed partial record WallpaperScene
                 throw new NotSupportedException();
             var point = points[(int)index];
             float flags = Scalar(point, "flags", 0);
-            if (flags is not (0 or 1)) throw new NotSupportedException();
-            return new(ParticleVector(point, "offset") + ParticleVector(item, "origin"),
-                Scalar(item, "scale", 512), Scalar(item, "threshold", 15, 0), flags == 1);
+            if (flags is not (0 or 1 or 2 or 3)) throw new NotSupportedException();
+            bool cursor = ((int)flags & 1) != 0;
+            string key = "controlpoint" + (int)index;
+            Vector3? world = cursor || Empty(Field(overrides, key)) ? null : ParticleVector(overrides, key);
+            Vector3 offset = world.HasValue ? Vector3.Zero : ParticleVector(point, "offset");
+            return new(offset + ParticleVector(item, "origin"),
+                Scalar(item, "scale", 512), Scalar(item, "threshold", 15, 0), cursor, world);
         }
     }
 }

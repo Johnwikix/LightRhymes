@@ -98,11 +98,11 @@ internal sealed partial class WallpaperTargetPool(WallpaperTargetPlan? plan = nu
         return slot;
     }
 
-    internal bool Register(WallpaperDialect program)
+    internal bool Register(WallpaperDialect program, int programLimit)
     {
         foreach (var previous in _programs)
             if (previous.AsSpan().SequenceEqual(program.Instructions)) return true;
-        if (_programs.Count >= WallpaperDialectHlsl.MaxPrograms) return false;
+        if (_programs.Count >= programLimit) return false;
         _programs.Add(program.Instructions);
         return true;
     }
@@ -110,6 +110,20 @@ internal sealed partial class WallpaperTargetPool(WallpaperTargetPlan? plan = nu
 
 internal sealed partial record WallpaperScene
 {
+    internal const int LocalSampleLimit = 64 * 1024 * 1024;
+    internal const int TemplatePixelLimit = 16 * 1024 * 1024;
+
+    // The fixed-cost native draws are covered by the work limit. Keep the
+    // variable-cost sample accounting identical during admission and binding.
+    internal static int LocalReads(WallpaperPass operation, WallpaperRenderStep step) => operation switch
+    {
+        WallpaperDialect shader => shader.Samples + (shader.TerminalMask ? 1 : 0),
+        WallpaperScroll => 1,
+        WallpaperLayerMix => 3,
+        WallpaperGodRays rays when step.Shader == "effects/godrays_cast" => rays.Samples,
+        WallpaperAxisFilter => WallpaperAxisFilter.Reads,
+        _ => 0
+    };
     // A terminal identity sample between two effects only copies its input.
     // Reuse that exact full-resolution color version, including its complete
     // read lifetime. The logical operation remains in the IR and draw clock.
@@ -153,13 +167,47 @@ internal sealed partial record WallpaperScene
             layer.Passes[^2] is { Visibility: null, Graph.Steps.Length: 1 };
     }
 
+    // A final RGB filter never produces a local texture. Charge its taps
+    // against projected pixels only if the renderer can restore the exact
+    // preceding draw and the filter provably preserves the input coverage.
+    // Layer blending is performed once after either terminal is selected.
+    internal static bool ProjectedColorFilter(WallpaperLayer layer, WallpaperPass pass, bool standalone)
+    {
+        if (layer is not { Source: WallpaperLayerSource.Image, Particle: null, Text: null, Rig: null,
+                Skin: null, Lighting: null, Quad: null } ||
+            pass is not WallpaperDialect { Samples: >= 4, NativeFallback: null, Visibility: null, Mask: null,
+                OpacityMask: null, TerminalMask: false, TimeOffset: null, LitInput: false, RepeatSource: false,
+                Graph: { Steps: [{ Inputs: [{ Slot: 0, Resource: 0, Kind: WallpaperInputKind.Resource }] }],
+                    History: null, Feedback.Length: 0 } } shader ||
+            !ReferenceEquals(layer.Passes[^1], pass)) return false;
+        if (!PreservesInputAlpha(shader)) return false;
+        if (standalone) return layer.Passes.Length == 1;
+        if (layer.Passes.Length < 2 || layer.Passes[^2] is not WallpaperTint
+            { Visibility: null, Graph.Steps.Length: 1 }) return false;
+        foreach (var item in layer.Passes.AsSpan(0, layer.Passes.Length - 1))
+            if (item is not { OpacityMask: null, TerminalMask: false, Visibility: null,
+                Graph: { Feedback.Length: 0, History: null } }) return false;
+        return true;
+    }
+
+    internal static bool PreservesInputAlpha(WallpaperDialect shader)
+    {
+        var code = shader.Instructions;
+        if (code.Length < 4 || code[^1] is not { Op: WallpaperOpcode.Construct, B: >= 0 } output)
+            return false;
+        int alpha = output.D >= 0 ? output.D : output.C >= 0 ? output.C : output.B;
+        return code[alpha] is { Op: WallpaperOpcode.Swizzle, Index: 0x103 } channel &&
+            code[channel.A] is { Op: WallpaperOpcode.Sample, Index: 0 } sample &&
+            code[sample.A].Op == WallpaperOpcode.UV;
+    }
+
     private sealed partial class Loader
     {
         private WallpaperTargetPool _targets = new();
         private WallpaperTargetPool _candidateTargets = new();
         private const int CompositeLimit = 192 * 1024 * 1024;
         private const int WorkLimit = 64 * 1024 * 1024;
-        private const int SampleLimit = 64 * 1024 * 1024;
+        private const int SampleLimit = LocalSampleLimit;
         private int _compositePixels = CompositeLimit;
         private int _passPixels = WorkLimit;
         private int _remainingPasses = WallpaperTargetPool.Capacity;
@@ -170,6 +218,11 @@ internal sealed partial record WallpaperScene
         private int _commitCount;
         private bool _programBudgetHit;
         private bool _separateTerminalCost;
+        private List<WallpaperObjectIr>? _backdropCaptures;
+        private bool _replayingCaptures;
+        private bool _heldScroll;
+        private int ProgramLimit => WallpaperDialectHlsl.MaxPrograms -
+            (_replayingCaptures || _backdropCaptures == null ? 0 : (_heldScroll ? 1 : 0) + _sharedAdditivePrograms);
 
         private void BeginLayerBudget()
         {
@@ -298,9 +351,15 @@ internal sealed partial record WallpaperScene
             if (pending == null) return;
             if (generic) pending.Sort();
             int firstRound = pending.Count;
-            for (int turn = 0; turn < pending.Count; turn++)
+            List<(int Round, int Index, int Pass)>? gathers = null;
+            for (int turn = 0; turn < pending.Count + (gathers?.Count ?? 0); turn++)
             {
-                var item = pending[turn];
+                // Long directional kernels consume several programs and can
+                // exhaust the sample budget. Upgrade existing image effects
+                // before letting these optional graphs spend spare capacity.
+                if (turn == pending.Count) UpgradeDialect(layers);
+                bool last = turn >= pending.Count;
+                var item = last ? gathers![turn - pending.Count] : pending[turn];
                 var (_, index, i) = item;
                 var passes = layers[index].Passes;
                 var candidate = (DeferredPass)passes[i];
@@ -327,6 +386,13 @@ internal sealed partial record WallpaperScene
                     if (effect.Graph is not { CanLower: true }) continue;
                     if (ReadPass(effect, ref operation, nativeOnly: !generic, planOnly: generic) is { } pass)
                     {
+                        if (generic && !last && pass is WallpaperSequence filters &&
+                            Array.Exists(filters.Operators, static op => op is WallpaperDialect d &&
+                                Array.Exists(d.Instructions, static instruction => instruction.Op == WallpaperOpcode.LinearGather)))
+                        {
+                            (gathers ??= []).Add(item);
+                            continue;
+                        }
                         // Charge a rejected trial for parsing work, not for a
                         // compiler slot. Give multi-tap programs one later turn
                         // so that they cannot evict many cheap image transforms.
@@ -337,6 +403,22 @@ internal sealed partial record WallpaperScene
                         }
                         var visibility = Switchable(effect) ? BindEffectVisibility(effect, !hidden) : null;
                         if (hidden && visibility == null) continue;
+                        // Keep a validated local tint out of the programmable
+                        // table. A real successor guarantees an RGBA8 output.
+                        if (generic && visibility == null && i == 0 && passes.Length > 1 && passes[^1] is not DeferredPass &&
+                            CanFilterOriginal(layers[index]) && pass is WallpaperDialect shader &&
+                            effect.Graph is { History: null, Feedback.Length: 0, Steps:
+                                [{ Inputs: [{ Slot: 0, Resource: 0, Kind: WallpaperInputKind.Resource }] }] })
+                        {
+                            if (passes[^1].Graph is { } tail && !_deferredMasks.Contains(tail) &&
+                                MatchStaticTint(shader) is { } tint) pass = tint;
+                            // Read the crop after wrapping UV. Reserve only a new
+                            // slot saved here for outstanding captures.
+                            else if (_backdropCaptures != null && !_heldScroll && _dialectPrograms.Count < ProgramLimit &&
+                                WallpaperScroll.Match(shader with { Graph = effect.Graph }) is { } scroll &&
+                                !_dialectPrograms.Exists(code => code.AsSpan().SequenceEqual(shader.Instructions)))
+                                pass = scroll;
+                        }
                         passes[i] = pass with { Graph = effect.Graph, Visibility = visibility };
                         if (generic && !FitsWithCandidate(layers, null) &&
                             !(fallback && TryReuseProgram(layers, passes, i)))
@@ -345,6 +427,15 @@ internal sealed partial record WallpaperScene
                                 passes[i] is WallpaperDialect program &&
                                 TryMaskedRecurrence(layers, index, effect, program)) continue;
                             passes[i] = candidate;
+                            if (last && !_programBudgetHit && i == passes.Length - 1 &&
+                                visibility == null && !hidden && !fallback && !Switchable(effect) &&
+                                pass is WallpaperSequence sequenceTrial &&
+                                Array.TrueForAll(sequenceTrial.Operators, static op => op is WallpaperDialect
+                                    { HasDynamicInputs: false, NativeFallback: null }))
+                            {
+                                (_projectionRetries ??= []).Add(effect);
+                                continue;
+                            }
                             Report(effect, WallpaperSceneLimitations.Budget, _programBudgetHit
                                 ? "Optional program exceeds the distinct shader limit."
                                 : "Optional program exceeds the graph resource or sample budget.");
@@ -354,7 +445,10 @@ internal sealed partial record WallpaperScene
                             WallpaperPass[] operators = pass is WallpaperSequence sequence ? sequence.Operators : [pass];
                             if (!CompileOperators(effect, operators, ref operation)) passes[i] = candidate;
                             else if (operators.Length == 1)
+                            {
                                 passes[i] = operators[0] with { Graph = effect.Graph, Visibility = visibility };
+                                if (pass is WallpaperScroll) _heldScroll = true;
+                            }
                         }
                     }
                     else Report(effect, WallpaperSceneLimitations.Effect,
@@ -384,6 +478,90 @@ internal sealed partial record WallpaperScene
                     Passes = Array.FindAll(passes, pass => pass is not DeferredPass pending ||
                         pending.Generic != generic || pending.Hidden != hidden || pending.Fallback != fallback)
                 };
+            }
+        }
+
+        private List<WallpaperEffectIr>? _projectionRetries;
+
+        // Retry a self-contained tail only after every ordinary draw, mask,
+        // binding and storage alias has had its turn. No layer may depend on
+        // a partial result. The original last operation remains a valid draw.
+        private void RetryProjectedSequences(List<WallpaperLayer> layers, bool unaliased)
+        {
+            if (_projectionRetries == null) return;
+            // Static layers are submitted at most once by SceneOrder. Plain
+            // templates need neither an intermediate target nor a shader slot.
+            bool available = unaliased && _videoSize == null &&
+                (_dynamicPlan == null || !Array.Exists(_dynamicPlan.Templates, static t => t.Shader != null)) &&
+                !layers.Exists(static l => l.Skin != null || l.Lighting != null || l.RasterizeText);
+            foreach (var effect in _projectionRetries)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                int index = layers.FindIndex(layer => layer.SourceIndex == effect.LayerIndex);
+                if (!available || index < 0 || !TryProjectedSequence(layers, index, effect))
+                    Report(effect, WallpaperSceneLimitations.Budget,
+                        "Optional program exceeds the graph resource or sample budget.");
+            }
+        }
+
+        private bool TryProjectedSequence(List<WallpaperLayer> layers, int index, WallpaperEffectIr effect)
+        {
+            var layer = layers[index];
+            if (layer is not { Source: WallpaperLayerSource.Image, Rig: null, Quad: null, Text: null,
+                ColorBlendMode: 0, ImageDepth.Enabled: false, AdditionalComposition: false, Passes: [.., var prior] } ||
+                effect.Graph is not { History: null, Feedback.Length: 0 } graph || HasLayerInput(graph) ||
+                prior is not { Visibility: null, TerminalMask: false, OpacityMask: null, Graph.Steps.Length: 1 } ||
+                NativeReads(prior) < 0 && prior is not WallpaperFoliage &&
+                    (prior is not WallpaperDialect { NativeFallback: { } native, HasDynamicInputs: false, LitInput: false }
+                    || NativeReads(native) < 0))
+                return false;
+            foreach (var pass in layer.Passes)
+                if (pass.Graph is not { History: null, Feedback.Length: 0 }) return false;
+            var checkpoint = TextureCheckpoint();
+            var owner = _scriptOwner;
+            bool retained = false;
+            try
+            {
+                _scriptOwner = _namedLayers.At(effect.LayerIndex);
+                int operation = -1;
+                if (ReadPass(effect, ref operation, planOnly: true) is not WallpaperSequence sequence ||
+                    _bindings != checkpoint.Bindings || _remainingFrames != checkpoint.Frames ||
+                    !Array.TrueForAll(sequence.Operators, static op => op is WallpaperDialect
+                        { HasDynamicInputs: false, NativeFallback: null })) return false;
+                var passes = new WallpaperPass[layer.Passes.Length + 1];
+                layer.Passes.CopyTo(passes, 0);
+                passes[^1] = sequence with { Graph = graph, ProjectedReads = 0 };
+                layers[index] = layer with { Passes = passes };
+                if (!FitsWithCandidate(layers, null))
+                {
+                    // The viewport can lend capacity only if it can cover
+                    // every intermediate read, even at the smallest size.
+                    long reads = 0;
+                    for (int i = 0; i < graph.Steps.Length - 1; i++)
+                    {
+                        var resource = graph.Resources[graph.Steps[i].Output];
+                        if (!resource.TryResolve(layer.EffectWidth, layer.EffectHeight, out var spec)) return false;
+                        reads += (long)spec.Width * spec.Height * ((WallpaperDialect)sequence.Operators[i]).Samples;
+                    }
+                    if (reads >= SampleLimit) return false;
+                    passes[^1] = sequence with { Graph = graph, ProjectedReads = (int)reads };
+                    if (!FitsWithCandidate(layers, null)) return false;
+                }
+                retained = CompileOperators(effect, sequence.Operators, ref operation);
+                return retained;
+            }
+            catch (Exception ex) when (IsDeclarationError(ex))
+            {
+                return false;
+            }
+            finally
+            {
+                _scriptOwner = owner;
+                if (!retained)
+                {
+                    layers[index] = layer;
+                    ReleaseTextures(checkpoint);
+                }
             }
         }
 
@@ -457,13 +635,15 @@ internal sealed partial record WallpaperScene
             _raySamples = SampleLimit;
             _remainingPasses = WallpaperTargetPool.Capacity;
             _commitCount = 0;
+            int graphIndex = 0;
             for (int layerIndex = 0; layerIndex < layers.Count; layerIndex++)
             {
                 var layer = layers[layerIndex];
-                if (packing) _targets.BeginLayer(layerIndex, CanShareTargets(layer));
-                bool capture = layer.Source != WallpaperLayerSource.Image;
-                int w = capture ? layer.SourceWidth : layer.Pixels.Atlas?.Width ?? layer.Pixels.Width;
-                int h = capture ? layer.SourceHeight : layer.Pixels.Atlas?.Height ?? layer.Pixels.Height;
+                if (packing && layer.Passes.Length != 0)
+                    _targets.BeginLayer(graphIndex++, CanShareTargets(layer));
+                bool capture = layer.LocalSource;
+                int w = layer.EffectWidth;
+                int h = layer.EffectHeight;
                 int index = 0;
                 bool forwarded = false;
                 var passes = layer.Passes;
@@ -476,14 +656,26 @@ internal sealed partial record WallpaperScene
                         next++;
                     int forward = next == passes.Length ? -1 : ForwardedColor(pass, w, h);
                     int lastRead = forward < 0 ? -1 : passes[next].Graph!.Resources[0].LastRead;
-                    bool projected = next == passes.Length && ProjectedRecurrence(layer, pass, index == 0);
+                    bool projected = next == passes.Length && (ProjectedRecurrence(layer, pass, index == 0) ||
+                        ProjectedColorFilter(layer, pass, index == 0));
                     if (_separateTerminalCost && !capture && passes.Length == 1 &&
                         layer is { Rig: null, Skin: null, Particle: null, Text: null } &&
                         pass is WallpaperDialect { Program: not null, Samples: 1, NativeFallback: null,
                             TerminalMask: false, Graph: { Steps.Length: 1, History: null, Feedback.Length: 0 } })
                         projected = true;
-                    if (!projected && pass is WallpaperDialect { TerminalMask: true }) return false;
-                    if (!TryPlace(pass, index++, w, h, capture, forwarded, forward, lastRead, projected)) return false;
+                    if (!projected && pass is WallpaperDialect { TerminalMask: true } masked &&
+                        (next != passes.Length || !masked.HasNativeTerminalMask)) return false;
+                    // On the late replay the layer's actual terminal is known.
+                    // A compiled, alpha-preserving color pass no longer uses a
+                    // local target. The GPU planner still charges its complete
+                    // projected cost and can reject the layer as one unit.
+                    bool terminal = next == passes.Length &&
+                        (layer.RasterizeText || pass is WallpaperSequence { ProjectedReads: not null } ||
+                         _pendingLayers == null && !capture && index > 0 &&
+                         pass is WallpaperDialect { NativeFallback: null, Program: not null, Visibility: null,
+                             TerminalMask: false, Graph: { History: null, Feedback.Length: 0, Steps.Length: 1 } } color &&
+                         PreservesInputAlpha(color));
+                    if (!TryPlace(pass, index++, w, h, capture, forwarded, forward, lastRead, projected, terminal)) return false;
                     forwarded = forward > 0;
                 }
             }
@@ -491,10 +683,14 @@ internal sealed partial record WallpaperScene
         }
 
         private bool ReservePass(WallpaperPass pass, int index, int width, int height, bool capture)
-            => TryPlace(pass, index - (_deferred - _beforeLayer.Deferred), width, height, capture);
+        {
+            _programBudgetHit = false;
+            return TryPlace(pass, index - (_deferred - _beforeLayer.Deferred), width, height, capture);
+        }
 
         private bool TryPlace(WallpaperPass pass, int index, int width, int height, bool capture,
-            bool forwarded = false, int forward = -1, int nextRead = -1, bool projected = false)
+            bool forwarded = false, int forward = -1, int nextRead = -1, bool projected = false,
+            bool terminal = false)
         {
             _candidateTargets.StorageRejected = false;
             if (index >= 12) return false;
@@ -502,6 +698,18 @@ internal sealed partial record WallpaperScene
             if (!graph.Resources[^1].TryResolve(width, height, out var result) ||
                 result != new WallpaperTargetSpec(width, height)) return false;
             bool snapshot = capture && index == 0;
+            if (pass is WallpaperLayerCapture)
+            {
+                // One direct capture, no terminal draw. Pin the slot through
+                // the last possible consumer even when paint order changes.
+                int area = checked(width * height);
+                if (!snapshot || _remainingPasses <= _commitCount || area > _compositePixels ||
+                    area > _passPixels || _targets.Rent(result, int.MinValue, int.MaxValue) < 0) return false;
+                _remainingPasses--;
+                _compositePixels -= area;
+                _passPixels -= area;
+                return true;
+            }
             int draws = graph.Steps.Length + (snapshot ? 1 : 0);
             int pixels = checked(width * height);
             int composite = index == 0 ? pixels : 0;
@@ -538,24 +746,33 @@ internal sealed partial record WallpaperScene
                 if (!resource.TryResolve(width, height, out var target)) return false;
                 int size = checked(target.Width * target.Height);
                 var operation = pass is WallpaperSequence sequence ? sequence.Operators[i] : pass;
+                // The fixed four-read variant has no loops or external inputs.
+                // Bill all reads against native work in addition to its target.
+                if (operation is WallpaperChannelShift) work += (long)WallpaperChannelShift.Reads * size;
+                int reads = LocalReads(operation, step);
                 if (operation is WallpaperDialect program)
                 {
-                    if (!_candidateTargets.Register(program))
+                    if (!_candidateTargets.Register(program, ProgramLimit))
                     {
                         _programBudgetHit = true;
                         return false;
                     }
-                    if ((uint)program.Samples > WallpaperDialectHlsl.MaxSampleCost) return false;
-                    if (!projected) samples += (long)program.Samples * size;
+                    if ((uint)reads > WallpaperDialectHlsl.MaxSampleCost) return false;
                 }
+                if (i != graph.Steps.Length - 1 || operation is WallpaperAxisFilter ||
+                    operation is WallpaperScroll or WallpaperLayerMix || operation is WallpaperDialect && !projected && !terminal)
+                    samples += (long)reads * size;
                 if (i == graph.Steps.Length - 1) break;
                 int last = forward == step.Output ? graph.Steps.Length + nextRead : resource.LastRead;
                 if (graph.History?.WrittenResource != step.Output &&
                     _candidateTargets.Rent(target, first + i, first + last) < 0)
                     return false;
                 work += size;
-                if (operation is WallpaperGodRays rays && step.Shader == "effects/godrays_cast")
-                    samples += (long)rays.Samples * size;
+            }
+            if (pass is WallpaperSequence { ProjectedReads: int transferred })
+            {
+                if (!terminal || transferred != 0 && samples != transferred) return false;
+                samples -= transferred;
             }
             if (_passPixels < work || _raySamples < samples) return false;
             (_targets, _candidateTargets) = (_candidateTargets, _targets);

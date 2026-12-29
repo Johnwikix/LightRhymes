@@ -12,9 +12,10 @@ internal readonly record struct WallpaperUploadLayout(int RowBytes, int Rows, ui
     internal const long ByteLimit = 256L * 1024 * 1024;
     internal long Bytes => (long)Pitch * Rows;
 
-    // One source per layer, up to three additional samplers per draw and eight
-    // particle normal maps. Render targets have their own descriptor range.
-    internal static int ImageCapacity(int layers) => layers + WallpaperTargetPool.Capacity * 3 + 8;
+    // Repeated sprites and glyphs reuse their source descriptor. The logical
+    // layer list never expands the GPU's source or intermediate texture pools.
+    internal static int ImageCapacity(int layers) =>
+        Math.Min(layers, WallpaperScene.SourceLimit) + WallpaperTargetPool.Capacity * 3 + 8;
 
     internal static WallpaperUploadLayout For(WallpaperPixels pixels)
     {
@@ -59,7 +60,7 @@ internal sealed partial record WallpaperScene
         var seen = new HashSet<WallpaperPixels>(ReferenceEqualityComparer.Instance);
         long remaining = WallpaperUploadLayout.ByteLimit;
         int capacity = ImageCapacity;
-        bool streaming = false;
+        WallpaperStreamPlan.Budget streaming = default;
         int? sourceId;
         foreach (var layer in Layers)
         {
@@ -123,8 +124,8 @@ internal sealed partial record WallpaperScene
             if (remaining < 0) throw UploadLimit(sourceId, "Texture uploads exceed 256 MiB after row alignment.");
             if (seen.Count > capacity) throw UploadLimit(sourceId, "Texture descriptor limit exceeded.");
             if (pixels.Stream == null) return;
-            if (streaming) throw UploadLimit(sourceId, "Multiple streaming textures require separate uploads.");
-            streaming = true;
+            if (!streaming.TryReserve(pixels.Stream))
+                throw UploadLimit(sourceId, "Combined atlas staging or bandwidth budget exceeded.");
         }
     }
 
