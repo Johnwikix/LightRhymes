@@ -22,6 +22,7 @@ internal sealed partial record WallpaperDynamicTemplate
     internal Vector2 Cell { get; init; }
     internal Vector2 AdvancePerPoint { get; init; }
     internal WallpaperFont? Font { get; init; }
+    internal int? FontSourceId { get; init; }
     internal WallpaperParticle? Particle { get; init; }
     internal int Emitters { get; init; }
     internal int MaximumCount { get; init; }
@@ -106,7 +107,7 @@ internal sealed partial record WallpaperScene
                     if (GlyphAtlas() != null)
                     {
                         templates.Add(TextTemplate(null, default, default));
-                        if (text) Issue("", WallpaperSceneLimitations.Font, "Dynamic text uses local system fonts.");
+                        if (text) Issue("", WallpaperSceneLimitations.Font, "Dynamic text without a matching declared font uses system glyphs.");
                     }
                     else Issue("", WallpaperSceneLimitations.Font, "Dynamic text atlas unavailable.");
                 }
@@ -156,10 +157,37 @@ internal sealed partial record WallpaperScene
                 if (templates.Count < WallpaperDynamicPlan.MaximumLayers) AddClones(parented: true);
             }
             if (variableCount) ReserveTemplateBirths(templates);
+            if (text && _glyphs != null && _fonts.Count > 0) AddTextStyles();
             plan = new([.. templates], [.. movable], templates.Count == 0 ? 0 : WallpaperDynamicPlan.MaximumLayers)
             {
                 FocalScale = _particleFocalScale
             };
+
+            // A script may copy just the font and point size from a scripted
+            // label that cannot be cloned. Reuse its atlas and calibrated
+            // advance, without inheriting the controller, parent or effects.
+            // Give existing templates priority under the shared limit.
+            void AddTextStyles()
+            {
+                var seen = new HashSet<WallpaperFont>();
+                foreach (var layer in layers)
+                {
+                    if (layer is not { SourceId: int id, Text: { Font: { } font } label, LocalSize: { } size } ||
+                        _objects.GetValueOrDefault(id) is not { } node || node.Index != layer.SourceIndex ||
+                        !_namedLayers.ById(id).Equals(node.Instance) ||
+                        Text(node.Instance, "font") is not { Length: > 0 and <= 256 } || !seen.Add(font)) continue;
+                    if (templates.Count >= WallpaperDynamicPlan.MaximumLayers)
+                    {
+                        Issue("", WallpaperSceneLimitations.Budget, "Dynamic font template limit reached.");
+                        break;
+                    }
+                    templates.Add(new("", null, default, WallpaperTemplateKind.Text)
+                    {
+                        Pixels = layer.Pixels, Font = font, FontSourceId = id, Cell = font.Cell,
+                        AdvancePerPoint = new Vector2((float)size.Width, (float)size.Height) / label.PointSize
+                    });
+                }
+            }
 
             void AddClones(bool parented)
             {

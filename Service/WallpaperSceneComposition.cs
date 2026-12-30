@@ -8,13 +8,94 @@ namespace WinExSpectrumTest.Service;
 
 internal sealed partial record WallpaperScene
 {
+    internal static bool CanCropCapture(WallpaperPass pass)
+    {
+        if (pass is not WallpaperDialect { Samples: 1, TextureMask: 1, Visibility: null, NativeFallback: null,
+            Mask: null, TimeOffset: null, TerminalMask: false, OpacityMask: null, LitInput: false,
+            RepeatSource: false, Graph: { History: null, Feedback.Length: 0,
+                Steps: [{ Inputs: [{ Slot: 0, Resource: 0, Kind: WallpaperInputKind.Resource }] }] } } shader)
+            return false;
+        var code = shader.Instructions;
+        int read = Array.FindIndex(code, static op => op is { Op: WallpaperOpcode.Sample, Index: 0 });
+        return read > 0 && (uint)code[read].A < read && code[code[read].A].Op == WallpaperOpcode.UV;
+    }
+
     private sealed partial class Loader
     {
-        private bool CanReadBackdrop(WallpaperObjectIr node) =>
+        private List<WallpaperObjectIr>? _projectedCaptures;
+        private bool _retryingProjection;
+        private bool _usingProjection;
+        private bool _deferProjection;
+        private bool _deferCrop;
+        private int _captureAreaBudget;
+
+        private int CaptureAreaBudget(List<WallpaperLayer> layers)
+        {
+            // Keep the old dynamic text sizes and their full per-frame sample
+            // allowance. Probe a copy so the normal admission remains unchanged.
+            if (!layers.Exists(static l => l.RasterizeText)) return _passPixels;
+            var trial = new List<WallpaperLayer>(layers);
+            ReserveDynamicText(trial);
+            int spare = 0;
+            if (FitsWithCandidate(trial, null))
+                spare = trial.Exists(PreciseTextBlur) ? Math.Max(0, _passPixels - _raySamples) : _passPixels;
+            FitsWithCandidate(layers, null);
+            return spare;
+        }
+
+        // One direct sample of the local source can be evaluated from the
+        // immediate FP16 snapshot. No shader-visible resource may reference
+        // the temporary surface or use the result of another layer.
+        private static WallpaperPass? InlineCapture(WallpaperPass pass)
+        {
+            if (pass is WallpaperBlend blend) return blend with { InlineCapture = true };
+            if (pass is not WallpaperDialect shader || shader.Samples + 3 > WallpaperDialectHlsl.MaxSamples) return null;
+            int source = -1;
+            var ops = shader.Instructions;
+            for (int i = 0; i < ops.Length; i++)
+            {
+                var op = ops[i];
+                if (op.Op is WallpaperOpcode.Repeat or WallpaperOpcode.LinearGather or
+                    WallpaperOpcode.KernelOffset or WallpaperOpcode.KernelSum or
+                    WallpaperOpcode.Ddx or WallpaperOpcode.Ddy) return null;
+                if (op is not { Op: WallpaperOpcode.Sample, Index: 0 }) continue;
+                if (source >= 0 || (uint)op.A >= (uint)i || ops[op.A].Op != WallpaperOpcode.UV) return null;
+                source = i;
+            }
+            if (source < 0) return null;
+            var code = (WallpaperInstruction[])ops.Clone();
+            code[source] = new(WallpaperOpcode.CapturedColor);
+            return shader with { Instructions = code, Samples = WallpaperDialectHlsl.SampleCost(code) };
+        }
+
+        private static bool CanProjectCapture(WallpaperPass pass) =>
+            pass is { Visibility: null, TerminalMask: false, OpacityMask: null,
+                Graph: { Steps: [{ Inputs: [{ Slot: 0, Resource: 0, Kind: WallpaperInputKind.Resource }] }],
+                    Feedback.Length: 0, History: null } } &&
+            pass is WallpaperDialect { NativeFallback: null, LitInput: false, Mask: null, RepeatSource: false } or
+                WallpaperBlend { Overlay: not null };
+
+        private int ReleaseSnapshot(List<WallpaperLayer> layers, WallpaperObjectIr[] objects)
+        {
+            if (_remainingRefractions >= 2) return -1;
+            for (int i = 0; i < layers.Count; i++)
+                if (layers[i] is { Source: WallpaperLayerSource.Compose or WallpaperLayerSource.Fullscreen,
+                    ReadBackdrop: false, ColorBlendMode: 0, MaterializeSource: true, Passes.Length: > 0,
+                    Skin: null, Lighting: null, SourceIndex: >= 0 } layer && CanReadBackdrop(objects[layer.SourceIndex]))
+                {
+                    layers[i] = layer with { ReadBackdrop = true };
+                    _remainingRefractions++;
+                    return i;
+                }
+            return -1;
+        }
+
+        private bool CanReadBackdrop(WallpaperObjectIr node, bool blended = false, bool projected = false) =>
             node.Model is { Source: WallpaperLayerSource.Compose or WallpaperLayerSource.Fullscreen,
                 Texture: null, ImageProgram: null, ImageDepth.Enabled: false } &&
             (Empty(Field(node.Instance, "copybackground")) || Enabled(node.Instance, "copybackground")) &&
-            Number(Field(node.Instance, "colorBlendMode")) == 0 && Empty(Field(node.Instance, "parent")) &&
+            (blended || Number(Field(node.Instance, "colorBlendMode")) == 0) &&
+            (Empty(Field(node.Instance, "parent")) || projected && node.ParentId.HasValue && GroupAncestor(node) == null) &&
             (node.Id is not int key || !_parentIds.Contains(key));
 
         private bool UnfilteredComposition(WallpaperObjectIr node)

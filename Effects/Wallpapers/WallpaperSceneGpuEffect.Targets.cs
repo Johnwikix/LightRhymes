@@ -56,10 +56,10 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         return PrepareDialectPipelines(device, _source);
     }
 
-    private bool PrepareTargets(ID3D12Device device, WallpaperTargetPlan plan)
+    private bool PrepareTargets(ID3D12Device device, WallpaperTargetPlan plan, bool expanded = false)
     {
         var slots = plan.Slots;
-        if (slots.Length is < 2 or > TargetPool.Capacity) return false;
+        if (slots.Length < (expanded ? 1 : 2) || slots.Length > TargetPool.Capacity) return false;
         Span<GroupAllocation> groups = stackalloc GroupAllocation[slots.Length];
         groups.Clear();
         var descriptions = new ResourceDescription[slots.Length];
@@ -101,7 +101,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 bytes += group.Bytes;
                 shared |= group.Count > 1;
             }
-            if (!shared || pixels > WallpaperTargetPool.PixelLimit || bytes > WallpaperTargetPool.ByteLimit) return false;
+            if (!expanded && !shared ||
+                pixels > (expanded ? WallpaperSceneCapacity.TargetPixels : WallpaperTargetPool.PixelLimit) ||
+                bytes > (ulong)(expanded ? WallpaperSceneCapacity.TargetBytes : WallpaperTargetPool.ByteLimit)) return false;
 
             _targetHeaps = new TargetHeap?[groups.Length];
             _scratch.EnsureCapacity(slots.Length);

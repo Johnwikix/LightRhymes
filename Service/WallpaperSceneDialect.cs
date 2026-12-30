@@ -10,10 +10,17 @@ internal readonly record struct WallpaperAudioBinding(int Slot, int Resolution, 
 internal sealed record WallpaperDialect(WallpaperInstruction[] Instructions, Vector4[] Constants,
     WallpaperPixels?[] Textures, int Samples, int TextureMask) : WallpaperPass(null, 0)
 {
-    internal WallpaperDialectCompiler.Program? Program { get; init; }
+    internal WallpaperImageProgram? Reservation { get; init; }
+    internal WallpaperDialectCompiler.Program? Program
+    {
+        get => field ?? Reservation?.Compiled;
+        init;
+    }
+    internal bool HasProgram => Program != null || Reservation != null;
     internal WallpaperDialectCompiler.Program? CanvasProgram { get; set; }
     internal bool LitInput { get; init; }
     internal bool RepeatSource { get; init; }
+    internal bool CropCapture { get; init; }
     internal bool CanDrawBaseImage { get; init; }
     internal WallpaperPass? NativeFallback { get; init; }
     internal bool ReplacesNativeKernel { get; init; }
@@ -22,6 +29,7 @@ internal sealed record WallpaperDialect(WallpaperInstruction[] Instructions, Vec
         ReferenceEquals(native.OpacityMask, OpacityMask);
     internal WallpaperMaterialBinding[] Bindings { get; init; } = [];
     internal WallpaperAudioBinding[] Audio { get; init; } = [];
+    internal WallpaperBandMap? Bands { get; init; }
     internal bool HasDynamicInputs => Bindings.Length != 0 || Audio.Length != 0;
 
     // Called by one renderer with its prepared scene spectrum. Neither
@@ -58,6 +66,7 @@ internal sealed record WallpaperDialect(WallpaperInstruction[] Instructions, Vec
                     value[(i - input.FirstLane) & 3] = WallpaperSceneSpectrum.Peak(channel, (input.Start + i) * count, count);
             constants[input.Slot] = value;
         }
+        Bands?.Apply(constants);
     }
 }
 

@@ -73,7 +73,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     private void PrepareDynamicLayers(ID3D12Device device, Dictionary<WallpaperPixels, int> loaded, TargetPool targets, WallpaperScene source,
         ref int capacity, int particles)
     {
-        if (source.DynamicPlan is not { } plan || _scripts == null || source.Scripts[0].Topology is not { } topology)
+        if (source.DynamicPlan is not { } plan || source.Scripts.Length == 0 ||
+            source.Scripts[0].Topology is not { } topology)
             return;
         _order = new(source.Layers, topology.Movable.Length, plan.Limit);
         _dynamicFocalScale = plan.FocalScale;

@@ -13,7 +13,7 @@ namespace WinExSpectrumTest.Effects.Wallpapers;
 internal sealed unsafe partial class WallpaperSceneGpuEffect
 {
     private sealed record DialectBinding(ulong UniformAddress, uint Original, uint Repeat, uint Raw, uint Destination,
-        int LightingOffset);
+        int LightingOffset, bool Cropped = false);
 
     // Dynamic PSOs are local to the device and scene. The global driver cache
     // retains built-ins only, so rotating third-party scenes cannot grow it.
@@ -107,6 +107,30 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         }
     }
 
+    // A driver may reject a combined PSO while accepting each original.
+    // Retry the original admission order once, before allocating uploads,
+    // starting scripts or publishing a new property stream.
+    private bool TrySeparatePrograms(ID3D12Device device, string path, CancellationToken token)
+    {
+        if (_source is not { SharedImagePrograms: true } current) return false;
+        DisposeDialects();
+        _dialectAvailable = null;
+        try
+        {
+            var candidate = WallpaperBitmapDecoder.LoadCandidateAsync(path, token, allowDialect: true,
+                properties: current.PropertyPlan?.Source, shareImagePrograms: false).GetAwaiter().GetResult();
+            if (!WallpaperBitmapDecoder.TryAdoptNativePlan(current, candidate, token)) return false;
+            _source = candidate;
+            _mixedDepth = candidate.MixedDepth;
+            return PrepareGraph(device);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException or InvalidDataException)
+        {
+            AppLog.Caught(e, "Cannot refresh separate wallpaper programs.");
+            return false;
+        }
+    }
+
     private ID3D12PipelineState? TryDialectPipeline(ID3D12Device device, WallpaperDialect op, Format format, bool skin,
         WallpaperImageDepth depth)
     {
@@ -143,12 +167,15 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         WallpaperDialect op, ReadOnlySpan<Input> bindings, bool rawOutput)
     {
         if (op.Program is not { } program || op.Textures.Length != 4 || bindings.Length != 4 ||
-            bindings[0].Width == 0 || op.TerminalMask != (op.OpacityMask != null) || op.TimeOffset != null ||
+            bindings[0].Width == 0 || op.CropCapture != (bindings[0].CaptureExtent != default) ||
+            op.TerminalMask != (op.OpacityMask != null) || op.TimeOffset != null ||
             op.TerminalMask && ((op.TextureMask & 8) != 0 || draw.Output != null || !draw.TerminalMask) ||
             _uniformCount >= WallpaperTargetPool.Capacity)
             throw new InvalidDataException("Invalid shader bindings.");
         var stage = op.LitInput ? WallpaperDialectStage.LitImage : WallpaperDialectStage.Image;
-        string source = ShaderCompiler.DialectSource(op.Instructions, op.Constants.Length, op.TextureMask, op.Samples, stage);
+        var shared = op.Reservation is { Selector: >= 0 } reservation ? reservation : null;
+        string source = shared != null ? shared.Source(op) :
+            ShaderCompiler.DialectSource(op.Instructions, op.Constants.Length, op.TextureMask, op.Samples, stage);
         if (program.Key != Convert.ToHexString(ShaderCompiler.DialectFingerprint(source, stage)))
             throw new InvalidDataException("Stale compiled shader.");
         _shaderNeedsCursor |= Array.Exists(op.Instructions, static instruction =>
@@ -156,6 +183,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
 
         Span<Vector4> data = stackalloc Vector4[UniformStride];
         data.Clear();
+        // Dynamic updates only write op.Constants.Length authored registers.
+        // The same immutable selector is therefore visible to the entire draw.
+        if (shared != null) data[WallpaperDialectHlsl.MaxConstants - 1].X = shared.Selector;
         for (int i = 0; i < op.Constants.Length; i++)
         {
             var v = op.Constants[i];
@@ -191,6 +221,10 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             {
                 slots[slot] = input.Slot;
                 data[ResolutionStart + slot] = new(input.Width, input.Height, input.Width, input.Height);
+                // ReadSlot clamps a positive crop to the outer texel centers.
+                // Preserve the authored resolution even on a larger allocation.
+                if (input.CaptureExtent != default && input.CaptureExtent != Vector2.One)
+                    data[CropStart + slot] = new(0, 0, input.CaptureExtent.X, input.CaptureExtent.Y);
                 if (input.Original) original |= bit;
                 if (input.Spec.Repeat || slot == 0 && input.Original && op.RepeatSource) repeat |= bit;
                 if (input.Raw) raw |= bit;
@@ -212,7 +246,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             // source declarations and program bytes can die after initialization.
             var inputs = op with
             {
-                Textures = [], Instructions = [], NativeFallback = null, Graph = null, Program = null,
+                Textures = [], Instructions = [], NativeFallback = null, Graph = null, Program = null, Reservation = null,
                 OpacityMask = null, TerminalMask = false, CanvasProgram = null
             };
             (_materialUpdates ??= []).Add(new(index * UniformStride, inputs, new Vector4[op.Constants.Length]));
@@ -228,7 +262,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             Source = slots[0], Mask = slots[1], PhaseMap = slots[2],
             OpacityMap = op.TerminalMask ? draw.OpacityMap : slots[3],
             Dialect = new(address, original, repeat, raw, destination,
-                op.LitInput ? index * UniformStride + CropStart + 4 : -1)
+                op.LitInput ? index * UniformStride + CropStart + 4 : -1, data[CropStart].Z > 0)
         };
     }
 

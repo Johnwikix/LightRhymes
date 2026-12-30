@@ -2,6 +2,13 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-30 Scene 改进频谱特效、动态文字与高分辨率合成
+
+- `WallpaperSceneDialect*.cs`、`WallpaperSceneImagePrograms.cs` 支持更多频谱条、示波器、点阵、镜头光晕和指针透视效果，相容的图片程序可共用着色器。
+- `SceneGraph.js`、`WallpaperSceneFont.cs`、`WallpaperScriptHints.cs` 让脚本新增文字复用预载项目字体，并预备部分脚本用字。
+- `WallpaperSceneBudget.cs`、`WallpaperScenePatches.cs`、`WallpaperParticles.cs` 复用局部背景并按遮罩和可见范围计算开销，减少合成、波浪、模糊和粒子被跳过的情况。
+- `WallpaperSceneGpuEffect.Host.cs`、`WallpaperSceneCapacity.cs` 按分辨率、显卡能力、显存和系统内存余量自动追加预算。同一显卡限一个窗口使用，条件不足或扩展资源准备失败时保留原方案。
+
 ## 2026-12-29 Scene 支持独立音轨、实时封面、项目字体与更多合成效果
 
 - `WallpaperAudioClip.cs`、`WallpaperAudioOutput.cs` 和 `WallpaperScriptSounds.cs` 支持独立音轨、音量动画与脚本控制，静止时等待唤醒，视频仍静音。

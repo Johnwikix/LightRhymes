@@ -83,6 +83,16 @@ internal sealed partial class WallpaperDialectReader
         if (array)
         {
             count = ConstantIndex();
+            if (!_mesh && size == 4 && count is 32 or 64)
+            {
+                Require(_vertex ? _packedVarying == null : _packedVarying == name && _packedLength == count &&
+                    _packedTerm >= 0 && !_packedInput, "packed varying mismatch");
+                _packedVarying = name;
+                _packedLength = count;
+                _packedInput = !_vertex;
+                Eat("]");
+                return;
+            }
             Require(count is >= 1 and <= 16, "varying array length");
             _arrays.Add(name, count);
             Eat("]");
@@ -130,7 +140,9 @@ internal sealed partial class WallpaperDialectReader
         Eat("(");
         if (Match("float"))
         {
-            Recurrence();
+            if (!_mesh && !_vertex && _at + 2 < _tokens.Count && _tokens[_at + 2].Text == "-")
+                SymmetricLoop();
+            else Recurrence();
             _loopDepth--;
             return;
         }
@@ -151,11 +163,22 @@ internal sealed partial class WallpaperDialectReader
         }
         Eat(";");
         if (Match("++")) Eat(counter);
-        else { Eat(counter); Eat("++"); }
+        else
+        {
+            Eat(counter);
+            if (_packedInput && Match("+=")) Require(ConstantIndex() == 1, "packed iteration stride");
+            else Eat("++");
+        }
         Eat(")");
         if (first == 0 && end is >= 4 and <= WallpaperDialectHlsl.MaxIterations &&
             !_mesh && !_vertex && _loopDepth == 1 && LinearGather(counter, end))
         {
+            _loopDepth--;
+            return;
+        }
+        if (!_mesh && !_vertex && first == 0 && end is 32 or 64 && (_spectra.Count > 0 || _packedInput))
+        {
+            BandReduction(counter, end);
             _loopDepth--;
             return;
         }
@@ -172,6 +195,150 @@ internal sealed partial class WallpaperDialectReader
             _vars = outer;
         }
         _loopDepth--;
+    }
+
+    // A floating counter is exact for small, integral, symmetric kernels.
+    // Recheck the radius after every iteration so a writable local cannot
+    // change the termination test. The normal depth, fuel and SSA caps apply.
+    private void SymmetricLoop()
+    {
+        string counter = Name();
+        Require(!_vars.ContainsKey(counter) && !_uniformTypes.ContainsKey(counter) &&
+            !_arrays.ContainsKey(counter) && !_options.ContainsKey(counter) && !_defaults.ContainsKey(counter),
+            "kernel counter");
+        Eat("=");
+        Eat("-");
+        string radius = Name();
+        Require(_vars.TryGetValue(radius, out var bound) && bound is { Width: 1, Defined: 1, Integer: false },
+            "kernel extent");
+        float size = Bound(bound.Id, 0);
+        Require(size >= 0 && size * 2 + 1 <= MaxUnrolledIterations && size == (int)size, "kernel bounds");
+        Eat(";");
+        Eat(counter);
+        Eat("<=");
+        Eat(radius);
+        Eat(";");
+        Eat(counter);
+        Eat("++");
+        Eat(")");
+        if (size == 1 && _loopDepth == 1 && !_hasRecurrence && _calling.Count == 0 &&
+            _at + 1 < _tokens.Count && Peek == "{" && _tokens[_at + 1].Text == "for")
+        {
+            Stencil(counter, radius);
+            return;
+        }
+        int start = _at;
+        for (int i = -(int)size; i <= (int)size; i++)
+        {
+            _at = start;
+            var outer = _vars;
+            _vars = new(outer, StringComparer.Ordinal) { [counter] = Variable.Full(1, Num(i), true) };
+            Block();
+            Require(_vars[radius] == bound, "modified kernel extent");
+            foreach (var name in outer.Keys) outer[name] = _vars[name];
+            _vars = outer;
+        }
+
+        float Bound(int id, int depth)
+        {
+            Require(depth < 8 && --_fuel >= 0, "kernel bound budget");
+            if (Scalar(id, out float value)) return value;
+            var op = _code[id];
+            return op.Op switch
+            {
+                Op.Max => MathF.Max(Bound(op.A, depth + 1), Bound(op.B, depth + 1)),
+                Op.Add => Bound(op.A, depth + 1) + Bound(op.B, depth + 1),
+                Op.Ceil => MathF.Ceiling(Bound(op.A, depth + 1)),
+                _ => float.NaN
+            };
+        }
+    }
+
+    private bool _stencil;
+
+    private void Stencil(string x, string radius)
+    {
+        Require(!_stencil, "duplicate stencil");
+        _stencil = true;
+        Eat("{");
+        Eat("for");
+        Eat("(");
+        Eat("float");
+        string y = Name();
+        Require(x != y && !_vars.ContainsKey(y) && !_uniformTypes.ContainsKey(y) && !_arrays.ContainsKey(y) &&
+            !_options.ContainsKey(y) && !_defaults.ContainsKey(y), "stencil counter");
+        Eat("=");
+        Eat("-");
+        Eat(radius);
+        Eat(";");
+        Eat(y);
+        Eat("<=");
+        Eat(radius);
+        Eat(";");
+        Eat(y);
+        Eat("++");
+        Eat(")");
+        Eat("{");
+        var outer = _vars;
+        int offset = Emit(new(Op.KernelOffset));
+        _vars = new(outer, StringComparer.Ordinal)
+        {
+            [x] = Variable.Full(1, Part(offset, 0), true),
+            [y] = Variable.Full(1, Part(offset, 1), true)
+        };
+        // A single final scalar += is the only allowed side effect. No
+        // term can read the running sum, even through another local.
+        int start = _at;
+        while (!outer.ContainsKey(Peek))
+        {
+            Require(Peek is not ("for" or "if"), "stencil control flow");
+            Statement();
+        }
+        string target = Name();
+        Require(outer[target] is { Width: 1, Defined: 1, ReadOnly: false, Integer: false } sum &&
+            Literal(sum.Id, 0) && target != radius, "stencil accumulator");
+        _vars[target] = new(1, ReadOnly: true);
+        Eat("+=");
+        int term = Expression();
+        Eat(";");
+        Eat("}");
+        Eat("}");
+        for (int i = start; i < _at; i++)
+            Require(_tokens[i].Text != target || _tokens[i + 1].Text == "+=", "stencil dependence");
+        foreach (var (name, value) in outer)
+            Require(name == target || value == _vars[name], "stencil write");
+        Require(_width[term] is >= 1 and <= 4, "stencil term");
+        _vars = outer;
+        _vars[target] = Variable.Full(1, Emit(new(Op.KernelSum, offset, Part(term, 0))));
+    }
+
+    // Hoist every expression independent of the tap. A stable partition
+    // retains SSA order on both sides, including shared uniforms and taps.
+    private void OrderStencil(WallpaperInstruction[] code)
+    {
+        int first = Array.FindIndex(code, static op => op.Op == Op.KernelOffset);
+        if (first < 0) return;
+        int last = Array.FindIndex(code, static op => op.Op == Op.KernelSum);
+        Require(last > first, "stencil scope");
+        var dependent = new bool[last];
+        dependent[first] = true;
+        for (int i = first + 1; i < last; i++)
+        {
+            var op = code[i];
+            dependent[i] = Uses(op.A) || Uses(op.B) || Uses(op.C) || Uses(op.D);
+        }
+        var ids = new int[code.Length];
+        int next = 0;
+        for (int i = 0; i < last; i++) if (!dependent[i]) ids[i] = next++;
+        for (int i = first; i < last; i++) if (dependent[i]) ids[i] = next++;
+        for (int i = last; i < code.Length; i++) ids[i] = i;
+        for (int i = 0; i < code.Length; i++)
+        {
+            var op = _code[i];
+            code[ids[i]] = op with { A = Id(op.A), B = Id(op.B), C = Id(op.C), D = Id(op.D) };
+        }
+        bool Uses(int id) => id >= 0 && dependent[id];
+        int Id(int id) => id < 0 ? id : ids[id];
     }
 
     // Recognize a linearly weighted source gather. Keeping the

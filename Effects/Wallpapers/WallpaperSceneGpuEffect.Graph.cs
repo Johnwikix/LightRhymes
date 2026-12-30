@@ -12,7 +12,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     // Logical IDs are local to a graph. Slots identify stable SRVs on the render worker.
     // Encoding belongs to a resource version. A physical slot can be reused
     // first for independent channels and later for premultiplied image pixels.
-    private readonly record struct Input(int Slot, WallpaperTargetSpec Spec, bool Original = false, bool Raw = false)
+    private readonly record struct Input(int Slot, WallpaperTargetSpec Spec, bool Original = false, bool Raw = false,
+        Vector2 CaptureExtent = default)
     {
         internal int Width => Spec.Width;
         internal int Height => Spec.Height;
@@ -21,7 +22,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     private sealed class TargetPool(WallpaperSceneGpuEffect owner, ID3D12Device device)
     {
         internal const int Capacity = WallpaperTargetPool.Capacity;
-        private readonly WallpaperTargetPool _placement = new(owner._source!.TargetPlan);
+        private readonly WallpaperTargetPool _placement = new(owner._source!.TargetPlan, owner._source.Expanded);
         private readonly List<Target> _entries = [];
         private readonly Dictionary<int, History> _persistent = [];
         private readonly Dictionary<int, (Target Target, int Token)> _exports = [];
@@ -33,6 +34,14 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         {
             int slot = _placement.Rent(spec, DrawIndex, lastRead);
             return Resolve(slot, spec);
+        }
+
+        internal Target RentCaptureArea(WallpaperTargetSpec spec, out Vector2 extent)
+        {
+            int slot = _placement.RentCaptureArea(spec.Width, spec.Height, DrawIndex, out extent);
+            if ((uint)slot >= (uint)_entries.Count) throw new InvalidDataException("Missing capture storage.");
+            // Only this draw's viewport and scissor use the logical rectangle.
+            return _entries[slot] with { Spec = spec };
         }
 
         internal Target? TryRentTemplate(WallpaperTargetSpec spec)
@@ -103,6 +112,13 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         internal bool RestorePrefix;
         internal bool KeepOriginal;
         internal bool Additional;
+        internal bool LateCapture;
+        internal int CapturePrefixReads;
+        internal ExtraCost? ExpandedReads;
+        internal bool FixedGaussian;
+        internal bool CaptureThisFrame;
+        internal long MeasuredReads;
+        internal bool ProgramRetry;
         internal bool OverBudget;
         internal long Reserved;
         internal int DepthSteps, InterpolatedSteps, Probes;
@@ -115,6 +131,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         internal WallpaperTextBlock InitialText;
         internal Vector2 LogicalTextSize;
         internal bool PreciseTextBlur;
+        internal ID3D12PipelineState? PairedGaussian;
     }
 
     // A bypass starts at the first draw, before any scratch slot in this
@@ -131,13 +148,19 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     {
         internal int ApproximateGraphs { get; init; }
         internal long BorrowedSamples { get; init; }
+        internal long ExtraSamples { get; init; }
+        internal long ExtraVariableSamples { get; init; }
     }
     internal FilterBudget TerminalFilters { get; private set; }
     private FilterBudget _viewportFilters;
     private long _spareLocalReads;
+    internal bool ExpandedBudget { get; set; }
+    private bool _allowNativeUpgrades;
 
     private long _projectionLimit;
     private int _textReads;
+    private bool _measureProjection;
+    private long _lightReserve;
 
     // Reserve the full template allowance once. Dynamic clones cannot use
     // other local surfaces, and reordering visits each static draw at most once.
@@ -151,8 +174,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         if (_spareLocalReads < 0 || NativeSubstitutions != 0 || UnavailableLayers != 0 || NativePlanSelected)
             _spareLocalReads = 0;
         _textReads = 0;
+        _allowNativeUpgrades = true;
         foreach (ref readonly var layer in _layers.AsSpan())
         {
+            if (layer.Filter is { } f && (f.ExpandedReads != null || f.LateCapture ||
+                f.Fallback.Length == 0 && f.Samples > 8))
+                _allowNativeUpgrades = false;
             if (layer.Lighting != null) _spareLocalReads = 0;
             if (layer.Text != null && layer.Filter != null) _textReads += layer.Filter.Samples;
         }
@@ -160,18 +187,19 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
 
     private void SelectTerminalFilters(int width, int height)
     {
+        _measureProjection = false;
         long used = 0;
-        int omitted = 0, skipped = 0;
+        int omitted = 0, skipped = 0, late = 0;
         bool skinNeedsHeadroom = false;
         double sx = (double)width / _width, sy = (double)height / _height;
         double scale = _fit ? Math.Min(sx, sy) : Math.Max(sx, sy);
         // Reserve the existing terminal chain first. A newly compiled,
         // high-cost recurrence may consume only the remaining capacity.
-        for (int priority = 0; priority < 3; priority++)
+        for (int priority = 0; priority < 4; priority++)
         foreach (ref readonly var layer in _layers.AsSpan())
         {
-            if (layer.Text != null || layer.Filter is not { } filter ||
-                (filter.Additional ? 2 : filter.Optional ? 1 : 0) != priority) continue;
+            if (layer.Text != null || layer.Filter is not { ExpandedReads: null } filter ||
+                (filter.ProgramRetry ? 3 : filter.Additional ? 2 : filter.Optional ? 1 : 0) != priority) continue;
             // A pixel square projected onto either local axis spans at most sqrt(2)
             // pixels. Two pixels of padding cover rotation and subpixel rounding.
             // A scripted size can change each frame, so reserve the whole viewport.
@@ -202,7 +230,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             filter.ProjectedArea = (filter.DynamicScale || w > 0 && h > 0) && double.IsFinite(w) && double.IsFinite(h) &&
                 pixels > 0 && pixels <= TerminalSampleLimit ? (long)pixels : 0;
             pixels *= filter.ProjectedReads == null ? filter.Samples : filter.PrefixSamples;
-            filter.OverBudget = filter.KeepOriginal || filter.ProjectedArea == 0 || pixels > TerminalSampleLimit - used;
+            filter.OverBudget = filter.LateCapture || filter.KeepOriginal || filter.ProjectedArea == 0 ||
+                pixels > TerminalSampleLimit - used;
             filter.Reserved = filter.OverBudget ? 0 : (long)pixels;
             filter.PrefixUnavailable = filter.OverBudget && filter.ProjectedReads != null && filter.PrefixSamples != 0;
             if (!filter.OverBudget)
@@ -215,6 +244,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     omitted++;
                 }
             }
+            else if (filter.LateCapture) late++;
             else if (filter.Fallback.Length == 0) skipped++;
             else omitted++;
         }
@@ -225,7 +255,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         if (skinNeedsHeadroom)
         {
             _projectionLimit = 0;
-            TerminalFilters = _viewportFilters = new(used, omitted, skipped);
+            TerminalFilters = _viewportFilters = new(used, omitted, skipped + late);
             return;
         }
         int approximate = 0;
@@ -309,11 +339,11 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         {
             // Preserve every previous exact/approximate reservation. Restore
             // complete missing layers before upgrading a native substitute.
-            for (int priority = 0; priority < 3; priority++)
+            for (int priority = 0; priority < 4; priority++)
             foreach (ref readonly var layer in _layers.AsSpan())
             {
-                if (layer.Filter is not { OverBudget: true, ProjectedArea: > 0, ProjectedReads: null } filter ||
-                    (filter.Fallback.Length == 0 ? 0 : filter.NativeReplacement ? 2 : 1) != priority ||
+                if (layer.Filter is not { OverBudget: true, ProjectedArea: > 0, ProjectedReads: null, LateCapture: false } filter ||
+                    (filter.ProgramRetry ? 3 : filter.Fallback.Length == 0 ? 0 : filter.NativeReplacement ? 2 : 1) != priority ||
                     layer.Skin != null) continue;
                 long cost = filter.ProjectedArea * filter.Samples;
                 if (cost > _projectionLimit - used + _spareLocalReads) continue;
@@ -326,17 +356,107 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             borrowed = Math.Max(0, used - _projectionLimit);
             used -= borrowed;
         }
-        TerminalFilters = _viewportFilters = new(used, omitted, skipped)
+        // Do not take headroom from a later drawable that can still recover
+        // at frame time. The local remainder already excludes text and templates.
+        if (late > 0 && skipped == 0 && omitted == 0 && borrowed == 0)
+        {
+            foreach (ref readonly var layer in _layers.AsSpan())
+            {
+                if (layer.Filter is not { LateCapture: true, ProjectedArea: > 0, CapturePrefixReads: 0 } filter) continue;
+                long cost = filter.ProjectedArea * filter.Samples;
+                if (cost > _projectionLimit - used + _spareLocalReads) continue;
+                used += cost;
+                filter.Reserved = cost;
+                filter.OverBudget = false;
+                late--;
+            }
+            // Prefer exact new captures before the existing four-probe
+            // interpolated height estimate. Its initial height and final
+            // source read remain charged at full projected resolution.
+            if (late > 0)
+            foreach (ref readonly var layer in _layers.AsSpan())
+            {
+                if (layer.Filter is not { LateCapture: true, OverBudget: true, ProjectedArea: > 0,
+                    InterpolatedSteps: > 0 } filter) continue;
+                long cost = filter.ProjectedArea * (filter.Samples - filter.InterpolatedSteps + 2);
+                if (cost > _projectionLimit - used + _spareLocalReads) continue;
+                used += cost;
+                filter.Reserved = cost;
+                filter.Probes = -4;
+                filter.OverBudget = false;
+                late--;
+            }
+            borrowed = Math.Max(0, used - _projectionLimit);
+            used -= borrowed;
+        }
+        TerminalFilters = _viewportFilters = new(used, omitted, skipped + late)
             { ApproximateGraphs = approximate, BorrowedSamples = borrowed };
+        // Reprice only complete terminals without a separately reserved prefix.
+        // The resolved draw list visits each static layer at most once.
+        // Template work is reserved separately and cannot hold a filter.
+        if (late == 0 || _canvasOrder != null ||
+            Array.Exists(_templates, static t => t.Filter != null || t.Lighting != null)) return;
+        _lightReserve = 0;
+        foreach (ref readonly var layer in _layers.AsSpan())
+        {
+            if (layer.Filter?.ExpandedReads != null) continue;
+            if (layer.Link != 0 || layer.Canvas != null || layer.IsGroup || layer.Skin != null ||
+                layer.Filter != null && (layer.Emitter != null || layer.Video != null) ||
+                layer.Filter is { OverBudget: true } pending && (pending.Reserved != 0 ||
+                    pending.Terminal != null || pending.ProjectedReads != null || pending.ProjectedArea == 0)) return;
+            if (layer.Lighting is not { } light) continue;
+            if (light.State != null) _lightReserve += (long)width * height * light.Cost;
+            foreach (ref readonly var pass in layer.Passes.AsSpan())
+                if (pass.Dialect is { LightingOffset: >= 0 } && pass.Output is { } output)
+                    _lightReserve += (long)output.Spec.Width * output.Spec.Height * light.Cost;
+        }
+        _measureProjection = true;
+    }
+
+    private bool ReserveFrameCaptures(int draws, long used, long text)
+    {
+        long limit = TerminalSampleLimit - _lightReserve - text;
+        int added = 0, restored = 0;
+        // Never spend an existing terminal's last chance to recover. If
+        // they cannot all run, fall back to ordinary per-draw arbitration.
+        if (limit < 0 || used > limit + _spareLocalReads) return false;
+        // Keep ordinary captures ahead of a chain that also needs a local
+        // convolution. It can run only when the entire chain fits this frame.
+        bool hasPrefix = false;
+        for (int priority = 0; priority == 0 || priority == 1 && hasPrefix; priority++)
+        for (int i = 0; i < draws; i++)
+        {
+            int index = _order?.Draws[i] ?? i;
+            if (index < 0 || _layers[index].Filter is not { OverBudget: true, MeasuredReads: > 0 } filter)
+                continue;
+            hasPrefix |= filter.CapturePrefixReads != 0;
+            if ((filter.CapturePrefixReads != 0) != (priority == 1)) continue;
+            long cost = filter.LateCapture ? filter.MeasuredReads : 0;
+            filter.CaptureThisFrame = cost <= limit - used + _spareLocalReads;
+            if (!filter.CaptureThisFrame) continue;
+            used += cost;
+            if (filter.Fallback.Length == 0) added++;
+            else restored++;
+        }
+        if (added == 0 && restored == 0) return false;
+        long borrowed = Math.Max(0, used - limit);
+        TerminalFilters = _viewportFilters with
+        {
+            ProjectedPixels = used - borrowed,
+            BorrowedSamples = borrowed,
+            OmittedLayers = _viewportFilters.OmittedLayers - added,
+            OmittedGraphs = _viewportFilters.OmittedGraphs - restored
+        };
+        return true;
     }
 
     // Each static layer is visited once. Keep every later draw's reservation
     // intact, including when a folded skin needs more than its source rectangle.
-    private bool TryAdjustProjection(ProjectedFilter filter, long pixels, ref long frameReads)
+    private bool TryAdjustProjection(ProjectedFilter filter, long pixels, ref long frameReads, bool pairedGaussian = false)
     {
-        if (filter.ProjectedArea == 0 || filter.Probes != 0 || filter.RestorePrefix || filter.ProjectedReads != null ||
+        if (filter.LateCapture || filter.ProjectedArea == 0 || filter.Probes != 0 || filter.RestorePrefix || filter.ProjectedReads != null ||
             filter.Terminal?.Hidden(_scripts) == true) return false;
-        long cost = pixels * filter.Samples;
+        long cost = pixels * (pairedGaussian ? 5 : filter.Samples);
         var budget = TerminalFilters;
         long used = frameReads + cost - filter.Reserved;
         if (used > _projectionLimit + _spareLocalReads) return false;
@@ -350,6 +470,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         else if (cost <= filter.Reserved) return true;
         TerminalFilters = budget with
         {
+            ApproximateGraphs = budget.ApproximateGraphs + (pairedGaussian ? 1 : 0),
             ProjectedPixels = Math.Max(_viewportFilters.ProjectedPixels, Math.Min(_projectionLimit, used)),
             BorrowedSamples = Math.Max(0, used - _projectionLimit)
         };
@@ -382,6 +503,84 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         if (draw.Effect.X == 16) return 4;
         int taps = draw.Effect.Z switch { 2 => 3, 1 => 4, _ => 7 };
         return draw.Effect.X == 15 ? taps + 1 + (draw.Effect.W == 0 ? 0 : 1) : taps;
+    }
+
+    // Only stateless complete chains can be suspended as a unit. Charge the
+    // actual kernel bound on every local surface, including native blur taps
+    // and the initial capture. Terminal coverage is charged at draw time.
+    private readonly record struct ExtraCost(long Local, long Variable, bool NativeTerminal);
+
+    private static ExtraCost ExpandedReads(WallpaperLayer layer, Pass[] draws)
+    {
+        if (!layer.MaterializeSource || draws.Length < 2 || draws[0].Output is not { } capture)
+            throw new InvalidDataException("Missing optional layer source.");
+        long total = (long)capture.Spec.Width * capture.Spec.Height;
+        long variable = 0;
+        int index = 1;
+        foreach (var pass in layer.Passes)
+        {
+            if (pass.Graph is not { History: null, Feedback.Length: 0, CommitCount: 0 } graph)
+                throw new InvalidDataException("Persistent optional layer.");
+            for (int i = 0; i < graph.Steps.Length; i++, index++)
+            {
+                var operation = pass is WallpaperSequence sequence ? sequence.Operators[i] : pass;
+                if (index >= draws.Length || operation is not (WallpaperDialect or WallpaperBlur or WallpaperAxisFilter))
+                    throw new InvalidDataException("Unpriced optional kernel.");
+                ref readonly var draw = ref draws[index];
+                if (draw.Output is not { } output) continue;
+                int reads = operation switch
+                {
+                    WallpaperAxisFilter => WallpaperAxisFilter.Reads,
+                    WallpaperBlur { Precise: false } when draw.Effect.X == 15 && draw.Effect.Z < 0
+                        => draw.Effect.W == 0 ? 2 : 3,
+                    _ => TerminalSamples(operation, draw)
+                };
+                long cost = (long)output.Spec.Width * output.Spec.Height * reads;
+                total += cost;
+                if (operation is WallpaperDialect) variable += cost;
+            }
+        }
+        if (index != draws.Length || total > WallpaperSceneCapacity.ExtraReads ||
+            variable > WallpaperSceneCapacity.VariableReads)
+            throw new InvalidDataException("Optional local sample budget exceeded.");
+        return new(total, variable, draws[^1].Dialect == null);
+    }
+
+    // One hard ceiling for all added reads. Only the checked native kernels
+    // can use the upper half. Untrusted shader work stays capped separately.
+    private bool SpendExtra(long reads, long variable)
+    {
+        var budget = TerminalFilters;
+        if (!ExpandedBudget || reads <= 0 || reads > WallpaperSceneCapacity.ExtraReads - budget.ExtraSamples ||
+            variable < 0 || variable > WallpaperSceneCapacity.VariableReads - budget.ExtraVariableSamples)
+            return false;
+        TerminalFilters = budget with
+        {
+            ExtraSamples = budget.ExtraSamples + reads,
+            ExtraVariableSamples = budget.ExtraVariableSamples + variable
+        };
+        return true;
+    }
+
+    private bool SpendExtra(long reads) => SpendExtra(reads, reads);
+
+    private bool SpendLayer(ExtraCost cost, long terminal, bool last)
+    {
+        long variable = cost.Variable + (cost.NativeTerminal ? 0 : terminal);
+        if (SpendExtra(cost.Local + terminal, variable)) return true;
+        // Only a final draw has no remaining consumers. It may charge the
+        // terminal shortfall to the ordinary viewport, never the prefix or
+        // borrowed local credits. Keep the original projection reservations.
+        var budget = TerminalFilters;
+        if (!last || !ExpandedBudget || budget.BorrowedSamples != 0) return false;
+        long ceiling = Math.Min(_projectionLimit,
+            TerminalSampleLimit - AdditionalSkinSamples - _lightingSamples - TextFilterSamples);
+        long charge = Math.Max(variable - WallpaperSceneCapacity.VariableReads + budget.ExtraVariableSamples,
+            cost.Local + terminal - WallpaperSceneCapacity.ExtraReads + budget.ExtraSamples);
+        if (charge <= 0 || charge > terminal || charge > ceiling - budget.ProjectedPixels ||
+            !SpendExtra(cost.Local + terminal - charge, variable - (cost.NativeTerminal ? 0 : charge))) return false;
+        TerminalFilters = TerminalFilters with { ProjectedPixels = budget.ProjectedPixels + charge };
+        return true;
     }
 
     private static int TextTerminalSamples(WallpaperPass operation, in Pass draw)
@@ -419,6 +618,18 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         Pass[] fallback = [];
         bool colorFilter = WallpaperScene.ProjectedColorFilter(layer, pass, layer.Passes.Length == 1);
         int? projectedReads = (pass as WallpaperSequence)?.ProjectedReads;
+        int capturePrefix = 0;
+        if (layer.ProjectedCapture && projectedReads != null)
+        {
+            if (pass is not WallpaperSequence { Operators: [WallpaperDialect first, WallpaperDialect],
+                    Graph: { Steps: [var local, _] } graph } ||
+                !graph.Resources[local.Output].TryResolve(layer.EffectWidth, layer.EffectHeight, out var spec) ||
+                projectedReads <= 0 || projectedReads != (long)spec.Width * spec.Height * first.Samples)
+                throw new InvalidDataException("Invalid projected capture cost.");
+            capturePrefix = projectedReads.Value;
+            // This capture has no standalone prefix to restore on overflow.
+            projectedReads = null;
+        }
         bool projected = projectedReads != null || colorFilter ||
             WallpaperScene.ProjectedRecurrence(layer, pass, layer.Passes.Length == 1);
         bool original = layer is { Passes.Length: 1, Source: WallpaperLayerSource.Image, Skin: null, Rig: null,
@@ -460,10 +671,15 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             RestorePrefix = projected && prefixLength != 0,
             KeepOriginal = original || colorFilter || projected && prefixLength != 0 && projectedReads == null || replacement,
             Additional = layer.AdditionalComposition,
+            LateCapture = layer.ProjectedCapture,
+            CapturePrefixReads = capturePrefix,
+            FixedGaussian = capturePrefix != 0 && WallpaperScene.IsFixedGaussian(pass),
+            ProgramRetry = layer.ProgramRetry,
             NativeReplacement = replacement,
             DepthSteps = projected && prefixLength == 0 && !original && pass is WallpaperDialect op
                 ? WallpaperDialectHlsl.DepthSteps(op.Instructions) : 0,
-            InterpolatedSteps = projected && prefixLength == 0 && !original && pass is WallpaperDialect depth
+            InterpolatedSteps = (projected && prefixLength == 0 && !original ||
+                layer.ProjectedCapture && prefixLength == 1 && layer.Passes.Length == 1) && pass is WallpaperDialect depth
                 ? WallpaperDialectHlsl.InterpolatedDepthSteps(depth.Instructions) : 0
         };
     }
@@ -513,6 +729,14 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         float aspect = (float)width / height;
         var full = new WallpaperTargetSpec(width, height);
         var input = new Input(image, full, true);
+        if (layer.InlineCapture)
+        {
+            if (!capture || layer.ReadBackdrop || layer.ColorBlendMode != 0 || layer.ImageDepth.Enabled ||
+                layer.Skin != null || layer.Lighting != null)
+                throw new InvalidDataException("Invalid inline capture.");
+            RequireSceneColor(device);
+            input = new(RefractionSlot, full);
+        }
         if (layer.SourceGraph is { } source)
         {
             // A plain sample can be fused into the first draw without rasterizing a
@@ -549,7 +773,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 TargetPipeline = TargetPipeline(device, Pipeline.Capture, output.Spec.Format)
             }];
         }
-        int count = layer.LocalSource ? 1 : 0;
+        int count = layer.MaterializeSource ? 1 : 0;
         for (int i = 0; i < layer.Passes.Length; i++)
         {
             var pass = layer.Passes[i];
@@ -559,7 +783,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         if (count is <= 0 or > TargetPool.Capacity + 1) throw new InvalidDataException();
         var draws = new Pass[count];
         int offset = 0;
-        if (layer.LocalSource)
+        if (layer.MaterializeSource)
         {
             if (layer.ReadBackdrop)
             {
@@ -570,7 +794,11 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             else if (capture || group) RequireSceneColor(device);
             // The same local coverage draw used by text can expand the
             // immutable white texel into a full, tinted solid source.
-            var output = pool.Rent(full, LastReadByNextEffect(0));
+            Vector2 extent = default;
+            bool crop = layer.Passes is [WallpaperDialect { CropCapture: true }];
+            if (crop && (!layer.ReadBackdrop || !layer.ProjectedCapture || !WallpaperScene.CanCropCapture(layer.Passes[0])))
+                throw new InvalidDataException("Invalid cropped backdrop.");
+            var output = crop ? pool.RentCaptureArea(full, out extent) : pool.Rent(full, LastReadByNextEffect(0));
             int slot = layer.ReadBackdrop ? _backdropSlot : capture || group ? RefractionSlot : image;
             draws[offset++] = BuildPass(device, loaded, slot, null, output, aspect) with
             {
@@ -579,7 +807,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     { Mask: null, Alpha: 1, Visibility: null, Track: null, Script: null, OpacityMask: null,
                         TimeOffset: null, Graph: { Steps.Length: 1, History: null, Feedback.Length: 0 } }]
             };
-            input = new(output.Slot, full);
+            input = new(output.Slot, full, CaptureExtent: extent);
             pool.DrawIndex++;
         }
 
@@ -668,7 +896,28 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 // Charge every bound local draw, including hidden and bypassed
                 // graphs. The last draw has no local output and is billed once
                 // by SelectTerminalFilters, at the physical viewport.
-                if (output.HasValue)
+                if (layer.ExpandedLayer)
+                {
+                    // Billed separately against the optional allowance. It
+                    // cannot lend to, or consume, the original scene's credit.
+                    if (pass.Patch != null || pass is WallpaperSequence { ProjectedReads: not null })
+                        throw new InvalidDataException("Optional layer cannot borrow projected reads.");
+                }
+                else if (pass.Patch is { } region)
+                {
+                    if (input.Raw || input.Original || input.Spec != full || output?.Spec != full || !final ||
+                        pass.Visibility != null || pass.TerminalMask || graph.Steps.Length != 1 ||
+                        index == layer.Passes.Length - 1 || layer.Skin != null ||
+                        layer.Lighting != null && (index == 0 || pass is WallpaperDialect { LitInput: true }) ||
+                        region.Left < 0 || region.Top < 0 || region.Right > width || region.Bottom > height ||
+                        region.Right <= region.Left || region.Bottom <= region.Top ||
+                        region.Taps != (pass is WallpaperPulse pulse ? pulse.NoiseAmount > 0 ? 3 : 2 :
+                            WallpaperScene.LocalReads(operation, step)) ||
+                        pass is not (WallpaperPulse or WallpaperDialect { NativeFallback: WallpaperWaves or WallpaperPulse }))
+                        throw new InvalidDataException("Invalid local patch.");
+                    _spareLocalReads -= region.Reads;
+                }
+                else if (output.HasValue)
                     _spareLocalReads -= (long)spec.Width * spec.Height * WallpaperScene.LocalReads(operation, step);
                 if (pass is WallpaperSequence { ProjectedReads: not null }) _spareLocalReads = 0;
                 ID3D12PipelineState? dialectState = null;
@@ -765,8 +1014,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 }
                 else if (operation is WallpaperAxisFilter axis)
                 {
-                    if (!layer.RasterizeText || primary.Original || primary.Raw != axis.Vertical ||
-                        raw == axis.Vertical || primary.Spec.Repeat || primary.Spec != output?.Spec ||
+                    if (!(layer.RasterizeText || layer.ExpandedLayer) || primary.Original || primary.Raw != axis.Vertical ||
+                        raw != (!axis.Vertical || axis.RawOutput) || axis.RawOutput != (layer.ExpandedLayer && axis.Vertical) ||
+                        primary.Spec.Repeat || primary.Spec != output?.Spec ||
                         step.Inputs.Length != 1)
                         throw new InvalidDataException("Invalid local convolution source or destination.");
                     draw = draw with { TextFilter = axis.ForDrawing(), Program = Pipeline.AxisFilter };
@@ -843,7 +1093,15 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 }
                 else if (step.Inputs.Length != 1)
                     throw new InvalidDataException("Unsupported material graph.");
-                if (output == null && layer.Text is { } text)
+                if (operation is WallpaperBlend { InlineCapture: true } blend && layer.InlineCapture)
+                {
+                    if (output != null || draw.Source != RefractionSlot)
+                        throw new InvalidDataException("Invalid projected blend.");
+                    draw = draw with { Program = Pipeline.CaptureBlend, Low = new(blend.GradientScale, width, height, 0) };
+                    int samples = 5 + (blend.Gradient == null ? 0 : 1) + (blend.Mask == null ? 0 : 1);
+                    filter = PrepareFilter(device, loaded, layer, pass, input, 0, aspect, samples);
+                }
+                else if (output == null && layer.Text is { } text)
                 {
                     int samples = TextTerminalSamples(operation, draw);
                     filter = new([BuildPass(device, loaded, image, null, null, aspect) with { ReadOriginal = true }],
@@ -869,7 +1127,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     if (bound.Slot == draw.Source) addressFlags |= 2;
                     if (bound.Slot == draw.Mask) addressFlags |= 4;
                 }
-                draws[offset++] = draw with { AddressFlags = addressFlags };
+                draws[offset++] = draw with { AddressFlags = addressFlags, Patch = pass.Patch };
                 if (output is { } target)
                     resources[step.Output] = new(target.Slot, target.Spec, Raw: raw);
             }
@@ -902,7 +1160,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 }
             }
             if (feedback != null) CommitFeedback(graph, feedback, resources, draws, ref offset);
-            input = resources[graph.Steps.Length];
+            // A scissored draw copies its patch back into the pinned input.
+            // The temporary is never exposed as a complete color version.
+            if (pass.Patch == null) input = resources[graph.Steps.Length];
         }
         if (offset != draws.Length) throw new InvalidDataException("Mismatched graph command count.");
         bool restore = firstUnavailable == layer.Passes.Length - 1 &&
@@ -928,6 +1188,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         // group may include data targets with no native pipeline variant.
         BindImagePipelines(device, restore ? draws.AsSpan(0, filter!.Fallback.Length - 1) : draws,
             layer.ImageDepth, layer.Skin != null);
+        if (filter is { Samples: 7, Terminal: null } && layer is { Source: WallpaperLayerSource.Fullscreen,
+                ImageDepth.Enabled: false, ColorBlendMode: 0, Lighting: null, Skin: null } &&
+            draws is [.., { Output: { } previousTarget }, { Program: Pipeline.Filter, Effect.X: 17, Effect.W: 0,
+                Motion.X: 0, TerminalMask: false, AddressFlags: 0 } gaussian] &&
+            previousTarget.Spec == full && gaussian.Source == previousTarget.Slot && gaussian.Motion.Y == 1f / height)
+            filter.PairedGaussian = DrawState(device, Pipeline.PairedGaussian, false, false);
         if (filter != null && filter.Fallback.Length > 1)
             draws.AsSpan(0, filter.Fallback.Length - 1).CopyTo(filter.Fallback);
         if (filter is { RestorePrefix: true })
@@ -980,10 +1246,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         return draws;
 
         int LastReadByNextEffect(int next) =>
-            pool.DrawIndex + 1 + (layer.Passes[next].Graph?.Resources[0].LastRead ?? 0);
+            pool.DrawIndex + 1 + (layer.Passes[next].Patch != null
+                ? WallpaperScene.PatchLastRead(layer.Passes, next)
+                : layer.Passes[next].Graph?.Resources[0].LastRead ?? 0);
 
         Target? Destination(int next) => next == layer.Passes.Length ? null :
-            pool.Rent(full, LastReadByNextEffect(next));
+            pool.Rent(full, layer.Passes[next - 1].Patch != null ? pool.DrawIndex : LastReadByNextEffect(next));
     }
 
     private void BindImagePipelines(ID3D12Device device, Span<Pass> draws, WallpaperImageDepth depth, bool skin)
@@ -1001,7 +1269,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             }
             else if (draw.Effect.X != 0)
             {
-                var pipeline = skin ? Pipeline.EffectSkin : Pipeline.EffectLayer;
+                var pipeline = draw.Program == Pipeline.CaptureBlend ? Pipeline.CaptureBlend :
+                    skin ? Pipeline.EffectSkin : Pipeline.EffectLayer;
                 draw = draw with { TargetPipeline = DrawState(device, pipeline, depth.Test, depth.Write) };
             }
         }
@@ -1028,6 +1297,20 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             if (history.Pending || reset) history.Valid = success;
             history.Pending = false;
         }
+    }
+
+    private void CopyPatch(ID3D12GraphicsCommandList commands, in Pass pass)
+    {
+        var source = pass.Output!.Value.Texture;
+        var destination = _scratch[pass.Source - _images.Length];
+        var rect = pass.Patch!;
+        commands.ResourceBarrierTransition(source, ResourceStates.PixelShaderResource, ResourceStates.CopySource);
+        commands.ResourceBarrierTransition(destination, ResourceStates.PixelShaderResource, ResourceStates.CopyDest);
+        commands.CopyTextureRegion(new TextureCopyLocation(destination, 0), (uint)rect.Left, (uint)rect.Top, 0,
+            new TextureCopyLocation(source, 0),
+            new Vortice.Mathematics.Box(rect.Left, rect.Top, 0, rect.Right, rect.Bottom, 1));
+        commands.ResourceBarrierTransition(source, ResourceStates.CopySource, ResourceStates.PixelShaderResource);
+        commands.ResourceBarrierTransition(destination, ResourceStates.CopyDest, ResourceStates.PixelShaderResource);
     }
 
     private void RecordCopy(ID3D12GraphicsCommandList commands, in Pass pass)

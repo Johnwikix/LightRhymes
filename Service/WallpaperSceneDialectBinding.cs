@@ -78,7 +78,7 @@ internal sealed partial record WallpaperScene
                     var pass = passes[i];
                     // A local shake mask is part of the authored program (slot
                     // three). A folded opacity pass is a separate terminal read.
-                    if (pass is WallpaperDialect or DeferredPass ||
+                    if (pass is WallpaperDialect or DeferredPass or WallpaperOpacity { FusedFill: true } ||
                         (pass.OpacityMask != null) != maskUpgrades ||
                         pass.OpacityMask != null && !pass.TerminalMask && pass is not WallpaperShake ||
                         pass.TerminalMask && (pass.OpacityMask == null || i != passes.Length - 1 || pass is WallpaperSequence) ||
@@ -354,6 +354,7 @@ internal sealed partial record WallpaperScene
             try
             {
                 var mapped = ProjectMaterialValues(step);
+                HashSet<string>? mappedReads = null;
                 var switches = imageMaterial ? ImageSwitches(step.Shader, textures[1] == null && mask == 1) : null;
                 var reader = new WallpaperDialectReader(textures, mask,
                     name => SameHeader(name, step.Scope) &&
@@ -363,12 +364,39 @@ internal sealed partial record WallpaperScene
                     Constant, Field(step.Material, "combos"), Field(step.Override, "combos"), switches)
                 {
                     ImageQuad = imageQuad,
+                    // TryReadSolid validates this source before lowering its
+                    // effects. TextCoveragePS tints the opaque white texel
+                    // with alpha one. Final layer opacity is applied later.
+                    OpaqueFill = !imageMaterial && effect.Index == 0 && effect.Graph?.Steps is [var only] &&
+                        ReferenceEquals(only, step) && step.Inputs is [{ Slot: 0, Resource: 0, Kind: WallpaperInputKind.Resource }] &&
+                        effect.SourceId is int fillId && _objects.GetValueOrDefault(fillId) is
+                            { Model: { Source: WallpaperLayerSource.Image, Texture: null, ImageProgram: null,
+                                TextureBinding: null, Graph.Steps: [{ Shader: "flat" }] } } fill &&
+                        fill.Index == effect.LayerIndex && MediaInstance(fill) == null,
+                    EffectSize = effect.SourceId is int ownerId && _objects.GetValueOrDefault(ownerId) is { } item &&
+                        item.Index == effect.LayerIndex && item.Model?.Source != WallpaperLayerSource.Fullscreen &&
+                        Field(item.Instance, "size").ValueKind == JsonValueKind.String &&
+                        Vector(item.Instance, "size") is var dimensions ?
+                            new((float)dimensions.X, (float)dimensions.Y) : default,
                     // Exclude puppet geometry (which may have interior
                     // vertices) and direct shapes with custom corners.
                     EffectQuad = !imageMaterial && effect.SourceId is int sourceId &&
                         _objects.GetValueOrDefault(sourceId) is { Model: { } model } source &&
                         source.Index == effect.LayerIndex && Empty(Field(model.Model.Data, "puppet")),
+                    // On local targets the draw's own MVP belongs to the FBO.
+                    // Only a final planar draw can use the inverse layer rows
+                    // as its inverse model-view-projection transform.
+                    TerminalQuad = !imageMaterial && !_bindingText && _cameraTrack == null &&
+                        effect.SourceId is int terminalId && _objects.GetValueOrDefault(terminalId) is
+                            { Model.Source: WallpaperLayerSource.Image, Effects: [.., var last] } ownerQuad &&
+                        ownerQuad.Index == effect.LayerIndex && effect.Instance.Equals(last.Instance) &&
+                        !Enabled(ownerQuad.Instance, "perspective") &&
+                        effect.Graph is { Steps: [var single], History: null, Feedback.Length: 0 } &&
+                        ReferenceEquals(single, step),
                     MediaInputs = MediaInputs(step, mask, textures),
+                    // Only a last-priority retry may replace an existing
+                    // native fallback with an extra translated blur axis.
+                    AllowSamplerRequirements = _retryingDepth && step.Shader == "effects/blur_precise_gaussian",
                     AllowCompactBlend = !imageMaterial && !imageQuad && native == null &&
                         (_bindingText || effect.Graph is { Steps.Length: 1, History: null, Feedback.Length: 0 } &&
                          WallpaperScriptLayers.Id(_scriptOwner) is int layerId &&
@@ -391,11 +419,10 @@ internal sealed partial record WallpaperScene
                     shader = ShareVariant(step, reader, vertex, fragment, shader);
                 if (native != null)
                     shader = shader with { NativeFallback = reader.RefineMotion(native, shader) };
-                if (mapped != null && properties.Plan is { } plan)
-                    foreach (var parameter in reader.Parameters)
-                        if (mapped.TryGetValue(MeshLabel(parameter.Key), out var entry) &&
-                            parameter.Value.Equals(entry.Value))
-                            plan.StaticKeys.Add(entry.Name);
+                // Frozen material values can drive branch selection, a loop
+                // bound or packed literals without retaining a GPU slot.
+                if (mappedReads != null && properties.Plan is { } plan)
+                    plan.StaticKeys.UnionWith(mappedReads);
                 _usesParallaxUniform |= Array.Exists(shader.Instructions,
                     static op => op.Op == WallpaperOpcode.Parallax);
                 if (reader.MissingPointerState)
@@ -418,6 +445,7 @@ internal sealed partial record WallpaperScene
                         throw new InvalidDataException("Dialect ambiguous material controller.");
                     if (entry.Value.ValueKind is not (JsonValueKind.Number or JsonValueKind.String))
                         throw new InvalidDataException("Dialect missing user parameter.");
+                    (mappedReads ??= new(StringComparer.Ordinal)).Add(entry.Name);
                     return entry.Value;
                 }
             }
@@ -461,8 +489,9 @@ internal sealed partial record WallpaperScene
                 if (code.AsSpan().SequenceEqual(shader.Instructions)) { known = true; break; }
             if (!known)
             {
-                if (_dialectPrograms.Count + _litPrograms.Count >= ProgramLimit)
+                if (_dialectPrograms.Count + _litPrograms.Count >= ProgramLimit && !FitsImagePrograms([shader]))
                 {
+                    _programBudgetHit = true;
                     Report(effect, WallpaperSceneLimitations.Budget, "Dialect program budget exceeded.", operation);
                     return null;
                 }
@@ -470,15 +499,33 @@ internal sealed partial record WallpaperScene
             }
             try
             {
-                var program = WallpaperDialectCompiler.Compile(shader.Instructions, shader.Constants.Length,
-                    shader.TextureMask, shader.Samples, cancellation);
+                if (_imagePrograms != null)
+                {
+                    var reservation = _imagePrograms.Find(item => item.Matches(shader));
+                    if (reservation == null)
+                    {
+                        // Pruning can leave identical live code with different
+                        // upload sizes or unused graph inputs. Keep the strict
+                        // packet match and retry the original per-draw plan.
+                        if (known) throw new ImageCompilationException(new InvalidDataException());
+                        reservation = new(shader);
+                        _imagePrograms.Add(reservation);
+                    }
+                    shader = shader with { Reservation = reservation };
+                }
+                else
+                {
+                    var program = WallpaperDialectCompiler.Compile(shader.Instructions, shader.Constants.Length,
+                        shader.TextureMask, shader.Samples, cancellation);
+                    shader = shader with { Program = program };
+                }
                 foreach (var pair in _sharedPrograms)
                 {
                     if (!pair.Record(shader)) continue;
                     if (pair.Additive) _sharedAdditivePrograms++;
                     else _savedPrograms++;
                 }
-                return shader with { Program = program };
+                return shader;
             }
             catch (Exception ex) when (ex is InvalidDataException or NotSupportedException)
             {

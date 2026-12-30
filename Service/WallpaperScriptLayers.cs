@@ -40,6 +40,7 @@ internal sealed partial class WallpaperScript
 {
     private readonly record struct Reference(int Target, WallpaperField Field);
     private readonly int? _owner;
+    internal int? OwnerId => _owner;
     private readonly Reference[] _references;
     private readonly int[] _dependencies;
     internal bool MissingPose { get; set; }

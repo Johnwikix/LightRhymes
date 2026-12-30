@@ -8,6 +8,8 @@ namespace WinExSpectrumTest.Service;
 internal sealed partial class WallpaperDialectReader
 {
     internal bool EffectQuad { get; init; }
+    internal bool TerminalQuad { get; init; }
+    internal System.Numerics.Vector2 EffectSize { get; init; }
     private bool[]? _cornerValues;
     private enum PositionSpace { Homogeneous, Clip }
     private Dictionary<string, PositionSpace>? _positions;

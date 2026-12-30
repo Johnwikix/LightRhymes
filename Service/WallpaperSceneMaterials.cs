@@ -22,6 +22,7 @@ internal sealed record WallpaperAccumulation(WallpaperPixels? Mask, float Rate) 
 internal sealed record WallpaperBlend(WallpaperPixels? Overlay, WallpaperPixels? Gradient, WallpaperPixels? Mask,
     float Multiply, int Mode, bool WriteAlpha, float GradientScale) : WallpaperPass(Mask, 0)
 {
+    internal bool InlineCapture { get; init; }
     internal WallpaperAnimation? MultiplyTrack { get; init; }
     internal WallpaperScript? MultiplyScript { get; init; }
     internal WallpaperTextureBinding? TextureBinding { get; init; }
@@ -236,6 +237,12 @@ internal sealed partial record WallpaperScene
                 ReleaseTextures(start);
                 return ReadPass(effect, ref operation, nativeOnly: true);
             }
+            // Match both 13-tap axes before reserving compiler slots. The
+            // downsample stays native and the authored combine stays live.
+            if (_retryingExpanded && operators.Length == 4 &&
+                WallpaperAxisFilter.Match(new WallpaperSequence(operators) { Graph = graph },
+                    translatedCombine: true) is { } convolution)
+                operators = convolution.Operators;
             bool defer = deferSingleShader && !nativeFallback && operators is [WallpaperDialect];
             if (!planOnly && !defer && !CompileOperators(effect, operators, ref operation))
             {
@@ -262,6 +269,8 @@ internal sealed partial record WallpaperScene
                 {
                     if (operators[i] is not WallpaperDialect shader || Known(shader.Instructions, i)) continue;
                     if (--free >= 0) continue;
+                    if (FitsImagePrograms(operators)) break;
+                    _programBudgetHit = true;
                     operation = effect.Graph!.Steps[i].OperationIndex;
                     Report(effect, WallpaperSceneLimitations.Budget, "Dialect program budget exceeded.", operation);
                     return false;

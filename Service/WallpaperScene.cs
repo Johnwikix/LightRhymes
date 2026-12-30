@@ -23,10 +23,11 @@ internal sealed partial record WallpaperScene
     internal static int ParticleBirthLimit(int capacity) => 256 + 8 * capacity;
 
     internal WallpaperPropertyPlan? PropertyPlan { get; init; }
+    internal bool CanRetryDevice { get; init; }
 
     internal static WallpaperScene Load(string projectPath, CancellationToken cancellation,
         Func<WallpaperPixels, CancellationToken, WallpaperPixels>? decode = null, bool allowDialect = true,
-        WallpaperPropertySource? source = null)
+        WallpaperPropertySource? source = null, bool shareImagePrograms = true, bool expanded = false)
     {
         cancellation.ThrowIfCancellationRequested();
         if (!WallpaperLibrary.IsLocalPath(projectPath) || !WallpaperLibrary.IsProjectPath(projectPath))
@@ -47,8 +48,22 @@ internal sealed partial record WallpaperScene
             var bindings = new WallpaperPropertyBindings(project.RootElement, plan, cancellation);
             using var bound = bindings.Resolve(scene.RootElement, cancellation);
             var original = scene.RootElement.Clone();
-            return new Loader(assets, cancellation, bindings, decode, allowDialect).Parse(entry, original,
-                bound?.RootElement.Clone() ?? original);
+            return new Loader(assets, cancellation, bindings, decode, allowDialect, shareImagePrograms, expanded)
+                .Parse(entry, original, bound?.RootElement.Clone() ?? original);
+        }
+        catch (ImageCompilationException error) when (expanded)
+        {
+            // The device still owns the decoded ordinary plan. Never replace
+            // it with a newly parsed fallback or retry an unavailable worker.
+            throw new NotSupportedException("Expanded scene program unavailable.", error);
+        }
+        catch (ImageCompilationException error) when (shareImagePrograms && !expanded)
+        {
+            // Do not retry an unavailable (including timed-out) worker. An
+            // invalid packet instead uses the ordinary per-effect fallback.
+            cancellation.ThrowIfCancellationRequested();
+            return Load(projectPath, cancellation, decode, error.InnerException is InvalidDataException,
+                source, shareImagePrograms: false);
         }
         catch (Exception e) when (e is JsonException or EndOfStreamException or ArgumentException)
         {
@@ -107,7 +122,8 @@ internal sealed partial record WallpaperScene
 
     private sealed partial class Loader(WallpaperScenePackage assets, CancellationToken cancellation,
         WallpaperPropertyBindings properties,
-        Func<WallpaperPixels, CancellationToken, WallpaperPixels>? decode = null, bool allowDialect = true)
+        Func<WallpaperPixels, CancellationToken, WallpaperPixels>? decode = null, bool allowDialect = true,
+        bool shareImagePrograms = true, bool expanded = false)
     {
         private readonly Dictionary<int, WallpaperObjectIr?> _objects = [];
         private readonly HashSet<int> _parentIds = [];
@@ -183,6 +199,10 @@ internal sealed partial record WallpaperScene
                 !Enabled(general, "hdr") && !Enabled(general, "bloom") && IsVideoLayout(objects, width, height))
                 _videoSize = ((int)width, (int)height);
             _hasMeshes = Array.Exists(ir.Objects, static node => node.Mesh != null);
+            if (allowDialect && shareImagePrograms && !_hasMeshes && _cameraTrack == null &&
+                !Array.Exists(ir.Objects, static node => node.Model is { ImageDepth.Enabled: true } or { ImageProgram: not null }) &&
+                Array.Exists(ir.Objects, static node => node.Model is { Texture: null } && node.Effects.Length != 0))
+                _imagePrograms = [];
             // Keep the original program order for meshes, lit source
             // variants and projected materials. Their bindings are finalized
             // only after ordinary optional effects have been admitted.
@@ -198,9 +218,12 @@ internal sealed partial record WallpaperScene
                     _objects[key] = default;
                     Report(node, WallpaperSceneLimitations.UnsupportedObject, "Ambiguous object ID.");
                 }
-                if (Text(item, "particle").Length != 0 && !DormantParticle(item) &&
-                    Value(Field(item, "visible")).ValueKind != JsonValueKind.False)
-                    _pendingParticleRoots++;
+                if (Text(item, "particle").Length != 0)
+                {
+                    _lastParticle = node;
+                    if (!DormantParticle(item) && Value(Field(item, "visible")).ValueKind != JsonValueKind.False)
+                        _pendingParticleRoots++;
+                }
                 _namedLayers.Register(item);
                 RegisterExports(node);
                 if (allowDialect) RegisterShaderVariants(node);
@@ -217,6 +240,13 @@ internal sealed partial record WallpaperScene
             List<WallpaperObjectIr>? controlledSolids = null;
             List<(WallpaperObjectIr Consumer, WallpaperObjectIr Source)>? linked = null;
             List<(WallpaperObjectIr Node, bool Supplemental)>? meshCaptures = null;
+            List<WallpaperObjectIr>? blendedCaptures = null;
+            List<WallpaperObjectIr>? cropRetries = null;
+            List<WallpaperObjectIr>? expandedRetries = null;
+            WallpaperTargetSlot[]? targetSlots = null;
+            WallpaperRenderGraph[] additions = [];
+            bool recovered = false;
+            bool retryDevice = false;
             int firstModel = Array.FindIndex(ir.Objects, static node => node.Mesh != null);
             int firstDrawableModel = int.MaxValue;
             bool spatialResolved = false;
@@ -341,6 +371,14 @@ internal sealed partial record WallpaperScene
                 }
                 // New local captures must not spend the program, texture or
                 // script budget of existing images and their optional passes.
+                if (_remainingRefractions < 2 && !_replayingCaptures && !export &&
+                    node.Model is { Texture: null, Source: WallpaperLayerSource.Compose or WallpaperLayerSource.Fullscreen } &&
+                    node.Effects.Length > 0 && Number(Field(node.Instance, "colorBlendMode")) != 0 &&
+                    CanReadBackdrop(node, blended: true))
+                {
+                    (blendedCaptures ??= []).Add(node);
+                    return;
+                }
                 if (_remainingRefractions == 0 && node.Effects.Length > 0 &&
                     CanReadBackdrop(node) && !_replayingCaptures)
                 {
@@ -348,7 +386,14 @@ internal sealed partial record WallpaperScene
                     return;
                 }
                 int layerCount = layers.Count;
+                int programs = _dialectPrograms.Count;
+                _programBudgetHit = false;
                 int refractions = _remainingRefractions;
+                _deferProjection = false;
+                _usingProjection = false;
+                int diagnosticStart = _diagnostics.Count;
+                var previousLimitations = _limitations;
+                int previousOmitted = _omittedDiagnostics;
                 var checkpoint = TextureCheckpoint();
                 BeginLayerBudget();
                 try
@@ -360,8 +405,14 @@ internal sealed partial record WallpaperScene
                                 if (Value(Field(effect.Instance, "visible")).ValueKind != JsonValueKind.False)
                                     Report(effect, WallpaperSceneLimitations.Effect,
                                         "Object type does not support an image effect stack.");
+                        if (_retryingExpanded)
+                            layer = layer with { ExpandedLayer = true, RecoveredCapture = true };
                         layers.Insert(index, supplemental ? layer with { AdditionalComposition = true } : layer);
-                        if (_pendingLayers == null && layer.Passes.Length != 0 && !FitsWithCandidate(layers, null))
+                        bool fits = _retryingExpanded ? TryExpandedLayer(layers, index, node, ref targetSlots) :
+                            _pendingLayers != null || layer.Passes.Length == 0 ||
+                            (_retryingPulses ? TryPulsePatches(layers, index) :
+                             _retryingDepth ? TryDepthCapture(layers, index) : FitsWithCandidate(layers, null));
+                        if (!fits)
                         {
                             layers.RemoveAt(index);
                             Report(node, WallpaperSceneLimitations.Budget,
@@ -389,6 +440,62 @@ internal sealed partial record WallpaperScene
                 {
                     if (layerCount == layers.Count)
                     {
+                        if (_retryingPrograms && _dialectPrograms.Count > programs)
+                        {
+                            _dialectPrograms.RemoveRange(programs, _dialectPrograms.Count - programs);
+                            _imagePrograms!.RemoveRange(programs, _imagePrograms.Count - programs);
+                        }
+                        if (!_retryingPrograms && _imagePrograms != null && _programBudgetHit &&
+                            _pendingLayers == null && !export && node.Model is { Texture: null } &&
+                            node.Effects.Length != 0 && (_programRetries?.Count ?? 0) < WallpaperDialectHlsl.MaxPrograms)
+                        {
+                            // A complete layer gets one last turn after all
+                            // existing optional effects and captures. Diagnose
+                            // the result of that turn, as for projection below.
+                            _diagnostics.RemoveRange(diagnosticStart, _diagnostics.Count - diagnosticStart);
+                            _limitations = previousLimitations;
+                            _omittedDiagnostics = previousOmitted;
+                            (_programRetries ??= []).Add(node);
+                        }
+                        else if (_deferProjection && !_retryingExpanded)
+                        {
+                            // Replay owns the final lowering diagnostics.
+                            _diagnostics.RemoveRange(diagnosticStart, _diagnostics.Count - diagnosticStart);
+                            _limitations = previousLimitations;
+                            _omittedDiagnostics = previousOmitted;
+                            if (_deferCrop)
+                            {
+                                (cropRetries ??= []).Add(node);
+                                _deferCrop = false;
+                            }
+                            else if (_deferPulses)
+                            {
+                                (_pulseRetries ??= []).Add(node);
+                                _deferPulses = false;
+                            }
+                            else if (_deferDepth)
+                            {
+                                (_depthRetries ??= []).Add(node);
+                                _deferDepth = false;
+                            }
+                            else (_projectedCaptures ??= []).Add(node);
+                        }
+                        else if (!_retryingExpanded && !retryDevice && !export && _imagePrograms != null &&
+                            !_compilerUnavailable &&
+                            expandedRetries?.Count is not >= WallpaperDialectHlsl.MaxPrograms &&
+                            CanRetryExpanded(node, diagnosticStart))
+                        {
+                            if (!expanded) retryDevice = true;
+                            else
+                            {
+                                // As for projection, the final attempt supplies
+                                // this layer's lowering diagnostics.
+                                _diagnostics.RemoveRange(diagnosticStart, _diagnostics.Count - diagnosticStart);
+                                _limitations = previousLimitations;
+                                _omittedDiagnostics = previousOmitted;
+                                (expandedRetries ??= []).Add(node);
+                            }
+                        }
                         _remainingRefractions = refractions;
                         RollbackLayerBudget();
                         ReleaseTextures(checkpoint);
@@ -484,7 +591,131 @@ internal sealed partial record WallpaperScene
                     FitsWithCandidate(layers, null);
                 }
             }
+            if (_projectedCaptures != null)
+            {
+                // Existing programs, local targets and snapshots have first claim.
+                // When templates cannot introduce a shader and there are no
+                // pending alias plans, reserve the original projected tail now.
+                if (_projectionRetries != null && _storageRetries == null && _textStorageRetries == null &&
+                    (!_dynamicRequested || !_cloneRequested && _dynamicModels.Count == 0) &&
+                    !layers.Exists(static l => l.Text != null && l.RasterizeText))
+                {
+                    RetryProjectedSequences(layers, unaliased: true);
+                    _projectionRetries = null;
+                }
+                _retryingProjection = true;
+                _retryingPrograms = _imagePrograms != null;
+                _replayingCaptures = true;
+                FitsWithCandidate(layers, null);
+                foreach (var node in _projectedCaptures)
+                    Admit(node, ~order.BinarySearch(node.Index), supplemental: true);
+                _retryingProjection = false;
+                _retryingPrograms = false;
+            }
+            if (_programRetries != null)
+            {
+                _replayingCaptures = true;
+                _retryingPrograms = true;
+                FitsWithCandidate(layers, null);
+                foreach (var node in _programRetries)
+                    Admit(node, ~order.BinarySearch(node.Index), supplemental: true);
+                _retryingPrograms = false;
+            }
+            if (blendedCaptures != null)
+            {
+                _replayingCaptures = true;
+                _retryingPrograms = _imagePrograms != null;
+                FitsWithCandidate(layers, null);
+                foreach (var node in blendedCaptures)
+                {
+                    // Only switch a capture to a direct host read when the
+                    // complete new stack (including its final blend) fits.
+                    int previous = _remainingRefractions;
+                    int before = layers.Count;
+                    int first = ReleaseSnapshot(layers, ir.Objects);
+                    int second = ReleaseSnapshot(layers, ir.Objects);
+                    Admit(node, ~order.BinarySearch(node.Index), supplemental: true);
+                    if (layers.Count > before) continue;
+                    if (first >= 0) layers[first] = layers[first] with { ReadBackdrop = false };
+                    if (second >= 0) layers[second] = layers[second] with { ReadBackdrop = false };
+                    _remainingRefractions = previous;
+                }
+                _retryingPrograms = false;
+            }
+            if (_retryLastParticle && _lastParticle is { } tail)
+            {
+                _lastParticle = null;
+                if (!layers.Exists(static l => l.Particle is { StationaryCount: > 0 }))
+                    ReclaimClippedSprites(layers, width, height);
+                Admit(tail, ~order.BinarySearch(tail.Index));
+            }
+            if (_pulseRetries != null)
+            {
+                _retryingPulses = true;
+                _replayingCaptures = true;
+                FitsWithCandidate(layers, null);
+                foreach (var node in _pulseRetries)
+                    Admit(node, ~order.BinarySearch(node.Index), supplemental: true);
+                _retryingPulses = false;
+            }
+            if (_depthRetries != null)
+            {
+                _retryingDepth = true;
+                _retryingPrograms = true;
+                _replayingCaptures = true;
+                FitsWithCandidate(layers, null);
+                foreach (var node in _depthRetries)
+                    Admit(node, ~order.BinarySearch(node.Index), supplemental: true);
+                _retryingPrograms = false;
+                _retryingDepth = false;
+            }
+            if (cropRetries != null)
+            {
+                // Borrow only after complete graphs and all program retries.
+                // Keep the old viewport priority, template slots and text reserve.
+                _retryingPrograms = _imagePrograms != null;
+                if (FitsWithCandidate(layers, null) && _projectionRetries == null &&
+                    _storageRetries == null && _textStorageRetries == null && !_dynamicRequested &&
+                    !layers.Exists(static l => l.ProjectedCapture))
+                    _captureAreaBudget = CaptureAreaBudget(layers);
+                foreach (var node in cropRetries)
+                {
+                    int before = layers.Count;
+                    Admit(node, ~order.BinarySearch(node.Index), supplemental: true);
+                    if (layers.Count > before) _captureAreaBudget = 0;
+                }
+                _retryingPrograms = false;
+            }
             if (meshes.Length == 0 && !layers.Exists(static layer => layer.Lighting != null)) lights = [];
+            if (expandedRetries != null)
+            {
+                // Finish all ordinary reservations, including native upgrades,
+                // before adding a layer. Link scripts only once, afterwards,
+                // so new visibility gates and uniforms get their real handles.
+                FinishPlacement();
+                ReplaceNativeKernels([.. layers]);
+                _targets = new(packing: true, expanded: true);
+                _candidateTargets = new(packing: true, expanded: true);
+                _layerStart = new(packing: true, expanded: true);
+                _retryingExpanded = true;
+                _retryingPrograms = true;
+                _replayingCaptures = true;
+                _captureAreaBudget = 0;
+                expandedRetries.Sort(static (a, b) => a.Index.CompareTo(b.Index));
+                foreach (var node in expandedRetries)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    int at = order.BinarySearch(node.Index);
+                    if (at >= 0) continue;
+                    if (!FitsWithCandidate(layers, null, packing: true))
+                        throw new NotSupportedException("Cannot replay ordinary scene placement.");
+                    int before = layers.Count;
+                    Admit(node, ~at, supplemental: true);
+                    recovered |= layers.Count > before;
+                }
+                _retryingExpanded = false;
+                _retryingPrograms = false;
+            }
             scriptCount += _meshScriptCount;
             var scripts = CollectScripts(layers, scriptCount, meshes, lights);
             if (properties.Plan is { } plan)
@@ -497,6 +728,8 @@ internal sealed partial record WallpaperScene
                         if (!indices.ContainsKey(property.Name)) plan.StaticKeys.Add(property.Name);
             }
             if (scripts.Length == 0 || scripts[0].Package == null) _dynamicPlan = null;
+            if (recovered && _dynamicPlan != null && RequiresTemplateTargets(_dynamicPlan))
+                throw new NotSupportedException("Expanded scene cannot use dynamic intermediate targets.");
             if (layers.Count == 0 && meshes.Length == 0 && _video == null && _dynamicPlan is not { Limit: > 0 })
                 throw new WallpaperSceneUnsupportedException([.. _diagnostics], _omittedDiagnostics);
             if (_parallax != null && !_usesParallaxUniform && _dynamicPlan is not { Limit: > 0 } &&
@@ -504,11 +737,10 @@ internal sealed partial record WallpaperScene
                 _parallax = null;
             ExpandChildren(layers);
             CompleteStationaryBursts(layers, width, height);
-            var targetSlots = RetryStorage(layers, out var additions);
-            if (targetSlots == null) ReserveDynamicText(layers);
-            RetryProjectedSequences(layers, targetSlots == null);
+            if (expandedRetries == null) FinishPlacement();
             WallpaperLayer[] admitted = [.. layers];
-            ReplaceNativeKernels(admitted);
+            if (expandedRetries == null) ReplaceNativeKernels(admitted);
+            bool shared = CompleteImagePrograms(recovered);
             PrepareCanvasDepth(admitted, meshes);
             var groups = PlanGroups(admitted, meshes, ir.Objects);
             ReportRemainingVariants(admitted, meshes);
@@ -516,6 +748,10 @@ internal sealed partial record WallpaperScene
             return new((int)width, (int)height, admitted)
             {
                 Ir = ir,
+                Expanded = recovered,
+                CanRetryDevice = retryDevice && !_compilerUnavailable &&
+                    (_dynamicPlan == null || !RequiresTemplateTargets(_dynamicPlan)),
+                SharedImagePrograms = shared,
                 Groups = groups,
                 TargetPlan = targetSlots == null ? null : new(targetSlots, admitted, additions),
                 TextSamples = targetSlots == null ? PlanTextSamples(admitted) : null,
@@ -542,6 +778,13 @@ internal sealed partial record WallpaperScene
                 PerspectiveScale = _particleFocalScale,
                 Parallax = _parallax
             };
+
+            void FinishPlacement()
+            {
+                targetSlots = RetryStorage(layers, out additions);
+                if (targetSlots == null) ReserveDynamicText(layers);
+                RetryProjectedSequences(layers, targetSlots == null);
+            }
         }
 
         // The video host cannot composite transformed layers. Allow only a single plain full-frame
@@ -895,9 +1138,12 @@ internal sealed partial record WallpaperScene
             var passes = solidMask != null ? [solidMask] :
                 customCapture ? ReadFullscreenMaterial(node, width, height, hasBackdrop) :
                 ReadPasses(node.Effects, width, height, ref opacity, fade != null || dynamicAlpha,
-                    requireComplete: local, group: group);
+                    requireComplete: local, group: group, solid: fill,
+                    projectable: composite && !group && !readBackdrop && CanReadBackdrop(node, projected: true),
+                    directBackdrop: readBackdrop);
             if (passes == null || (local && passes.Length == 0))
             {
+                if (_deferProjection) return null;
                 Report(node, WallpaperSceneLimitations.Effect,
                     local ? "No complete composite plan." : "Required or unverified opacity operation unavailable.",
                     skipped: true);
@@ -916,6 +1162,9 @@ internal sealed partial record WallpaperScene
                 ImageDepth = model.ImageDepth,
                 ColorBlendMode = blend,
                 ReadBackdrop = readBackdrop,
+                ProjectedCapture = _usingProjection,
+                RecoveredCapture = passes is [WallpaperDialect { CropCapture: true }],
+                ProgramRetry = _retryingPrograms,
                 Source = group ? WallpaperLayerSource.Group : transparent ? WallpaperLayerSource.Transparent :
                     fill ? WallpaperLayerSource.Fill : model.Source,
                 Rig = node.Id is int id ? _rigs.GetValueOrDefault(id) : null,
@@ -993,6 +1242,15 @@ internal sealed partial record WallpaperScene
                 return null;
             }
             bool hasChildren = _children.ContainsKey(WallpaperScenePackage.Normalize(Text(item, "particle")));
+            // Wait for all existing families before using any clipped area.
+            // A trailing root cannot shift an earlier emitter's simulation seed.
+            if (ReferenceEquals(node, _lastParticle) && !hasChildren && !_dynamicRequested &&
+                !particle.Refract && particle.Rope == null && !particle.StationaryBurst &&
+                ParticleArea(particle, width, height, pose.ScaleX, pose.ScaleY) > _remainingParticleArea)
+            {
+                _retryLastParticle = true;
+                return null;
+            }
             bool independent = !_queriesParticles && !dynamicRate && particle.StationaryBurst && !hasChildren;
             particle = ReserveParticle(particle, width, height, pose.ScaleX, pose.ScaleY, dynamicRate, independent, node);
             if (particle == null)

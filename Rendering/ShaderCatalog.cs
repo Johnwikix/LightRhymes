@@ -18,7 +18,7 @@ internal static class ShaderCatalog
         compile(ColorOutputShaderSource.Fxaa(), "EncodeAA", "ps_5_0");
         Pair(SmaaShaderSource.Load(), "VS", "Edges", "Weights", "Blend");
         Pair(WallpaperShaderSource.Code, "LayerVS", "TextCoveragePS", "DirectLayerPS", "DirectEffectPS", "LayerPS", "EffectPS",
-            "RayPS", "FilterPS", "CapturePS", "BloomPS", "ChannelShiftPS", "TextShadowPS", "AxisFilterPS");
+            "RayPS", "FilterPS", "PairedGaussianPS", "CapturePS", "CaptureBlendPS", "BloomPS", "ChannelShiftPS", "TextShadowPS", "AxisFilterPS");
         compile(WallpaperShaderSource.LitImage, "LitLayerPS", "ps_5_0");
         compile(WallpaperShaderSource.LitImage, "ReflectionMipPS", "ps_5_0");
         compile(WallpaperShaderSource.Canvas, "CanvasLayerPS", "ps_5_0");
@@ -29,6 +29,12 @@ internal static class ShaderCatalog
         compile(WallpaperShaderSource.Canvas, "CanvasDistanceSpritePS", "ps_5_0");
         compile(ShaderCompiler.DialectIdentity(Service.WallpaperDialectStage.CanvasImage),
             "CanvasDialectPS", ShaderCompiler.DialectProfile);
+        compile(ShaderCompiler.DialectSource([new(Service.WallpaperOpcode.CapturedColor)], 0, 1, 4),
+            ShaderCompiler.DialectEntry, ShaderCompiler.DialectProfile);
+        compile(ShaderCompiler.DialectSource([new(Service.WallpaperOpcode.ImageCase, Index: 2),
+            new(Service.WallpaperOpcode.UV), new(Service.WallpaperOpcode.Sample, 0),
+            new(Service.WallpaperOpcode.ImageCase, Index: 1), new(Service.WallpaperOpcode.Constant)],
+            Service.WallpaperDialectHlsl.MaxConstants, 1, 1), ShaderCompiler.DialectEntry, ShaderCompiler.DialectProfile);
         Pair(WallpaperShaderSource.Code, "ParticleVS", "ParticlePS", "RefractPS", "DistanceSpritePS");
         Pair(WallpaperShaderSource.Code, "RopeVS", "RopePS");
         Pair(WallpaperMeshShaderSource.Code, "MeshVS", "MeshPS");

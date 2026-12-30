@@ -179,9 +179,8 @@ internal static class WallpaperShaderSource
             return lerp(src, float4(blended, 1), amount);
         }
 
-        float4 BlendLayer(float2 uv)
+        float4 BlendLayer(float2 uv, float4 a)
         {
-            float4 a = ReadImage(uv);
             float4 b = Secondary(MappedUv(uv, mask, high));
             float amount = saturate(motion.x);
             if (effect.w != 0)
@@ -215,7 +214,7 @@ internal static class WallpaperShaderSource
             if (effect.x == 0) return ReadImage(uv);
             if (effect.x == 15) return CombineBlur(uv);
             if (effect.x == 16 || effect.x == 17) return SampleFilter(uv);
-            if (effect.x == 18) return BlendLayer(uv);
+            if (effect.x == 18) return BlendLayer(uv, ReadImage(uv));
             if (effect.x == 23)
             {
                 float4 a = ReadImage(uv);
@@ -309,6 +308,8 @@ internal static class WallpaperShaderSource
                 float alpha = motion.x * effect.y * weight;
                 if (effect.w != 0) alpha *= phaseMap.Sample(linearClamp, uv).r;
                 if (motion.y != 0) alpha *= opacityMap.Sample(linearClamp, uv).r;
+                // A fused solid must still round like the removed RGBA8 coverage target.
+                if (motion.z != 0) return float4(round(saturate(low.rgb) * 255) / 255, 1) * alpha;
                 return ReadImage(uv) * alpha;
             }
             if (effect.x == 5)
@@ -678,6 +679,38 @@ internal static class WallpaperShaderSource
             return FinishLayer(input, SampleLayer(input.uv));
         }
 
+        """ + Rendering.ShaderCompiler.CaptureSampling + """
+        float4 CaptureBlendPS(Vertex input) : SV_Target
+        {
+            float4 captured = SampleCapture(image, low.yz, input.uv);
+            return FinishLayer(input, BlendLayer(input.uv, captured));
+        }
+
+        // Only for a 1:1, unit-stride vertical Gaussian on a local color texture.
+        // Two adjacent rows use 14 texels. Each side covers two triples with
+        // two linear samples per triple. For the two rows' weight vectors A,B,C
+        // at three successive texels, solve B=p*A+q*C. The sample centers are
+        // p/(1+p) and 2-q/(1+q), with weights (1+p)*A and (1+q)*C.
+        // The center pair is one further linear sample per row.
+        float4 PairedGaussianPS(Vertex input) : SV_Target
+        {
+            // Determine the vertical lane even on helper invocations outside
+            // the triangle. Derivatives execute unconditionally in this PSO.
+            float parity = frac(input.position.y * 0.5) * 4 - 2;
+            float side = 0.5 * ddy_fine(parity) * parity;
+            float2 stepY = float2(0, side * motion.y);
+            float2 uv = input.uv;
+            float4 a = image.SampleLevel(linearClamp, uv + stepY * 5.54447371, 0);
+            float4 b = image.SampleLevel(linearClamp, uv + stepY * 4.20629010, 0);
+            float4 c = image.SampleLevel(linearClamp, uv + stepY * 2.49153663, 0);
+            float4 d = image.SampleLevel(linearClamp, uv + stepY * 1.23322787, 0);
+            float4 center = image.SampleLevel(linearClamp, uv - stepY * 0.46943378, 0);
+            float4 own = a * 0.00441805 + b * 0.03510961 + c * 0.13359435 +
+                d * 0.22805768 + center * 0.37250892;
+            float4 opposite = b * 0.01166081 + c * 0.05669332 + d * 0.15795728;
+            return FinishLayer(input, own + (opposite - side * ddy_fine(opposite)));
+        }
+
         // Local effect inputs store premultiplied sRGB. Put the glyph color
         // into that input before tint/shine. Layer opacity stays on the final draw.
         float4 TextCoveragePS(Vertex input) : SV_Target
@@ -714,8 +747,9 @@ internal static class WallpaperShaderSource
             return low.w == 0 ? float4(p.rgb / max(p.a, 1e-6), p.a) : p;
         }
 
-        // Horizontal stores independent channels. Only the second pass
-        // converts the result back to premultiplied layer color.
+        // Horizontal stores independent channels. The vertical pass converts
+        // back to premultiplied color for a native combine (1), or keeps raw
+        // channels for a translated combine (2).
         float4 AxisFilterPS(Vertex input) : SV_Target
         {
             uint w, h;
@@ -736,7 +770,7 @@ internal static class WallpaperShaderSource
             c += AxisTap(uv + d * 5) * motion.y;
             c += AxisTap(uv + d * 6) * motion.x;
             if (!all(isfinite(c))) return 0;
-            return low.w == 0 ? c : float4(c.rgb * saturate(c.a), saturate(c.a));
+            return low.w == 1 ? float4(c.rgb * saturate(c.a), saturate(c.a)) : c;
         }
 
         float4 TextShadowPS(Vertex input) : SV_Target

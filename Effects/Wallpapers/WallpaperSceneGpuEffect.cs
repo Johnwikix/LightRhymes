@@ -90,7 +90,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
         WallpaperAnimation? Track, bool TerminalMask, WallpaperScript? Script,
         Pipeline Program = Pipeline.Intermediate, bool ReadOriginal = false, History? History = null,
         float AddressFlags = 0, ID3D12PipelineState? TargetPipeline = null, DialectBinding? Dialect = null,
-        EffectGate? Gate = null, WallpaperTextFilter? TextFilter = null, bool SinePhase = false, bool SkipUntinted = false);
+        EffectGate? Gate = null, WallpaperTextFilter? TextFilter = null, bool SinePhase = false, bool SkipUntinted = false,
+        WallpaperPatch? Patch = null);
 
     private static Color4 LinearClear(Vector3 c)
     {
@@ -120,10 +121,51 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
 
     public void Initialize(in GpuEffectServices services)
     {
+        if (_source is not { Expanded: false }) throw new InvalidDataException();
+        InitializeResources(services);
+    }
+
+    internal void PrepareExpanded(in GpuEffectServices services, WallpaperSceneGpuHost.Lease lease)
+    {
+        if (_source is not { Expanded: true, SupportsExpandedPlan: true } || !lease.Owns(services.Device))
+            throw new InvalidDataException();
+        InitializeResources(services);
+        if (NativeSubstitutions != 0 || UnavailableLayers != 0 || UnavailableTemplates != 0)
+            throw new InvalidDataException("Incomplete optional scene.");
+    }
+
+    internal void ActivateExpanded(in GpuEffectServices services)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        StartInputs(services, _source!);
+        _source = null;
+    }
+
+    private void StartInputs(in GpuEffectServices services, WallpaperScene source)
+    {
+        if (source.Scripts.Length != 0) _scripts = new(source.Scripts);
+        if (_scripts?.Session != null && source.PropertyPlan is { } plan) _properties = new(plan);
+        _materialAudio = source.NeedsMaterialAudio;
+        if (_scripts != null || _materialAudio)
+        {
+            _scriptAudio = services.Analyzer;
+            _spectrum = new();
+        }
+        _binding = inputs?.Attach(_scripts, _materialAudio, source.Sounds, source.NeedsMediaTexture);
+    }
+
+    private void InitializeResources(in GpuEffectServices services)
+    {
         var device = services.Device;
         cancellation.ThrowIfCancellationRequested();
         _mixedDepth = _source!.MixedDepth;
-        if (!PrepareGraph(device) && projectPath != null)
+        if (_source.Expanded)
+        {
+            if (!_source.VerifyTargetPlan() || !PrepareDialectPipelines(device, _source) ||
+                !PrepareTargets(device, _source.TargetPlan!, expanded: true))
+                throw new InvalidDataException("Cannot place optional scene.");
+        }
+        else if (!PrepareGraph(device) && projectPath != null && !TrySeparatePrograms(device, projectPath, cancellation))
         {
             SelectNativePlan(projectPath, cancellation);
             // A device fallback must stay independent of optional placed targets.
@@ -139,15 +181,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
         _images = new Image[_source.ImageCapacity];
         _cameraRig = _source.CameraRig;
         if (_cameraRig != null || _cameraShake.Enabled) _cameraFrame = new();
-        if (_source.Scripts.Length != 0) _scripts = new(_source.Scripts);
-        if (_scripts?.Session != null && _source.PropertyPlan is { } plan) _properties = new(plan);
-        _materialAudio = _source.NeedsMaterialAudio;
-        if (_scripts != null || _materialAudio)
-        {
-            _scriptAudio = services.Analyzer;
-            _spectrum = new();
-        }
-        _binding = inputs?.Attach(_scripts, _materialAudio, _source.Sounds, _source.NeedsMediaTexture);
+        // A rejected placement must not start an interpreter or replace the
+        // active window's input binding. Templates use the parsed topology.
+        if (!_source.Expanded) StartInputs(services, _source);
         _root = device.CreateRootSignature(new RootSignatureDescription1(RootSignatureFlags.None,
             [new RootParameter1(new RootConstants(0, 0, ConstantCount), ShaderVisibility.All),
              TextureRegister(0), TextureRegister(1), TextureRegister(2), TextureRegister(3),
@@ -192,10 +228,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
         }
         var targets = new TargetPool(this, device);
         _spareLocalReads = WallpaperScene.LocalSampleLimit;
-        int capacity = 0, particles = 0, ropes = 0, graphIndex = 0;
+        int capacity = 0, particles = 0, ropes = 0, graphIndex = 0, recoveredCaptures = 0;
         for (int i = 0; i < _layers.Length; i++)
         {
             var layer = _source!.Layers[i];
+            // Late retries must not reseed previously admitted emitters.
+            if (layer.RecoveredCapture) recoveredCaptures++;
             int image = Upload(device, loaded, layer.Pixels);
             ParticleEmitter? emitter = null;
             ParticleDraw particleDraw = default;
@@ -206,7 +244,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
                 _particleNeedsCursor |= particle.UsesCursor || particle.Rope is { Cursor: true };
                 bool variableRate = particle.Rope is { Cursor: true } ||
                     Array.Exists(layer.Scripts, static s => s.Field is WallpaperField.ParticleCount or WallpaperField.ParticlePlayback);
-                emitter = new(particle, i, capacity, variableRate);
+                emitter = new(particle, i - recoveredCaptures, capacity, variableRate);
                 if (particle.Parent >= 0)
                 {
                     if (particle.Parent >= i || _layers[particle.Parent].Emitter is not { } parent)
@@ -230,6 +268,14 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
             // Mirror FitsWithCandidate even when a graph is initially hidden.
             if (layer.Passes.Length != 0) targets.BeginLayer(graphIndex++);
             var passes = BuildLayerPlan(device, loaded, targets, layer, image, out var filter, out int link);
+            if (layer.ExpandedLayer)
+            {
+                if (!_source.Expanded || link != 0 || filter == null || layer.Skin != null ||
+                    layer.Text != null || layer.Particle != null || layer.Lighting != null ||
+                    layer.Source is not (WallpaperLayerSource.Fill or WallpaperLayerSource.Fullscreen or WallpaperLayerSource.Compose))
+                    throw new InvalidDataException("Unsupported optional layer.");
+                filter.ExpandedReads = ExpandedReads(layer, passes);
+            }
             if (layer.ColorBlendMode != 0) RequireSceneColor(device);
             var pixels = layer.Pixels;
             Vector4 crop = new(pixels.X, pixels.Y, -pixels.Width, pixels.Height);
@@ -280,7 +326,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
         }
         FinishLocalBudget();
         StartStreams();
-        _source = null;
+        if (!_source.Expanded) _source = null;
         if (NativeSubstitutions != 0 || UnavailableLayers != 0)
             AppLog.Info($"Wallpaper shader fallback: {NativeSubstitutions} native operations, {UnavailableLayers} skipped layers.");
         if (UnavailableTemplates != 0 || MaskedTemplateFallbacks != 0)
@@ -289,7 +335,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
 
     private enum Pipeline { Layer, Skin, Intermediate, Rays, Filter, Capture, Copy, ParticleAlpha, ParticleAdditive, RopeAlpha, RopeAdditive,
         RefractAlpha, RefractAdditive, DistanceSprite, BloomFilter, BloomAdd, LitImage, ReflectionMip,
-        DirectIntermediate, EffectLayer, EffectSkin, TextCoverage, ChannelShift, TextShadow, AxisFilter }
+        DirectIntermediate, EffectLayer, EffectSkin, TextCoverage, ChannelShift, TextShadow, AxisFilter, PairedGaussian, CaptureBlend }
 
     private static Format StorageFormat(WallpaperTargetFormat format) => format switch
     {
@@ -331,15 +377,17 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
             Pipeline.Rays => ("RayPS", "WallpaperScene/rays-v5"),
             Pipeline.Filter => ("FilterPS", "WallpaperScene/filter-v2"),
             Pipeline.Capture => ("CapturePS", "WallpaperScene/capture-v2"),
-            Pipeline.Intermediate => ("EffectPS", "WallpaperScene/effect-v12"),
+            Pipeline.Intermediate => ("EffectPS", "WallpaperScene/effect-v13"),
             Pipeline.DirectIntermediate => ("DirectEffectPS", "WallpaperScene/direct-intermediate-v1"),
             Pipeline.TextCoverage => ("TextCoveragePS", "WallpaperScene/text-coverage-rgba8-v1"),
             Pipeline.ChannelShift => ("ChannelShiftPS", "WallpaperScene/channel-shift-v1"),
-            Pipeline.AxisFilter => ("AxisFilterPS", "WallpaperScene/axis-filter-v1"),
+            Pipeline.AxisFilter => ("AxisFilterPS", "WallpaperScene/axis-filter-v2"),
             Pipeline.TextShadow => ("TextShadowPS", "WallpaperScene/text-shadow-v1"),
             Pipeline.Skin => ("DirectLayerPS", "WallpaperScene/direct-skin-v1"),
             Pipeline.EffectSkin => ("LayerPS", "WallpaperScene/effect-skin-v1"),
             Pipeline.EffectLayer => ("LayerPS", "WallpaperScene/effect-layer-v1"),
+            Pipeline.PairedGaussian => ("PairedGaussianPS", "WallpaperScene/paired-gaussian-v1"),
+            Pipeline.CaptureBlend => ("CaptureBlendPS", "WallpaperScene/capture-blend-v1"),
             Pipeline.LitImage => ("LitLayerPS", "WallpaperScene/image-lighting-v3"),
             Pipeline.ReflectionMip => ("ReflectionMipPS", "WallpaperScene/image-reflection-v1"),
             Pipeline.Layer => ("DirectLayerPS", "WallpaperScene/direct-layer-v1"),
@@ -485,7 +533,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
                 break;
             case WallpaperOpacity alpha:
                 effect.X = 4;
-                motion = new((float)alpha.Alpha, localOpacityMask, 0, 0);
+                motion = new((float)alpha.Alpha, localOpacityMask, alpha.FusedFill ? 1 : 0, 0);
                 track = alpha.Track;
                 break;
             case WallpaperTint tint:
@@ -882,10 +930,29 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
         // Tokens are positive for producers, negative for their consumers.
         // A skipped, reordered or collapsed producer never exposes an old frame.
         UInt128 published = 0;
-        for (int draw = 0; draw < draws; draw++)
+        // A negative visit prices the same static poses, script snapshot
+        // and glyph blocks without recording commands or advancing emitters.
+        using var frameRead = new WallpaperScriptPlayer.FrameRead(_measureProjection ? _scripts : null);
+        long textReads = 0;
+        long measuredReads = frameReads;
+        bool reserved = false;
+        for (int visit = _measureProjection ? -draws : 0; visit < draws; visit++)
         {
+            bool measure = visit < 0;
+            if (visit == 0 && _measureProjection)
+            {
+                reserved = ReserveFrameCaptures(draws, measuredReads, textReads);
+                if (reserved) recheckProjection = false;
+            }
+            int draw = measure ? visit + draws : visit;
             int index = _order == null ? _canvasOrder?[draw] ?? draw : _order.Draws[draw];
-            _meshes?.BeforeLayer(this, commands, target, index, index < 0 ? live[~index].Order : int.MaxValue);
+            if (measure)
+            {
+                if (index < 0 || _layers[index].Filter is not { ExpandedReads: null } pending) continue;
+                pending.CaptureThisFrame = false;
+                pending.MeasuredReads = 0;
+            }
+            else _meshes?.BeforeLayer(this, commands, target, index, index < 0 ? live[~index].Order : int.MaxValue);
             int template = index < 0 ? live[~index].Template : -1;
             ref readonly var layer = ref (index < 0 ? ref _templates[template] : ref _layers[index]);
             if (layer.Link < 0 && (published & (UInt128.One << (-layer.Link - 1))) == 0)
@@ -921,11 +988,11 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
                 commands.ResourceBarrierTransition(_refraction!, ResourceStates.RenderTarget, ResourceStates.PixelShaderResource);
             }
             var passes = layer.Passes;
-            if (layer.Filter is { } filter && (filter.RestorePrefix
+            if (!measure && layer.Filter is { } filter && !(reserved && filter.CaptureThisFrame) && (filter.RestorePrefix
                 ? filter.OverBudget || filter.Terminal?.Hidden(_scripts) == true
                 : filter.OverBudget && filter.Terminal?.Hidden(_scripts) != true))
                 passes = filter.Fallback;
-            if (passes.Length == 0 && (!recheckProjection || layer.Filter == null)) continue;
+            if (passes.Length == 0 && (!(recheckProjection || ExpandedBudget) || layer.Filter == null)) continue;
             double opacity = layer.Fade?.Sample(_seconds) ?? layer.Opacity;
             double x = layer.X + (layer.MoveX?.Sample(_seconds) ?? 0);
             double y = layer.Y + (layer.MoveY?.Sample(_seconds) ?? 0);
@@ -1049,7 +1116,10 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
             if (!visible || !(opacity > 0 && double.IsFinite(opacity) && double.IsFinite(x) && double.IsFinite(y) &&
                 double.IsFinite(angle) && Math.Abs(shear) <= 1e6 &&
                 Math.Abs(w) is > 0 and <= 1e8 && Math.Abs(h) is > 0 and <= 1e8))
+            {
+                if (measure && layer.Text == null) measuredReads -= layer.Filter!.Reserved;
                 continue;
+            }
             if (layer.Video != null && !layer.Video.Record(this, commands)) continue;
             double magnification = layer.Fullscreen ? 1 : _zoom;
             double clipX = scale * magnification * 2 / width, clipY = -scale * magnification * 2 / height;
@@ -1130,7 +1200,38 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
                 rowY = new(0, -2, 0, 0);
             }
             var glyphProjection = new WallpaperProjectedQuad(rowX, rowY, rowZ, rowW);
+            if (measure)
+            {
+                var plan = layer.Filter!;
+                if (layer.Text is { } labelForPlan)
+                {
+                    if (TryProjectText(passes, plan, textFlow, labelForPlan, glyphProjection,
+                        out _, out var measured, measureOnly: true))
+                        textReads += (long)measured.PixelBound(width, height) * plan.Samples;
+                }
+                else if (plan is { Probes: 0, ProjectedReads: null })
+                {
+                    long pixels = plan.ProjectedArea;
+                    if (layer.QuadOffset < 0 && glyphProjection.Valid)
+                        pixels = Math.Min(pixels, (long)glyphProjection.PixelBound(width, height));
+                    plan.MeasuredReads = pixels * plan.Samples + plan.CapturePrefixReads;
+                    if (!plan.OverBudget || !plan.LateCapture)
+                        measuredReads += plan.MeasuredReads - plan.Reserved;
+                }
+                continue;
+            }
             bool recovered = false;
+            if (layer.Filter?.ExpandedReads is { } extra)
+            {
+                long area = glyphProjection.Valid ? (long)glyphProjection.PixelBound(width, height) : (long)width * height;
+                long terminal = area * layer.Filter.Samples;
+                if (!SpendLayer(extra, terminal, visit == draws - 1))
+                {
+                    TerminalFilters = TerminalFilters with { OmittedLayers = TerminalFilters.OmittedLayers + 1 };
+                    continue;
+                }
+            }
+            ID3D12PipelineState? pairedGaussian = null;
             // The skin's triangles can overlap. Never reprice a deformed
             // layer using the projected rectangle of its undeformed source.
             if (layer.Skin is { } puppet)
@@ -1148,6 +1249,44 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
                 if (layer.QuadOffset < 0)
                     pixels = Math.Min(pixels, (long)glyphProjection.PixelBound(width, height));
                 recovered = TryAdjustProjection(projectedFilter, pixels, ref frameReads) && projectedFilter.OverBudget;
+                // Preserve the ordinary seven-tap path whenever it fits.
+                // The cheaper kernel needs adjacent output rows exactly one
+                // input texel apart, including after camera or script changes.
+                if (!recovered && projectedFilter is { OverBudget: true, PairedGaussian: { } paired } &&
+                    rowX.X == 2 && rowX.Y == 0 && rowX.Z == 0 && rowY == new Vector4(0, -2, 0, 0) &&
+                    rowW == Vector4.UnitZ && layer.Passes[^2].Output!.Value.Spec == new WallpaperTargetSpec(width, height) &&
+                    TryAdjustProjection(projectedFilter, pixels, ref frameReads, pairedGaussian: true))
+                {
+                    pairedGaussian = paired;
+                    recovered = true;
+                }
+            }
+            int extraProbes = 0;
+            if (!recovered && ExpandedBudget && passes.Length == 0 && layer.Skin == null && layer.Text == null &&
+                layer.Filter is { OverBudget: true, ProjectedArea: > 0, RestorePrefix: false,
+                    ProjectedReads: null, Terminal: null, ExpandedReads: null } missing &&
+                (missing.LateCapture || missing.Samples > 8))
+            {
+                long area = missing.ProjectedArea;
+                long cost = missing.CapturePrefixReads + area * missing.Samples;
+                recovered = SpendExtra(cost, missing.FixedGaussian ? 0 : cost);
+                if (!recovered && missing.LateCapture && missing.InterpolatedSteps > 0 &&
+                    SpendExtra(missing.CapturePrefixReads + area * (missing.Samples - missing.InterpolatedSteps + 2)))
+                {
+                    extraProbes = -4;
+                    recovered = true;
+                }
+                if (recovered) TerminalFilters = TerminalFilters with { OmittedLayers = TerminalFilters.OmittedLayers - 1 };
+            }
+            // Never upgrade a native fallback ahead of a complete missing
+            // layer. Its old prefix is identical and already charged locally.
+            if (!recovered && ExpandedBudget && _allowNativeUpgrades && layer.Skin == null &&
+                layer.Filter is { OverBudget: true, NativeReplacement: true, Terminal: null,
+                    ProjectedArea: > 0, Fallback.Length: > 0 } upgrade &&
+                ReferenceEquals(passes, upgrade.Fallback) && SpendExtra(upgrade.ProjectedArea * upgrade.Samples))
+            {
+                recovered = true;
+                TerminalFilters = TerminalFilters with { OmittedGraphs = TerminalFilters.OmittedGraphs - 1 };
             }
             if (recovered) passes = layer.Passes;
             if (passes.Length == 0) continue;
@@ -1218,7 +1357,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
                         commands.ClearRenderTargetView(output.Handle, new Color4());
                     commands.OMSetRenderTargets(output.Handle);
                     commands.RSSetViewport(0, 0, output.Spec.Width, output.Spec.Height, 0, 1);
-                    commands.RSSetScissorRect(output.Spec.Width, output.Spec.Height);
+                    if (pass.Patch is { } region)
+                        commands.RSSetScissorRect(new Vortice.RawRect(region.Left, region.Top, region.Right, region.Bottom));
+                    else commands.RSSetScissorRect(output.Spec.Width, output.Spec.Height);
                     commands.SetPipelineState(pass.TargetPipeline!);
                     constants[0] = new(2, 0, 0, 1);
                     constants[1] = new(0, -2, 0, 0);
@@ -1264,13 +1405,26 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
                     background = RefractionSlot;
                     constants[1].W += layer.ColorBlendMode << 1;
                 }
+                if (pass.Output == null && pass.Source == RefractionSlot)
+                    CopySceneColor(commands, sceneColor);
+                // Rescaling a cropped UV can round to a neighboring subtexel.
+                // Count this and the other approximations once per live terminal.
+                if (pass.Output == null && (pass.Source == RefractionSlot || pass.Dialect is { Cropped: true } ||
+                    extraProbes < 0 || layer.Filter is { LateCapture: true, Probes: < 0 }))
+                {
+                    TerminalFilters = TerminalFilters with
+                    {
+                        ApproximateGraphs = TerminalFilters.ApproximateGraphs + 1
+                    };
+                }
                 if (pass.Dialect is { } dialect)
                 {
                     if (dialect.LightingOffset >= 0)
                         WriteSourceLighting(dialect.LightingOffset, layer.Lighting!, imageWorld,
                             pass.Output!.Value.Spec, ref tint);
                     RecordDialect(commands, descriptors, pass, dialect, frameUv, constants, layer.Skin,
-                        layer.Filter?.Probes ?? 0, layer.QuadOffset, background);
+                        extraProbes != 0 ? extraProbes : layer.Filter?.Probes ?? 0, layer.QuadOffset, background);
+                    if (pass.Patch != null) CopyPatch(commands, pass);
                     if (imageDepth) commands.OMSetRenderTargets(target);
                     continue;
                 }
@@ -1375,6 +1529,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
                         constants[6].Y = (turns - MathF.Floor(turns)) * MathF.Tau;
                     }
                 }
+                if (pass.Effect.X == 4 && pass.Motion.Z != 0) constants[5] = tint;
                 constants[3].Y = (float)phase;
                 pass.TextFilter?.Write(new Span<Vector4>(constants, ConstantCount / 4), _seconds, _shaderPointer, _scripts);
                 commands.SetGraphicsRootDescriptorTable(1, descriptors + pass.Source * _stride);
@@ -1389,7 +1544,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
                     continue;
                 }
                 var terminalState = pass.Output == null
-                    ? pass.TargetPipeline ?? layer.ImageDepth ?? (layer.Skin != null ? _skinPipeline : null)
+                    ? pairedGaussian ?? pass.TargetPipeline ?? layer.ImageDepth ?? (layer.Skin != null ? _skinPipeline : null)
                     : null;
                 if (terminalState != null) commands.SetPipelineState(terminalState);
                 if (layer.Text is { } text && (block.Width == 0 || pass.Program == Pipeline.TextCoverage))
@@ -1420,6 +1575,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect(WallpaperScene scen
                 if (terminalState != null) commands.SetPipelineState(_pipeline);
                 if (pass.Output is { } written)
                     commands.ResourceBarrierTransition(written.Texture, ResourceStates.RenderTarget, ResourceStates.PixelShaderResource);
+                if (pass.Patch != null) CopyPatch(commands, pass);
             }
             if (layer.Link > 0)
             {

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json;
 
 namespace WinExSpectrumTest.Service;
 
@@ -26,7 +27,7 @@ internal sealed partial class WallpaperTargetPool
 
     // Only the last-priority CPU replay defers charging storage to Pack.
     // Every ordinary admission keeps the original committed-texture guard.
-    internal WallpaperTargetPool(bool packing) : this()
+    internal WallpaperTargetPool(bool packing, bool expanded = false) : this(null, expanded)
     {
         if (packing) _users = new UInt128[Capacity];
     }
@@ -70,7 +71,9 @@ internal sealed partial class WallpaperTargetPool
         var slots = new WallpaperTargetSlot[_count];
         Span<UInt128> occupied = stackalloc UInt128[Capacity];
         Span<WallpaperTargetFormat> formats = stackalloc WallpaperTargetFormat[Capacity];
-        int groups = 0, pixelsLeft = PixelLimit, bytesLeft = ByteLimit;
+        int groups = 0;
+        int pixelsLeft = expanded ? WallpaperSceneCapacity.TargetPixels : PixelLimit;
+        int bytesLeft = expanded ? WallpaperSceneCapacity.TargetBytes : ByteLimit;
         foreach (int i in order[.._count])
         {
             var item = _slots[i];
@@ -92,7 +95,9 @@ internal sealed partial class WallpaperTargetPool
             occupied[group] |= usage;
             slots[i] = new(spec, group, usage);
         }
-        return groups < _count ? slots : null;
+        // Expanded plans require full device preflight even if every
+        // resource needs its own heap.
+        return expanded || groups < _count ? slots : null;
     }
 }
 
@@ -100,8 +105,15 @@ internal sealed partial record WallpaperScene
 {
     internal WallpaperTargetPlan? TargetPlan { get; init; }
 
+    // A masked shader template needs its own target after static placement.
+    // Direct clones and movable leaves never extend a static target lease.
+    private static bool RequiresTemplateTargets(WallpaperDynamicPlan plan) =>
+        Array.Exists(plan.Templates, static t => t.Shader != null && t.Opacity != null);
+
+    internal bool SupportsExpandedPlan => DynamicPlan == null || !RequiresTemplateTargets(DynamicPlan);
+
     internal bool VerifyTargetPlan() => TargetPlan is { } plan &&
-        ReferenceEquals(Layers, plan.Layers) && DynamicPlan == null;
+        ReferenceEquals(Layers, plan.Layers) && (DynamicPlan == null || Expanded && SupportsExpandedPlan);
 
     // DecodeShared replaces passes and pixels in-place but retains graph
     // identity. Remove only the added operations from the decoded arrays.
@@ -112,6 +124,11 @@ internal sealed partial record WallpaperScene
         for (int i = 0; i < layers.Length; i++)
         {
             var layer = layers[i];
+            if (layer.Passes is [WallpaperBlend { InlineCapture: true }])
+            {
+                layers[i] = layer with { ProjectedCapture = true };
+                continue;
+            }
             if (!Array.Exists(layer.Passes, plan.Added)) continue;
             layers[i] = layer with { Passes = Array.FindAll(layer.Passes, pass => !plan.Added(pass)) };
         }
@@ -120,6 +137,61 @@ internal sealed partial record WallpaperScene
 
     private sealed partial class Loader
     {
+        private bool _retryingExpanded;
+
+        private bool CanRetryExpanded(WallpaperObjectIr node, int diagnosticStart)
+        {
+            if (node.Model is not { Texture: null, TextureBinding: null, ImageProgram: null,
+                    Graph: not null, ImageDepth.Enabled: false, Lighting: false } ||
+                node.Effects.Length is 0 or > 12 || node.Mesh != null || _videoSize != null ||
+                !Empty(Field(node.Instance, "particle")) || !Empty(Field(node.Instance, "text")) ||
+                IsGroup(node) || GroupAncestor(node) != null ||
+                node.Id is int id && (_exportRequests.Contains(id) || _parentIds.Contains(id) ||
+                    !ReferenceEquals(_objects.GetValueOrDefault(id), node))) return false;
+            bool budget = false;
+            for (int i = diagnosticStart; i < _diagnostics.Count; i++)
+            {
+                var issue = _diagnostics[i];
+                if (issue.LayerIndex == node.Index && issue.EffectIndex >= 0 &&
+                    issue.Limitation == WallpaperSceneLimitations.Budget) budget = true;
+            }
+            if (!budget) return false;
+            foreach (var effect in node.Effects)
+            {
+                if (!Switchable(effect) && Value(Field(effect.Instance, "visible")).ValueKind == JsonValueKind.False)
+                    continue;
+                if (effect.Graph is not { CanLower: true, History: null, Feedback.Length: 0 } graph ||
+                    HasLayerInput(graph) || Array.Exists(graph.Steps, static step => step.LayerTexture != null))
+                    return false;
+            }
+            return true;
+        }
+
+        private bool TryExpandedLayer(List<WallpaperLayer> layers, int index, WallpaperObjectIr node,
+            ref WallpaperTargetSlot[]? slots)
+        {
+            var layer = layers[index];
+            if (layer is not { MaterializeSource: true, Source: WallpaperLayerSource.Compose or
+                WallpaperLayerSource.Fullscreen or WallpaperLayerSource.Fill, Passes.Length: > 0,
+                Particle: null, Skin: null, Rig: null, Quad: null, Text: null, Lighting: null,
+                ProjectedCapture: false, ImageDepth.Enabled: false }) return false;
+
+            // Complete stacks only. An omitted hidden effect or a gate that
+            // fell back to the saved value cannot be recovered by this plan.
+            int count = 0;
+            foreach (var effect in node.Effects)
+            {
+                bool toggle = Switchable(effect);
+                if (!toggle && Value(Field(effect.Instance, "visible")).ValueKind == JsonValueKind.False) continue;
+                if (count >= layer.Passes.Length || toggle && layer.Passes[count].Visibility == null) return false;
+                count++;
+            }
+            if (count != layer.Passes.Length || !FitsWithCandidate(layers, null, packing: true) ||
+                _targets.Pack() is not { } packed) return false;
+            slots = packed;
+            return true;
+        }
+
         // A null anchor denotes a rejected tail. A deferred effect can be
         // reinserted only while its original successor is still present.
         private List<(WallpaperEffectIr Effect, WallpaperRenderGraph? Before)>? _storageRetries;
@@ -151,7 +223,9 @@ internal sealed partial record WallpaperScene
 
         private static bool CanShareTargets(WallpaperLayer layer)
         {
-            if (layer is not { Source: WallpaperLayerSource.Image, Particle: null,
+            if (layer.Source != WallpaperLayerSource.Image && layer.Passes is not [WallpaperBlend { InlineCapture: true }])
+                return false;
+            if (layer is not { Particle: null,
                 Lighting: null, Skin: null, Rig: null, Quad: null, Pixels.Video: null }) return false;
             foreach (var pass in layer.Passes)
             {
@@ -169,7 +243,7 @@ internal sealed partial record WallpaperScene
             if (pass is WallpaperSequence sequence)
                 return Array.TrueForAll(sequence.Operators, LocalInputs);
             if (pass is not WallpaperDialect program) return true;
-            return program.Program != null && LocalShaderInputs(program);
+            return program.HasProgram && LocalShaderInputs(program);
         }
 
         private static bool LocalShaderInputs(WallpaperDialect program)
@@ -189,7 +263,8 @@ internal sealed partial record WallpaperScene
         private WallpaperTargetSlot[]? RetryStorage(List<WallpaperLayer> layers, out WallpaperRenderGraph[] additions)
         {
             additions = [];
-            if (_storageRetries == null && _textStorageRetries == null) return null;
+            if (_storageRetries == null && _textStorageRetries == null &&
+                !layers.Exists(static l => l.Passes is [WallpaperBlend { InlineCapture: true }])) return null;
             if (_dynamicPlan != null || _videoSize != null || !FitsWithCandidate(layers, null))
             {
                 if (_textStorageRetries != null)
@@ -225,7 +300,8 @@ internal sealed partial record WallpaperScene
                 if (index < 0) continue;
                 var layer = layers[index];
                 var passes = layer.Passes;
-                if (layer.Text != null || passes.Length is 0 or >= 12 || !CanShareTargets(layer) ||
+                if (layer.Source != WallpaperLayerSource.Image || layer.Text != null ||
+                    passes.Length is 0 or >= 12 || !CanShareTargets(layer) ||
                     layer.ImageDepth.Enabled || layer.ColorBlendMode != 0 || layer.AdditionalComposition ||
                     passes[^1].TerminalMask || !Array.TrueForAll(passes, LocalInputs)) continue;
                 int insert = before == null ? passes.Length : Array.FindIndex(passes, p => ReferenceEquals(p.Graph, before));
@@ -296,6 +372,24 @@ internal sealed partial record WallpaperScene
                 {
                     layers[index] = original;
                     Report(effect, WallpaperSceneLimitations.Budget, "Text effect exceeds shared target or work limit.");
+                }
+            }
+            // Prefer the original RGBA8 capture when another layer's physical
+            // storage can hold it. Preserve the inline variant for drivers
+            // without resource aliasing, and never displace a pending retry.
+            if (slots != null || _projectionRetries == null && !layers.Exists(static l => l.Text != null))
+            {
+                for (int i = 0; i < layers.Count; i++)
+                {
+                    var layer = layers[i];
+                    if (layer is not { ProjectedCapture: true, Passes: [WallpaperBlend { InlineCapture: true }] } ||
+                        !CanShareTargets(layer)) continue;
+                    cancellation.ThrowIfCancellationRequested();
+                    layers[i] = layer with { ProjectedCapture = false };
+                    if (FitsWithCandidate(layers, null, packing: true) && _targets.Pack() is { } packed)
+                        slots = packed;
+                    else
+                        layers[i] = layer;
                 }
             }
             additions = [.. added];

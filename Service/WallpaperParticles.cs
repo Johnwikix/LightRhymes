@@ -14,6 +14,39 @@ internal sealed partial record WallpaperScene
 
     private sealed partial class Loader
     {
+        private WallpaperObjectIr? _lastParticle;
+        private bool _retryLastParticle;
+
+        // A rotated strip of width s crosses a horizontal scanline over at
+        // most s / |cos(angle)|. Translation, including parallax and wind,
+        // never increases this bound. Only reclaim the difference for fixed
+        // planar axes on the authored canvas. Keep ProjectSprite's original
+        // per-frame viewport check so existing emitters retain their priority
+        // even when a different aspect ratio crops the reference canvas.
+        private void ReclaimClippedSprites(List<WallpaperLayer> layers, double width, double height)
+        {
+            if (_cameraTrack != null || _cameraRig != null || _cameraShake.Enabled || _zoom != 1 ||
+                width != (int)width || height != (int)height) return;
+            foreach (var layer in layers)
+            {
+                if (layer is not { Particle: { Flags: 0, TrailLength: 0, Rope: null,
+                        Orientation: ParticleOrientation.Screen, AngularForce: 0, SizeChange: null,
+                        SecondSizeChange: null, OscillateSize: null } p,
+                    Width: 1, Height: 1, Rotation: 0, Shear: 0, Scripts.Length: 0, Layout: null } ||
+                    p.AngularVelocity != default || p.Tilt != default || p.TiltMin != default || p.TiltMax != default ||
+                    p.SpinMin != default || p.SpinMax != default || p.TiltForce != default ||
+                    layer.SourceId is not int id || !_objects.TryGetValue(id, out var node) ||
+                    node is not { ParentId: null } || node.Index != layer.SourceIndex ||
+                    ParticleCanChange(node.Instance, "size")) continue;
+                double angle = Math.Max(Math.Abs(p.Rotation.X), Math.Abs(p.Rotation.Y));
+                if (angle + .00001 >= Math.PI / 2) continue;
+                // Round outward for single precision size and rotation interpolation.
+                double strip = p.Size.Y * p.Controls.Size * 1.00001 / (width * Math.Cos(angle + .00001));
+                double billed = ParticleArea(p, width, height, 1, 1);
+                if (strip > 0 && strip < billed) _remainingParticleArea += (billed - strip) * p.Count;
+            }
+        }
+
         // Small bursts finish first, then larger ones split the unclaimed
         // slots. Keep painter order and the original 12/16-screen fill limits.
         private void CompleteStationaryBursts(List<WallpaperLayer> layers, double width, double height)

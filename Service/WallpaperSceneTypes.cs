@@ -7,6 +7,7 @@ internal sealed partial record WallpaperScene(int Width, int Height, WallpaperLa
 {
     // Cold-path declarations live until the GPU worker has consumed this scene.
     internal WallpaperSceneIr? Ir { get; init; }
+    internal bool Expanded { get; init; }
     internal WallpaperDiagnostic[] Diagnostics { get; init; } = [];
     internal int OmittedDiagnostics { get; init; }
     internal WallpaperSceneLimitations Limitations { get; init; }
@@ -51,6 +52,16 @@ internal sealed record WallpaperLayer(WallpaperPixels Pixels, double CenterX, do
     internal int SourceHeight { get; init; }
     internal bool RasterizeText => Text != null && Passes.Length != 0;
     internal bool LocalSource => Source != WallpaperLayerSource.Image || RasterizeText;
+    internal bool FusedFill => Source == WallpaperLayerSource.Fill &&
+        Passes is [WallpaperOpacity { FusedFill: true }, WallpaperDialect];
+    internal bool ProjectedCapture { get; init; }
+    internal bool ProgramRetry { get; init; }
+    internal bool RecoveredCapture { get; init; }
+    internal bool ExpandedLayer { get; init; }
+    internal bool InlineCapture => ProjectedCapture &&
+        (Passes is [WallpaperBlend { InlineCapture: true }] || Passes is [WallpaperDialect shader] &&
+            Array.Exists(shader.Instructions, static op => op.Op == WallpaperOpcode.CapturedColor));
+    internal bool MaterializeSource => LocalSource && !FusedFill && !InlineCapture;
     internal int EffectWidth => LocalSource ? Text?.RasterSize?.Width ?? SourceWidth : Pixels.Atlas?.Width ?? Pixels.Width;
     internal int EffectHeight => LocalSource ? Text?.RasterSize?.Height ?? SourceHeight : Pixels.Atlas?.Height ?? Pixels.Height;
     internal WallpaperAnimation? RotationAnimation { get; init; }
@@ -80,6 +91,7 @@ internal sealed record WallpaperLayer(WallpaperPixels Pixels, double CenterX, do
 
 internal abstract record WallpaperPass(WallpaperPixels? Mask, double Speed)
 {
+    internal WallpaperPatch? Patch { get; init; }
     // One controller for the whole effect instance, never its individual operations.
     internal WallpaperScript? Visibility { get; init; }
     internal WallpaperRenderGraph? Graph { get; init; }
@@ -133,6 +145,7 @@ internal sealed record WallpaperOpacity(WallpaperPixels? Mask, double Alpha, Wal
     : WallpaperPass(Mask, 0)
 {
     internal WallpaperScript? Script { get; init; }
+    internal bool FusedFill { get; init; }
 }
 
 internal sealed record WallpaperTint(WallpaperPixels? Mask, Vector3 Color, double Alpha, int Mode)

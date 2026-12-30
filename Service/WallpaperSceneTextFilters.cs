@@ -35,7 +35,7 @@ internal abstract record WallpaperTextFilter(WallpaperDialect Inputs) : Wallpape
         Graph = null,
         Visibility = null,
         Inputs = Inputs with { Graph = null, Textures = [], Instructions = [], Program = null,
-            CanvasProgram = null, Visibility = null }
+            CanvasProgram = null, Reservation = null, Visibility = null }
     };
 }
 
@@ -112,18 +112,20 @@ internal sealed record WallpaperChannelShift(WallpaperDialect Inputs, float Peri
 }
 
 // Two separable filters in a downsample/combine chain. The horizontal
-// result is raw RGBA, so the pair must be substituted atomically.
+// result is raw RGBA, so the pair must be substituted atomically. A
+// translated combine also consumes the vertical result as raw data.
 internal sealed record WallpaperAxisFilter(WallpaperDialect Inputs, bool Vertical,
     Vector4 Outer, Vector3 Inner) : WallpaperTextFilter(Inputs)
 {
     internal const int Reads = 13;
+    internal bool RawOutput { get; init; }
 
-    internal static WallpaperSequence? Match(WallpaperPass pass)
+    internal static WallpaperSequence? Match(WallpaperPass pass, bool translatedCombine = false)
     {
         if (pass is not WallpaperSequence
             {
                 Operators: [WallpaperBlur { Precise: false } first, WallpaperDialect x,
-                    WallpaperDialect y, WallpaperBlur { Precise: false } last],
+                    WallpaperDialect y, var last],
                 Graph: { History: null, Feedback.Length: 0, Resources.Length: 5,
                     Steps: [{ Inputs: [{ Slot: 0, Resource: 0 }] },
                         { Inputs: [{ Slot: 0, Resource: 1 }] },
@@ -131,6 +133,8 @@ internal sealed record WallpaperAxisFilter(WallpaperDialect Inputs, bool Vertica
                         { Inputs: [{ Slot: 0, Resource: 3 }, { Slot: 2, Resource: 0 }] }] } graph,
                 ProjectedReads: null, TerminalMask: false
             } sequence) return null;
+        if (translatedCombine ? last is not WallpaperDialect : last is not WallpaperBlur { Precise: false })
+            return null;
         for (int i = 0; i < graph.Steps.Length; i++)
         {
             var step = graph.Steps[i];
@@ -142,6 +146,7 @@ internal sealed record WallpaperAxisFilter(WallpaperDialect Inputs, bool Vertica
         }
         if (Axis(x, false) is not { } horizontal || Axis(y, true) is not { } vertical ||
             horizontal.Outer != vertical.Outer || horizontal.Inner != vertical.Inner) return null;
+        if (translatedCombine) vertical = vertical with { RawOutput = true };
         return sequence with { Operators = [first, horizontal, vertical, last] };
     }
 
@@ -234,7 +239,7 @@ internal sealed record WallpaperAxisFilter(WallpaperDialect Inputs, bool Vertica
         Span<Vector4> values = stackalloc Vector4[1];
         Inputs.UpdateConstants(values, seconds, scripts, default, default);
         constants[4] = Outer;
-        constants[5] = new(Inner, Vertical ? 1 : 0);
+        constants[5] = new(Inner, RawOutput ? 2 : Vertical ? 1 : 0);
         constants[6] = values[0];
     }
 }

@@ -15,8 +15,31 @@ internal sealed class WallpaperScriptPlayer : IDisposable
     internal long SubmittedFrame => _session?.Submitted ?? 0;
     internal long CompletedFrame => _session?.Completed ?? 0;
     internal void ApplyCompleted() => _session?.ApplyCompleted();
-    internal bool HasResult(WallpaperScript program) => _session?.State == WallpaperScriptStatus.Running &&
+    private bool? _frameRunning;
+    private bool Running => _frameRunning ?? _session?.State == WallpaperScriptStatus.Running;
+    internal bool HasResult(WallpaperScript program) => _session != null && Running &&
         program.Index >= 0 && _session.Current[program.Index].Valid;
+
+    // Current belongs to the render thread until the next ApplyCompleted.
+    // A worker exit can still change State asynchronously. Price and record
+    // the same layer visibility, text and transforms across both visits.
+    internal readonly ref struct FrameRead
+    {
+        private readonly WallpaperScriptPlayer? _player;
+        private readonly bool? _previous;
+
+        internal FrameRead(WallpaperScriptPlayer? player)
+        {
+            _player = player;
+            _previous = player?._frameRunning;
+            if (player != null) player._frameRunning = player.Running;
+        }
+
+        public void Dispose()
+        {
+            if (_player != null) _player._frameRunning = _previous;
+        }
+    }
     internal ReadOnlySpan<WallpaperDynamicLayer> DynamicLayers =>
         _session?.Topology is { } topology ? topology.Layers.AsSpan(0, topology.Count) : default;
     internal int LayerOrder(int sourceId, int fallbackIndex) =>
@@ -65,7 +88,7 @@ internal sealed class WallpaperScriptPlayer : IDisposable
     {
         get
         {
-            if (_session != null && (_session.State == WallpaperScriptStatus.Running || program.Cost == 0) &&
+            if (_session != null && (Running || program.Cost == 0) &&
                 _session.Current[program.Index] is { Valid: true } value) return value;
             return _bindings[program.Index].Current;
         }

@@ -112,6 +112,8 @@ internal sealed partial record WallpaperScene
                 json.WriteStartObject();
                 json.WriteString("key", template.Key);
                 if (template.SourceId.HasValue) json.WriteNumber("source", template.SourceId.Value);
+                if (template.FontSourceId is int fontSource && ids.TryGetValue(fontSource, out int fontLayer))
+                    json.WriteNumber("fontLayer", fontLayer);
                 json.WriteNumber("kind", (int)template.Kind);
                 if (template.Kind == WallpaperTemplateKind.Image && template.Pixels.Atlas != null)
                     json.WriteBoolean("animatedTexture", true);

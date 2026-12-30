@@ -95,6 +95,8 @@ internal sealed partial record WallpaperScene
         private WallpaperDialect ShareVariant(WallpaperRenderStep step, WallpaperDialectReader reader,
             byte[] vertex, byte[] fragment, WallpaperDialect shader)
         {
+            if (shader.Bands != null || Array.Exists(shader.Instructions,
+                static instruction => instruction.Op == Op.KernelOffset)) return shader;
             // Different authored packs may apply a saturated or unclamped
             // addition to exactly the same time-dependent image and masks.
             // Only try this when the scene can exceed the copy budget.

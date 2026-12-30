@@ -65,7 +65,7 @@ internal sealed class WallpaperFont(float em, float line)
 
     internal void Substitute(int scalar, WallpaperFont alternate)
     {
-        if (!Missing(scalar) || !alternate._glyphs.TryGetValue(scalar, out var glyph)) return;
+        if (_glyphs.Count >= MaxGlyphs || !Missing(scalar) || !alternate._glyphs.TryGetValue(scalar, out var glyph)) return;
         // Keep a common em size. Vertical coordinates are in units of the
         // primary line, so a fallback with a larger line box may overhang.
         float scale = alternate.Step.Y / alternate.Step.X * Step.X / Step.Y;
@@ -81,22 +81,52 @@ internal sealed class WallpaperFont(float em, float line)
         private readonly int _maxRows = Math.Clamp(
             (remainingPixels * 4 - prefix.Data.Length) / (prefix.Width * Height), 0, 64);
         private readonly List<byte[]> _rows = [];
-        private int _x;
+        private readonly List<(int Right, int Bottom)> _closed = [];
+        private int _x, _bottom;
 
-        internal Vector4 Place(ReadOnlySpan<byte> pixels, int x, int y, int w, int h)
+        internal Vector4 Place(ReadOnlySpan<byte> pixels, int x, int y, int w, int h, bool optional = false)
         {
-            if (_rows.Count == 0 || _x + w > prefix.Width)
+            int index, start, top = 0;
+            if (optional)
             {
-                if (_rows.Count >= _maxRows) return default;
-                _rows.Add(new byte[prefix.Width * Height]);
-                _x = 0;
+                // Only use the margins of a closed row. Neither subsequent
+                // preview glyphs nor the texture budget can lose space to hints.
+                start = 0;
+                for (index = 0; index < _closed.Count; index++)
+                {
+                    var (right, bottom) = _closed[index];
+                    if (right + w <= prefix.Width)
+                    {
+                        start = right;
+                        _closed[index] = (right + w, Math.Max(bottom, h));
+                        break;
+                    }
+                    if (bottom + h > Height) continue;
+                    top = bottom;
+                    _closed[index] = (Math.Max(right, w), bottom + h);
+                    break;
+                }
+                if (index == _closed.Count) return default;
             }
-            byte[] row = _rows[^1];
+            else
+            {
+                if (_rows.Count == 0 || _x + w > prefix.Width)
+                {
+                    if (_rows.Count >= _maxRows) return default;
+                    if (_rows.Count != 0) _closed.Add((_x, _bottom));
+                    _rows.Add(new byte[prefix.Width * Height]);
+                    _x = 0;
+                    _bottom = 0;
+                }
+                index = _rows.Count - 1;
+                start = _x;
+                _x += w;
+                _bottom = Math.Max(_bottom, h);
+            }
+            byte[] row = _rows[index];
             for (int j = 0; j < h; j++)
-                pixels.Slice((y + j) * Width + x, w).CopyTo(row.AsSpan(j * prefix.Width + _x));
-            var frame = new Vector4(_x, prefix.Height + (_rows.Count - 1) * Height, w, h);
-            _x += w;
-            return frame;
+                pixels.Slice((y + j) * Width + x, w).CopyTo(row.AsSpan((top + j) * prefix.Width + start));
+            return new(start, prefix.Height + index * Height + top, w, h);
         }
 
         internal WallpaperPixels Finish()
@@ -115,7 +145,7 @@ internal sealed class WallpaperFont(float em, float line)
         }
     }
 
-    private void Add(Page page, int scalar, ReadOnlySpan<byte> data)
+    private void Add(Page page, int scalar, ReadOnlySpan<byte> data, bool optional)
     {
         float advance = MemoryMarshal.Read<float>(data);
         if (!(advance >= .25f && advance <= Width - 4)) return;
@@ -134,14 +164,14 @@ internal sealed class WallpaperFont(float em, float line)
         float units = advance / Step.X;
         if (bottom < 0)
         {
-            _glyphs[scalar] = new(units, default, default, default);
+            if (!optional) _glyphs[scalar] = new(units, default, default, default);
             return;
         }
         // A transparent texel on every edge prevents bilinear filtering from
         // leaking the adjacent glyph even for rotated, subpixel labels.
         if (left < 1 || top < 1 || right >= Width - 1 || bottom >= Height - 1) return;
         int w = right - left + 3, h = bottom - top + 3;
-        Vector4 frame = page.Place(data, left - 1, top - 1, w, h);
+        Vector4 frame = page.Place(data, left - 1, top - 1, w, h, optional);
         if (frame == default) return;
         Vector2 center = new(left - 1 + .5f * (w - Width), top - 1 + .5f * (h - Height));
         _glyphs[scalar] = new(units, center / Step, new Vector2(w, h) / Step, frame);
@@ -203,7 +233,8 @@ internal sealed class WallpaperFont(float em, float line)
     private static readonly Queue<(string Key, long Time, byte[] Masks)> Cache = new();
     private static int _cachedBytes;
 
-    internal static WallpaperFont Load(Page page, byte[] data, ReadOnlySpan<int> scalars, CancellationToken cancel)
+    internal static WallpaperFont Load(Page page, byte[] data, ReadOnlySpan<int> scalars, CancellationToken cancel,
+        int required = MaxGlyphs)
     {
         if (data.Length is < 12 or > FileLimit || scalars.Length is 0 or > MaxGlyphs)
             throw new InvalidDataException();
@@ -235,7 +266,7 @@ internal sealed class WallpaperFont(float em, float line)
         cancel.ThrowIfCancellationRequested();
         var font = new WallpaperFont(BitConverter.ToSingle(result, 12), BitConverter.ToSingle(result, 16));
         for (int i = 0; i < scalars.Length; i++)
-            font.Add(page, scalars[i], result.AsSpan(Header + i * Tile, Tile));
+            font.Add(page, scalars[i], result.AsSpan(Header + i * Tile, Tile), i >= required);
         return font;
     }
 
@@ -309,6 +340,7 @@ internal sealed partial record WallpaperScene
         {
             var page = new WallpaperFont.Page(prefix, _remainingPixels);
             var sets = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
+            var literals = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
             foreach (var node in _fontSources)
             {
                 cancellation.ThrowIfCancellationRequested();
@@ -322,6 +354,13 @@ internal sealed partial record WallpaperScene
                     if (sets.Count >= 12) continue;
                     sets[name] = scalars = [];
                     for (int ch = ' '; ch <= '~'; ch++) scalars.Add(ch);
+                }
+                if (Field(text, "script") is { ValueKind: System.Text.Json.JsonValueKind.String } script &&
+                    _hints.TryGetValue(script.GetString()!, out var hints) && hints.LiteralGlyphs is { } glyphs)
+                {
+                    if (!literals.TryGetValue(name, out var extra)) literals[name] = extra = [];
+                    foreach (char ch in glyphs)
+                        if (extra.Count < WallpaperScriptHints.MaximumLiteralGlyphs) extra.Add(ch);
                 }
                 if (WallpaperScript.TextPreview(Value(text)) is not { Length: <= WallpaperScript.Value.LabelLimit } preview)
                     continue;
@@ -343,7 +382,14 @@ internal sealed partial record WallpaperScene
                     if (WallpaperFont.Read(assets, name) is not { } data) continue;
                     int count = 0;
                     foreach (int scalar in scalars) buffer[count++] = scalar;
-                    var font = WallpaperFont.Load(page, data, buffer[..count], cancellation);
+                    if (literals.TryGetValue(name, out var extra))
+                    {
+                        extra.ExceptWith(scalars);
+                        if (extra.Count > buffer.Length - count) literals.Remove(name);
+                        else
+                            foreach (int scalar in extra) buffer[count++] = scalar;
+                    }
+                    var font = WallpaperFont.Load(page, data, buffer[..count], cancellation, scalars.Count);
                     _fonts[name] = font;
                     foreach (int scalar in scalars)
                     {
@@ -370,10 +416,20 @@ internal sealed partial record WallpaperScene
                     if (WallpaperFont.ReadAlternate(choice) is not { } data) continue;
                     int count = 0;
                     foreach (int scalar in scalars) buffer[count++] = scalar;
-                    var alternate = WallpaperFont.Load(page, data, buffer[..count], cancellation);
+                    // Never start an additional system font worker for a hint.
+                    int limit = Math.Min(buffer.Length, count + WallpaperScriptHints.MaximumLiteralGlyphs);
+                    foreach (var (name, extra) in literals)
+                    {
+                        if (!_fonts.TryGetValue(name, out var primary)) continue;
+                        foreach (int scalar in extra)
+                            if (count < limit && primary.Missing(scalar) && WallpaperFont.Select(scalar) == choice &&
+                                !buffer[..count].Contains(scalar)) buffer[count++] = scalar;
+                    }
+                    var alternate = WallpaperFont.Load(page, data, buffer[..count], cancellation, scalars.Count);
                     foreach (var (name, font) in _fonts)
-                    foreach (int scalar in scalars)
-                        if (sets[name].Contains(scalar)) font.Substitute(scalar, alternate);
+                    foreach (int scalar in buffer[..count])
+                        if (sets[name].Contains(scalar) || literals.GetValueOrDefault(name)?.Contains(scalar) == true)
+                            font.Substitute(scalar, alternate);
                 }
                 catch (Exception error) when (FontUnavailable(error)) { }
             }

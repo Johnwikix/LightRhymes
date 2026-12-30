@@ -321,11 +321,15 @@ internal sealed partial record WallpaperScene
             {
                 if (!layer.RasterizeText) continue;
                 foreach (var pass in layer.Passes)
-                    if (pass is WallpaperDialect { Program: { } program } known &&
+                    if (pass is WallpaperDialect { HasProgram: true } known &&
                         candidate.TextureMask == known.TextureMask && candidate.Samples == known.Samples &&
                         candidate.Constants.Length == known.Constants.Length &&
                         candidate.Instructions.AsSpan().SequenceEqual(known.Instructions))
-                        return candidate with { Program = program, Graph = candidate.Graph! with { } };
+                        return candidate with
+                        {
+                            Program = known.Program, Reservation = known.Reservation,
+                            Graph = candidate.Graph! with { }
+                        };
             }
             return null;
         }

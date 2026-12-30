@@ -9,13 +9,18 @@ namespace WinExSpectrumTest.Service;
 internal readonly record struct WallpaperScriptHints(string Code, WallpaperScriptCapabilities Inputs, bool Clock)
 {
     internal bool CursorEvents { get; init; }
+    internal const int MaximumLiteralGlyphs = 16;
+    internal string? LiteralGlyphs { get; init; }
 
     internal static WallpaperScriptHints Read(string source)
     {
         if (source.Length is 0 or > 262144) return new("", 0, false);
         var lexer = new Lexer(source);
         lexer.Scan(0);
-        return new(lexer.Code.ToString(), lexer.Inputs, lexer.Clock) { CursorEvents = lexer.CursorEvents };
+        return new(lexer.Code.ToString(), lexer.Inputs, lexer.Clock)
+        {
+            CursorEvents = lexer.CursorEvents, LiteralGlyphs = lexer.LiteralGlyphs?.ToString()
+        };
     }
 
     private ref struct Lexer(string text)
@@ -23,6 +28,7 @@ internal readonly record struct WallpaperScriptHints(string Code, WallpaperScrip
         internal readonly StringBuilder Code = new(text.Length);
         internal WallpaperScriptCapabilities Inputs;
         internal bool Clock, CursorEvents;
+        internal StringBuilder? LiteralGlyphs;
         private int _at, _export, _animate;
         private bool _canStartPattern = true;
         private WallpaperScriptCapabilities _exported;
@@ -121,6 +127,18 @@ internal readonly record struct WallpaperScriptHints(string Code, WallpaperScrip
 
         private void Literal(ReadOnlySpan<char> value)
         {
+            // Short, unescaped literals are layout hints only. Never interpret
+            // escapes or interpolate text outside the isolated interpreter.
+            if (value.Length is > 0 and <= 32 && !value.ContainsAny('\\', '\r', '\n') &&
+                value.ContainsAnyInRange('\u0080', '\uffff'))
+            {
+                foreach (char c in value)
+                {
+                    if (LiteralGlyphs?.Length >= MaximumLiteralGlyphs) break;
+                    if (c > 127 && (char.IsLetterOrDigit(c) || char.IsPunctuation(c) || char.IsSymbol(c)))
+                        (LiteralGlyphs ??= new(MaximumLiteralGlyphs)).Append(c);
+                }
+            }
             // Keep literal target names and resource declarations, without
             // interpreting arbitrary strings as property access or callbacks.
             if (After("input[") || After("engine[") || After("thisScene[") || After("thisLayer["))

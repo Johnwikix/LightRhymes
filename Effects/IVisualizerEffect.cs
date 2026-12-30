@@ -117,7 +117,7 @@ namespace WinExSpectrumTest.Effects
                         current.NeedsMediaTexture != usesMediaTexture || current.NeedsScriptInput != usesButton)
                         throw new NotSupportedException("Scene requirements changed. Reload the wallpaper.");
                     WallpaperBitmapDecoder.ActivateProperties(current, token);
-                    return new WallpaperSceneGpuEffect(current, pointer, path, token, inputs);
+                    return new WallpaperSceneGpuHost(current, pointer, path, token, inputs);
                 }
             };
         }

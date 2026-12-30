@@ -148,7 +148,7 @@ internal sealed partial record WallpaperScene
             {
                 var program = WallpaperDialectCompiler.Compile(first.Instructions, first.Constants.Length,
                     first.TextureMask, first.Samples, cancellation, WallpaperDialectStage.LitImage);
-                layer.Passes[0] = first with { Program = program, LitInput = true };
+                layer.Passes[0] = first with { Program = program, Reservation = null, LitInput = true };
                 return true;
             }
             catch (NotSupportedException)

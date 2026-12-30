@@ -59,6 +59,13 @@ internal sealed partial class WallpaperDialectReader
     private int SpectrumValue(Spectrum channel)
     {
         Eat("[");
+        if (_bandCounter != null)
+        {
+            Require(channel.Count == _bandCount && _calling.Count == 0 && Take() == _bandCounter &&
+                _vars[_bandCounter].Id == _bandIndex, "band address");
+            Eat("]");
+            return channel.Right ? _rightBand : _leftBand;
+        }
         int source = -1;
         bool cast = _mesh && Peek is "int" or "CASTI" || !_vertex && Peek == "int";
         if (cast)

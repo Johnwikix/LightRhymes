@@ -87,7 +87,8 @@ internal sealed partial record WallpaperScene
         }
 
         private WallpaperPass[]? ReadPasses(WallpaperEffectIr[] effects, int width, int height,
-            ref double opacity, bool hasFade, bool requireComplete = false, bool group = false)
+            ref double opacity, bool hasFade, bool requireComplete = false, bool group = false, bool solid = false,
+            bool projectable = false, bool directBackdrop = false)
         {
             if (effects.Length == 0) return requireComplete ? null : [];
             List<WallpaperPass> passes = [];
@@ -106,10 +107,15 @@ internal sealed partial record WallpaperScene
                 try
                 {
                     effect = ResolvePrograms(effect);
+                    // A solid owns its rasterized color, unlike a backdrop
+                    // capture. Bypassing its last stateless draw can present
+                    // the complete prefix through the existing effect gate.
+                    bool solidTerminal = toggle && solid && index == effects.Length - 1 && passes.Count > 0 &&
+                        effect.Graph is { Steps: [{ Inputs: [{ Slot: 0, Kind: WallpaperInputKind.Resource, Resource: 0 }] }] };
                     // A linked local image is unresolved until its producer has
                     // been validated. It can still carry a bypass controller if
                     // that validation leaves an ordinary, stateless draw.
-                    if (toggle && (requireComplete && !group && effects.Length != 1 ||
+                    if (toggle && (requireComplete && !group && !solidTerminal && effects.Length != 1 ||
                         effect.Graph is not { History: null, Feedback.Length: 0 } graph ||
                         !graph.CanLower && !HasLayerInput(graph)))
                     {
@@ -132,11 +138,16 @@ internal sealed partial record WallpaperScene
                         if (effect.Graph is { CanLower: true } || effect.Issue == WallpaperSceneLimitations.None)
                             Report(effect, WallpaperSceneLimitations.Effect,
                                 "Unsupported shader, bindings or material variant.", operation);
+                        if (hidden && solidTerminal) continue;
                         if (RequiresOutput(effect) || requireComplete && !CanKeepGroup(index, effect)) return null;
                         continue;
                     }
                     var visibility = toggle ? BindEffectVisibility(effect, !hidden) : null;
-                    if (hidden && visibility == null) return null;
+                    if (hidden && visibility == null)
+                    {
+                        if (solidTerminal) continue;
+                        return null;
+                    }
                     pass = pass with { Graph = effect.Graph, Visibility = visibility };
                     if (pass is WallpaperOpacity { Visibility: null } alpha && effect.Graph.Feedback.Length == 0 &&
                         (!requireComplete || group && passes.Count != 0 && index == effects.Length - 1))
@@ -166,7 +177,84 @@ internal sealed partial record WallpaperScene
                             }
                         }
                     }
-                    bool fits = ReservePass(pass, passes.Count, width, height, requireComplete);
+                    // A sparse retry reserves the entire chain in one replay,
+                    // after the successor of each local output is known.
+                    if (_retryingPulses && (!projectable || !PatchPulse(pass))) return null;
+                    bool fits = _retryingPulses || _retryingDepth ||
+                        ReservePass(pass, passes.Count, width, height, requireComplete);
+                    if (_retryingDepth)
+                    {
+                        if (!projectable || DepthCapturePass(pass, index, width, height) is not { } lowered)
+                            return null;
+                        pass = lowered;
+                        _usingProjection = true;
+                    }
+                    else if (!fits && !_programBudgetHit && projectable && index == 0 &&
+                        CanRetryDepth(pass, effects))
+                    {
+                        _deferDepth = true;
+                        _deferProjection = true;
+                        return null;
+                    }
+                    // A later image may have claimed the last snapshot since
+                    // the first trial. Capture the host into an idle rectangle
+                    // and charge the sole consumer at the projected viewport.
+                    if (!fits && directBackdrop && _candidateTargets.StorageRejected &&
+                        effects.Length == 1 && pass is WallpaperDialect shader && CanCropCapture(shader))
+                    {
+                        if (_retryingProjection)
+                        {
+                            _deferProjection = true;
+                            _deferCrop = true;
+                            return null;
+                        }
+                        if (_captureAreaBudget >= (long)width * height)
+                        {
+                            pass = shader with { CropCapture = true };
+                            fits = TryPlace(pass, 0, width, height, capture: true, terminal: true);
+                            _usingProjection = fits;
+                        }
+                    }
+                    if (!fits && projectable && PatchPulse(pass) && CanRetryPulses(effects))
+                    {
+                        _deferPulses = true;
+                        _deferProjection = true;
+                        return null;
+                    }
+                    if (!fits && !_programBudgetHit && projectable && CanProjectCapture(pass) &&
+                        IsLastVisible(index) && (passes.Count == 0 || passes is [WallpaperDialect prefix] &&
+                            CanProjectCapture(prefix) && (_projectionRetries == null || !_retryingProjection && !_retryingPrograms)))
+                    {
+                        if (!_retryingProjection && !_retryingPrograms)
+                        {
+                            _deferProjection = true;
+                            return null;
+                        }
+                        // Only local outputs belong to the offscreen read pool.
+                        // The final draw is always billed at the actual viewport.
+                        fits = TryPlace(pass, passes.Count, width, height, capture: true, terminal: true);
+                        if (passes.Count == 0 && !fits && !_programBudgetHit && InlineCapture(pass) is { } direct)
+                        {
+                            pass = direct;
+                            fits = TryPlace(pass, 0, width, height, capture: false, terminal: true);
+                        }
+                        _usingProjection = fits;
+                    }
+                    // A solid is a white texel expanded and tinted into RGBA8.
+                    // The first opacity draw can do the same quantization before
+                    // applying its mask. The single terminal read then belongs
+                    // to the viewport, not to a second local texture.
+                    if (!fits && !_programBudgetHit && solid && index == effects.Length - 1 &&
+                        passes is [WallpaperOpacity { Visibility: null, Graph: { Steps.Length: 1,
+                            Feedback.Length: 0, History: null } } coverage] &&
+                        pass is WallpaperDialect { Samples: 1, TerminalMask: false, Visibility: null,
+                            NativeFallback: null, Graph: { Steps.Length: 1, Feedback.Length: 0, History: null } })
+                    {
+                        RollbackLayerBudget();
+                        passes[0] = coverage with { FusedFill = true };
+                        fits = TryPlace(passes[0], 0, width, height, capture: false) &&
+                            TryPlace(pass, 1, width, height, capture: false, terminal: true);
+                    }
                     if (!fits && _programBudgetHit && requireComplete && !group &&
                         WallpaperLayerMix.Match(pass) is { } mix)
                     {
@@ -202,7 +290,7 @@ internal sealed partial record WallpaperScene
                     if (!fits)
                     {
                         Report(effect, WallpaperSceneLimitations.Budget, "Effect draw, target or sampling budget exceeded.");
-                        if (CanKeepGroup(index, effect)) continue;
+                        if (hidden && solidTerminal || CanKeepGroup(index, effect)) continue;
                         if (requireComplete || RequiresOutput(effect)) return null;
                         if (pass is WallpaperGodRays or WallpaperBlur or WallpaperSequence or WallpaperDialect) continue;
                         // Stop decoding masks once no further full-size draw fits. Particle
@@ -213,7 +301,7 @@ internal sealed partial record WallpaperScene
                         RememberStorageRetry(effect, before: null);
                         break;
                     }
-                    if (pass is WallpaperDialect { Program: null })
+                    if (pass is WallpaperDialect { HasProgram: false })
                         (uncompiled ??= []).Add((passes.Count, effect));
                     passes.Add(pass);
                     retained = true;
@@ -248,6 +336,14 @@ internal sealed partial record WallpaperScene
                 }
             }
             return requireComplete && passes.Count == 0 ? null : [.. passes];
+
+            bool IsLastVisible(int index)
+            {
+                foreach (var effect in effects.AsSpan(index + 1))
+                    if (Switchable(effect) || Value(Field(effect.Instance, "visible")).ValueKind != JsonValueKind.False)
+                        return false;
+                return true;
+            }
 
             // A transparent group owns actual child content. A failed optional
             // last filter must not discard an already complete opacity stack

@@ -31,10 +31,10 @@ internal static partial class ShaderCompiler
         }
         """;
     internal const string DialectProfile = "ps_6_0";
-    internal const int DialectVersion = 14;
+    internal const int DialectVersion = 17;
     internal const int MeshDialectVersion = 0x4D530001;
     internal const int LitImageVersion = 0x4C490004;
-    internal const int CanvasDepthVersion = 0x43440008;
+    internal const int CanvasDepthVersion = 0x43440009;
     internal const int DialectRootVectors = 13;
     internal const int DialectHeader = 64;
     internal const int DialectCapacity = 256 * 1024;
@@ -64,7 +64,18 @@ internal static partial class ShaderCompiler
             WallpaperDialectStage.CanvasMeshPixel => WallpaperDialectStage.MeshPixel,
             _ => stage
         };
+        if (ops is [{ Op: WallpaperOpcode.ImageCase }, ..])
+        {
+            if (stage != WallpaperDialectStage.Image) throw new InvalidDataException();
+            return Prelude + ImageFunctions + PlainRead + SecondaryReads +
+                WallpaperDialectHlsl.EmitCases(ops, constants, textures, samples) + Epilogue;
+        }
         string body = WallpaperDialectHlsl.Emit(ops, constants, textures, samples, language);
+        if (Array.Exists(ops, static op => op.Op == WallpaperOpcode.CapturedColor))
+        {
+            if (stage != WallpaperDialectStage.Image) throw new InvalidDataException();
+            return Prelude + ImageFunctions + CaptureSampling + CapturedRead + PlainRead + SecondaryReads + body + Epilogue;
+        }
         return stage switch
         {
             WallpaperDialectStage.Image => Prelude + ImageFunctions + PlainRead + SecondaryReads + body + Epilogue,
@@ -283,6 +294,41 @@ internal static partial class ShaderCompiler
             [branch] if ((repeatMask & bit) != 0) p = tex.SampleLevel(linearWrap, uv, 0);
             else p = tex.SampleLevel(linearClamp, uv, 0);
             if ((rawMask & bit) != 0) return p;
+            return float4(p.rgb / max(p.a, 1e-6), p.a);
+        }
+        """ + "\n";
+
+    // Reconstruct the four local RGBA8 texels that a bilinear sample of a
+    // captured layer would read. Each center has its own clip transform,
+    // alpha and transfer function. Clamp in local space before projection.
+    internal const string CaptureSampling = """
+        float4 CaptureTexel(Texture2D<float4> source, float2 size, float2 index)
+        {
+            float2 pixel = clamp(index, 0, size - 1);
+            float3 local = float3((pixel + 0.5) / size - 0.5, 1);
+            float w = dot(local, rowW.xyz);
+            if (w <= 0) return 0;
+            float2 uv = float2(dot(local, rowX.xyz), dot(local, rowY.xyz)) / w * float2(0.5, -0.5) + 0.5;
+            float4 scene = source.SampleLevel(linearClamp, uv, 0);
+            float3 c = saturate(scene.rgb / max(scene.a, 1e-6));
+            float3 srgb = lerp(c * 12.92, 1.055 * pow(c, 1.0 / 2.4) - 0.055, step(0.0031308, c));
+            return round(saturate(float4(srgb * scene.a, scene.a)) * 255) / 255;
+        }
+        float4 SampleCapture(Texture2D<float4> source, float2 size, float2 uv)
+        {
+            precise float2 at = round(uv * size * 256) / 256 - 0.5;
+            float2 lo = floor(at);
+            float2 f = at - lo;
+            float4 a = lerp(CaptureTexel(source, size, lo), CaptureTexel(source, size, lo + float2(1, 0)), f.x);
+            float4 b = lerp(CaptureTexel(source, size, lo + float2(0, 1)), CaptureTexel(source, size, lo + 1), f.x);
+            return lerp(a, b, f.y);
+        }
+        """ + "\n";
+
+    private const string CapturedRead = """
+        float4 ReadCapturedColor(float2 uv)
+        {
+            float4 p = SampleCapture(tex0, resolution0.xy, uv);
             return float4(p.rgb / max(p.a, 1e-6), p.a);
         }
         """ + "\n";

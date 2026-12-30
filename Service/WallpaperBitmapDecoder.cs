@@ -25,7 +25,7 @@ internal static class WallpaperBitmapDecoder
     // A candidate must never take over the active renderer's property stream
     // until the caller has accepted its resource and input requirements.
     internal static async Task<WallpaperScene> LoadCandidateAsync(string projectPath, CancellationToken token,
-        bool allowDialect, WallpaperPropertySource? properties)
+        bool allowDialect, WallpaperPropertySource? properties, bool shareImagePrograms = true, bool expanded = false)
     {
         // A rebuild can land between two cache hits, during worker compilation
         // or while decoding images. Retry the whole plan once, never one pass.
@@ -35,7 +35,8 @@ internal static class WallpaperBitmapDecoder
             int generation = WallpaperDialectCompiler.Generation;
             try
             {
-                var scene = await LoadOnceAsync(projectPath, token, allowDialect, properties).ConfigureAwait(false);
+                var scene = await LoadOnceAsync(projectPath, token, allowDialect, properties, shareImagePrograms,
+                    expanded).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 if (!allowDialect || generation == WallpaperDialectCompiler.Generation)
                 {
@@ -71,7 +72,7 @@ internal static class WallpaperBitmapDecoder
             throw new InvalidDataException("Scene properties changed during loading.");
     }
 
-    internal static bool TryAdoptNativePlan(WallpaperScene source, WallpaperScene candidate, CancellationToken token)
+    internal static bool CompatiblePlan(WallpaperScene source, WallpaperScene candidate, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (source.Ir is not { } original || candidate.Ir is not { } current ||
@@ -87,6 +88,12 @@ internal static class WallpaperBitmapDecoder
             candidate.DialectGeneration != source.DialectGeneration ||
             candidate.DialectGeneration != WallpaperDialectCompiler.Generation) return false;
         token.ThrowIfCancellationRequested();
+        return source.PropertyPlan?.Source == candidate.PropertyPlan?.Source;
+    }
+
+    internal static bool TryAdoptNativePlan(WallpaperScene source, WallpaperScene candidate, CancellationToken token)
+    {
+        if (!CompatiblePlan(source, candidate, token)) return false;
         if (source.PropertyPlan is not { } prior) return candidate.PropertyPlan == null;
         return candidate.PropertyPlan is { } plan && prior.Source.Attach(plan, token, prior);
     }
@@ -97,13 +104,14 @@ internal static class WallpaperBitmapDecoder
             : JsonElement.DeepEquals(first, second);
 
     private static async Task<WallpaperScene> LoadOnceAsync(string projectPath, CancellationToken token, bool allowDialect,
-        WallpaperPropertySource? properties)
+        WallpaperPropertySource? properties, bool shareImagePrograms, bool expanded)
     {
         // The parser needs the exact retained byte count before admitting the next
         // image. Bridge asynchronous WinRT on one dedicated loader thread only.
         var scene = await Task.Factory.StartNew(
             () => WallpaperScene.Load(projectPath, token,
-                static (source, ct) => DecodeAsync(source, ct).GetAwaiter().GetResult(), allowDialect, properties),
+                static (source, ct) => DecodeAsync(source, ct).GetAwaiter().GetResult(), allowDialect, properties,
+                shareImagePrograms, expanded),
             token, TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false);
         var textures = new Dictionary<WallpaperPixels, WallpaperPixels>(ReferenceEqualityComparer.Instance);
         for (int i = 0; i < scene.Layers.Length; i++)
@@ -154,8 +162,8 @@ internal static class WallpaperBitmapDecoder
                 scene.ValidateUploads(token);
                 return scene;
             }
-            catch (Exception error) when (error is InvalidDataException or IOException or ArgumentException or
-                NotSupportedException or System.Runtime.InteropServices.COMException)
+            catch (Exception error) when (!scene.Expanded && error is (InvalidDataException or IOException or ArgumentException or
+                NotSupportedException or System.Runtime.InteropServices.COMException))
             {
                 scene = scene.WithoutTargetAliases();
             }

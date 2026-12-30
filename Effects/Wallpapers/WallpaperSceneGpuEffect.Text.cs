@@ -128,7 +128,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
 
     private bool TryProjectText(Pass[] passes, ProjectedFilter filter, in WallpaperTextFlow flow,
         WallpaperText text, in WallpaperProjectedQuad glyphs, out WallpaperTextBlock block,
-        out WallpaperProjectedQuad projection)
+        out WallpaperProjectedQuad projection, bool measureOnly = false)
     {
         block = default;
         projection = default;
@@ -165,7 +165,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 float distance = MathF.Max(glyphs.Z.W, closest);
                 if (!(distance > 0))
                 {
-                    TextEffectBudgetSkips++;
+                    if (!measureOnly) TextEffectBudgetSkips++;
                     return false;
                 }
                 dx = (Vector2.Abs(dx) + new Vector2(MathF.Abs(w.X))) / distance;
@@ -174,7 +174,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             if (interior.X < MathF.Min(atlas.X, bounds.Width * (dx * scale).Length()) ||
                 interior.Y < MathF.Min(atlas.Y, bounds.Height * (dy * scale).Length()))
             {
-                TextEffectBudgetSkips++;
+                if (!measureOnly) TextEffectBudgetSkips++;
                 return false;
             }
         }
@@ -186,6 +186,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             Height = bounds.Height * logical.Y / (logical.Y - 2)
         };
         projection = new(Expand(glyphs.X), Expand(glyphs.Y), Expand(glyphs.Z), Expand(glyphs.W));
+        if (measureOnly) return true;
         long samples = (long)projection.PixelBound(_size.Width, _size.Height) * filter.Samples;
         if (samples > TerminalSampleLimit - TerminalFilters.ProjectedPixels - AdditionalSkinSamples -
             _lightingSamples - TextFilterSamples)

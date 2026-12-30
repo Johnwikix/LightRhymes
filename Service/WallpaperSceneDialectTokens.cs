@@ -103,7 +103,8 @@ internal sealed partial class WallpaperDialectReader
     private void Annotate(string comment, int line, string code)
     {
         bool combo = comment.StartsWith("[COMBO]", StringComparison.Ordinal);
-        bool off = comment.StartsWith("[COMBO_OFF]", StringComparison.Ordinal);
+        bool off = comment.StartsWith("[COMBO_OFF]", StringComparison.Ordinal) ||
+            comment.StartsWith("DISABLE // [COMBO]", StringComparison.Ordinal);
         combo |= off;
         if (!combo && !code.StartsWith("uniform ", StringComparison.Ordinal)) return;
         int start = comment.IndexOf('{');
@@ -154,6 +155,14 @@ internal sealed partial class WallpaperDialectReader
                 slot == 1 && _layerBound ? 1 : 0;
             if (_options.TryGetValue(name, out int flag))
                 Require(flag is 0 or 1 && (flag == 0 || value == 1), "texture switch requires an input");
+            // A matched editor prerequisite (e.g. enabling a paintable mask)
+            // is distinct from the sampler combo. It never supplies a texture.
+            if (AllowSamplerRequirements && meta.TryGetProperty("require", out var requirements) &&
+                requirements.ValueKind == JsonValueKind.Object)
+                foreach (var item in requirements.EnumerateObject())
+                    if (item.Value.ValueKind == JsonValueKind.Number && item.Value.TryGetInt32(out int required) &&
+                        required is 0 or 1 && _options.TryGetValue(item.Name, out int actual) && required == actual)
+                        _switches.Add(item.Name);
         }
         Require(!_defaults.TryGetValue(name, out int previous) || previous == value, "conflicting combo defaults");
         _defaults[name] = value;
@@ -461,6 +470,20 @@ internal sealed partial class WallpaperDialectReader
                 }
             }
             if (KnownAbsent(s)) return 0;
+            // An option exported with editor capitalization can guard an
+            // uppercase switch. Only a unique, untouched zero declaration
+            // agrees with the absent HLSL symbol in both interpretations.
+            if (SwitchName(s) && s == s.ToUpperInvariant() && !_macros.ContainsKey(s))
+            {
+                bool zero = false;
+                foreach (var pair in _defaults)
+                {
+                    if (!StringComparer.OrdinalIgnoreCase.Equals(s, pair.Key)) continue;
+                    Require(!zero && pair.Value == 0 && !_options.ContainsKey(pair.Key), "ambiguous switch case");
+                    zero = true;
+                }
+                if (zero) return 0;
+            }
             Require(false, "undeclared switch");
             return 0;
         }

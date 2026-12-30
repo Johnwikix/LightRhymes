@@ -40,6 +40,14 @@
     function key(path) {
         return typeof path === 'string' ? path.replace(/\\/g, '/').toLowerCase() : '';
     }
+    // A font selection is just a pre-admitted template index. No runtime
+    // filename or font data crosses the worker boundary.
+    const textStyles = new Map();
+    templates.forEach((template, index) => {
+        if (template.fontLayer == null) return;
+        const name = key(data.layers[template.fontLayer].fields.font);
+        if (name) textStyles.set(name, index);
+    });
     function registerAsset(path) {
         const name = key(path);
         if (!name || !templates.some(t => key(t.key) === name)) return reject();
@@ -75,6 +83,12 @@
         if (path) return templates.findIndex(t => key(t.key) === path);
         if (options === undefined || options?.color != null || options?.text != null) {
             const kind = options?.text != null ? 2 : 1;
+            if (kind === 2 && options.font != null) {
+                const name = options.font?.value ?? options.font;
+                const style = typeof name === 'string' && name.length <= 256 ? textStyles.get(key(name)) : undefined;
+                if (style !== undefined) return style;
+                unsupported(32);
+            }
             return templates.findIndex(t => t.source == null && t.kind === kind);
         }
         return -1;
@@ -124,6 +138,13 @@
             limitwidth: [0, false], maxwidth: [1, 0], limitrows: [0, false], maxrows: [1, 16], limituseellipsis: [0, false]
         });
         const fields = {};
+        if (def.kind === 2) {
+            const font = def.fontLayer == null ? prototype?.fields.font : data.layers[def.fontLayer].fields.font;
+            if (font != null) {
+                Object.defineProperty(layer, 'font', { value: font, enumerable: true });
+                fields.font = font;
+            }
+        }
         for (const [k, [width, fallback]] of Object.entries(values)) {
             const param = parameters[k];
             field(layer, k, width, param?.value ?? param ?? fallback);

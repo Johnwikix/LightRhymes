@@ -28,6 +28,7 @@ internal sealed partial class WallpaperDialectReader
     private int _samplers, _resolutions;
     private readonly int[] _levels = new int[10];
     internal bool MissingPointerState { get; private set; }
+    internal bool OpaqueFill { get; init; }
 
     private int Emit(Inst command, int simplifications = 0)
     {
@@ -42,7 +43,9 @@ internal sealed partial class WallpaperDialectReader
             Require((uint)command.Index < 10, "logical texture index");
             physical = command with { Index = 0 };
         }
-        try { _width[id] = WallpaperDialectHlsl.Check(physical, _width.AsSpan(0, id), _constants.Count, 15, CurrentStage); }
+        // Band uploads are placed before the remaining constants after pruning.
+        int constants = command.Op == Op.SineSum ? WallpaperDialectHlsl.MaxConstants : _constants.Count;
+        try { _width[id] = WallpaperDialectHlsl.Check(physical, _width.AsSpan(0, id), constants, 15, CurrentStage); }
         catch (InvalidDataException) { Require(false, "incompatible expression types"); }
         // Remove redundant vector reconstruction caused by partial writes.
         // This never simplifies arithmetic, so NaNs and zero divisors are not
@@ -294,7 +297,7 @@ internal sealed partial class WallpaperDialectReader
             left = Num(f);
         }
         else if (Match("(")) left = Call(name, out integer);
-        else if (_vertex && _projectedQuad && name == "gl_Position")
+        else if (_vertex && ImageQuad && _positionUsesMatrix && name == "gl_Position")
         {
             // Only this vertex-stage quotient is an interpolant. Reading
             // arbitrary clip components in the pixel program is not equivalent.
@@ -308,7 +311,8 @@ internal sealed partial class WallpaperDialectReader
             left = Emit(new(Op.ProjectedXY));
         }
         else if (SpectrumOf(name, out var spectrum)) left = SpectrumValue(spectrum);
-        else if (_vars.TryGetValue(Element(name), out var v))
+        else if (name == _packedVarying) left = PackedInput();
+        else if (_vars.TryGetValue(FieldName(Element(name)), out var v))
         {
             Require(v.IndexBound == 0, "index-only variable in arithmetic");
             int valid = (1 << v.Width) - 1;
@@ -404,7 +408,7 @@ internal sealed partial class WallpaperDialectReader
             left = Vector(common, [left]);
             right = Vector(common, [right]);
         }
-        if (op == Op.Multiply && _width[left] != _width[right])
+        if (op == Op.Multiply && (_width[left] != _width[right] || !_mesh && !_vertex && _width[left] == WallpaperDialectHlsl.Boolean))
         {
             if (_width[left] == WallpaperDialectHlsl.Boolean)
                 left = Emit(new(Op.Select, left, Num(1), Num(0)));
@@ -516,6 +520,7 @@ internal sealed partial class WallpaperDialectReader
         }
         if (name == "mul")
         {
+            if (IsMatrix2) return MatrixProduct();
             if (_vertex && !_mesh && _position && _calling.Count == 0 && HomogeneousInput(_at))
                 return EffectPosition();
             if (!_mesh && !_vertex && _matrices.TryGetValue(Peek, out var columns))
@@ -551,6 +556,7 @@ internal sealed partial class WallpaperDialectReader
             }
             int p = Expression();
             Eat(",");
+            if (IsMatrix2) return MatrixProduct(p);
             if (_mesh && Peek is "g_ModelMatrix" or "g_ViewProjectionMatrix" or "g_ModelViewProjectionMatrix" or "mat3" or "CAST3X3")
                 return MeshTransform(p);
             if (_directions.Contains(Peek))
@@ -575,7 +581,8 @@ internal sealed partial class WallpaperDialectReader
             }
             string matrix = Peek;
             bool modelInverse = !_mesh && _vertex && matrix == "g_ModelViewProjectionMatrixInverse";
-            if (modelInverse) Take();
+            bool effectInverse = !_mesh && !_vertex && EffectQuad && matrix == "g_EffectModelViewProjectionMatrixInverse";
+            if (modelInverse || effectInverse) Take();
             else Eat("g_EffectTextureProjectionMatrixInverse");
             Eat(")");
             var position = _code[p];
@@ -583,6 +590,30 @@ internal sealed partial class WallpaperDialectReader
                 matrixType == "mat4" &&
                 position.Op == Op.Construct && position.D < 0 && position.C >= 0 &&
                 Literal(position.B, 0) && Literal(position.C, 1), "unsupported projective transform");
+            if (modelInverse && EffectQuad && TerminalQuad && _positionUsesMatrix && !_varying[p] && _width[p] == 4 &&
+                EffectSize.X is >= 1 and <= 16384 && EffectSize.Y is >= 1 and <= 16384 &&
+                Peek == "." && _at + 1 < _tokens.Count && _tokens[_at + 1].Text == "xyw")
+            {
+                // The plane inverse cannot recover Z. Preserve homogeneous W
+                // for the authored divide, and convert only XY to layer pixels.
+                Eat(".");
+                Eat("xyw");
+                int projected = Emit(new(Op.ProjectLayer, p));
+                int xyw = Emit(new(Op.Swizzle, projected, Index: Mask("xyw", 4, false)));
+                int scale = Vector(3, [Num(EffectSize.X * .5f), Num(EffectSize.Y * .5f), Num(1)]);
+                return Emit(new(Op.Multiply, xyw, scale));
+            }
+            if (effectInverse)
+            {
+                // ProjectLayer returns centered Y-up coordinates spanning
+                // [-1,1]. An inverse model transform instead returns local
+                // pixels, independent of the current offscreen target size.
+                Eat(".");
+                Eat("xy");
+                Require(EffectSize.X is >= 1 and <= 16384 && EffectSize.Y is >= 1 and <= 16384, "effect size");
+                int scale = Vector(2, [Num(EffectSize.X * .5f), Num(EffectSize.Y * .5f)]);
+                return Emit(new(Op.Multiply, Vector(2, [Emit(new(Op.ProjectLayer, p))]), scale));
+            }
             if (modelInverse)
             {
                 // A pointer varying may be present even with its consumer
@@ -603,7 +634,7 @@ internal sealed partial class WallpaperDialectReader
         Span<Spectrum> channels = stackalloc Spectrum[4];
         _functions.TryGetValue(name, out var overloads);
         var fn = overloads?[0];
-        Require(fn?.Result != 0, "void call in expression");
+        Require(fn == null || fn.Result > 0, "invalid call in expression");
         int count = 0;
         bool integral = true;
         if (!Match(")"))
@@ -639,6 +670,22 @@ internal sealed partial class WallpaperDialectReader
             Require(fn != null, "no matching overload");
         }
         if (fn != null) return Inline(fn, args[..count], channels);
+        // With an opaque fill the background term has zero weight. Do not
+        // require an otherwise unused framebuffer or substitute a texture.
+        if (OpaqueFill && !_mesh && !_vertex && name is "mix" or "lerp" && count == 3 &&
+            _code[args[0]] is { Op: Op.Swizzle, Index: 0x324 } background &&
+            _code[background.A] is { Op: Op.Sample, Index: > 0 } read &&
+            (_inputMask & (1 << read.Index)) == 0 && _textures[read.Index] == null &&
+            _defaultsBySlot[read.Index] == "_rt_FullFrameBuffer" &&
+            _code[args[1]] is { Op: Op.Swizzle, Index: 0x324 } foreground &&
+            _code[args[2]] is { Op: Op.Swizzle, Index: 0x103 } alpha &&
+            foreground.A == alpha.A && _code[foreground.A] is { Op: Op.Sample, Index: 0 } sample &&
+            _code[sample.A].Op == Op.UV) return args[1];
+        if (name == "int" && count == 1 && integral && _code[args[0]].Op == Op.Literal)
+        {
+            integer = true;
+            return args[0];
+        }
         if (!_vertex && _meshHeader && name == "DecompressNormal" && count == 1)
         {
             if (_mesh) return Normal(args[0]);
@@ -660,13 +707,17 @@ internal sealed partial class WallpaperDialectReader
         }
         if (!_mesh && !_vertex && name == "mod")
         {
+            if (_scalarModulo)
+            {
+                Require(count == 2 && _width[args[0]] == 1 && _width[args[1]] == 1, "scalar modulo arguments");
+                return FloatModulo(args[0], args[1]);
+            }
             Require(count == 2 && _width[args[0]] is >= 1 and <= 4 &&
                 (_width[args[1]] == 1 || _width[args[1]] == _width[args[0]]), "modulo operands");
             // The desktop macro floors the quotient. Two integer operands
             // divide with truncation before the floor, unlike a float phase.
             if (integral) return Emit(new(Op.Fmod, args[0], args[1]));
-            int quotient = Emit(new(Op.Floor, Emit(new(Op.Divide, args[0], args[1]))));
-            return Emit(new(Op.Subtract, args[0], Emit(new(Op.Multiply, args[1], quotient))));
+            return FloatModulo(args[0], args[1]);
         }
         if (integral && count > 0 && name is "min" or "max" or "abs" or "sign" or "clamp")
         {
