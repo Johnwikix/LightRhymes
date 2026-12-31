@@ -150,7 +150,15 @@ internal sealed partial class WallpaperDialectReader
         string counter = Name();
         Require(!_vars.ContainsKey(counter) && !_arrays.ContainsKey(counter) && !SpectrumOf(counter, out _), "loop variable");
         Eat("=");
+        // A signed induction start is safe only for the ordinary unroller.
+        // Array indices still have to pass the nonnegative check independently.
+        bool negative = !_mesh && !_vertex && Match("-");
         int first = ConstantIndex(loopBound: true);
+        if (negative)
+        {
+            Require(first <= MaxUnrolledIterations, "negative loop start");
+            first = -first;
+        }
         Eat(";");
         Eat(counter);
         bool inclusive = Match("<=");
@@ -170,6 +178,12 @@ internal sealed partial class WallpaperDialectReader
             else Eat("++");
         }
         Eat(")");
+        if (_offsetTable != null && first == 0 && end == _offsetCount && _loopDepth == 1 && Peek == "{")
+        {
+            TableReduction(counter);
+            _loopDepth--;
+            return;
+        }
         if (first == 0 && end is >= 4 and <= WallpaperDialectHlsl.MaxIterations &&
             !_mesh && !_vertex && _loopDepth == 1 && LinearGather(counter, end))
         {
@@ -316,9 +330,9 @@ internal sealed partial class WallpaperDialectReader
     // retains SSA order on both sides, including shared uniforms and taps.
     private void OrderStencil(WallpaperInstruction[] code)
     {
-        int first = Array.FindIndex(code, static op => op.Op == Op.KernelOffset);
+        int first = Array.FindIndex(code, static op => op.Op is Op.KernelOffset or Op.TableOffset);
         if (first < 0) return;
-        int last = Array.FindIndex(code, static op => op.Op == Op.KernelSum);
+        int last = Array.FindIndex(code, static op => op.Op is Op.KernelSum or Op.TableSum);
         Require(last > first, "stencil scope");
         var dependent = new bool[last];
         dependent[first] = true;

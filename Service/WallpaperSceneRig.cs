@@ -16,12 +16,15 @@ internal readonly record struct WallpaperJoint(string Name, int Parent, Matrix3x
 internal sealed partial record WallpaperRig(WallpaperJoint[] Bones, WallpaperJoint[] Attachments)
 {
     internal WallpaperRigClip[] Clips { get; init; } = [];
+    internal bool UnsupportedClips { get; init; }
     internal WallpaperRigMesh? Mesh { get; init; }
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
     internal static WallpaperRig Read(ReadOnlySpan<byte> data, DenseInput? dense = null)
     {
         var reader = new Reader(data);
+        if (dense == null && reader.StartsWith("MDLV0026\0"u8))
+            return ReadIslandRig(reader);
         int version = reader.StartsWith("MDLV0013\0"u8) ? 13 :
             reader.StartsWith("MDLV0014\0"u8) ? 14 :
             reader.StartsWith("MDLV0016\0"u8) ? 16 :
@@ -69,22 +72,8 @@ internal sealed partial record WallpaperRig(WallpaperJoint[] Bones, WallpaperJoi
             23 => "MDLS0004\0"u8,
             _ => "MDLS0002\0"u8
         });
-        int count = skeleton.Int();
-        if (count is <= 0 or > 512) throw new InvalidDataException();
-        var bones = new WallpaperJoint[count];
-        for (int i = 0; i < count; i++)
-        {
-            string name = skeleton.Text(256);
-            int flags = skeleton.Int(), parent = skeleton.Int();
-            // The supported layout stores parents before children. No recursion,
-            // forward references or cycles are allowed.
-            if (flags is not (0 or 1) || parent < -1 || parent >= i || skeleton.Int() != 64)
-                throw new InvalidDataException();
-            var local = skeleton.Planar();
-            var model = parent < 0 ? local : local * bones[parent].Model;
-            bones[i] = Joint(name, parent, local, model);
-            skeleton.Text(4096);
-        }
+        var bones = ReadBones(ref skeleton, 512);
+        int count = bones.Length;
         // This variant has only the fixed per-bone bounds and index tables.
         int tail = version switch
         {
@@ -133,6 +122,26 @@ internal sealed partial record WallpaperRig(WallpaperJoint[] Bones, WallpaperJoi
             // already verified bind-space attachment transforms.
             return rig;
         }
+    }
+
+    private static WallpaperJoint[] ReadBones(ref Reader skeleton, int limit)
+    {
+        int count = skeleton.Int();
+        if (count <= 0 || count > limit) throw new InvalidDataException();
+        var bones = new WallpaperJoint[count];
+        for (int i = 0; i < count; i++)
+        {
+            string name = skeleton.Text(256);
+            int flags = skeleton.Int(), parent = skeleton.Int();
+            // Parents must precede children for the single forward pose pass.
+            if (flags is not (0 or 1) || parent < -1 || parent >= i || skeleton.Int() != 64)
+                throw new InvalidDataException();
+            var local = skeleton.Planar();
+            var model = parent < 0 ? local : local * bones[parent].Model;
+            bones[i] = Joint(name, parent, local, model);
+            skeleton.Text(4096);
+        }
+        return bones;
     }
 
     private static WallpaperJoint[] ReadAttachments(Reader links, WallpaperJoint[] bones)
@@ -192,6 +201,7 @@ internal sealed partial record WallpaperRig(WallpaperJoint[] Bones, WallpaperJoi
         }
 
         internal int Int() => BinaryPrimitives.ReadInt32LittleEndian(Take(4));
+        internal float Float() => BinaryPrimitives.ReadSingleLittleEndian(Take(4));
         internal int Short() => BinaryPrimitives.ReadUInt16LittleEndian(Take(2));
         internal int Byte() => Take(1)[0];
         internal void Skip(int length) => Take(length);
@@ -284,6 +294,9 @@ internal sealed partial record WallpaperScene
                         "Unavailable or unsupported puppet. Using static image geometry.");
                 if (node.Id is int id && _rigs.TryGetValue(id, out var loaded))
                 {
+                    if (loaded.UnsupportedClips)
+                        Report(node, WallpaperSceneLimitations.Timeline,
+                            "Unsupported puppet animation. Using the default appearance.");
                     if (Array.Exists(loaded.Clips, static clip => clip.Spatial))
                         Report(node, WallpaperSceneLimitations.Timeline,
                             "Spatial bones are projected onto the image plane after hierarchy composition.");

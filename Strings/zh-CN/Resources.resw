@@ -1076,4 +1076,5 @@ CPU 工作 {3:F2} ms | Present {4:F2} ms | GPU 等待 {5:F2} ms
   <data name="VideoProperties.Description" xml:space="preserve"><value>更改仅保存在当前窗口的此作品中。部分参数会重新加载场景。</value></data>
   <data name="VideoResetProperties.Content" xml:space="preserve"><value>恢复默认</value></data>
   <data name="VideoResetPropertiesTitle" xml:space="preserve"><value>在当前窗口恢复此作品的默认参数？</value></data>
+  <data name="VideoResetStorageTitle" xml:space="preserve"><value>恢复当前窗口的作品默认参数，并清除此窗口及该作品在所有窗口共享的脚本数据？</value></data>
 </root>

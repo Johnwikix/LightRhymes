@@ -38,13 +38,30 @@ internal readonly record struct ParticleAudio(int First, int Last, float Low, fl
 }
 
 internal readonly record struct ParticleSpawn(bool Box, Vector3 Origin, Vector3 Directions, Vector3 Sign,
-    Vector3 MinDistance, Vector3 MaxDistance, Vector2 RadialSpeed, ParticleAudio Audio);
+    Vector3 MinDistance, Vector3 MaxDistance, Vector2 RadialSpeed, ParticleAudio Audio, ParticlePathSpawn? Path = null);
 
 internal readonly record struct ParticleTurbulence(Vector2 Speed, Vector2 Phase, float Scale, float TimeScale,
     float Offset, Vector3 Mask, ParticleAudio Audio);
-internal readonly record struct ParticleOscillation(Vector2 Frequency, Vector2 Scale, Vector2 Phase, Vector3 Mask);
-internal readonly record struct ParticleCurve(float StartTime, float EndTime, float StartValue, float EndValue);
-internal readonly record struct ParticleColorCurve(float StartTime, float EndTime, Vector3 StartValue, Vector3 EndValue);
+internal readonly record struct ParticleBlend(float InStart, float InEnd, float OutStart, float OutEnd)
+{
+    internal float Weight(float life)
+    {
+        if (life < InStart || life >= OutEnd) return 0;
+        float start = life < InEnd ? (life - InStart) / (InEnd - InStart) : 1;
+        float end = life > OutStart ? (OutEnd - life) / (OutEnd - OutStart) : 1;
+        return Math.Min(start, end);
+    }
+}
+
+internal enum ParticleMotionKind { Movement, Path, PathForce, Angular, Vortex, Turbulence, Attraction, CapVelocity }
+internal readonly record struct ParticleMotion(ParticleMotionKind Kind, ParticleBlend? Blend,
+    int Index = 0, float MaxSpeed = 0);
+internal readonly record struct ParticleOscillation(Vector2 Frequency, Vector2 Scale, Vector2 Phase, Vector3 Mask,
+    ParticleBlend? Blend, bool OnlyWhenMoving);
+internal readonly record struct ParticleCurve(float StartTime, float EndTime, float StartValue, float EndValue,
+    ParticleBlend? Blend);
+internal readonly record struct ParticleColorCurve(float StartTime, float EndTime, Vector3 StartValue, Vector3 EndValue,
+    ParticleBlend? Blend);
 internal readonly record struct ParticleAttraction(Vector3 Origin, float Scale, float Threshold, bool Cursor,
     Vector3? WorldPoint);
 
@@ -91,7 +108,7 @@ internal sealed partial record WallpaperParticle(WallpaperPixels Pixels, int Cou
     // Static points retain only birth attributes. Count still bounds all GPU writes.
     internal int StationaryCount { get; init; }
     internal bool StationaryBurst => Rate == 0 && Burst > 0 && Lifetime.X == Lifetime.Y &&
-        Rope == null && TrailLength == 0 && Gravity == default && Spawn.RadialSpeed == default &&
+        Rope == null && Path == null && PathMotion == null && !HasTrail && Gravity == default && Spawn.RadialSpeed == default &&
         VelocityMin == default && VelocityMax == default && TurbulentVelocity == null &&
         AngularVelocity == default && AngularForce == 0 && SpinMin == default && SpinMax == default &&
         TiltForce == default && Attractions.Length == 0 && Turbulence.Length == 0 && Vortex == null;
@@ -120,7 +137,9 @@ internal sealed partial record WallpaperParticle(WallpaperPixels Pixels, int Cou
     internal WallpaperParticleAnimation Animation { get; init; }
     internal float SequenceMultiplier { get; init; } = 1;
     internal float TrailLength { get; init; }
+    internal float TrailMinLength { get; init; }
     internal float TrailMaxLength { get; init; }
+    internal bool HasTrail => TrailLength > 0 || TrailMinLength > 0;
     internal bool SpriteAndTrail { get; init; }
     internal bool TrailFirst { get; init; }
     internal int RendererCount => SpriteAndTrail ? 2 : 1;
@@ -139,7 +158,14 @@ internal sealed partial record WallpaperParticle(WallpaperPixels Pixels, int Cou
     internal Vector3 WindAxis { get; init; } = Vector3.UnitZ;
     internal ParticleTurbulence? TurbulentVelocity { get; init; }
     internal Vector2 AngularVelocity { get; init; }
+    internal ParticleMotion[] Motion { get; init; } = [];
+    internal WallpaperParticlePath? Path { get; init; }
+    internal ParticlePathMotion? PathMotion { get; init; }
+    internal ParticlePathForce[] PathForces { get; init; } = [];
     internal Vector3 Gravity { get; init; }
+    internal float GravitySpeedLimit { get; init; }
+    internal bool GravityWorldSpace { get; init; }
+    internal bool GravityOnlyWhenMoving { get; init; }
     internal float Drag { get; init; }
     internal float AngularForce { get; init; }
     internal float AngularDrag { get; init; }
@@ -152,5 +178,6 @@ internal sealed partial record WallpaperParticle(WallpaperPixels Pixels, int Cou
     internal ParticleCurve? SizeChange { get; init; }
     internal ParticleCurve? SecondSizeChange { get; init; }
     internal ParticleCurve? AlphaChange { get; init; }
+    internal ParticleBlend? FadeBlend { get; init; }
     internal ParticleColorCurve? ColorChange { get; init; }
 }

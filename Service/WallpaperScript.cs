@@ -42,7 +42,7 @@ internal readonly ref struct WallpaperScriptFrame(double seconds, double delta, 
     ReadOnlySpan<float> right = default, ReadOnlySpan<WallpaperUserProperty> changes = default, string? language = null,
     WallpaperScriptCapabilities? granted = null, object? inputEpoch = null, double projectionHeight = 0,
     WallpaperCameraTrack? cameraTrack = null, Vector2 cursorClip = default, WallpaperCameraFrame? view = null,
-    Vector2 fullscreenUv = default)
+    Vector2 fullscreenUv = default, Vector2 textCrop = default)
 {
     internal readonly double Seconds = seconds % (5 * 86400);
     internal readonly double PoseSeconds = seconds;
@@ -53,6 +53,7 @@ internal readonly ref struct WallpaperScriptFrame(double seconds, double delta, 
     internal readonly WallpaperCameraTrack? CameraTrack = cameraTrack;
     internal readonly Vector2 CursorClip = cursorClip;
     internal readonly Vector2 FullscreenUv = fullscreenUv;
+    internal readonly Vector2 TextCrop = textCrop;
     internal readonly WallpaperCameraFrame? View = view;
     internal readonly Vector2 Screen = screen;
     internal readonly Vector2 Cursor = cursor;

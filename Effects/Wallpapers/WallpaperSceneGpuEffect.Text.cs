@@ -22,8 +22,27 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     internal int TextEffectBudgetSkips { get; private set; }
     internal int GlyphUploads => _glyphCache?.Uploads ?? 0;
     internal bool GlyphFallback => _missingFaceGlyph || _glyphCache?.Fallback == true;
+    // Per-frame counts distinguish a packed fallback face from characters
+    // requiring the system atlas. GlyphFallback retains its lifetime meaning.
+    internal int GlyphSubstitutions { get; private set; }
+    internal int MissingGlyphs { get; private set; }
     private int _remainingGlyphs;
     private float _remainingTextArea;
+
+    private Vector2 TextCrop => _fit || _sceneCamera.IsPerspective ? default :
+        WallpaperTextAnchor.Crop(_width, _height, _size.Width, _size.Height);
+
+    // A composition stores children in its own coordinates. Undo the parent's
+    // basis so its final transform preserves the screen edge's direction.
+    private Vector2 LocalTextOffset(WallpaperCanvas canvas, Vector2 offset)
+    {
+        var pose = _layers[canvas.Parent].Layout!.Pose.Evaluate(_scripts, _seconds);
+        var world = pose.World;
+        var basis = new Matrix3x2(world.M11, -world.M12, -world.M21, world.M22, 0, 0);
+        if (!Matrix3x2.Invert(basis, out var inverse)) return default;
+        var local = Vector2.TransformNormal(offset, inverse);
+        return float.IsFinite(local.LengthSquared()) ? local : default;
+    }
 
     private sealed class GlyphCache(int imageSlot, int prefixHeight) : IDisposable
     {
@@ -239,7 +258,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 var cluster = element.Start < 0 ? ".".AsSpan() : text.Slice(element.Start, element.Length);
                 var face = flow.Font?.Lookup(cluster) ?? default;
                 bool packed = face.Advance > 0;
-                if ((!packed || face.Substitute) && flow.Font != null) _missingFaceGlyph = true;
+                if ((!packed || face.Substitute) && flow.Font != null)
+                {
+                    _missingFaceGlyph = true;
+                    if (packed) GlyphSubstitutions++;
+                    else MissingGlyphs++;
+                }
                 if (packed && face.Size == default || ch == '\u2800' && (!packed || face.Substitute)) continue;
                 bool wide = !packed && (ch > '~' || element.Length > 1);
                 float span = packed ? face.Size.X : wide ? 2 * cell.X : cell.X;

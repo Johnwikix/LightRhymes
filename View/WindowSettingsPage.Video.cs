@@ -26,9 +26,11 @@ public sealed partial class WindowSettingsPage
     {
         if (ViewModel is not { CanResetWallpaperProperties: true } vm) return;
         var selection = vm.PropertySelection;
-        if (await AskAsync("VideoResetPropertiesTitle", vm.VideoSourceLabel, true) &&
+        bool clearStorage = vm.ResetsScriptStorage;
+        string title = clearStorage ? "VideoResetStorageTitle" : "VideoResetPropertiesTitle";
+        if (await AskAsync(title, vm.VideoSourceLabel, true) &&
             ViewModel == vm && _owner.CanEditWindow(Target))
-            vm.ResetWallpaperProperties(selection);
+            await vm.ResetWallpaperPropertiesAsync(selection, clearStorage);
     });
 
     private async void ChooseVideo(object sender, RoutedEventArgs args) => await RunActionAsync(sender, async () =>

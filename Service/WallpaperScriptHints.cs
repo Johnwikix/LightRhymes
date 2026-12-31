@@ -9,7 +9,7 @@ namespace WinExSpectrumTest.Service;
 internal readonly record struct WallpaperScriptHints(string Code, WallpaperScriptCapabilities Inputs, bool Clock)
 {
     internal bool CursorEvents { get; init; }
-    internal const int MaximumLiteralGlyphs = 16;
+    internal const int MaximumLiteralGlyphs = 64;
     internal string? LiteralGlyphs { get; init; }
 
     internal static WallpaperScriptHints Read(string source)
@@ -29,7 +29,9 @@ internal readonly record struct WallpaperScriptHints(string Code, WallpaperScrip
         internal WallpaperScriptCapabilities Inputs;
         internal bool Clock, CursorEvents;
         internal StringBuilder? LiteralGlyphs;
+        private HashSet<Rune>? _literalScalars;
         private int _at, _export, _animate;
+        private Dictionary<string, string>? _memberNames;
         private bool _canStartPattern = true;
         private WallpaperScriptCapabilities _exported;
 
@@ -110,51 +112,52 @@ internal readonly record struct WallpaperScriptHints(string Code, WallpaperScrip
                 if (quote == '\u0060' && c == '$' && Peek == '{')
                 {
                     if (depth >= 24) { _at = text.Length; return; }
+                    CollectGlyphs(text.AsSpan(start, _at - start - 1));
                     _at++;
                     template = true;
                     Code.Append('(');
                     _canStartPattern = true;
                     Scan(depth + 1);
+                    start = _at;
                     Code.Append(')');
                     continue;
                 }
                 if (c != quote || group) continue;
                 if (!pattern && !template) Literal(text.AsSpan(start, _at - start - 1));
-                else Code.Append("''");
+                else
+                {
+                    if (template) CollectGlyphs(text.AsSpan(start, _at - start - 1));
+                    Code.Append("''");
+                }
                 return;
+            }
+        }
+
+        private void CollectGlyphs(ReadOnlySpan<char> value)
+        {
+            // Only use unescaped literal segments, including the fixed parts
+            // of templates. Expressions still belong to the interpreter.
+            if (value.Length is 0 or > 256 || _literalScalars?.Count >= MaximumLiteralGlyphs ||
+                value.Contains('\\') || !value.ContainsAnyInRange('\u0080', '\uffff')) return;
+            Span<char> buffer = stackalloc char[2];
+            foreach (Rune rune in value.EnumerateRunes())
+            {
+                if (rune.IsAscii || !(Rune.IsLetterOrDigit(rune) || Rune.IsPunctuation(rune) || Rune.IsSymbol(rune)) ||
+                    !(_literalScalars ??= []).Add(rune)) continue;
+                (LiteralGlyphs ??= new(MaximumLiteralGlyphs)).Append(buffer[..rune.EncodeToUtf16(buffer)]);
+                if (_literalScalars.Count >= MaximumLiteralGlyphs) break;
             }
         }
 
         private void Literal(ReadOnlySpan<char> value)
         {
-            // Short, unescaped literals are layout hints only. Never interpret
-            // escapes or interpolate text outside the isolated interpreter.
-            if (value.Length is > 0 and <= 32 && !value.ContainsAny('\\', '\r', '\n') &&
-                value.ContainsAnyInRange('\u0080', '\uffff'))
-            {
-                foreach (char c in value)
-                {
-                    if (LiteralGlyphs?.Length >= MaximumLiteralGlyphs) break;
-                    if (c > 127 && (char.IsLetterOrDigit(c) || char.IsPunctuation(c) || char.IsSymbol(c)))
-                        (LiteralGlyphs ??= new(MaximumLiteralGlyphs)).Append(c);
-                }
-            }
+            CollectGlyphs(value);
             // Keep literal target names and resource declarations, without
             // interpreting arbitrary strings as property access or callbacks.
-            if (After("input[") || After("engine[") || After("thisScene[") || After("thisLayer["))
+            if (IsMemberName(value))
             {
-                int end = _at;
-                while (end < text.Length && char.IsWhiteSpace(text[end])) end++;
-                if (end < text.Length && text[end] == ']' && value is "cursorLeftDown" or
-                    "cursorWorldPosition" or "cursorScreenPosition" or "registerAudioBuffers" or "timeOfDay" or
-                    "getLayer" or "getSprite" or "getLayerByID" or "getChildren" or "getEffect" or "getMaterial" or
-                    "getTextureAnimation" or "getAnimation" or "animate")
-                {
-                    _at = end + 1;
-                    Code[Code.Length - 1] = '.';
-                    Identifier(value);
-                    return;
-                }
+                if (Member(value)) return;
+                RememberMember(value);
             }
             if (_export == 3) _exported = Callback(value);
             if (After(".on(") && value is "click")
@@ -175,12 +178,57 @@ internal readonly record struct WallpaperScriptHints(string Code, WallpaperScrip
             Code.Append('\'');
         }
 
+        private static bool IsMemberName(ReadOnlySpan<char> value)
+        {
+            if (value.Length is 0 or > 128 || !char.IsAsciiLetter(value[0]) && value[0] is not ('_' or '$'))
+                return false;
+            foreach (char c in value)
+                if (!Word(c)) return false;
+            return true;
+        }
+
+        // Normalize only reservation hints. Leave the original source, scopes
+        // and computed property semantics entirely to the isolated interpreter.
+        private bool Member(ReadOnlySpan<char> key)
+        {
+            int n = Code.Length;
+            if (n < 2 || Code[n - 1] != '[' ||
+                !Word(Code[n - 2]) && Code[n - 2] is not (')' or ']' or '.')) return false;
+            int end = _at;
+            while (end < text.Length && char.IsWhiteSpace(text[end])) end++;
+            if (end == text.Length || text[end] != ']') return false;
+            _at = end + 1;
+            if (Code[n - 2] == '.') Code.Length--;
+            else Code[n - 1] = '.';
+            Identifier(key);
+            return true;
+        }
+
+        private void RememberMember(ReadOnlySpan<char> key)
+        {
+            int stop = Code.Length - 1;
+            if (stop < 7 || Code[stop] != '=' || _memberNames?.Count >= 32) return;
+            int start = stop;
+            while (start > 0 && stop - start < 64 && Word(Code[start - 1])) start--;
+            if (start == stop || start < 6 || Code.ToString(start - 6, 6) != "const ") return;
+            int end = _at;
+            while (end < text.Length && char.IsWhiteSpace(text[end])) end++;
+            if (end < text.Length && text[end] is not (';' or ',' or '}')) return;
+            string variable = Code.ToString(start, stop - start);
+            // A shadowed name cannot be tied to a single member statically.
+            _memberNames ??= new(StringComparer.Ordinal);
+            if (!_memberNames.TryAdd(variable, key.ToString())) _memberNames[variable] = "";
+        }
+
         private bool AfterLiteralTarget() =>
             After("getLayer('") || After("getSprite('") || After("getLayerByID('") || After("getEffect('") || After("setMaterialProperty('") ||
             After("getAnimation('") || After("__workshopId='");
 
         private void Identifier(ReadOnlySpan<char> word)
         {
+            if (_memberNames != null && word.Length <= 64 && Code.Length > 0 && Code[Code.Length - 1] == '[' &&
+                _memberNames.TryGetValue(word.ToString(), out string? member) && member.Length != 0 && Member(member))
+                return;
             if (word is "animate" && After("engine.")) _animate = Code.Length;
             if (word is "Date" || word is "timeOfDay" && After("engine.")) Clock = true;
             if (word is "registerAudioBuffers" && After("engine.")) Inputs |= WallpaperScriptCapabilities.Audio;

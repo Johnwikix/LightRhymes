@@ -52,8 +52,10 @@ internal sealed partial class WallpaperSceneGpuHost(WallpaperScene scene, Wallpa
         private readonly long _luid;
         private readonly IDXGIAdapter3 _adapter;
         private bool _released;
+        internal WallpaperSceneCapacity Capacity { get; }
 
-        private Lease(long luid, IDXGIAdapter3 adapter) => (_luid, _adapter) = (luid, adapter);
+        private Lease(long luid, IDXGIAdapter3 adapter, WallpaperSceneCapacity capacity) =>
+            (_luid, _adapter, Capacity) = (luid, adapter, capacity);
 
         internal static Lease? Acquire(ID3D12Device device)
         {
@@ -74,7 +76,12 @@ internal sealed partial class WallpaperSceneGpuHost(WallpaperScene scene, Wallpa
                 // Lane count is a parallelism check, not a frame-time estimate.
                 var options = device.CheckFeatureSupport<FeatureDataD3D12Options1>(Vortice.Direct3D12.Feature.Options1);
                 if (!options.WaveOps || options.TotalLaneCount < 8192) return null;
-                var lease = new Lease(luid, adapter);
+                // Keep the same single-owner, shader and memory checks for
+                // either tier. Only the last replay gets extra program slots.
+                var capacity = desc.DedicatedVideoMemory >= 12UL << 30 &&
+                    adapter.QueryVideoMemoryInfo(0, MemorySegmentGroup.Local).Budget >= 8UL << 30
+                    ? WallpaperSceneCapacity.Detailed : WallpaperSceneCapacity.Standard;
+                var lease = new Lease(luid, adapter, capacity);
                 if (!lease.HasHeadroom()) return null;
                 accepted = true;
                 return lease;
@@ -166,7 +173,7 @@ internal sealed partial class WallpaperSceneGpuHost(WallpaperScene scene, Wallpa
     private bool TryExpand(in GpuEffectServices services, WallpaperScene original, Lease lease)
     {
         var candidate = WallpaperBitmapDecoder.LoadCandidateAsync(projectPath, cancellation, true,
-            original.PropertyPlan?.Source, expanded: true).GetAwaiter().GetResult();
+            original.PropertyPlan?.Source, capacity: lease.Capacity).GetAwaiter().GetResult();
         if (!candidate.Expanded || !candidate.VerifyTargetPlan() || !Preserves(original, candidate) ||
             !WallpaperBitmapDecoder.CompatiblePlan(original, candidate, cancellation) || !lease.HasHeadroom())
             return false;
@@ -189,7 +196,7 @@ internal sealed partial class WallpaperSceneGpuHost(WallpaperScene scene, Wallpa
 
     private static bool Preserves(WallpaperScene source, WallpaperScene candidate)
     {
-        if (candidate.Layers.Length <= source.Layers.Length || !candidate.SupportsExpandedPlan ||
+        if (candidate.Layers.Length < source.Layers.Length || !candidate.SupportsExpandedPlan ||
             source.LocalCapabilities != candidate.LocalCapabilities ||
             candidate.NeedsMaterialAudio != source.NeedsMaterialAudio ||
             candidate.PropertyPlan?.UsesSchemeColor != source.PropertyPlan?.UsesSchemeColor ||
@@ -222,22 +229,29 @@ internal sealed partial class WallpaperSceneGpuHost(WallpaperScene scene, Wallpa
                 !a.Clips.AsSpan().SequenceEqual(b.Clips)) return false;
         }
         int retained = 0;
+        bool improved = false;
         foreach (var layer in candidate.Layers)
         {
-            if (layer.ExpandedLayer) continue;
+            if (layer.ExpandedLayer)
+            {
+                improved = true;
+                continue;
+            }
             if (retained >= source.Layers.Length) return false;
             var prior = source.Layers[retained++];
+            var preserved = layer.BasePasses ?? layer.Passes;
+            improved |= preserved.Length < layer.Passes.Length;
             if (prior.SourceIndex != layer.SourceIndex || prior.SourceId != layer.SourceId ||
                 prior.Source != layer.Source || prior.Particle?.Count != layer.Particle?.Count ||
                 prior.Text?.RasterSize != layer.Text?.RasterSize ||
                 (prior.Pixels.Video == null) != (layer.Pixels.Video == null) ||
                 (prior.Pixels.Video?.Controller == null) != (layer.Pixels.Video?.Controller == null) ||
-                prior.Passes.Length != layer.Passes.Length || prior.Scripts.Length != layer.Scripts.Length)
+                prior.Passes.Length != preserved.Length || prior.Scripts.Length != layer.Scripts.Length)
                 return false;
             for (int i = 0; i < prior.Passes.Length; i++)
             {
                 var a = prior.Passes[i];
-                var b = layer.Passes[i];
+                var b = preserved[i];
                 if (a.GetType() != b.GetType() || a.Graph is not { } before || b.Graph is not { } after ||
                     before.Steps.Length != after.Steps.Length) return false;
                 for (int j = 0; j < before.Steps.Length; j++)
@@ -245,10 +259,10 @@ internal sealed partial class WallpaperSceneGpuHost(WallpaperScene scene, Wallpa
                         before.Steps[j].OperationIndex != after.Steps[j].OperationIndex) return false;
             }
         }
-        return retained == source.Layers.Length;
+        return improved && retained == source.Layers.Length;
     }
 
-    private readonly record struct Binding(int? Owner, WallpaperField Field, int Cost, bool Source,
+    private readonly record struct Binding(int? Owner, WallpaperField Field, int Cost, bool Source, int MaterialScript,
         bool HostOnly, bool Local, bool Audio, bool Cursor, bool Media, bool Thumbnail, bool Button);
 
     private static bool PreservesBindings(WallpaperScene source, WallpaperScene candidate)
@@ -266,10 +280,10 @@ internal sealed partial class WallpaperSceneGpuHost(WallpaperScene scene, Wallpa
             var key = Key(script);
             if (counts.GetValueOrDefault(key) <= 0)
             {
-                // A passive material control on a missing layer used to be
-                // host-only. Its local binding now drives the admitted pass.
+                // Match an active material script only at its original
+                // declaration. Keep the same input capabilities and program.
                 if (key is not { Owner: int id, Field: WallpaperField.Material, HostOnly: true,
-                    Local: false, Source: false, Cost: 0 } ||
+                    Local: false, Cost: 0 } || key.Source && key.MaterialScript == 0 ||
                     !Array.Exists(candidate.Layers, layer => layer.ExpandedLayer && layer.SourceId == id))
                     return false;
                 key = key with { HostOnly = false, Local = true };
@@ -279,7 +293,8 @@ internal sealed partial class WallpaperSceneGpuHost(WallpaperScene scene, Wallpa
         }
         return true;
 
-        static Binding Key(WallpaperScript s) => new(s.OwnerId, s.Field, s.Cost, s.HasSource, s.HostOnly,
+        static Binding Key(WallpaperScript s) => new(s.OwnerId, s.Field, s.Cost, s.HasSource,
+            s.MaterialScriptOrdinal, s.HostOnly,
             s.HasLocalPlan, s.Audio, s.Cursor, s.ReceivesMedia, s.ReceivesThumbnail, s.ReceivesButton);
     }
 
@@ -296,6 +311,7 @@ internal sealed partial class WallpaperSceneGpuHost(WallpaperScene scene, Wallpa
             try { enabled = _lease.HasHeadroom(); }
             catch (SharpGen.Runtime.SharpGenException error) { AppLog.Caught(error, "Scene memory budget unavailable."); }
         }
+        Effect.ReadCapacity = _lease?.Capacity ?? WallpaperSceneCapacity.Standard;
         Effect.ExpandedBudget = enabled;
         Effect.Resize(size);
     }

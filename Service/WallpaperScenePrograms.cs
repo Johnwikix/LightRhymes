@@ -9,7 +9,9 @@ internal sealed partial record WallpaperScene
 {
     private sealed partial class Loader
     {
-        private enum ShaderCompatibility { Installed, Variant, Incompatible }
+        // An editor-only change is still eligible for the authored dialect.
+        // It does not make a native fallback an unverified material contract.
+        private enum ShaderCompatibility { Installed, EditorVariant, Variant, Incompatible }
         private readonly Dictionary<(string Scope, string Shader), ShaderCompatibility> _shaderProfiles = [];
         private readonly Dictionary<(string Scope, string Shader, bool Mask), string?> _aliases = [];
         private static readonly string[] Stages = [".vert", ".frag"];
@@ -84,9 +86,12 @@ internal sealed partial record WallpaperScene
                 if (data == null || !Contract(data, step.Scope, suffix == ".frag"))
                     return ShaderCompatibility.Incompatible;
                 byte[]? reference = assets.ReadBuiltinShader("shaders/" + referenceName + suffix, scope);
-                if (reference == null || !SameSource(data, reference) &&
+                bool labelChanged = false;
+                if (reference == null || !SameSource(data, reference, out labelChanged) &&
                     !(mask && suffix == ".frag" && SameMaskedSource(data, reference)))
                     result = ShaderCompatibility.Variant;
+                else if (labelChanged && result == ShaderCompatibility.Installed)
+                    result = ShaderCompatibility.EditorVariant;
             }
             return result;
         }
@@ -169,10 +174,11 @@ internal sealed partial record WallpaperScene
             }
         }
 
-        // Only trailing JSON annotations may vary in key order and whitespace.
-        // Never discard source lines, directives or other comments.
-        private static bool SameSource(ReadOnlySpan<byte> data, ReadOnlySpan<byte> reference)
+        // Never discard source lines, directives or comments. Only a numeric
+        // uniform with an unchanged, explicit binding can vary its editor label.
+        private static bool SameSource(ReadOnlySpan<byte> data, ReadOnlySpan<byte> reference, out bool labelChanged)
         {
+            labelChanged = false;
             if (data.SequenceEqual(reference)) return true;
             int annotations = 0;
             while (!data.IsEmpty && !reference.IsEmpty)
@@ -185,13 +191,41 @@ internal sealed partial record WallpaperScene
                     ++annotations > 64 || a.Length > 4096 || b.Length > 4096) return false;
                 try
                 {
-                    var options = new JsonDocumentOptions { MaxDepth = 8 };
-                    if (!JsonElement.DeepEquals(JsonElement.Parse(a[(marker + 3)..], options),
-                        JsonElement.Parse(b[(marker + 3)..], options))) return false;
+                    var options = new JsonDocumentOptions { MaxDepth = 8, AllowDuplicateProperties = false };
+                    var first = JsonElement.Parse(a[(marker + 3)..], options);
+                    var second = JsonElement.Parse(b[(marker + 3)..], options);
+                    if (JsonElement.DeepEquals(first, second)) continue;
+                    if (!OnlyLabelChanged(a[..marker], first, second)) return false;
+                    labelChanged = true;
                 }
                 catch (JsonException) { return false; }
+                // JsonElement can defer UTF-8 / surrogate validation until a
+                // string is inspected. An invalid label cannot establish parity.
+                catch (InvalidOperationException) { return false; }
             }
             return data.IsEmpty && reference.IsEmpty;
+        }
+
+        private static bool OnlyLabelChanged(ReadOnlySpan<byte> declaration, JsonElement a, JsonElement b)
+        {
+            if (!declaration.StartsWith("uniform "u8) || !declaration.EndsWith("; "u8) ||
+                a.ValueKind != JsonValueKind.Object || b.ValueKind != JsonValueKind.Object ||
+                a.GetPropertyCount() != b.GetPropertyCount() ||
+                !a.TryGetProperty("material", out var material) || material.ValueKind != JsonValueKind.String ||
+                string.IsNullOrWhiteSpace(material.GetString()) ||
+                !a.TryGetProperty("label", out var label) || label.ValueKind != JsonValueKind.String ||
+                string.IsNullOrWhiteSpace(label.GetString()) ||
+                !b.TryGetProperty("label", out label) || label.ValueKind != JsonValueKind.String ||
+                string.IsNullOrWhiteSpace(label.GetString())) return false;
+            var fields = Encoding.ASCII.GetString(declaration[..^2]).Split(' ');
+            if (fields is not ["uniform", "float" or "vec2" or "vec3" or "vec4", var name] ||
+                name.Length == 0 || char.IsAsciiDigit(name[0])) return false;
+            foreach (char ch in name)
+                if (!char.IsAsciiLetterOrDigit(ch) && ch != '_') return false;
+            foreach (var field in a.EnumerateObject())
+                if (!field.NameEquals("label") && (!b.TryGetProperty(field.Name, out var value) ||
+                    !JsonElement.DeepEquals(field.Value, value))) return false;
+            return true;
         }
 
         private static ReadOnlySpan<byte> Line(ref ReadOnlySpan<byte> data)

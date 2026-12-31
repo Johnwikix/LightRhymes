@@ -1017,4 +1017,5 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoProperties.Description" xml:space="preserve"><value>Les modifications sont enregistrées pour cette fenêtre et ce projet. Certains réglages rechargent la scène.</value></data>
   <data name="VideoResetProperties.Content" xml:space="preserve"><value>Réinitialiser</value></data>
   <data name="VideoResetPropertiesTitle" xml:space="preserve"><value>Rétablir les propriétés par défaut de cette scène dans cette fenêtre ?</value></data>
+  <data name="VideoResetStorageTitle" xml:space="preserve"><value>Rétablir les valeurs par défaut dans cette fenêtre et effacer les données de script de la scène pour cette fenêtre ainsi que celles partagées entre toutes les fenêtres ?</value></data>
 </root>

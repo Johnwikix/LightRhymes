@@ -15,19 +15,22 @@ internal sealed partial class WallpaperDialectReader
     internal int BlendMode => _blendMode;
 
     internal WallpaperDialect Alternate(string option, int value, byte[] vertex, byte[] fragment, WallpaperPixels? layer,
-        WallpaperPixels? existingMap = null)
+        WallpaperPixels? existingMap = null, int mapSlot = 1)
     {
         var reader = new WallpaperDialectReader(_textures, _inputMask,
             name => _headers.Contains("\"" + name + "\""), _constant, default, default)
         {
             IsScriptTarget = IsScriptTarget,
+            MediaInputs = MediaInputs,
             AllowCompactBlend = AllowCompactBlend
         };
         foreach (var pair in _options) reader._options.Add(pair.Key, pair.Value);
         reader._options[option] = value;
         // Only the expression is compared. The alternate's texture table
         // is discarded, and Merge requires every texture read to be shared.
-        return reader.Parse(vertex, fragment, _ => existingMap ?? throw new InvalidDataException(), layer);
+        var key = _textures[mapSlot] ?? _defaultsBySlot[mapSlot];
+        return reader.Parse(vertex, fragment, path => path == key && existingMap != null
+            ? existingMap : throw new InvalidDataException(), layer);
     }
 }
 
@@ -96,7 +99,7 @@ internal sealed partial record WallpaperScene
             byte[] vertex, byte[] fragment, WallpaperDialect shader)
         {
             if (shader.Bands != null || Array.Exists(shader.Instructions,
-                static instruction => instruction.Op == Op.KernelOffset)) return shader;
+                static instruction => instruction.Op is Op.KernelOffset or Op.TableOffset)) return shader;
             // Different authored packs may apply a saturated or unclamped
             // addition to exactly the same time-dependent image and masks.
             // Only try this when the scene can exceed the copy budget.
@@ -120,8 +123,11 @@ internal sealed partial record WallpaperScene
                 int enabled = additive ? (reader.BlendMode == 31 ? 1 : 0) : new EffectInputs(step).Combo(name);
                 if (enabled is not (0 or 1)) return shader;
                 int other = additive ? (enabled == 1 ? 9 : 31) : 1 - enabled;
+                bool overlayMap = reader.MediaInputs?[1] != null && shader.TextureMask == 7 &&
+                    shader.Textures[2] != null;
+                int slot = overlayMap ? 2 : 1;
                 var alternate = reader.Alternate(name, other, vertex, fragment, step.LayerTexture,
-                    additive ? shader.Textures[1] : null);
+                    additive || overlayMap ? shader.Textures[slot] : null, slot);
                 var pair = enabled == 1 ? Merge(alternate, shader) : Merge(shader, alternate);
                 if (pair == null) return shader;
                 if (additive) pair = pair with { Additive = true };

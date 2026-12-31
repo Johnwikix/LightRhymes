@@ -5,7 +5,7 @@ namespace WinExSpectrumTest.Service;
 
 internal sealed partial class WallpaperDialectReader
 {
-    private sealed record Macro(string? Parameter, List<Token> Body);
+    private sealed record Macro(string? Parameter, List<Token> Body, bool OffsetList = false);
     private readonly Dictionary<string, Macro> _macros = new(StringComparer.Ordinal);
     private int _expansionFuel;
 
@@ -59,8 +59,19 @@ internal sealed partial class WallpaperDialectReader
         Require(SwitchName(name) && !_defines.ContainsKey(name) && !_options.ContainsKey(name) &&
             !_defaults.ContainsKey(name) && !_macros.ContainsKey(name), "ambiguous expression definition");
         List<Token> body = [];
-        Tokenize(directive[split..], line, body, 64);
+        bool vectors = parameter == null && !_mesh && !_vertex &&
+            directive.AsSpan(split).TrimStart().StartsWith("vec2", StringComparison.Ordinal);
+        Tokenize(directive[split..], line, body, vectors ? 9 * MaxDeclaredOffsets : 64);
         Require(body.Count > 0, "empty definition");
+        // Inactive quality variants may declare larger lists. Admit only
+        // literal coordinate pairs here, never a general comma expression.
+        // The active declaration pays the ordinary token and loop budgets.
+        if (vectors && IsOffsetList(body))
+        {
+            _macros.Add(name, new(null, body, OffsetList: true));
+            return;
+        }
+        Require(body.Count <= 64, "expression definition size");
         Span<char> closing = stackalloc char[64];
         int level = 0;
         foreach (var token in body)
@@ -96,6 +107,9 @@ internal sealed partial class WallpaperDialectReader
                 continue;
             }
             int begin = 0, length = 0;
+            if (macro.OffsetList)
+                Require(_tokens.Count >= 2 && _tokens[^2].Text == "=" && _tokens[^1].Text == "{",
+                    "offset list requires an initializer");
             if (macro.Parameter != null)
             {
                 Require(++i < row.Count && row[i].Text == "(", "macro invocation");

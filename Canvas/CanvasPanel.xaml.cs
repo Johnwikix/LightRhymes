@@ -273,7 +273,10 @@ public sealed partial class CanvasPanel : UserControl
         ShowHostStatus("VideoSceneLoading", loading: true);
         try
         {
-            var properties = new WallpaperPropertySource(App.UiLanguage, initial);
+            var properties = new WallpaperPropertySource(App.UiLanguage, initial)
+            {
+                Storage = new(UserDataPaths.SettingsDirectory, path, _settings.WindowId)
+            };
             var scene = await WallpaperBitmapDecoder.LoadAsync(path, lifetime.Token, properties: properties);
             if (lifetime.IsCancellationRequested || _settings.VideoPath != path) return false;
             _sceneProperties = properties;
@@ -296,7 +299,8 @@ public sealed partial class CanvasPanel : UserControl
             _activeGpuEffect = EffectRegistry.BindWallpaperScene(scene, path, lifetime.Token,
                 new WallpaperPointerSource(_hwnd, lifetime.Token).Sample, BindSceneInputs(scene));
             _settings.VideoResult = new VideoLoadResult(path, Limited: limited,
-                UsesSchemeColor: scene.PropertyPlan?.UsesSchemeColor == true, HasSceneSound: scene.Sounds.Length > 0);
+                UsesSchemeColor: scene.PropertyPlan?.UsesSchemeColor == true, HasSceneSound: scene.Sounds.Length > 0,
+                HasScriptStorage: scene.Scripts is [{ Storage: not null }, ..]);
             return true;
         }
         catch (Exception error)

@@ -138,24 +138,19 @@ internal sealed partial record WallpaperScene
     private sealed partial class Loader
     {
         private bool _retryingExpanded;
+        private int _budgetLayer = -1;
 
-        private bool CanRetryExpanded(WallpaperObjectIr node, int diagnosticStart)
+        private bool CanRetryExpanded(WallpaperObjectIr node)
         {
             if (node.Model is not { Texture: null, TextureBinding: null, ImageProgram: null,
                     Graph: not null, ImageDepth.Enabled: false, Lighting: false } ||
                 node.Effects.Length is 0 or > 12 || node.Mesh != null || _videoSize != null ||
                 !Empty(Field(node.Instance, "particle")) || !Empty(Field(node.Instance, "text")) ||
                 IsGroup(node) || GroupAncestor(node) != null ||
-                node.Id is int id && (_exportRequests.Contains(id) || _parentIds.Contains(id) ||
+                node.Id is int id && (_exportRequests.Contains(id) ||
+                    _parentIds.Contains(id) && !IndependentFullscreen(node, id) ||
                     !ReferenceEquals(_objects.GetValueOrDefault(id), node))) return false;
-            bool budget = false;
-            for (int i = diagnosticStart; i < _diagnostics.Count; i++)
-            {
-                var issue = _diagnostics[i];
-                if (issue.LayerIndex == node.Index && issue.EffectIndex >= 0 &&
-                    issue.Limitation == WallpaperSceneLimitations.Budget) budget = true;
-            }
-            if (!budget) return false;
+            if (_budgetLayer != node.Index) return false;
             foreach (var effect in node.Effects)
             {
                 if (!Switchable(effect) && Value(Field(effect.Instance, "visible")).ValueKind == JsonValueKind.False)
@@ -186,9 +181,45 @@ internal sealed partial record WallpaperScene
                 if (count >= layer.Passes.Length || toggle && layer.Passes[count].Visibility == null) return false;
                 count++;
             }
-            if (count != layer.Passes.Length || !FitsWithCandidate(layers, null, packing: true) ||
+            if (count != layer.Passes.Length || !FitsExpandedReads(layers) ||
+                !FitsWithCandidate(layers, null, packing: true) ||
                 _targets.Pack() is not { } packed) return false;
             slots = packed;
+            return true;
+        }
+
+        // The local part is independent of the viewport. Refuse a prefix
+        // that can never run, even when its final quad covers just one pixel.
+        private bool FitsExpandedReads(List<WallpaperLayer> layers)
+        {
+            long total = capacity!.ExtraReads;
+            long variable = capacity.VariableReads;
+            foreach (var layer in layers)
+            {
+                if (!layer.OptionalStack) continue;
+                int width = layer.EffectWidth;
+                int height = layer.EffectHeight;
+                if (layer.MaterializeSource) total -= (long)width * height;
+                for (int p = 0; p < layer.Passes.Length; p++)
+                {
+                    var pass = layer.Passes[p];
+                    if (pass.Graph is not { History: null, Feedback.Length: 0, CommitCount: 0 } graph ||
+                        pass.Patch != null || pass is WallpaperSequence { ProjectedReads: not null }) return false;
+                    for (int i = 0; i < graph.Steps.Length; i++)
+                    {
+                        var step = graph.Steps[i];
+                        var op = pass is WallpaperSequence sequence ? sequence.Operators[i] : pass;
+                        int reads = WallpaperSceneCapacity.Reads(op, step);
+                        if (reads < 0) return false;
+                        if (p == layer.Passes.Length - 1 && i == graph.Steps.Length - 1) continue;
+                        if (!graph.Resources[step.Output].TryResolve(width, height, out var spec)) return false;
+                        long cost = (long)spec.Width * spec.Height * reads;
+                        total -= cost;
+                        if (op is WallpaperDialect) variable -= cost;
+                    }
+                }
+                if (total < 0 || variable < 0) return false;
+            }
             return true;
         }
 

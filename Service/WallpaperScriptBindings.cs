@@ -16,6 +16,8 @@ internal sealed partial class WallpaperScript
     internal bool HostOnly { get; set; }
     internal bool ExternalLayerTrack { get; set; }
     internal bool HasSource { get; set; }
+    internal int MaterialScriptOrdinal { get; set; }
+    internal WallpaperScriptStorage.Location? Storage { get; set; }
     internal bool ReceivesMedia { get; private set; }
     internal bool ReceivesThumbnail { get; private set; }
     internal bool ReceivesButton { get; private set; }
@@ -146,6 +148,7 @@ internal sealed partial record WallpaperScene
         }
 
         private enum ScriptScope { Root, Layers, Layer, LayerProperty, Nested }
+        private readonly Dictionary<JsonElement, int> _scriptOrdinals = [];
 
         private int CountScripts(JsonElement obj, JsonElement owner = default, ScriptScope scope = ScriptScope.Root)
         {
@@ -157,6 +160,11 @@ internal sealed partial record WallpaperScene
                     {
                         count++;
                         _sceneHasScripts = true;
+                        // A second placement can promote a host-only controller
+                        // into a shader binding. Identify the declaration even
+                        // when two parameters share both script text and owner.
+                        if (_scriptOrdinals.Count < WallpaperScriptSession.MaximumBindings)
+                            _scriptOrdinals.TryAdd(obj, _scriptOrdinals.Count + 1);
                         InspectWrites(owner, Hints(property.Value.GetString()!).Code, scope == ScriptScope.LayerProperty);
                     }
                     else
@@ -232,6 +240,8 @@ internal sealed partial record WallpaperScene
             if (startPaused && tracks != null) script.InitializePaused(tracks);
             _declarations[script] = new(_scriptOwner, effect, property, name ?? FieldName(field), tracks, startPaused);
             script.HasSource = source.Length != 0;
+            if (script.HasSource && field == WallpaperField.Material)
+                script.MaterialScriptOrdinal = _scriptOrdinals.GetValueOrDefault(property);
             // A script can enumerate the initial property object or look up a
             // computed key. A dynamic consumer does not imply a static reload.
             if (script.HasSource && properties.Plan is { ScriptReadsSchemeColor: false } plan &&
@@ -284,8 +294,39 @@ internal sealed partial record WallpaperScene
                     Add(Field(item, "scale"), WallpaperField.Scale);
                     Add(Field(item, "angles"), WallpaperField.Angles);
                 }
+                if (_sceneHasScripts)
+                {
+                    BindFlag("solid", Value(Field(item, "solid")).ValueKind != JsonValueKind.False);
+                    bool blocks = Enabled(item, "disablepropagation");
+                    BindFlag("disablepropagation", blocks);
+                    if (blocks || _mayChangePropagation || !Empty(Field(Field(item, "disablepropagation"), "script")))
+                    {
+                        // Even a layer without an event listener can absorb hits.
+                        // Reuse a projected binding, including on transparent controls.
+                        var target = bindings?.Find(static b => b.CursorEvents) ?? bindings?.Find(static b =>
+                            b.HasSource || b.Field is WallpaperField.Visible or WallpaperField.Origin or
+                                WallpaperField.Scale or WallpaperField.Angles);
+                        if (target == null)
+                        {
+                            var visible = Field(item, "visible");
+                            target = Bind(visible, WallpaperField.Visible, supplied: InitialField(item, visible, WallpaperField.Visible));
+                            if (target != null) (bindings ??= []).Add(target);
+                        }
+                        if (target != null) target.CursorEvents = true;
+                    }
+                }
             }
             return bindings == null ? [] : [.. bindings];
+
+            void BindFlag(string key, bool initial)
+            {
+                var property = Field(item, key);
+                if (Field(property, "script").ValueKind != JsonValueKind.String) return;
+                if (Bind(property, WallpaperField.Material, name: key, supplied: new(initial ? 1 : 0)) is not { } flag)
+                    return;
+                _declarations[flag] = _declarations[flag] with { Boolean = true };
+                (bindings ??= []).Add(flag);
+            }
         }
 
         private WallpaperScript? BindClip(JsonElement clip, int index, List<WallpaperScript> bindings, bool hostOnly)
@@ -371,7 +412,7 @@ internal sealed partial record WallpaperScene
                 if (layer.SourceId is int sourceId && _namedLayers.ById(sourceId) is { ValueKind: JsonValueKind.Object } item)
                     regions.TryAdd(item, region);
                 foreach (var binding in layer.Scripts)
-                    if (binding.Hover || binding.Cursor || binding.ClickTarget) binding.HitRegion = region;
+                    if (binding.Hover || binding.Cursor || binding.CursorEvents) binding.HitRegion = region;
             }
             // Hover is a prerequisite for linking the local fallback. Resolve
             // it before linking, then include any additional controller modules.
@@ -382,7 +423,7 @@ internal sealed partial record WallpaperScene
 
             void AttachRegion(WallpaperScript binding)
             {
-                if (binding.HitRegion == null && (binding.Hover || binding.Cursor || binding.ClickTarget) &&
+                if (binding.HitRegion == null && (binding.Hover || binding.Cursor || binding.CursorEvents) &&
                     _declarations.TryGetValue(binding, out var declaration) &&
                     regions.TryGetValue(declaration.Owner, out var region))
                     binding.HitRegion = region;

@@ -193,13 +193,14 @@ internal sealed partial record WallpaperScene
                     if (prepared[step.Output - 1] == null && compatibility == ShaderCompatibility.Incompatible)
                         return null;
                 }
-                else if (native && compatibility == ShaderCompatibility.Variant && step.DeclaredShader == null &&
+                else if (native && compatibility is ShaderCompatibility.Variant or ShaderCompatibility.EditorVariant &&
+                    step.DeclaredShader == null &&
                     graph.History == null && graph.Feedback.Length == 0 && step.Shader != "effects/opacity")
                     upgrade = true;
                 else if (!nativeOnly && !animated && (!native || compatibility != ShaderCompatibility.Installed) && step.DeclaredShader == null)
                 {
                     prepared[step.Output - 1] = TryDialect(effect, step);
-                    if (native && compatibility == ShaderCompatibility.Variant &&
+                    if (native && compatibility is ShaderCompatibility.Variant or ShaderCompatibility.EditorVariant &&
                         prepared[step.Output - 1] is WallpaperDialect parsed)
                         prepared[step.Output - 1] = parsed with { NativeFallback = ReadSingle(effect, step) };
                     if (prepared[step.Output - 1] == null && compatibility == ShaderCompatibility.Incompatible)

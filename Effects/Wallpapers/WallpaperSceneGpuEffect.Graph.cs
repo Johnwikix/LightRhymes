@@ -155,7 +155,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     private FilterBudget _viewportFilters;
     private long _spareLocalReads;
     internal bool ExpandedBudget { get; set; }
-    private bool _allowNativeUpgrades;
+    internal WallpaperSceneCapacity ReadCapacity { get; set; } = WallpaperSceneCapacity.Standard;
+    private (long Total, long Variable) _upgradeLimit;
 
     private long _projectionLimit;
     private int _textReads;
@@ -174,18 +175,41 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         if (_spareLocalReads < 0 || NativeSubstitutions != 0 || UnavailableLayers != 0 || NativePlanSelected)
             _spareLocalReads = 0;
         _textReads = 0;
-        _allowNativeUpgrades = true;
         foreach (ref readonly var layer in _layers.AsSpan())
         {
-            if (layer.Filter is { } f && (f.ExpandedReads != null || f.LateCapture ||
-                f.Fallback.Length == 0 && f.Samples > 8))
-                _allowNativeUpgrades = false;
             if (layer.Lighting != null) _spareLocalReads = 0;
             if (layer.Text != null && layer.Filter != null) _textReads += layer.Filter.Samples;
         }
     }
 
     private void SelectTerminalFilters(int width, int height)
+    {
+        ReserveTerminals(width, height);
+        // A later layer may depend on a viewport-sized capture. Protect its
+        // complete cost against earlier optional improvements, even when a
+        // script reorders the layers or reveals it on the next frame.
+        long total = ReadCapacity.ExtraReads, variable = ReadCapacity.VariableReads;
+        foreach (ref readonly var layer in _layers.AsSpan())
+        {
+            if (layer.Filter is not { } filter) continue;
+            if (filter.ExpandedReads is { } cost)
+            {
+                long terminal = (long)width * height * filter.Samples;
+                total -= cost.Local + terminal;
+                variable -= cost.Variable + (cost.NativeTerminal ? 0 : terminal);
+            }
+            else if (filter is { OverBudget: true, Fallback.Length: 0 } &&
+                (filter.LateCapture || filter.Samples > 8))
+            {
+                long reads = filter.CapturePrefixReads + filter.ProjectedArea * filter.Samples;
+                total -= reads;
+                if (!filter.FixedGaussian) variable -= reads;
+            }
+        }
+        _upgradeLimit = (total, variable);
+    }
+
+    private void ReserveTerminals(int width, int height)
     {
         _measureProjection = false;
         long used = 0;
@@ -509,14 +533,20 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     // actual kernel bound on every local surface, including native blur taps
     // and the initial capture. Terminal coverage is charged at draw time.
     private readonly record struct ExtraCost(long Local, long Variable, bool NativeTerminal);
+    private sealed record ImageOption(Pass[] Draws, ExtraCost Cost, int Samples);
 
-    private static ExtraCost ExpandedReads(WallpaperLayer layer, Pass[] draws)
+    private ExtraCost ExpandedReads(WallpaperLayer layer, Pass[] draws)
     {
-        if (!layer.MaterializeSource || draws.Length < 2 || draws[0].Output is not { } capture)
-            throw new InvalidDataException("Missing optional layer source.");
-        long total = (long)capture.Spec.Width * capture.Spec.Height;
+        long total = 0;
         long variable = 0;
-        int index = 1;
+        int index = 0;
+        if (layer.MaterializeSource)
+        {
+            if (draws.Length < 2 || draws[0].Output is not { } capture)
+                throw new InvalidDataException("Missing optional layer source.");
+            total = (long)capture.Spec.Width * capture.Spec.Height;
+            index++;
+        }
         foreach (var pass in layer.Passes)
         {
             if (pass.Graph is not { History: null, Feedback.Length: 0, CommitCount: 0 } graph)
@@ -524,35 +554,29 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             for (int i = 0; i < graph.Steps.Length; i++, index++)
             {
                 var operation = pass is WallpaperSequence sequence ? sequence.Operators[i] : pass;
-                if (index >= draws.Length || operation is not (WallpaperDialect or WallpaperBlur or WallpaperAxisFilter))
+                int reads = WallpaperSceneCapacity.Reads(operation, graph.Steps[i]);
+                if (index >= draws.Length || reads < 0)
                     throw new InvalidDataException("Unpriced optional kernel.");
                 ref readonly var draw = ref draws[index];
                 if (draw.Output is not { } output) continue;
-                int reads = operation switch
-                {
-                    WallpaperAxisFilter => WallpaperAxisFilter.Reads,
-                    WallpaperBlur { Precise: false } when draw.Effect.X == 15 && draw.Effect.Z < 0
-                        => draw.Effect.W == 0 ? 2 : 3,
-                    _ => TerminalSamples(operation, draw)
-                };
                 long cost = (long)output.Spec.Width * output.Spec.Height * reads;
                 total += cost;
                 if (operation is WallpaperDialect) variable += cost;
             }
         }
-        if (index != draws.Length || total > WallpaperSceneCapacity.ExtraReads ||
-            variable > WallpaperSceneCapacity.VariableReads)
+        if (index != draws.Length || total > ReadCapacity.ExtraReads ||
+            variable > ReadCapacity.VariableReads)
             throw new InvalidDataException("Optional local sample budget exceeded.");
         return new(total, variable, draws[^1].Dialect == null);
     }
 
-    // One hard ceiling for all added reads. Only the checked native kernels
-    // can use the upper half. Untrusted shader work stays capped separately.
+    // One hard ceiling for all added reads, with a separate lower ceiling
+    // for translated shaders, including their projected terminal draws.
     private bool SpendExtra(long reads, long variable)
     {
         var budget = TerminalFilters;
-        if (!ExpandedBudget || reads <= 0 || reads > WallpaperSceneCapacity.ExtraReads - budget.ExtraSamples ||
-            variable < 0 || variable > WallpaperSceneCapacity.VariableReads - budget.ExtraVariableSamples)
+        if (!ExpandedBudget || reads <= 0 || reads > ReadCapacity.ExtraReads - budget.ExtraSamples ||
+            variable < 0 || variable > ReadCapacity.VariableReads - budget.ExtraVariableSamples)
             return false;
         TerminalFilters = budget with
         {
@@ -563,6 +587,15 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     }
 
     private bool SpendExtra(long reads) => SpendExtra(reads, reads);
+
+    private bool TryUpgrade(ref (long Total, long Variable) remaining, long reads, long variable)
+    {
+        if (reads > remaining.Total || variable > remaining.Variable || !SpendExtra(reads, variable))
+            return false;
+        remaining.Total -= reads;
+        remaining.Variable -= variable;
+        return true;
+    }
 
     private bool SpendLayer(ExtraCost cost, long terminal, bool last)
     {
@@ -575,8 +608,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         if (!last || !ExpandedBudget || budget.BorrowedSamples != 0) return false;
         long ceiling = Math.Min(_projectionLimit,
             TerminalSampleLimit - AdditionalSkinSamples - _lightingSamples - TextFilterSamples);
-        long charge = Math.Max(variable - WallpaperSceneCapacity.VariableReads + budget.ExtraVariableSamples,
-            cost.Local + terminal - WallpaperSceneCapacity.ExtraReads + budget.ExtraSamples);
+        long charge = Math.Max(variable - ReadCapacity.VariableReads + budget.ExtraVariableSamples,
+            cost.Local + terminal - ReadCapacity.ExtraReads + budget.ExtraSamples);
         if (charge <= 0 || charge > terminal || charge > ceiling - budget.ProjectedPixels ||
             !SpendExtra(cost.Local + terminal - charge, variable - (cost.NativeTerminal ? 0 : charge))) return false;
         TerminalFilters = TerminalFilters with { ProjectedPixels = budget.ProjectedPixels + charge };
@@ -678,7 +711,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             NativeReplacement = replacement,
             DepthSteps = projected && prefixLength == 0 && !original && pass is WallpaperDialect op
                 ? WallpaperDialectHlsl.DepthSteps(op.Instructions) : 0,
-            InterpolatedSteps = (projected && prefixLength == 0 && !original ||
+            InterpolatedSteps = (projected && projectedReads == null && !original ||
                 layer.ProjectedCapture && prefixLength == 1 && layer.Passes.Length == 1) && pass is WallpaperDialect depth
                 ? WallpaperDialectHlsl.InterpolatedDepthSteps(depth.Instructions) : 0
         };
@@ -896,7 +929,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 // Charge every bound local draw, including hidden and bypassed
                 // graphs. The last draw has no local output and is billed once
                 // by SelectTerminalFilters, at the physical viewport.
-                if (layer.ExpandedLayer)
+                if (layer.OptionalStack)
                 {
                     // Billed separately against the optional allowance. It
                     // cannot lend to, or consume, the original scene's credit.
@@ -1111,6 +1144,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                         PreciseTextBlur = WallpaperScene.PreciseTextBlur(layer),
                         InitialText = WallpaperTextBlock.Measure(text.Resolve(null), new(text.CellWidth, text.CellHeight))
                     };
+                }
+                else if (output == null && layer.OptionalStack)
+                {
+                    int samples = WallpaperSceneCapacity.Reads(operation, step);
+                    if (samples < 0) throw new InvalidDataException("Unpriced optional terminal.");
+                    filter = new([], true, Math.Max(1, samples));
                 }
                 else if (output == null && (draw.Program == Pipeline.Filter || operation is WallpaperDialect or WallpaperLayerMix ||
                     operation is WallpaperBlur { Precise: true }))

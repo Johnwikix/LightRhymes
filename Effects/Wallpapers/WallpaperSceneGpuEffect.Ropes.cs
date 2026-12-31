@@ -106,7 +106,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 }
                 sprite.HistorySlot = i;
                 if (!sample) continue;
-                _history![i * n + _head] = sprite.Position;
+                double age = now - sprite.Birth;
+                _history![i * n + _head] = SpritePosition(sprite, age, (float)age / sprite.Life, i);
                 _recorded![i] = Math.Min(_recorded[i] + 1, n);
             }
         }
@@ -115,19 +116,10 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         {
             float age = (float)(seconds - sprite.Birth);
             float life = age / sprite.Life;
-            var p = _config;
-            double fade = life < p.FadeIn ? life / p.FadeIn : life > p.FadeOut ? (1 - life) / (1 - p.FadeOut) : 1;
-            double alpha = sprite.Alpha * opacity * fade;
-            if (p.AlphaChange is { } curve) alpha *= Curve(curve, life);
-            if (p.OscillateAlpha is { } pulse) alpha *= Oscillate(pulse, age, sprite.Random);
-            float size = sprite.Width;
-            if (p.SizeChange is { } a) size *= Curve(a, life);
-            if (p.SecondSizeChange is { } b) size *= Curve(b, life);
-            if (p.OscillateSize is { } swell) size *= Oscillate(swell, age, sprite.Random);
-            Vector3 color = sprite.Color;
-            if (p.ColorChange is { } tint)
-                color *= Vector3.Lerp(tint.StartValue, tint.EndValue, Progress(tint.StartTime, tint.EndTime, life));
-            return new(sprite.Position, size, new(color, (float)alpha));
+            double alpha = SpriteAlpha(sprite, age, life, opacity);
+            float size = (float)SpriteSize(sprite, age, life);
+            Vector3 color = SpriteColor(sprite, life);
+            return new(SpritePosition(sprite, seconds - sprite.Birth, life, 0), size, new(color, (float)alpha));
         }
 
         private int WriteRope(ParticleInstance* buffer, double seconds, double clipX,

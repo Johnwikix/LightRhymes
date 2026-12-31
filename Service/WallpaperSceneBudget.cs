@@ -240,7 +240,7 @@ internal sealed partial record WallpaperScene
         private List<WallpaperObjectIr>? _backdropCaptures;
         private bool _replayingCaptures;
         private bool _heldScroll;
-        private int ProgramLimit => WallpaperDialectHlsl.MaxPrograms -
+        private int ProgramLimit => (_retryingExpanded ? capacity!.Programs : WallpaperDialectHlsl.MaxPrograms) -
             (_replayingCaptures || _backdropCaptures == null ? 0 : (_heldScroll ? 1 : 0) + _sharedAdditivePrograms);
 
         private void BeginLayerBudget()
@@ -651,7 +651,7 @@ internal sealed partial record WallpaperScene
             _programBudgetHit = false;
             _compositePixels = CompositeLimit;
             _passPixels = _retryingExpanded ? WallpaperSceneCapacity.Work : WorkLimit;
-            _raySamples = _retryingExpanded ? WallpaperSceneCapacity.LocalReads : SampleLimit;
+            _raySamples = _retryingExpanded ? capacity!.LocalReads : SampleLimit;
             _remainingPasses = WallpaperTargetPool.Capacity;
             _commitCount = 0;
             int graphIndex = 0;

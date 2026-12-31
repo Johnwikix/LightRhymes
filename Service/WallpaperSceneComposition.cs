@@ -57,6 +57,7 @@ internal sealed partial record WallpaperScene
                 var op = ops[i];
                 if (op.Op is WallpaperOpcode.Repeat or WallpaperOpcode.LinearGather or
                     WallpaperOpcode.KernelOffset or WallpaperOpcode.KernelSum or
+                    WallpaperOpcode.TableOffset or WallpaperOpcode.TableSum or
                     WallpaperOpcode.Ddx or WallpaperOpcode.Ddy) return null;
                 if (op is not { Op: WallpaperOpcode.Sample, Index: 0 }) continue;
                 if (source >= 0 || (uint)op.A >= (uint)i || ops[op.A].Op != WallpaperOpcode.UV) return null;
@@ -96,7 +97,15 @@ internal sealed partial record WallpaperScene
             (Empty(Field(node.Instance, "copybackground")) || Enabled(node.Instance, "copybackground")) &&
             (blended || Number(Field(node.Instance, "colorBlendMode")) == 0) &&
             (Empty(Field(node.Instance, "parent")) || projected && node.ParentId.HasValue && GroupAncestor(node) == null) &&
-            (node.Id is not int key || !_parentIds.Contains(key));
+            (node.Id is not int key || !_parentIds.Contains(key) ||
+                _retryingExpanded && IndependentFullscreen(node, key));
+
+        // A fullscreen post-process can also be a transform parent. Its
+        // descendants still render independently in scene order. No child
+        // may sample the transient source or require a shared group canvas.
+        private bool IndependentFullscreen(WallpaperObjectIr node, int id) =>
+            node.Model?.Source == WallpaperLayerSource.Fullscreen && !_exportRequests.Contains(id) &&
+            Empty(Field(node.Instance, "children")) && GroupAncestor(node) == null;
 
         private bool UnfilteredComposition(WallpaperObjectIr node)
         {

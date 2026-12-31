@@ -350,7 +350,7 @@ internal sealed partial record WallpaperScene
                     var region = new WallpaperScript.Region(0, 0, area.Width, area.Height, 0, area.Depth, layout,
                         Plane: area.Plane, Fullscreen: area.Fullscreen ? area.Scripts : null);
                     foreach (var binding in area.Scripts)
-                        if (binding.Hover || binding.Cursor || binding.ReceivesButton || binding.ClickTarget) binding.HitRegion = region;
+                        if (binding.Hover || binding.Cursor || binding.ReceivesButton || binding.CursorEvents) binding.HitRegion = region;
                 }
             }
             for (int i = 0; i < layers.Count; i++)

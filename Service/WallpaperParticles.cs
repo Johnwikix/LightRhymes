@@ -29,7 +29,7 @@ internal sealed partial record WallpaperScene
                 width != (int)width || height != (int)height) return;
             foreach (var layer in layers)
             {
-                if (layer is not { Particle: { Flags: 0, TrailLength: 0, Rope: null,
+                if (layer is not { Particle: { Flags: 0, HasTrail: false, Rope: null,
                         Orientation: ParticleOrientation.Screen, AngularForce: 0, SizeChange: null,
                         SecondSizeChange: null, OscillateSize: null } p,
                     Width: 1, Height: 1, Rotation: 0, Shear: 0, Scripts.Length: 0, Layout: null } ||
@@ -139,7 +139,7 @@ internal sealed partial record WallpaperScene
             }
 
             var flags = Scalar(root, "flags", 0);
-            if (flags is < 0 or > 7 || (int)flags != flags) throw new NotSupportedException();
+            if (flags != (int)flags || ((int)flags & ~0x17) != 0) throw new NotSupportedException();
             var mode = Text(root, "animationmode") switch
             {
                 "" => WallpaperParticleAnimation.Lifetime,
@@ -163,8 +163,7 @@ internal sealed partial record WallpaperScene
                     if (Text(renderer, "name") != "spritetrail" || Text(sprite, "name") != "sprite" ||
                         Text(sprite, "orientation") is not ("" or "screen") ||
                         Text(renderer, "orientation") is not ("" or "screen") ||
-                        Scalar(renderer, "flags", 0) != 0 || Scalar(sprite, "flags", 0) != 0 ||
-                        Scalar(renderer, "length", .05f) <= 0)
+                        Scalar(renderer, "flags", 0) != 0 || Scalar(sprite, "flags", 0) != 0)
                         throw new NotSupportedException();
                 }
             }
@@ -192,7 +191,7 @@ internal sealed partial record WallpaperScene
             if (count < 1 || rate == 0 && instantaneous == 0 && !_queriesParticles) return null;
             if (rope && (triggered || instantaneous != 0 || duration != 0 || secondaryRate > 0))
                 throw new NotSupportedException();
-            float speed = Multiplier(overrides, "speed");
+            float speed = ((int)flags & 0x10) == 0 ? Multiplier(overrides, "speed") : 1;
             float lifetime = Multiplier(overrides, "lifetime");
             if (lifetime == 0 || controls.Size == 0 && !ParticleCanChange(item, "size")) return null;
             if (controls.Count == 0 && instantaneous == 0 && !dynamicRate && !_queriesParticles) return null;
@@ -229,6 +228,7 @@ internal sealed partial record WallpaperScene
                 Rope = rope ? ReadRope(renderer, root, overrides) : null,
                 SequenceMultiplier = Scalar(root, "sequencemultiplier", 1, 0, 100),
                 TrailLength = kind == "spritetrail" ? Scalar(renderer, "length", .05f, 0, 100) : 0,
+                TrailMinLength = kind == "spritetrail" ? Scalar(renderer, "minlength", 0, 0, 1000) : 0,
                 TrailMaxLength = kind == "spritetrail" ? Scalar(renderer, "maxlength", 10, 0, 1000) : 0,
                 SpriteAndTrail = !Empty(renderers) && renderers.GetArrayLength() == 2,
                 TrailFirst = kind == "spritetrail" && Text(renderers[0], "name") == "spritetrail",
@@ -236,15 +236,35 @@ internal sealed partial record WallpaperScene
                 Secondary = secondaryRate > 0 ? SpawnSource(emitter[1], speed) : default,
                 SecondaryFraction = secondaryRate > 0 ? secondaryRate / (double)rate : 0
             };
+            if (kind == "spritetrail" && (!particle.HasTrail || particle.TrailMinLength > particle.TrailMaxLength))
+                throw new NotSupportedException();
             particle = ReadInitializers(root, particle, lifetime, speed);
             if (particle.Size.Y * controls.Size > 65536) throw new InvalidDataException();
-            particle = ReadOperators(root, particle, overrides);
+            particle = ReadOperators(root, particle, overrides, speed);
+            if (particle.Spawn.Path != null || particle.Secondary.Path != null || particle.PathMotion != null ||
+                particle.PathForces.Length > 0)
+            {
+                if (triggered || particle.Rope is { Sequence: > 0 }) throw new NotSupportedException();
+                var geometry = ResolveParticlePath(item);
+                if (geometry != null && geometry.SegmentCount * particle.PathForces.Length > WallpaperParticlePath.ForceBudget)
+                {
+                    _limitations |= WallpaperSceneLimitations.Budget;
+                    throw new NotSupportedException();
+                }
+                if (geometry == null && (particle.Spawn.Path != null || particle.Secondary.Path != null))
+                    throw new NotSupportedException();
+                var motion = particle.PathMotion;
+                if (motion is { EndBehavior: ParticlePathEnd.Automatic })
+                    motion = motion with { EndBehavior = geometry is { Closed: true } ? ParticlePathEnd.Repeat : ParticlePathEnd.Stop };
+                particle = particle with { Path = geometry, PathMotion = motion };
+            }
             // Long runs are safe only when no force integration or dependent
             // emission needs replay. Retain legacy fixed-pool spawner presets.
             if (particle.Lifetime.Y > 600)
             {
+                var operators = Field(root, "operator");
                 bool spawner = particle.Lifetime.X >= 1e10f && particle.Count <= 2048 &&
-                    Field(root, "operator").GetArrayLength() == 0;
+                    (Empty(operators) || operators.GetArrayLength() == 0);
                 bool independent = child == null && registeredPath == null && !HasChildren(root);
                 if (!spawner && !(independent && particle.StationaryBurst && particle.Lifetime.Y <= 86_400))
                     throw new NotSupportedException();
@@ -261,6 +281,8 @@ internal sealed partial record WallpaperScene
 
         private ParticleSpawn SpawnSource(JsonElement source, float speed)
         {
+            if (Text(source, "name").Equals("layerpath", StringComparison.OrdinalIgnoreCase))
+                return ReadPathSpawn(source, speed);
             bool box = Text(source, "name") switch
             {
                 "boxrandom" => true,

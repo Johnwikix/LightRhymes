@@ -2,6 +2,22 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-31 Scene 支持路径粒子和脚本存储，改进材质变体与混排
+
+- `WallpaperScenePrograms.cs`、`WallpaperSceneDialectBinding.cs`、`WallpaperSceneDialectVariants.cs` 区分编辑器标签与实际材质差异，按剩余预算编译混合、渐变和可共用的变体，保留媒体输入与动态参数。
+- `WallpaperParticlePath.cs`、`WallpaperSceneGpuEffect.ParticlePaths.cs` 支持在静态三维曲线上发射、移动粒子和施加路径力，按弧长处理区间、方向与终点行为。
+- `WallpaperSceneFont.cs`、`WallpaperFontWorker/Worker.cpp`、`WallpaperSceneGpuEffect.Text.cs` 对齐混排基线，改进字形边缘采样与模板、跨层和动态文字的预载。
+- `WallpaperScriptHints.cs`、`WallpaperSceneWorker/Storage.js`、`WallpaperScriptStorage.cs` 增加方括号属性访问识别，按作品保存窗口内及跨窗口的脚本数据。
+- `WindowSettingsPage.Video.cs`、`SettingViewModel.SceneProperties.cs`、`Resources.resw` 在重置作品参数前提示将同时清除当前窗口与该作品的共享脚本数据。
+
+## 2026-12-31 Scene 支持多区域木偶、散景和文字锚点，改进图层交互与高分辨率合成
+
+- `WallpaperSceneIslandRig.cs`、`WallpaperSceneSkin.cs`、`WallpaperSceneGpuEffect.Skin.cs` 读取部分 MDLV0026 木偶，按骨骼权重和外观轨切换网格与 UV 区域。
+- `WallpaperSceneDialect*.cs` 支持有界采样表、散景循环和静态小数 LOD，缺少目标纹理级别时保留回退。
+- `WallpaperSceneImageExtensions.cs`、`WallpaperSceneCapacity.cs`、`WallpaperSceneGpuEffect*.cs` 按设备余量补回完整合成层和图片滤镜，优先保留后续图层所需的背景采样。
+- `WallpaperSceneText.cs`、`WallpaperScript*.cs`、`Host.js`、`SceneGraph.js` 让文字锚点同时影响绘制与命中，并按图层顺序处理点击阻断和拖动释放。
+- `WallpaperParticle*.cs`、`WallpaperSceneGpuEffect.Particles.cs`、`WallpaperSceneGpuEffect.Ropes.cs` 修正运动顺序、重力、限速、阻尼、寿命混合和拖尾长度。
+
 ## 2026-12-30 Scene 改进频谱特效、动态文字与高分辨率合成
 
 - `WallpaperSceneDialect*.cs`、`WallpaperSceneImagePrograms.cs` 支持更多频谱条、示波器、点阵、镜头光晕和指针透视效果，相容的图片程序可共用着色器。

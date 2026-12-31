@@ -31,7 +31,7 @@ internal sealed partial class WallpaperDialectReader
     private readonly Dictionary<string, string> _uniformTypes = new(StringComparer.Ordinal);
     private readonly string?[] _defaultsBySlot = new string?[10];
     private Func<string, WallpaperPixels>? _texture;
-    internal Func<string, int, WallpaperPixels>? SelectMip { get; init; }
+    internal Func<string, int, bool, WallpaperPixels>? SelectMip { get; init; }
     internal WallpaperPixels?[]? MediaInputs { get; init; }
     private readonly bool?[] _constantImages = new bool?[10];
     private bool _position, _matrix, _written;
@@ -65,7 +65,7 @@ internal sealed partial class WallpaperDialectReader
         // alias a static mask over a live graph or layer input.
         int used = _samplers | _resolutions;
         int mask = _inputMask | (used & 15);
-        Span<int> slots = stackalloc int[10];
+        Span<int> slots = stackalloc int[AdjacentLevel + 1];
         for (int i = 0; i < slots.Length; i++)
         {
             slots[i] = i;
@@ -81,7 +81,7 @@ internal sealed partial class WallpaperDialectReader
             if (op.Op is Op.Sample or Op.Resolution) _code[i] = op with { Index = slots[op.Index] };
         }
         var maps = new WallpaperPixels?[4];
-        for (int i = 0; i < slots.Length; i++)
+        for (int i = 0; i < _textures.Length; i++)
         {
             int bit = 1 << i;
             if ((_inputMask & bit) != 0) continue;
@@ -94,7 +94,7 @@ internal sealed partial class WallpaperDialectReader
             }
             string? key = _textures[i] ?? _defaultsBySlot[i];
             Require(key != null || i == 1 && layer != null, "missing texture");
-            maps[slots[i]] = _levels[i] > 0 ? LoadMip(i, key!) :
+            maps[slots[i]] = _levels[i] > 0 || i == _fractionalSlot ? LoadMip(i, key!, maps, slots[AdjacentLevel]) :
                 i == 1 && layer != null ? layer : texture(key!);
         }
         WallpaperInstruction[] instructions = [.. _code];
@@ -136,7 +136,7 @@ internal sealed partial class WallpaperDialectReader
         }
     }
 
-    private WallpaperPixels LoadMip(int slot, string key)
+    private WallpaperPixels LoadMip(int slot, string key, WallpaperPixels?[] maps, int adjacent)
     {
         static string PathOf(string name)
         {
@@ -155,7 +155,22 @@ internal sealed partial class WallpaperDialectReader
             if ((_textures[i] ?? _defaultsBySlot[i]) is { } other)
                 Require(!path.Equals(PathOf(other), StringComparison.OrdinalIgnoreCase), "aliased mip input");
         }
-        return SelectMip!(path, _levels[slot]);
+        int level = _levels[slot];
+        if (slot != _fractionalSlot) return SelectMip!(path, level, _textures[slot] == null);
+
+        // Interpolate the two sampled straight values. Interpolating after
+        // a premultiplied fetch and unpremultiply would distort alpha edges.
+        Require((uint)adjacent < 4 && maps[adjacent] == null, "missing adjacent mip slot");
+        var high = SelectMip!(path, level + 1, true);
+        var low = SelectMip(path, level, true);
+        var size = low.MipSource ?? (low.Width, low.Height);
+        Require(high.MipSource == size && low.TextureFormat == high.TextureFormat &&
+            low.TextureFlags == high.TextureFlags && low.Channels == high.Channels &&
+            low.StraightAlpha && high.StraightAlpha &&
+            high.Width == Math.Max(1, low.Width >> 1) && high.Height == Math.Max(1, low.Height >> 1),
+            "mismatched adjacent mip views");
+        maps[adjacent] = high;
+        return low;
     }
 
     private int MarkLive(bool[] live)
@@ -561,6 +576,11 @@ internal sealed partial class WallpaperDialectReader
                     Varying(name, width);
                     break;
                 case "const":
+                    if (!_mesh && !_vertex && type == "vec2" && Match("["))
+                    {
+                        OffsetTable(name);
+                        break;
+                    }
                     if (!_mesh && !_vertex && type == "mat3")
                     {
                         Eat("=");
@@ -994,6 +1014,12 @@ internal sealed partial class WallpaperDialectReader
         }
         if (mask == 0)
         {
+            // Desktop vertex shaders can assign a fully defined packed UV
+            // to a float2 interpolant. Keep the position and mesh contracts
+            // strict, and require definite assignment at the original width.
+            if (!_mesh && _vertex && _calling.Count == 0 && action == "=" &&
+                _outputs.ContainsKey(name) && variable.Width == 2 && _width[value] is 3 or 4)
+                value = Vector(2, [value]);
             if (!_mesh && !_vertex && action != "=" && variable.Width == 1 && _width[value] is >= 2 and <= 4)
                 value = Part(value, 0);
             if (!_mesh && !_vertex && action == "=" && variable.Width is 2 or 3 or 4 && _width[value] == 1)

@@ -112,37 +112,79 @@ internal sealed partial record WallpaperScene
             return new(from.Z, to.Z);
         }
 
-        private WallpaperParticle ReadOperators(JsonElement root, WallpaperParticle p, JsonElement overrides)
+        private WallpaperParticle ReadOperators(JsonElement root, WallpaperParticle p, JsonElement overrides, float speed)
         {
             List<ParticleTurbulence>? noise = null;
             List<ParticleAttraction>? points = null;
+            List<ParticlePathForce>? forces = null;
             var operators = Field(root, "operator");
+            if (Empty(operators)) return p;
             if (operators.ValueKind != JsonValueKind.Array || operators.GetArrayLength() > 32)
                 throw new NotSupportedException();
+            // Preserve authored order: a force before movement acts on this step,
+            // while a force following movement changes the next step's velocity.
+            List<ParticleMotion> motion = [];
+            bool movement = false;
             foreach (var item in operators.EnumerateArray())
             {
-                switch (Text(item, "name"))
+                string name = Text(item, "name").ToLowerInvariant();
+                switch (name)
                 {
                     case "vortex":
+                        motion.RemoveAll(static command => command.Kind == ParticleMotionKind.Vortex);
                         p = p with { Vortex = ReadVortex(root, item) };
+                        motion.Add(new(ParticleMotionKind.Vortex, ReadBlend(item)));
+                        break;
+                    case "movement" or "movementpath" when movement:
+                        // The first translation operator owns integration, even
+                        // if it has no gravity, or its current blend is zero.
                         break;
                     case "movement":
-                        p = p with { Gravity = ParticleVector(item, "gravity"), Drag = Scalar(item, "drag", 0, 0) };
+                    case "movementpath":
+                        movement = true;
+                        int flags = RopeCount(item, "flags", 0, 0, 3);
+                        bool followPath = name == "movementpath";
+                        p = p with
+                        {
+                            PathMotion = followPath ? ReadPathMotion(item, speed) : null,
+                            Gravity = ParticleVector(item, "gravity"),
+                            GravitySpeedLimit = Scalar(item, "gravityspeedlimit", 0, 0),
+                            GravityWorldSpace = (flags & 1) != 0,
+                            GravityOnlyWhenMoving = (flags & 2) != 0 || Enabled(item, "onlywhenmoving"),
+                            Drag = Scalar(item, "drag", 0)
+                        };
+                        var blend = ReadBlend(item);
+                        if (blend.HasValue && p.PathMotion?.EndBehavior == ParticlePathEnd.Delete)
+                            throw new NotSupportedException();
+                        motion.Add(new(followPath ? ParticleMotionKind.Path : ParticleMotionKind.Movement, blend));
+                        break;
+                    case "forcepath":
+                        (forces ??= []).Add(new(PathInterval(item), Scalar(item, "strength", 10) * speed,
+                            Scalar(item, "attraction", 10) * speed, Math.Max(0, Scalar(item, "damping", 0)),
+                            Math.Max(0, Scalar(item, "radius", 0))));
+                        motion.Add(new(ParticleMotionKind.PathForce, ReadBlend(item), forces.Count - 1));
+                        break;
+                    case "capvelocity":
+                        motion.Add(new(ParticleMotionKind.CapVelocity, ReadBlend(item),
+                            MaxSpeed: Scalar(item, "maxspeed", 100, 0)));
                         break;
                     case "angularmovement":
+                        motion.RemoveAll(static command => command.Kind == ParticleMotionKind.Angular);
                         var torque = ParticleVector(item, "force");
                         p = p with
                         {
                             AngularForce = torque.Z,
                             TiltForce = new(torque.X, torque.Y),
-                            AngularDrag = Scalar(item, "drag", 0, 0)
+                            AngularDrag = Scalar(item, "drag", 0)
                         };
+                        motion.Add(new(ParticleMotionKind.Angular, ReadBlend(item)));
                         break;
                     case "alphafade":
                         p = p with
                         {
                             FadeIn = Scalar(item, "fadeintime", .5f, 0, 1),
-                            FadeOut = Scalar(item, "fadeouttime", .5f, 0, 1)
+                            FadeOut = Scalar(item, "fadeouttime", .5f, 0, 1),
+                            FadeBlend = ReadBlend(item)
                         };
                         break;
                     case "oscillateposition":
@@ -157,10 +199,12 @@ internal sealed partial record WallpaperScene
                     case "turbulence":
                         if (noise?.Count >= 2) throw new NotSupportedException();
                         (noise ??= []).Add(Turbulence(item, false, 1));
+                        motion.Add(new(ParticleMotionKind.Turbulence, ReadBlend(item), noise.Count - 1));
                         break;
                     case "controlpointattract":
                         if (points?.Count >= 8) throw new NotSupportedException();
                         (points ??= []).Add(Attraction(root, item, overrides));
+                        motion.Add(new(ParticleMotionKind.Attraction, ReadBlend(item), points.Count - 1));
                         break;
                     case "sizechange" when p.SizeChange == null:
                         p = p with { SizeChange = Curve(item) };
@@ -175,26 +219,47 @@ internal sealed partial record WallpaperScene
                         p = p with
                         {
                             ColorChange = new(Scalar(item, "starttime", 0), Scalar(item, "endtime", 1),
-                                ParticleColor(item, "startvalue", 1), ParticleColor(item, "endvalue", 1))
+                                ParticleColor(item, "startvalue", 1), ParticleColor(item, "endvalue", 1), ReadBlend(item))
                         };
                         break;
                     default: throw new NotSupportedException();
                 }
             }
+            if (!movement)
+            {
+                motion.RemoveAll(static command => command.Kind is not (ParticleMotionKind.Angular or ParticleMotionKind.PathForce));
+                p = p with
+                {
+                    Vortex = null,
+                    OscillatePosition = p.OscillatePosition is { OnlyWhenMoving: true } ? null : p.OscillatePosition
+                };
+                points = null;
+                noise = null;
+            }
+            if (motion.Count > 0) p = p with { Motion = [.. motion] };
+            if (forces != null) p = p with { PathForces = [.. forces] };
             if (noise != null) p = p with { Turbulence = [.. noise] };
             if (points != null)
                 p = p with { Attractions = [.. points], UsesCursor = points.Exists(static point => point.Cursor) };
             return p;
         }
 
+        private static ParticleBlend? ReadBlend(JsonElement item)
+        {
+            var blend = new ParticleBlend(Scalar(item, "blendinstart", 0, 0, 1),
+                Scalar(item, "blendinend", 0, 0, 1), Scalar(item, "blendoutstart", 1, 0, 1),
+                Scalar(item, "blendoutend", 1, 0, 1));
+            return blend == new ParticleBlend(0, 0, 1, 1) ? null : blend;
+        }
+
         private static ParticleCurve Curve(JsonElement item) =>
             new(Scalar(item, "starttime", 0), Scalar(item, "endtime", 1),
-                Scalar(item, "startvalue", 1, 0, 100), Scalar(item, "endvalue", 0, 0, 100));
+                Scalar(item, "startvalue", 1, 0, 100), Scalar(item, "endvalue", 0, 0, 100), ReadBlend(item));
 
         private static ParticleOscillation Oscillation(JsonElement item, float frequency, float low, float high) =>
             new(Pair(item, "frequencymin", "frequencymax", 1, frequency),
                 Pair(item, "scalemin", "scalemax", low, high), Pair(item, "phasemin", "phasemax", 0, MathF.Tau),
-                ParticleVector(item, "mask", new(1, 1, 0)));
+                ParticleVector(item, "mask", new(1, 1, 0)), ReadBlend(item), Enabled(item, "onlywhenmoving"));
 
         private ParticleAudio ReadParticleAudio(JsonElement item)
         {

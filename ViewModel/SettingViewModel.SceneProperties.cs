@@ -140,9 +140,12 @@ public partial class SettingViewModel
 
     public WallpaperPropertyEditor[] VisibleProperties => _visibleProperties;
     internal WallpaperPropertyEditor[] PropertySelection => _editors;
-    public bool HasWallpaperProperties => _visibleProperties.Length != 0 ||
+    internal bool ResetsScriptStorage => _settings.VideoResult is { HasScriptStorage: true } result &&
+        result.Path == _editorPath && _editorPath == _settings.VideoPath;
+    public bool HasWallpaperProperties => ResetsScriptStorage || _visibleProperties.Length != 0 ||
         (_editors.Length != 0 && _settings.CurrentVideoProperties != null);
-    public bool CanResetWallpaperProperties => HasWallpaperProperties && _settings.CurrentVideoProperties != null;
+    public bool CanResetWallpaperProperties => ResetsScriptStorage ||
+        HasWallpaperProperties && _settings.CurrentVideoProperties != null;
 
     internal void SetWallpaperEditorActive(bool active)
     {
@@ -228,10 +231,18 @@ public partial class SettingViewModel
         else OnPropertyChanged(nameof(CanResetWallpaperProperties));
     }
 
-    internal void ResetWallpaperProperties(WallpaperPropertyEditor[] expected)
+    internal async Task ResetWallpaperPropertiesAsync(WallpaperPropertyEditor[] expected, bool clearStorage)
     {
-        if (!CanEditProperties || !CanResetWallpaperProperties || !ReferenceEquals(expected, _editors)) return;
+        if (!CanEditProperties || !CanResetWallpaperProperties || !ReferenceEquals(expected, _editors) ||
+            clearStorage != ResetsScriptStorage) return;
+        if (clearStorage)
+        {
+            var store = new WallpaperScriptStorage.Location(UserDataPaths.SettingsDirectory, _editorPath!, _settings.WindowId);
+            await Task.Run(store.Reset);
+            if (!CanEditProperties || !ReferenceEquals(expected, _editors) || store.Project != _editorPath) return;
+        }
         _settings.SetVideoProperties(_editorPath!, []);
+        if (clearStorage) _settings.SelectVideo(_editorPath!);
         ShowProperties(Array.ConvertAll(_editors, item => item.Definition));
     }
 }

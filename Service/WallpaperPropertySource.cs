@@ -10,6 +10,7 @@ namespace WinExSpectrumTest.Service;
 // must start with the latest edits, even after the first CPU scene is released.
 internal sealed class WallpaperPropertySource(string language, IReadOnlyDictionary<string, string>? saved)
 {
+    internal WallpaperScriptStorage.Location? Storage { get; init; }
     internal readonly string Language = language.Length is > 0 and <= 16 ? language : "en-us";
     private readonly Lock _gate = new();
     private volatile IReadOnlyDictionary<string, string>? _values = saved;

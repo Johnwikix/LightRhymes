@@ -53,6 +53,7 @@ internal sealed partial class WallpaperScript
             double shear = Shear;
             var reference = ParallaxOrigin;
             var plane = Plane;
+            var textOffset = Text?.ScreenOffset(player, frame.TextCrop) ?? default;
             bool visible = true;
             if (Fullscreen != null)
             {
@@ -87,6 +88,7 @@ internal sealed partial class WallpaperScript
                             frame.Canvas.Y, frame.ProjectionHeight * plane.FocalScale);
                     var quad = WallpaperProjectedQuad.Create(pose.World, Layout.Width, Layout.Height, Layout.Anchor, camera);
                     var shift = frame.Camera?.Offset(reference?.X ?? (float)x, reference?.Y ?? (float)y, Depth) ?? Vector2.Zero;
+                    shift += textOffset;
                     var ndc = frame.View != null ? frame.CursorClip - shift * frame.View.ClipScale :
                         frame.CameraTrack != null ? frame.CursorClip :
                         (frame.Cursor - new Vector2(shift.X, -shift.Y)) * 2 / frame.Canvas - Vector2.One;
@@ -100,6 +102,7 @@ internal sealed partial class WallpaperScript
             if (!visible || w == 0 || h == 0) return false;
             var offset = Fullscreen != null ? Vector2.Zero :
                 frame.Camera?.Offset(reference?.X ?? (float)x, reference?.Y ?? (float)y, Depth) ?? Vector2.Zero;
+            offset += textOffset;
             if (plane.NeedsProjection && !plane.Project(frame.Canvas.X, frame.Canvas.Y, frame.ProjectionHeight,
                     ref x, ref y, ref w, ref h)) return false;
             double dx, dy;

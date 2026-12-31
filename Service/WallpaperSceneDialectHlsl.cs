@@ -21,7 +21,7 @@ internal enum WallpaperOpcode
     MeshPosition, MeshNormal, MeshTangent, MeshColor, MeshUv, MeshUv1, MeshWrite, MeshRead,
     MeshWorld, MeshViewProjection, MeshMvp, MeshDirection, MeshEye, MeshTexel, MeshAmbient, MeshSky,
     Ddx, Ddy, MeshLightPosition, MeshLightEnergy, ProjectedXY, LinearGather, SoftLight, ConstantPrefix,
-    CapturedColor, ImageCase, KernelOffset, KernelSum, SineSum
+    CapturedColor, ImageCase, KernelOffset, KernelSum, SineSum, TableOffset, TableSum
 }
 
 internal enum WallpaperDialectStage { Image, MeshVertex, MeshPixel, LitImage, CanvasImage, CanvasMeshPixel }
@@ -48,7 +48,7 @@ internal static class WallpaperDialectHlsl
         foreach (var op in code)
             if (op.Op is Op.Repeat or Op.Carry or Op.LinearGather or Op.SoftLight or Op.KernelOffset or Op.KernelSum or Op.SineSum or
                 Op.Ddx or Op.Ddy or Op.ProjectedXY or Op.ProjectLayer or Op.CapturedColor or
-                Op.ImageCase or >= Op.RgbToHsl and <= Op.HsvToRgb) return false;
+                Op.TableOffset or Op.TableSum or Op.ImageCase or >= Op.RgbToHsl and <= Op.HsvToRgb) return false;
         return true;
     }
 
@@ -88,7 +88,7 @@ internal static class WallpaperDialectHlsl
         foreach (var op in instructions)
         {
             if (op.Op is Op.Repeat or Op.LinearGather or Op.SoftLight or Op.ConstantPrefix or Op.KernelOffset or
-                Op.KernelSum or Op.SineSum) return false;
+                Op.KernelSum or Op.SineSum or Op.TableOffset or Op.TableSum) return false;
             if (op.Op == Op.Sample && op.Index == 0) reads++;
         }
         return reads == 1;
@@ -112,6 +112,27 @@ internal static class WallpaperDialectHlsl
         {
             var op = instructions[i];
             int width = widths[i];
+            if (op.Op == Op.TableOffset)
+            {
+                // SampleCost established a single closed region. Its leading
+                // index packs the first constant register and the tap count.
+                int end = Array.FindIndex(instructions, static x => x.Op == Op.TableSum);
+                int count = op.Index & 255;
+                CheckTableCost(instructions, widths, i, end, count);
+                string accumulator = Reg(end);
+                text.Append("float");
+                if (widths[end] > 1) text.Append(Digit(widths[end]));
+                text.Append(' ').Append(accumulator).Append('=').Append(Reg(instructions[end].C))
+                    .Append(";[loop]for(uint tap=0;tap<").Append(Digit(count))
+                    .Append("u;++tap){float4 pair=Constants[").Append(Digit(op.Index >> 8))
+                    .Append("u+(tap>>1)];float2 ").Append(Reg(i)).Append("=(tap&1u)==0u?pair.xy:pair.zw;\n");
+                continue;
+            }
+            if (op.Op == Op.TableSum)
+            {
+                text.Append(Reg(i)).Append("+=").Append(Reg(op.B)).Append(";}\n");
+                continue;
+            }
             if (op.Op == Op.KernelOffset)
             {
                 // The only admitted 2D stencil fits nine taps. The index
@@ -575,6 +596,28 @@ internal static class WallpaperDialectHlsl
             code[uv + 15] == new WallpaperInstruction(Op.Sample, uv + 14);
     }
 
+    // Bound scalar work as well as texture reads. A non-linear gather may
+    // have one power operation per tap and no nested control flow. Swizzles
+    // and constructors still count towards the body length cap.
+    private static void CheckTableCost(WallpaperInstruction[] code, ReadOnlySpan<int> widths,
+        int first, int end, int count)
+    {
+        int cost = 4 + widths[end];
+        for (int i = first + 1; i < end; i++)
+        {
+            var op = code[i];
+            cost += op.Op switch
+            {
+                Op.Swizzle or Op.Construct => 0,
+                Op.Dot => 2 * widths[op.A],
+                Op.Pow => 4 * widths[i],
+                Op.Divide => 2 * widths[i],
+                _ => widths[i]
+            };
+        }
+        if (cost * count > MaxIterations * 32) throw new InvalidDataException();
+    }
+
     // Independently verify the same cost in the parent and the worker.
     // A recurrence is one flat, statically capped region with a single
     // dependent read and a single state vector. No nested regions, expensive
@@ -587,7 +630,7 @@ internal static class WallpaperDialectHlsl
         int first = -1, last = -1, samples = 0, reads = 0, taps = 0, blends = 0;
         int kernel = -1, sum = -1, bands = 0;
         int arithmetic = 0;
-        bool captured = false;
+        bool captured = false, table = false, power = false;
         for (int i = 0; i < code.Length; i++)
         {
             var op = code[i];
@@ -597,22 +640,32 @@ internal static class WallpaperDialectHlsl
                     throw new InvalidDataException();
                 bands = op.Index;
             }
-            if (op.Op == Op.KernelOffset)
+            if (op.Op is Op.KernelOffset or Op.TableOffset)
             {
                 if (stage != WallpaperDialectStage.Image || kernel >= 0 || first >= 0)
                     throw new InvalidDataException();
                 kernel = i;
+                table = op.Op == Op.TableOffset;
+                if (table && (op.Index & 255) is < 2 or > MaxIterations) throw new InvalidDataException();
             }
-            else if (op.Op == Op.KernelSum)
+            else if (op.Op is Op.KernelSum or Op.TableSum)
             {
-                if (kernel < 0 || op.A != kernel || sum >= 0 || op.B <= kernel || op.B >= i || reads != 1)
+                if (kernel < 0 || op.A != kernel || sum >= 0 || op.B <= kernel || op.B >= i || reads != 1 ||
+                    table != (op.Op == Op.TableSum) || table && (op.C < 0 || op.C >= kernel))
                     throw new InvalidDataException();
                 sum = i;
-                samples += 8;
+                samples += table ? (code[kernel].Index & 255) - 1 : 8;
             }
             else if (kernel >= 0 && sum < 0)
             {
-                if (op.Op is not (Op.Swizzle or Op.Construct or Op.Sample or Op.Add or Op.Subtract or
+                if (table)
+                {
+                    if (i - kernel > 20 || op.Op is not (Op.Swizzle or Op.Construct or Op.Sample or Op.Add or
+                        Op.Subtract or Op.Multiply or Op.Divide or Op.Max or Op.Min or Op.Dot or Op.Saturate or Op.Pow) ||
+                        power && op.Op == Op.Pow) throw new InvalidDataException();
+                    power |= op.Op == Op.Pow;
+                }
+                else if (op.Op is not (Op.Swizzle or Op.Construct or Op.Sample or Op.Add or Op.Subtract or
                     Op.Multiply or Op.Divide or Op.Max or Op.Min or Op.Length or Op.Dot or Op.SmoothStep))
                     throw new InvalidDataException();
                 if (op.Op == Op.Sample) reads++;
@@ -662,8 +715,13 @@ internal static class WallpaperDialectHlsl
                     (taps += op.Index) > MaxIterations) throw new InvalidDataException();
             }
         }
-        if (kernel >= 0 && (sum < 0 || first >= 0 || taps != 0 || captured || blends != 0 || samples > MaxSamples))
-            throw new InvalidDataException();
+        if (kernel >= 0)
+        {
+            int limit = table ? (code[kernel].Index & 255) + 3 : MaxSamples;
+            if (sum < 0 || first >= 0 || taps != 0 || bands != 0 || captured || blends != 0 || samples > limit)
+                throw new InvalidDataException();
+            return samples;
+        }
         if (bands != 0)
         {
             // Charge a full tap per term even though all three operands
@@ -750,7 +808,7 @@ internal static class WallpaperDialectHlsl
             op.Op != WallpaperOpcode.Literal && op.Value != 0 ||
             op.Op is not (WallpaperOpcode.Constant or Op.ConstantPrefix or WallpaperOpcode.Sample or WallpaperOpcode.Resolution or
                 WallpaperOpcode.Swizzle or WallpaperOpcode.Repeat or Op.LinearGather or Op.SineSum or Op.MeshRead or Op.MeshWrite or
-                Op.MeshLightPosition or Op.MeshLightEnergy) &&
+                Op.MeshLightPosition or Op.MeshLightEnergy or Op.TableOffset) &&
             op.Index != 0 && SpectrumSize(op.Op) == 0)
             throw new InvalidDataException();
         int n = d != 0 ? 4 : c != 0 ? 3 : b != 0 ? 2 : a != 0 ? 1 : 0;
@@ -785,6 +843,11 @@ internal static class WallpaperDialectHlsl
             case WallpaperOpcode.Repeat when n == 1 && numbers && op.Index is >= 1 and <= MaxIterations: return a;
             case Op.KernelOffset when stage == WallpaperDialectStage.Image && n == 0: return 2;
             case Op.KernelSum when stage == WallpaperDialectStage.Image && n == 2 && a == 2 && b == 1: return 1;
+            case Op.TableOffset when stage == WallpaperDialectStage.Image && n == 0 &&
+                (op.Index & 255) is >= 2 and <= MaxIterations &&
+                (uint)(op.Index >> 8) <= MaxConstants && (op.Index >> 8) + ((op.Index & 255) + 1) / 2 <= constants:
+                return 2;
+            case Op.TableSum when stage == WallpaperDialectStage.Image && n == 3 && a == 2 && b == c && numbers: return b;
             case Op.SineSum when stage == WallpaperDialectStage.Image && n == 2 && a == 1 && b == 1 &&
                 op.Index is 32 or 64 && constants >= op.Index / 2 + 8: return 2;
             case Op.Ddx or Op.Ddy when stage == WallpaperDialectStage.Image && n == 1 && numbers: return a;

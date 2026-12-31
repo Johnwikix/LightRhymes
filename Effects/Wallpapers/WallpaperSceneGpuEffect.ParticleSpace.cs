@@ -21,6 +21,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         private bool _transformCanvas;
         private Vector3 _right, _up, _forward;
         private ParticleVortex? _vortex;
+        private Vector3 _gravity, _gravityProjection;
+        private float _gravityMagnitude;
         private bool WorldSpace => (_config.Flags & 1) != 0;
 
         internal void SetSceneCamera(in WallpaperSceneCamera camera, in WallpaperSceneCamera overrideCamera,
@@ -109,9 +111,20 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     Center = Vector3.Transform(vortex.Center, model),
                     Axis = UnitOr(Vector3.TransformNormal(vortex.Axis, model), Vector3.UnitZ)
                 };
-            if (!WorldSpace && (p.TrailLength > 0 || _parent is { WorldSpace: true } || p.Attractions.Length > 0) &&
+            if (!WorldSpace && (p.HasTrail || p.GravityWorldSpace || _parent is { WorldSpace: true } || p.Attractions.Length > 0) &&
                 !Matrix4x4.Invert(model, out _inverse))
                 _inverse = Matrix4x4.Identity;
+            bool worldGravity = p.GravityWorldSpace && !WorldSpace;
+            _gravity = worldGravity ? Vector3.TransformNormal(p.Gravity, _inverse) : p.Gravity;
+            if (p.GravitySpeedLimit > 0)
+            {
+                // Compare velocity in the same space as the authored limit.
+                // Dot(v * model, axis) == Dot(v, axis * transpose(model)).
+                _gravityMagnitude = p.Gravity.Length();
+                var axisInGravitySpace = UnitOr(p.Gravity, Vector3.Zero);
+                _gravityProjection = worldGravity
+                    ? Vector3.TransformNormal(axisInGravitySpace, Matrix4x4.Transpose(model)) : axisInGravitySpace;
+            }
             if (p.Rope != null) return;
 
             // Renderer flags and simulation flags are independent. Bit 0 on a
@@ -207,7 +220,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     _focalLength == 0 ? -Vector3.UnitZ : center - new Vector3(0, 0, (float)_focalLength);
                 if (!WorldSpace) eye = Vector3.TransformNormal(eye, _inverse);
                 right = UnitOr(Vector3.Cross(eye, up), Vector3.Zero);
-                aspect *= Math.Min(speed * p.TrailLength, p.TrailMaxLength);
+                aspect *= Math.Clamp(speed * p.TrailLength, p.TrailMinLength, p.TrailMaxLength);
             }
             else SpriteAxes(sprite, out right, out up);
             if (!WorldSpace)

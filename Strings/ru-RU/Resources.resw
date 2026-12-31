@@ -1017,4 +1017,5 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoProperties.Description" xml:space="preserve"><value>Изменения сохраняются для этого окна и проекта. Некоторые настройки перезагружают сцену.</value></data>
   <data name="VideoResetProperties.Content" xml:space="preserve"><value>Сбросить</value></data>
   <data name="VideoResetPropertiesTitle" xml:space="preserve"><value>Восстановить исходные свойства этой сцены в данном окне?</value></data>
+  <data name="VideoResetStorageTitle" xml:space="preserve"><value>Восстановить настройки по умолчанию в этом окне и удалить данные скриптов сцены для этого окна и общие данные всех окон?</value></data>
 </root>

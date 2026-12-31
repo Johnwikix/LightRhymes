@@ -22,8 +22,15 @@ internal sealed partial record WallpaperScene
                     !_objects.TryGetValue(id, out var node) || node == null) continue;
                 var tracks = Field(node.Instance, "animationlayers");
                 int count = tracks.ValueKind == JsonValueKind.Array ? tracks.GetArrayLength() : 0;
+                if (rig.Islands != null && count > 16)
+                {
+                    Report(node, WallpaperSceneLimitations.Timeline, "Too many puppet tracks. Using the default appearance.");
+                    count = 0;
+                }
                 bool dynamic = _createsClips && rig.Clips.Length != 0;
-                bool bindOnly = count == 0 && rig is { Clips.Length: 0, Mesh: not null };
+                // An island mesh must hide its unused atlas alternatives even
+                // when the scene does not play any of the embedded clips.
+                bool bindOnly = count == 0 && rig.Mesh != null && (rig.Clips.Length == 0 || rig.Islands != null);
                 if (count == 0 && !dynamic && !bindOnly) continue;
                 // Skin vertices and script pose queries share an XY projection.
                 _limitations |= WallpaperSceneLimitations.Timeline;
@@ -35,11 +42,13 @@ internal sealed partial record WallpaperScene
                     continue;
                 }
                 if (mesh.Vertices.Length > vertices || mesh.Indices.Length > indices ||
-                    rig.Bones.Length * count > channels)
+                    rig.Bones.Length * Math.Max(1, count) > channels)
                 {
                     Report(node, WallpaperSceneLimitations.Budget, "Skinning budget exhausted. Using the bind pose.");
                     continue;
                 }
+                bool geometryValid = false;
+                WallpaperSkin skin;
                 try
                 {
                     var size = Vector(node.Instance, "size");
@@ -52,6 +61,7 @@ internal sealed partial record WallpaperScene
                             Math.Abs((.5 - vertex.UV.Y) * size.Y - source.Y) > .25)
                             throw new InvalidDataException();
                     }
+                    geometryValid = true;
                     var plan = new WallpaperRigTrack[count];
                     bool scripted = _queriesClips;
                     for (int k = 0; k < count; k++)
@@ -100,16 +110,19 @@ internal sealed partial record WallpaperScene
                         layer.Scripts = [.. bindings];
                     }
                     if (count == 0 && slots.Length == 0 && !bindOnly) continue;
-                    layer.Skin = new(rig, plan, layer.Pixels.Width, layer.Pixels.Height) { AnimationSlots = slots };
-                    _skins.Add(id, layer.Skin);
-                    vertices -= mesh.Vertices.Length;
-                    indices -= mesh.Indices.Length;
-                    channels -= rig.Bones.Length * (plan.Length + slots.Length);
+                    skin = new(rig, plan, layer.Pixels.Width, layer.Pixels.Height) { AnimationSlots = slots };
                 }
                 catch (Exception e) when (IsDeclarationError(e) || e is InvalidOperationException)
                 {
                     Report(node, WallpaperSceneLimitations.Timeline, "Unsupported puppet tracks. Using the bind pose.");
+                    if (!geometryValid || rig.Islands == null) continue;
+                    skin = new(rig, [], layer.Pixels.Width, layer.Pixels.Height);
                 }
+                layer.Skin = skin;
+                _skins.Add(id, skin);
+                vertices -= mesh.Vertices.Length;
+                indices -= mesh.Indices.Length;
+                channels -= rig.Bones.Length * Math.Max(1, skin.Layers.Length + skin.AnimationSlots.Length);
             }
         }
     }
@@ -123,6 +136,7 @@ internal sealed record WallpaperRigClip(int Id, float Fps, int Frames, string Mo
     internal string Name { get; init; } = "";
     internal bool Spatial { get; init; }
     internal float[]? BoneOpacity { get; init; }
+    internal ushort[]? AppearanceKeys { get; init; }
     internal WallpaperRig.PackedKeys? Packed { get; init; }
 
     // Each track includes the end key, including looped clips. The Z component
@@ -130,7 +144,7 @@ internal sealed record WallpaperRigClip(int Id, float Fps, int Frames, string Mo
     internal WallpaperBoneKey Sample(int bone, double seconds, bool transport = false) =>
         Sample(bone, seconds, transport, out _);
 
-    internal WallpaperBoneKey Sample(int bone, double seconds, bool transport, out float opacity)
+    private double Frame(double seconds, bool transport)
     {
         if (!transport && Mode is "loop" or "mirror")
         {
@@ -139,7 +153,15 @@ internal sealed record WallpaperRigClip(int Id, float Fps, int Frames, string Mo
             if (seconds < 0) seconds += period;
             if (seconds > Duration) seconds = period - seconds;
         }
-        double time = Math.Clamp(seconds * Fps, 0, Frames);
+        return Math.Clamp(seconds * Fps, 0, Frames);
+    }
+
+    internal int SampleAppearance(double seconds, bool transport) =>
+        AppearanceKeys?[(int)Frame(seconds, transport)] ?? -1;
+
+    internal WallpaperBoneKey Sample(int bone, double seconds, bool transport, out float opacity)
+    {
+        double time = Frame(seconds, transport);
         int frame = Math.Min((int)time, Frames - 1);
         int first = bone * (Frames + 1) + frame;
         var a = Packed?.At(first) ?? Keys[first];
@@ -160,10 +182,11 @@ internal sealed record WallpaperRigMesh(WallpaperSkinVertex[] Vertices, ushort[]
 
 internal sealed partial record WallpaperRig
 {
-    private static WallpaperRigClip[] ReadClips(Reader reader, int bones, int version)
+    private static WallpaperRigClip[] ReadClips(Reader reader, int bones, int version, int appearances = 0)
     {
         int count = reader.Int();
-        if (count is < 1 or > 32 || bones > 64) throw new InvalidDataException();
+        if (version == 26 && count == 0 && reader.Remaining == 0) return [];
+        if (count is < 1 or > 32 || bones > (version == 26 ? 128 : 64)) throw new InvalidDataException();
         var clips = new WallpaperRigClip[count];
         var ids = new HashSet<int>();
         int capacity = 98304;
@@ -173,6 +196,9 @@ internal sealed partial record WallpaperRig
             if (id < 0 || reader.Int() != 0 || !ids.Add(id)) throw new InvalidDataException();
             string name = reader.Text(256);
             string mode = reader.Text(32);
+            // An unspecified MDLA0007 mode has no verified repeat behavior.
+            // Hold its inclusive last key unless the transport seeks elsewhere.
+            if (version == 26 && mode.Length == 0) mode = "single";
             float fps = BitConverter.Int32BitsToSingle(reader.Int());
             int frames = reader.Int();
             if (mode is not ("loop" or "single" or "mirror") || !(fps is >= .01f and <= 240) ||
@@ -218,10 +244,12 @@ internal sealed partial record WallpaperRig
                     values.CopyTo(opacity.AsSpan(bone * (frames + 1)));
                 }
             }
-            if (reader.ArrayIsNonzero(version switch { 23 => 35, 19 => 34, _ => 4 })) throw new InvalidDataException();
+            ushort[]? choices = null;
+            if (version == 26) choices = ReadAppearanceTrack(ref reader, frames, appearances);
+            else if (reader.ArrayIsNonzero(version switch { 23 => 35, 19 => 34, _ => 4 })) throw new InvalidDataException();
             clips[i] = new(id, fps, frames, mode, keys)
             {
-                Name = name, Spatial = spatial, BoneOpacity = opacity
+                Name = name, Spatial = spatial, BoneOpacity = opacity, AppearanceKeys = choices
             };
         }
         if (reader.Remaining != 0) throw new InvalidDataException();
@@ -308,11 +336,59 @@ internal sealed partial record WallpaperRig
 }
 
 internal readonly record struct WallpaperRigTrack(WallpaperRigClip Clip, bool Additive, bool Visible,
-    double Rate, float Blend, WallpaperScript? Control, bool StartPaused = false);
+    double Rate, float Blend, WallpaperScript? Control, bool StartPaused = false)
+{
+    internal bool TryPlayback(WallpaperScriptPlayer? player, double seconds,
+        out double time, out bool transport, out float blend, out bool additive)
+    {
+        // Until the first worker snapshot (and if the worker drops out),
+        // use the authored transport for both bone and appearance channels.
+        bool visible = Visible;
+        additive = Additive;
+        time = StartPaused ? 0 : seconds * Rate;
+        blend = Blend;
+        transport = false;
+        if (Control is { Index: >= 0 } control && player?.HasResult(control) == true)
+        {
+            var state = player[control];
+            if (state.Size == 4 && Math.Abs(state.X) <= 1e10 && state.Z is >= 0 and <= 1)
+            {
+                time = state.X;
+                blend = (float)state.Z;
+                visible = state.W != 0;
+                additive = state.W == 2;
+                transport = true;
+            }
+        }
+        return visible && blend > 0;
+    }
+}
 
 internal sealed record WallpaperSkin(WallpaperRig Rig, WallpaperRigTrack[] Layers, int Width, int Height)
 {
     internal WallpaperScript[] AnimationSlots { get; init; } = [];
+
+    internal int SampleAppearance(WallpaperScriptPlayer? player, double seconds)
+    {
+        if (Rig.Islands is not { Count: > 0 } islands) return -1;
+        // A discrete selection cannot be interpolated. In a stack of active
+        // channels, keep the last one with a nonzero contribution.
+        int selected = islands.Initial;
+        foreach (ref readonly var layer in Layers.AsSpan())
+            if (layer.Clip.AppearanceKeys != null &&
+                layer.TryPlayback(player, seconds, out var time, out var transport, out _, out _))
+                selected = layer.Clip.SampleAppearance(time, transport);
+        if (player != null)
+            foreach (var control in AnimationSlots)
+            {
+                if (!player.HasResult(control)) continue;
+                var state = player[control];
+                if (state.W == 0 || state.Z == 0) continue;
+                var clip = Rig.Clips[(int)state.Y];
+                if (clip.AppearanceKeys != null) selected = clip.SampleAppearance(state.X, true);
+            }
+        return selected;
+    }
 
     // Both the renderer and the asynchronous host read the last committed controls.
     // Parent indices are validated to precede their children when the rig is loaded.
@@ -344,26 +420,8 @@ internal sealed record WallpaperSkin(WallpaperRig Rig, WallpaperRigTrack[] Layer
         float depth = 0, alpha = 1;
         foreach (ref readonly var layer in Layers.AsSpan())
         {
-            bool visible = layer.Visible;
-            bool additive = layer.Additive;
-            // Before the first worker snapshot, and if it becomes unavailable,
-            // respect the authored transport just as a script-free scene does.
-            double time = layer.StartPaused ? 0 : seconds * layer.Rate;
-            float blend = layer.Blend;
-            bool transport = false;
-            if (layer.Control is { Index: >= 0 } control && player?.HasResult(control) == true)
-            {
-                var state = player[control];
-                if (state.Size == 4 && Math.Abs(state.X) <= 1e10 && state.Z is >= 0 and <= 1)
-                {
-                    time = state.X;
-                    blend = (float)state.Z;
-                    visible = state.W != 0;
-                    additive = state.W == 2;
-                    transport = true;
-                }
-            }
-            if (!visible || blend == 0) continue;
+            if (!layer.TryPlayback(player, seconds, out var time, out var transport, out var blend, out var additive))
+                continue;
             Apply(layer.Clip.Sample(bone, time, transport, out var amount), amount, additive, blend);
         }
         if (player != null)

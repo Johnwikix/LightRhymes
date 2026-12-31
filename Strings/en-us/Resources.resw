@@ -1076,4 +1076,5 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoProperties.Description" xml:space="preserve"><value>Changes are saved for this window and project. Some settings reload the scene.</value></data>
   <data name="VideoResetProperties.Content" xml:space="preserve"><value>Restore defaults</value></data>
   <data name="VideoResetPropertiesTitle" xml:space="preserve"><value>Restore this scene’s default properties for this window?</value></data>
+  <data name="VideoResetStorageTitle" xml:space="preserve"><value>Restore defaults for this window and clear the scene’s script data for this window and its shared data across all windows?</value></data>
 </root>

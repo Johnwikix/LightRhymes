@@ -62,7 +62,9 @@ internal enum WallpaperModuleFailure
 internal sealed class WallpaperScriptSession
 {
     internal const int MaximumBindings = 1024, PayloadLimit = (4 << 20) - 65;
-    private const int FrameOffset = 4 << 20, Capacity = 5 << 20, QueueLength = 8, ReservedEvents = 5;
+    private const int FrameOffset = 4 << 20, StorageOffset = 5 << 20;
+    private const int Capacity = StorageOffset + 2 * WallpaperScriptStorage.Limit;
+    private const int QueueLength = 8, ReservedEvents = 5;
     private static int _generation;
     private const int Limit = 8;
     private static readonly Lock Gate = new();
@@ -561,11 +563,13 @@ internal sealed class WallpaperScriptSession
         var ptr = (byte*)Native.Map(section, Capacity);
         try
         {
+            using var storage = _programs[0].Storage is { } location ? new WallpaperScriptStorage(location) : null;
+            var storageBytes = new Span<byte>(ptr + StorageOffset, Capacity - StorageOffset);
             var data = _programs[0].Package!;
             if (data.Length is 0 or > PayloadLimit || _programs.Length > MaximumBindings) throw new InvalidDataException();
             var header = new Span<uint>(ptr, 16);
             header[0] = 0x57455343;
-            header[1] = 5;
+            header[1] = 6;
             header[2] = _id;
             header[3] = (uint)data.Length;
             header[4] = (uint)_programs.Length;
@@ -575,10 +579,12 @@ internal sealed class WallpaperScriptSession
             header[10] = (uint)_boneCount;
             int characters = _frames[0].Characters.Length;
             header[11] = (uint)(characters / WallpaperScript.Value.WireLimit);
+            header[14] = storage == null ? 0u : 1u;
+            var storageSizes = header.Slice(12, 2);
             data.AsSpan().CopyTo(new Span<byte>(ptr + 64, data.Length));
             int baseLength = 8 + 7 * _programs.Length;
             int outputLength = baseLength + (topology?.Extra ?? 0);
-            if ((_frames[0].Input.Length + outputLength) * sizeof(double) + characters * sizeof(char) > Capacity - FrameOffset)
+            if ((_frames[0].Input.Length + outputLength) * sizeof(double) + characters * sizeof(char) > StorageOffset - FrameOffset)
                 throw new InvalidDataException();
             var input = new Span<double>(ptr + FrameOffset, _frames[0].Input.Length);
             var output = new ReadOnlySpan<double>(ptr + FrameOffset + input.Length * 8, outputLength);
@@ -593,6 +599,7 @@ internal sealed class WallpaperScriptSession
                     while (!_stopping && Submitted < seq) _wake.WaitOne();
                     if (_stopping) break;
                     var frame = _frames[(seq - 1) % QueueLength];
+                    storage?.Send(storageSizes, storageBytes);
                     // Check again at delivery. Scrub the private frame before it
                     // enters shared memory, even if the new grant has identical
                     // flags. No waits for the worker run under this lock.
@@ -613,6 +620,11 @@ internal sealed class WallpaperScriptSession
                     double requestMask = snapshot[5];
                     if (!(requestMask >= 0 && requestMask <= 63 && requestMask == (int)requestMask))
                         throw new InvalidDataException();
+                    if (storage != null)
+                    {
+                        storage.Receive(storageSizes, storageBytes);
+                        if (storage.Volatile) Gaps |= WallpaperScriptGaps.VolatileStorage;
+                    }
                     var capabilities = (WallpaperScriptCapabilities)(int)requestMask;
                     bool changed = _state != WallpaperScriptStatus.Running || capabilities != _capabilities;
                     _capabilities = capabilities;
@@ -620,9 +632,11 @@ internal sealed class WallpaperScriptSession
                     Volatile.Write(ref _completed, seq);
                     if (changed) Notify();
                 }
+                storageSizes.Clear();
                 header[5] = 0;
                 Native.SetEvent(request);
-                Native.WaitForSingleObject(process, 100);
+                if (Native.WaitForSingleObject(process, 100) == 0 && header[15] == 1 && header[7] == 0)
+                    storage?.Receive(storageSizes, storageBytes);
             }
             finally
             {
@@ -658,7 +672,7 @@ internal sealed class WallpaperScriptSession
     private static void DecodeStatus(double packed, out WallpaperModuleState state,
         out WallpaperModuleFailure failure, out ushort line, out WallpaperScriptAdaptation adaptation)
     {
-        // The v5 buffer is a double array. Bits 0..30 retain the complete
+        // The status buffer is a double array. Bits 0..30 retain the complete
         // pre-existing status. Bits 31..34 are independent recovery flags.
         if (!(packed >= 0 && packed < (1L << 35) && packed == (long)packed)) throw new InvalidDataException();
         long bits = (long)packed;

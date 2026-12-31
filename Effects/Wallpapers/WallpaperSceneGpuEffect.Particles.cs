@@ -23,7 +23,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             internal int Group;
             internal long Sequence;
             internal Vector3 SpawnPosition;
-            internal double Birth;
+            internal double Birth, Death;
+            internal PathState Path;
             internal float Life, Width, Alpha, Rotation, Spin, Random;
             internal Vector3 Position, Velocity, Color;
             internal Vector2 Tilt, TiltSpeed;
@@ -55,6 +56,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         private readonly Vector3[] _attractionCenters;
         private readonly uint _seed;
         private readonly bool _dynamicRate;
+        private readonly bool _constantMotion;
         private long _lastBirth;
         private double _emissions;
         private double _secondaryEmissions;
@@ -92,6 +94,16 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             }
             else _pool = new Sprite[config.Count];
             _dynamicRate = dynamicRate || config.Spawn.Audio.Enabled || config.SecondaryFraction > 0;
+            if (config.Path is { } path && config.PathForces.Length != 0)
+            {
+                _forceIndex = new(path);
+                _maxSteps = Math.Clamp(WallpaperParticlePath.ForceBudget /
+                    (path.SegmentCount * config.PathForces.Length), 1, 240);
+            }
+            _constantMotion = config.Gravity == default && config.Drag == 0 && config.AngularDrag == 0 &&
+                config.AngularForce == 0 && config.TiltForce == default &&
+                Array.TrueForAll(config.Motion, static command => command.Blend == null &&
+                    command.Kind is ParticleMotionKind.Movement or ParticleMotionKind.Angular or ParticleMotionKind.Path);
             _originZ = (float)config.OriginZ;
             _scaleZ = (float)config.ScaleZ;
             _tilt = config.Tilt;
@@ -113,6 +125,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             _elapsed = 0;
             _emissions = 0;
             _secondaryEmissions = 0;
+            _primaryPathSequence = 0;
+            _secondaryPathSequence = 0;
             _deaths?.Clear();
         }
 
@@ -156,7 +170,11 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             uint state = unchecked(_seed + (uint)sequence * 747796405u);
             float life = Range(config.Lifetime, MathF.Pow(Unit(ref state), config.LifetimeExponent));
             Vector3 offset;
-            if (spawn.Box)
+            Vector3 pathDirection = default;
+            double? progress = null;
+            if (spawn.Path is { } placement)
+                progress = SpawnAlongPath(placement, sequence, secondary, ref state, out offset, out pathDirection);
+            else if (spawn.Box)
             {
                 var direction = Sample(-Vector3.One, Vector3.One, ref state) * spawn.Directions;
                 var extent = Vector3.Abs(direction) * (spawn.MaxDistance - spawn.MinDistance) + spawn.MinDistance;
@@ -187,7 +205,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     MathF.Pow(Unit(ref state), power));
                 velocity = config.VelocityMin + (config.VelocityMax - config.VelocityMin) * fraction;
             }
-            if (spawn.RadialSpeed != Vector2.Zero && offset.LengthSquared() > 0)
+            if (spawn.Path != null)
+                velocity += pathDirection * Range(spawn.RadialSpeed, Unit(ref state));
+            else if (spawn.RadialSpeed != Vector2.Zero && offset.LengthSquared() > 0)
                 velocity += Vector3.Normalize(offset) * Range(spawn.RadialSpeed, Unit(ref state));
             if (config.TurbulentVelocity is { } wind)
             {
@@ -203,7 +223,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             // active, so the remaining seed sequence stays reproducible.
             var particle = new Sprite
             {
-                Sequence = sequence, HistorySlot = -1, Birth = birth, Life = life,
+                Sequence = sequence, HistorySlot = -1, Birth = birth, Death = birth + life, Life = life,
                 SpawnPosition = spawn.Origin + offset, Position = spawn.Origin + offset, Velocity = velocity,
                 Width = Math.Min(65536, Range(config.Size, MathF.Pow(Unit(ref state), config.SizeExponent)) * _controls.Size),
                 Alpha = Range(config.Alpha, Unit(ref state)) * _controls.Alpha,
@@ -215,6 +235,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 TiltSpeed = config.SpinMin + (config.SpinMax - config.SpinMin) * new Vector2(Unit(ref state), Unit(ref state))
             };
             particle.Color = (_controls.Color ?? particle.Color) * (config.MaterialBrightness * _controls.Brightness);
+            if (config.PathMotion is { } motion) StartPath(ref particle, motion, progress, ref state);
             return particle;
         }
 
@@ -249,7 +270,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             for (int i = 0; i < _active; i++)
             {
                 ref var sprite = ref _pool[i];
-                if (now - sprite.Birth < sprite.Life) _pool[retained++] = sprite;
+                if (now < sprite.Death) _pool[retained++] = sprite;
                 else if (_groups != null) _groups[sprite.Group].Count--;
                 else Expire(ref sprite, now, cursor);
             }
@@ -281,7 +302,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             {
                 var particle = Create(-(long)_playback.Requested + i, now);
                 if (WorldSpace) PlaceInWorld(ref particle);
-                _deaths.Enqueue(0, now + particle.Life);
+                if (particle.Death <= now) continue;
+                _deaths.Enqueue(0, particle.Death);
                 _pool[_active++] = particle;
             }
         }
@@ -312,8 +334,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 if (_active >= _pool.Length) break;
                 var sprite = Create(sequence, birth, secondary);
                 if (WorldSpace) PlaceInWorld(ref sprite);
-                _deaths.Enqueue(0, birth + sprite.Life);
-                if (now - birth < sprite.Life) _pool[_active++] = sprite;
+                _deaths.Enqueue(0, sprite.Death);
+                if (now < sprite.Death) _pool[_active++] = sprite;
                 else Expire(ref sprite, now, cursor);
             }
         }
@@ -329,10 +351,10 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 for (int i = 0; i < Math.Min(_config.Burst, capacity); i++)
                 {
                     var particle = Create(i, 0);
-                    if (now >= particle.Life) continue;
                     if (WorldSpace) PlaceInWorld(ref particle);
-                    _deaths?.Enqueue(0, particle.Life);
-                    _pool[_active++] = particle;
+                    _deaths?.Enqueue(0, particle.Death);
+                    if (now < particle.Death) _pool[_active++] = particle;
+                    else Expire(ref particle, now, cursor);
                 }
             }
             if (_config.Duration > 0)
@@ -367,8 +389,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 var sprite = Create(sequence, birth);
                 if (_config.Rope != null) PrepareRope(ref sprite, sequence, cursor);
                 if (WorldSpace) PlaceInWorld(ref sprite);
-                _deaths?.Enqueue(0, birth + sprite.Life);
-                if (now - birth < sprite.Life) _pool[_active++] = sprite;
+                _deaths?.Enqueue(0, sprite.Death);
+                if (now < sprite.Death) _pool[_active++] = sprite;
                 else Expire(ref sprite, now, cursor);
             }
         }
@@ -376,57 +398,180 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         private void Integrate(ref Sprite sprite, double from, double to, Vector3 cursor)
         {
             var p = _config;
-            // Bounded substeps for pre-warm or discontinuities. Constant velocity needs only one step.
+            if (p.Motion.Length == 0 || from >= to) return;
+            // Bound the cost of pre-roll and discontinuities, even with negative drag.
             double delta = to - from;
-            int steps = p.Turbulence.Length == 0 && p.Attractions.Length == 0 && p.Vortex == null && p.Gravity == Vector3.Zero &&
-                p.Drag == 0 && p.AngularDrag == 0 && p.AngularForce == 0 && p.TiltForce == default ? 1 :
-                Math.Clamp((int)Math.Ceiling(delta * 60 - 1e-7), 1, 240);
-            float dt = (float)(delta / steps);
+            // Path operators act once per live tick, in declaration order.
+            // Replay only pre-roll and large discontinuities in bounded slices.
+            bool pathTick = (p.PathMotion != null || _forceIndex != null) && _lastTime >= p.StartTime && delta <= 1;
+            int steps = _constantMotion || pathTick ? 1 : Math.Clamp((int)Math.Ceiling(delta * 60 - 1e-7), 1, _maxSteps);
+            double interval = delta / steps;
+            float dt = (float)interval;
+            if (sprite.Path.RestoreVelocity)
+            {
+                sprite.Velocity = sprite.Path.PhysicalVelocity;
+                sprite.Path.RestoreVelocity = false;
+            }
             for (int i = 0; i < steps; i++)
             {
-                sprite.Velocity += p.Gravity * dt;
-                sprite.Position += sprite.Velocity * dt;
-                sprite.Velocity *= 1 - Math.Min(.99999988f, p.Drag * dt);
-                sprite.Spin += p.AngularForce * dt;
-                sprite.Rotation += sprite.Spin * dt;
-                sprite.Spin *= 1 - Math.Min(.99999988f, p.AngularDrag * dt);
-                sprite.TiltSpeed += p.TiltForce * dt;
-                sprite.Tilt += sprite.TiltSpeed * dt;
-                sprite.TiltSpeed *= 1 - Math.Min(.99999988f, p.AngularDrag * dt);
-                if (_vortex is { } vortex) ApplyVortex(ref sprite, vortex, dt);
-                for (int j = 0; j < p.Turbulence.Length; j++)
+                double time = from + (i + 1) * interval;
+                float life = (float)((time - sprite.Birth) / sprite.Life);
+                Vector3 additiveVelocity = default;
+                foreach (ref readonly var command in p.Motion.AsSpan())
                 {
-                    ref readonly var field = ref p.Turbulence[j];
-                    float time = (float)(from + (i + 1) * dt);
-                    var point = (sprite.Position + new Vector3(time * field.TimeScale +
-                        Range(field.Phase, sprite.Random))) * field.Scale;
-                    sprite.Velocity += ParticleNoise.Field(point, field.Mask) *
-                        (Range(field.Speed, sprite.Random) * _turbulenceGain[j] * dt);
-                }
-                for (int j = 0; j < p.Attractions.Length; j++)
-                {
-                    ref readonly var attraction = ref p.Attractions[j];
-                    var direction = _attractionCenters[j] - sprite.Position;
-                    float distance = direction.Length();
-                    if (distance > 0 && distance < attraction.Threshold)
+                    float weight = command.Blend?.Weight(life) ?? 1;
+                    if (weight <= 0) continue;
+                    float step = dt * weight;
+                    switch (command.Kind)
                     {
-                        float amount = (1 - distance / attraction.Threshold) * attraction.Scale * dt;
-                        sprite.Velocity += direction * (Math.Min(distance, amount) / distance);
+                        case ParticleMotionKind.Movement:
+                            Move(ref sprite, step);
+                            break;
+                        case ParticleMotionKind.Path:
+                            MoveAlongPath(ref sprite, interval * weight, i == steps - 1, out additiveVelocity);
+                            break;
+                        case ParticleMotionKind.PathForce:
+                            ApplyPathForce(ref sprite, p.PathForces[command.Index], step);
+                            break;
+                        case ParticleMotionKind.Angular:
+                            Rotate(ref sprite, step);
+                            break;
+                        case ParticleMotionKind.Vortex:
+                            if (_vortex is { } vortex) ApplyVortex(ref sprite, vortex, step);
+                            break;
+                        case ParticleMotionKind.Turbulence:
+                            ref readonly var field = ref p.Turbulence[command.Index];
+                            var point = (sprite.Position + new Vector3((float)time * field.TimeScale +
+                                Range(field.Phase, sprite.Random))) * field.Scale;
+                            sprite.Velocity += ParticleNoise.Field(point, field.Mask) *
+                                (Range(field.Speed, sprite.Random) * _turbulenceGain[command.Index] * step);
+                            break;
+                        case ParticleMotionKind.Attraction:
+                            ref readonly var attraction = ref p.Attractions[command.Index];
+                            var direction = _attractionCenters[command.Index] - sprite.Position;
+                            float distance = direction.Length();
+                            if (distance > 0 && distance < attraction.Threshold)
+                            {
+                                float amount = (1 - distance / attraction.Threshold) * attraction.Scale * step;
+                                sprite.Velocity += direction * (Math.Min(distance, amount) / distance);
+                            }
+                            break;
+                        case ParticleMotionKind.CapVelocity:
+                            float speed = sprite.Velocity.Length();
+                            if (speed > command.MaxSpeed)
+                                sprite.Velocity *= 1 - weight + weight * (command.MaxSpeed / speed);
+                            break;
                     }
                 }
+                // Limits and forces consume physical velocity, including those
+                // after the additive path. Only external readers see both.
+                if (i == steps - 1 && additiveVelocity != default)
+                {
+                    sprite.Path.PhysicalVelocity = sprite.Velocity;
+                    sprite.Path.RestoreVelocity = !sprite.Path.Released;
+                    sprite.Velocity += additiveVelocity;
+                }
+            }
+        }
+
+        // Negative drag amplifies speed exponentially. Saturate well above the
+        // authored ranges, before length, trail and noise calculations overflow.
+        private const float MotionLimit = 1e12f;
+
+        private void Move(ref Sprite sprite, float step)
+        {
+            var p = _config;
+            if (_gravity != default && (!p.GravityOnlyWhenMoving || sprite.Velocity.LengthSquared() > 1e-12f))
+            {
+                float duration = step;
+                if (p.GravitySpeedLimit > 0)
+                {
+                    // Limit only gravity's contribution. Never brake a faster
+                    // birth velocity or remove motion on the perpendicular axes.
+                    float available = p.GravitySpeedLimit - Vector3.Dot(sprite.Velocity, _gravityProjection);
+                    if (available <= 0) duration = 0;
+                    else if (_gravityMagnitude * step > available) duration = available / _gravityMagnitude;
+                }
+                sprite.Velocity += _gravity * duration;
+            }
+            sprite.Position += sprite.Velocity * step;
+            sprite.Velocity *= 1 - Math.Min(.99999988f, p.Drag * step);
+            if (p.Drag < 0)
+                sprite.Velocity = Vector3.Clamp(sprite.Velocity, new(-MotionLimit), new(MotionLimit));
+        }
+
+        private void Rotate(ref Sprite sprite, float step)
+        {
+            var p = _config;
+            float retention = 1 - Math.Min(.99999988f, p.AngularDrag * step);
+            sprite.Spin += p.AngularForce * step;
+            sprite.Rotation += sprite.Spin * step;
+            sprite.Spin *= retention;
+            sprite.TiltSpeed += p.TiltForce * step;
+            sprite.Tilt += sprite.TiltSpeed * step;
+            sprite.TiltSpeed *= retention;
+            if (p.AngularDrag < 0)
+            {
+                sprite.Spin = Math.Clamp(sprite.Spin, -MotionLimit, MotionLimit);
+                sprite.TiltSpeed = Vector2.Clamp(sprite.TiltSpeed, new(-MotionLimit), new(MotionLimit));
             }
         }
 
         private static float Progress(float start, float end, float t) =>
             end > start ? Math.Clamp((t - start) / (end - start), 0, 1) : t < start ? 0 : 1;
 
-        private static float Curve(in ParticleCurve curve, float t) =>
-            curve.StartValue + (curve.EndValue - curve.StartValue) * Progress(curve.StartTime, curve.EndTime, t);
+        private static float Curve(in ParticleCurve curve, float life)
+        {
+            float value = curve.StartValue + (curve.EndValue - curve.StartValue) *
+                Progress(curve.StartTime, curve.EndTime, life);
+            return curve.Blend is { } blend ? float.Lerp(1, value, blend.Weight(life)) : value;
+        }
 
-        private static float Oscillate(in ParticleOscillation wave, float age, float random)
+        private static float Oscillate(in ParticleOscillation wave, float age, float life, float random)
         {
             float t = (age + Range(wave.Phase, random)) * Range(wave.Frequency, random);
-            return Range(wave.Scale, random * (.5f + .5f * MathF.Sin(t)));
+            float value = Range(wave.Scale, random * (.5f + .5f * MathF.Sin(t)));
+            return wave.Blend is { } blend ? float.Lerp(1, value, blend.Weight(life)) : value;
+        }
+
+        private double SpriteAlpha(in Sprite sprite, float age, float life, double opacity)
+        {
+            var p = _config;
+            double fade = life < p.FadeIn ? life / p.FadeIn : life > p.FadeOut ? (1 - life) / (1 - p.FadeOut) : 1;
+            if (p.FadeBlend is { } blend) fade = double.Lerp(1, fade, blend.Weight(life));
+            double alpha = sprite.Alpha * fade * opacity;
+            if (p.AlphaChange is { } curve) alpha *= Curve(curve, life);
+            if (p.OscillateAlpha is { } pulse) alpha *= Oscillate(pulse, age, life, sprite.Random);
+            return alpha;
+        }
+
+        private double SpriteSize(in Sprite sprite, float age, float life)
+        {
+            var p = _config;
+            double size = sprite.Width;
+            if (p.SizeChange is { } a) size *= Curve(a, life);
+            if (p.SecondSizeChange is { } b) size *= Curve(b, life);
+            if (p.OscillateSize is { } swell) size *= Oscillate(swell, age, life, sprite.Random);
+            return size;
+        }
+
+        private Vector3 SpriteColor(in Sprite sprite, float life)
+        {
+            if (_config.ColorChange is not { } tint) return sprite.Color;
+            var value = Vector3.Lerp(tint.StartValue, tint.EndValue, Progress(tint.StartTime, tint.EndTime, life));
+            if (tint.Blend is { } blend) value = Vector3.Lerp(Vector3.One, value, blend.Weight(life));
+            return sprite.Color * value;
+        }
+
+        private Vector3 SpritePosition(in Sprite sprite, double age, float life, int index)
+        {
+            if (_config.OscillatePosition is not { } wave ||
+                wave.OnlyWhenMoving && sprite.Velocity.LengthSquared() <= 1e-12f) return sprite.Position;
+            float weight = wave.Blend?.Weight(life) ?? 1;
+            if (weight <= 0) return sprite.Position;
+            Vector2 initial = _stationary == null ? PositionWave(wave, 0, sprite.Random) : _stationary[index].InitialWave;
+            var delta = PositionWave(wave, age, sprite.Random) - initial;
+            return sprite.Position + new Vector3(delta, delta.X) * wave.Mask * (Range(wave.Scale, sprite.Random) * weight);
         }
 
         // X and Z share one phase. The Y time offset is randomized before
@@ -471,6 +616,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     : (_elapsed == 0 ? p.StartTime : _lastTime) + Math.Max(0, elapsed - _elapsed) * controls.Rate);
             _elapsed = elapsed;
             BindSpace(layer, x, y, sin, cos);
+            if (p.Path is { } path && !BindPath(path)) return 0;
             _primaryGain = p.Spawn.Audio.Gain(bands);
             _secondaryGain = p.Secondary.Audio.Gain(bands);
             if (p.TurbulentVelocity is { } wind) _windGain = wind.Audio.Gain(bands);
@@ -487,7 +633,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             double aspect = (double)(layer.Atlas?.Height ?? layer.PixelHeight) / (layer.Atlas?.Width ?? layer.PixelWidth);
             // Both renderers see the same pool and animation clock. Compact
             // visible instances in renderer order into a single draw.
-            bool trail = p.TrailLength > 0 && (!p.SpriteAndTrail || p.TrailFirst);
+            bool trail = p.HasTrail && (!p.SpriteAndTrail || p.TrailFirst);
             int first = WriteSprites(buffer + First, layer, seconds, aspect, trail, clipX, clipY, opacity, ref budget);
             if (!p.SpriteAndTrail) return first;
             return first + WriteSprites(buffer + First + first, layer, seconds, aspect, !trail,
@@ -517,28 +663,13 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 ref readonly var sprite = ref (_stationary == null ? ref _pool[i] : ref point);
                 float age = (float)(seconds - sprite.Birth);
                 float fraction = age / sprite.Life;
-                double fade = fraction < p.FadeIn ? fraction / p.FadeIn :
-                    fraction > p.FadeOut ? (1 - fraction) / (1 - p.FadeOut) : 1;
-                double alpha = sprite.Alpha * fade * opacity;
-                if (p.AlphaChange is { } alphaCurve) alpha *= Curve(alphaCurve, fraction);
-                if (p.OscillateAlpha is { } pulse) alpha *= Oscillate(pulse, age, sprite.Random);
+                double alpha = SpriteAlpha(sprite, age, fraction, opacity);
                 if (alpha <= 0) continue;
-                double size = sprite.Width;
-                if (p.SizeChange is { } a) size *= Curve(a, fraction);
-                if (p.SecondSizeChange is { } b) size *= Curve(b, fraction);
-                if (p.OscillateSize is { } swell) size *= Oscillate(swell, age, sprite.Random);
+                double size = SpriteSize(sprite, age, fraction);
                 if (size <= 0) continue;
-                Vector3 position = sprite.Position;
-                if (p.OscillatePosition is { } wave)
-                {
-                    Vector2 initial = _stationary == null ? PositionWave(wave, 0, sprite.Random) : _stationary[i].InitialWave;
-                    var delta = PositionWave(wave, seconds - sprite.Birth, sprite.Random) - initial;
-                    position += new Vector3(delta, delta.X) * wave.Mask * Range(wave.Scale, sprite.Random);
-                }
+                Vector3 position = SpritePosition(sprite, seconds - sprite.Birth, fraction, i);
                 if (!ProjectSprite(sprite, position, size, aspect, trail, clipX, -clipY, out var instance, ref budget)) continue;
-                Vector3 color = sprite.Color;
-                if (p.ColorChange is { } tint)
-                    color *= Vector3.Lerp(tint.StartValue, tint.EndValue, Progress(tint.StartTime, tint.EndTime, fraction));
+                Vector3 color = SpriteColor(sprite, fraction);
                 if (p.Palette is { } palette)
                 {
                     color = Vector3.Lerp(palette.First, palette.Second, Math.Clamp(color.X, 0, 1));

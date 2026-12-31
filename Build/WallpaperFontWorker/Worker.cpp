@@ -10,24 +10,25 @@ namespace
 {
     // Fixed offsets shared with WallpaperSceneFont.cs. No paths, font names,
     // user text or handles besides the single inherited section are accepted.
-    constexpr UINT32 magic = 0x31474657;
+    constexpr UINT32 magic = 0x32474657;
     constexpr UINT32 maxFont = 20 * 1024 * 1024;
     constexpr UINT32 maxGlyphs = 256;
     constexpr UINT32 width = 128, height = 96;
     struct Tile
     {
         float advance;
+        INT16 x, y;
         BYTE coverage[width * height];
     };
     struct Packet
     {
         UINT32 version, bytes, count;
-        float em, line;
+        float em, line, baseline;
         UINT32 scalars[maxGlyphs];
         Tile glyphs[maxGlyphs];
         BYTE data[maxFont];
     };
-    static_assert(offsetof(Packet, data) == 20 + 4 * maxGlyphs + (4 + width * height) * maxGlyphs);
+    static_assert(offsetof(Packet, data) == 24 + 4 * maxGlyphs + (8 + width * height) * maxGlyphs);
 
     bool draw(IDWriteFactory5* factory, IDWriteFontFace* face, UINT32 scalar,
         float em, float design, float baseline, Tile& output)
@@ -48,13 +49,28 @@ namespace
             (width - advance) / 2, baseline, &analysis))) return false;
         constexpr auto texture = DWRITE_TEXTURE_ALIASED_1x1;
         RECT ink{};
-        if (FAILED(analysis->GetAlphaTextureBounds(texture, &ink)) ||
-            ink.left < 1 || ink.right >= width || ink.top < 1 || ink.bottom >= height)
+        if (FAILED(analysis->GetAlphaTextureBounds(texture, &ink))) return false;
+        if (ink.right <= ink.left || ink.bottom <= ink.top)
         {
-            if (scalar != ' ') return false;
+            // Empty ink is valid for spacing characters. Keep the face's
+            // actual advance without uploading a blank texture.
+            if (scalar != ' ' && scalar != 0xa0 && scalar != 0x1680 &&
+                (scalar < 0x2000 || scalar > 0x200a) && scalar != 0x202f &&
+                scalar != 0x205f && scalar != 0x2800 && scalar != 0x3000) return false;
+            output.advance = advance;
+            return true;
         }
-        RECT cell{ 0, 0, width, height };
+        // Tall accents and italic overhangs can cross a tile edge even when
+        // the complete glyph fits. Slide the sampling rectangle, not the ink.
+        constexpr LONG w = width, h = height;
+        if (ink.left < -w || ink.top < -h || ink.right > 2 * w || ink.bottom > 2 * h ||
+            ink.right - ink.left > w - 2 || ink.bottom - ink.top > h - 2) return false;
+        const LONG x = ink.left < 1 ? ink.left - 1 : ink.right >= w ? ink.right - w + 1 : 0;
+        const LONG y = ink.top < 1 ? ink.top - 1 : ink.bottom >= h ? ink.bottom - h + 1 : 0;
+        RECT cell{ x, y, x + w, y + h };
         if (FAILED(analysis->CreateAlphaTexture(texture, &cell, output.coverage, width * height))) return false;
+        output.x = static_cast<INT16>(x);
+        output.y = static_cast<INT16>(y);
         output.advance = advance;
         return true;
     }
@@ -90,6 +106,7 @@ namespace
         const float baseline = (height + (metrics.ascent - metrics.descent) * design) / 2;
         packet.em = em;
         packet.line = line * design;
+        packet.baseline = baseline - height * .5f;
         for (UINT32 i = 0; i < count; ++i)
             if (!draw(factory.Get(), face.Get(), packet.scalars[i], em, design, baseline, packet.glyphs[i]))
                 packet.glyphs[i].advance = 0;

@@ -51,7 +51,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         private void Expire(ref Sprite sprite, double now, Vector3 cursor)
         {
             if (_expired == null || _expiredCount == _expired.Length) return;
-            double death = sprite.Birth + sprite.Life;
+            double death = sprite.Death;
             if (death <= now - _eventWindow) return;
             if (_trackDeath) Integrate(ref sprite, Math.Max(sprite.Birth, _lastTime), death, cursor);
             _expired[_expiredCount++] = sprite;
@@ -102,7 +102,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     groups[slot].Position = LocalAnchor(sprite.Position);
                     continue;
                 }
-                double time = onDeath ? sprite.Birth + sprite.Life : sprite.Birth;
+                double time = onDeath ? sprite.Death : sprite.Birth;
                 if (!(time > _lastTime && time <= now) || _freeCount == 0) continue;
                 uint state = unchecked(_seed ^ (uint)sprite.Sequence * 2654435761u);
                 if (Unit(ref state) >= _config.Probability) continue;
@@ -114,7 +114,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 double begin = time - _config.EventWarmup;
                 double stop = _config.Duration > 0 ? begin + _config.Duration :
                     _config.Rate > 0 ? double.PositiveInfinity : time;
-                if (follow) stop = _config.Rate > 0 ? Math.Min(stop, time + sprite.Life) : time + sprite.Life;
+                if (follow) stop = _config.Rate > 0 ? Math.Min(stop, sprite.Death) : sprite.Death;
                 groups[index] = new()
                 {
                     Allocated = true, New = true, Owner = sprite.Sequence, Start = begin,

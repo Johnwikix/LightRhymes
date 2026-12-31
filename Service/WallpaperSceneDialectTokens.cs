@@ -27,6 +27,8 @@ internal sealed partial class WallpaperDialectReader
     private readonly Func<string, JsonElement> _constant;
     private readonly int _inputMask;
     private readonly HashSet<string>? _materialSwitches;
+    internal HashSet<string>? SiblingSwitches { get; init; }
+    internal bool FramebufferEffect { get; init; }
     private bool _vertex, _layerBound;
     private bool _common, _blending, _blur, _perspective, _composite;
     private int _blendMode, _compositeMode, _mono;
@@ -412,7 +414,9 @@ internal sealed partial class WallpaperDialectReader
     // The HLSL preprocessor distinguishes a missing definition from an
     // explicit zero. Do not silently choose a path for unknown host switches.
     private bool KnownAbsent(string name) => name is "HLSL_SM30" or "GLSL" or "VERTICAL" || _inactive.Contains(name) ||
-        _materialSwitches is { Count: <= 64 } && _materialSwitches.Contains(name);
+        _materialSwitches is { Count: <= 64 } && _materialSwitches.Contains(name) ||
+        (SiblingSwitches?.Contains(name) == true && SwitchName(name) || name == "DIRECTDRAW" && FramebufferEffect) &&
+        !_defines.ContainsKey(name) && !_macros.ContainsKey(name);
 
     private bool Defined(string name)
     {

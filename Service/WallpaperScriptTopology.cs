@@ -32,7 +32,7 @@ internal readonly record struct WallpaperDynamicLayer(int Template, int Order, V
     Vector2 Size, Vector3 Color, double Alpha, Vector2 ParallaxDepth, Vector2 Anchor, bool Visible,
     WallpaperScript.Value Text, float PointSize, float AlignX, float AlignY, int Token = 0, bool Perspective = false,
     WallpaperParticlePlayback? Playback = null, WallpaperParticleControls? Instance = null,
-    WallpaperTextLimits TextLimits = default);
+    WallpaperTextLimits TextLimits = default, WallpaperTextAnchor TextAnchor = default);
 
 internal sealed partial record WallpaperScene
 {
@@ -180,14 +180,16 @@ internal sealed record WallpaperTopology(Dictionary<int, int> Indices, bool[] Mo
                 _occupied[order] = true;
                 for (int j = 2; j <= 19; j++)
                     if (!(Math.Abs(v[j]) <= 1e7)) throw new InvalidDataException();
-                if (v[11] is < 0 or > 32768 || v[12] is < 0 or > 32768 ||
-                    Math.Abs(v[16]) > 1 || Math.Abs(v[17]) > 1) throw new InvalidDataException();
                 bool particle = topology.Particles?[slot] == true;
                 bool label = topology.TextTemplates?[slot] == true;
+                if (v[11] is < 0 or > 32768 || v[12] is < 0 or > 32768 ||
+                    Math.Abs(v[16]) > 1 || !label && Math.Abs(v[17]) > 1) throw new InvalidDataException();
                 WallpaperTextLimits limits = default;
+                WallpaperTextAnchor anchor = default;
                 if (label)
                 {
-                    if (!topology.HasText || particle || v[17] != 0) throw new InvalidDataException();
+                    if (!topology.HasText || particle) throw new InvalidDataException();
+                    anchor = new(Index(v[17], 0, WallpaperTextAnchor.Count - 1));
                     limits = new(Indexable(v[11], 0, 32768), Index(v[12], 1, 256), Index(v[16], 0, 1) != 0);
                 }
                 WallpaperParticleControls? instance = null;
@@ -214,7 +216,7 @@ internal sealed record WallpaperTopology(Dictionary<int, int> Indices, bool[] Mo
                     Index(v[21], 0, 1) != 0, text, particle ? 0 : Indexable(v[27], 0, 512),
                     particle ? 0 : Indexable(v[28], 0, 1), particle ? 0 : Indexable(v[29], -.5, .5),
                     token, Index(v[31], 0, 1) != 0,
-                    particle ? WallpaperParticlePlayback.Read(v[27], v[28], v[29]) : null, instance, limits);
+                    particle ? WallpaperParticlePlayback.Read(v[27], v[28], v[29]) : null, instance, limits, anchor);
             }
             if (_occupied.AsSpan(0, total).Contains(false)) throw new InvalidDataException();
         }

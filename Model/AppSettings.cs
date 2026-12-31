@@ -7,7 +7,7 @@ namespace WinExSpectrumTest.Model
 {
     // A manifest scan alone does not establish whether a scene can be rendered.
     internal readonly record struct VideoLoadResult(string Path, string? Error = null, bool Limited = false,
-        bool EmbeddedVideo = false, bool UsesSchemeColor = false, bool HasSceneSound = false);
+        bool EmbeddedVideo = false, bool UsesSchemeColor = false, bool HasSceneSound = false, bool HasScriptStorage = false);
 
     public partial class AppSettings
     {

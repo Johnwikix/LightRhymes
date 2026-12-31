@@ -1,6 +1,6 @@
 // Runtime scene order is independent of the immutable source array. Every live
 // replacement refers to one pre-admitted template. No script can ask for an IO.
-(function (data, layers, output, field, current, unsupported, destroy, particlePlayback, particleInstance, worldMatrix, videoTexture) {
+(function (data, layers, output, field, current, unsupported, destroy, particlePlayback, particleInstance, worldMatrix, videoTexture, textAnchor) {
     'use strict';
     const originals = layers.slice();
     const indices = new Map(originals.map((object, i) => [object, i]));
@@ -131,10 +131,11 @@
         const values = {
             origin: [3, [0,0,0]], scale: [3, 1], angles: [3, 0], alpha: [1, 1],
             color: [3, 1], size: [2, [def.width, def.height]], parallaxDepth: [2, 0],
-            alignment: [-1, 'center'], visible: [0, true], solid: [0, true], perspective: [0, false]
+            alignment: [-1, 'center'], visible: [0, true], solid: [0, true],
+            disablepropagation: [0, false], perspective: [0, false]
         };
         if (def.kind === 2) Object.assign(values, {
-            text: [-1, ''], pointsize: [1, 32], horizontalalign: [-1, 'center'], verticalalign: [-1, 'center'],
+            text: [-1, ''], pointsize: [1, 32], anchor: [-1, 'none'], horizontalalign: [-1, 'center'], verticalalign: [-1, 'center'],
             limitwidth: [0, false], maxwidth: [1, 0], limitrows: [0, false], maxrows: [1, 16], limituseellipsis: [0, false]
         });
         const fields = {};
@@ -147,7 +148,7 @@
         }
         for (const [k, [width, fallback]] of Object.entries(values)) {
             const param = parameters[k];
-            field(layer, k, width, param?.value ?? param ?? fallback);
+            field(layer, k, width, param?.value ?? param ?? fallback, k === 'anchor' ? textAnchor.normalize : undefined);
             fields[k] = layer[k];
         }
         if (def.kind === 3) {
@@ -260,7 +261,7 @@
                     output[i+11] = layer.limitwidth ? Math.max(0, Math.min(32768, layer.maxwidth)) : 0;
                     output[i+12] = layer.limitrows ? Math.max(1, Math.min(256, Math.trunc(layer.maxrows))) : 256;
                     output[i+16] = Number(layer.limituseellipsis);
-                    output[i+17] = 0;
+                    output[i+17] = textAnchor.index(layer.anchor);
                 }
                 output[i+27] = layer.pointsize ?? 0;
                 output[i+28] = layer.horizontalalign === 'left' ? 0 : layer.horizontalalign === 'right' ? 1 : .5;

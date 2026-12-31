@@ -1,6 +1,7 @@
 // The only ambient state shared across independently compiled modules is this
 // scene's API. No path, arbitrary import, native function or IPC handle is exposed.
-(function (data, inputBuffer, outputBuffer, createGraph, matrices, createTweens, createCameras, compatibility) {
+(function (data, inputBuffer, outputBuffer, createGraph, matrices, createTweens, createCameras, compatibility,
+    createStorage, persistentStorage) {
     'use strict';
     const frame = new Float64Array(inputBuffer);
     const output = new Float64Array(outputBuffer);
@@ -781,6 +782,18 @@
         adapted(slot, 8);
         return () => { entry.callback = null; };
     }
+    // Keep this index order in sync with WallpaperTextAnchor. Scripts always
+    // see strings, but a render binding needs just one numeric word.
+    const anchorConstants = {
+        ANCHOR_NONE: 'none', ANCHOR_CENTER: 'center', ANCHOR_TOP: 'top', ANCHOR_TOP_RIGHT: 'topright',
+        ANCHOR_RIGHT: 'right', ANCHOR_BOTTOM_RIGHT: 'bottomright', ANCHOR_BOTTOM: 'bottom',
+        ANCHOR_BOTTOM_LEFT: 'bottomleft', ANCHOR_LEFT: 'left', ANCHOR_TOP_LEFT: 'topleft'
+    };
+    const anchorNames = Object.values(anchorConstants);
+    const textAnchor = {
+        normalize: value => anchorNames.includes(value) ? value : 'none',
+        index: value => Math.max(0, anchorNames.indexOf(value))
+    };
     const layers = data.layers.map((layer, index) => {
         if (layer.modelMaterials) {
             const materials = new Map();
@@ -877,7 +890,7 @@
             }
             const width = Array.isArray(value) ? value.length : typeof value === 'boolean' ? 0 :
                 typeof value === 'string' ? -1 : 1;
-            field(object, key, width, value, key === 'solid' ? solid => {
+            field(object, key, width, value, key === 'anchor' ? textAnchor.normalize : key === 'solid' ? solid => {
                 if (!solid) pointerEpoch.set(object, (pointerEpoch.get(object) ?? 0) + 1);
                 return solid;
             } : undefined);
@@ -931,7 +944,7 @@
         return () => new Vec3(epoch, state, requested);
     }
     const graph = createGraph(data, layers, output, field, () => current, unsupported, removeScripts,
-        particlePlayback, particleInstance, worldMatrix, videoTexture);
+        particlePlayback, particleInstance, worldMatrix, videoTexture, textAnchor);
     const sceneApi = {
         ...graph.api,
         getLayer(i) { return find(layers, i); },
@@ -957,10 +970,20 @@
         if (listeners) for (const slot of listeners) invoke(slot, 'cameraEvent', event, true);
     }
     const animationOffsets = data.layers.map(() => 0);
+    const pointerLayers = new WeakMap();
+    const pointerOrder = new Array(layers.length);
     for (const [index, slot] of bindings.entries()) {
         if (slot.width < 0) slot.textIndex = nextText++;
         slot.index = index;
         slot.layerObject = layers[slot.layer];
+        if (slot.layerObject) {
+            let target = pointerLayers.get(slot.layerObject);
+            if (!target) {
+                target = { offsets: [], handlers: [], over: false };
+                pointerLayers.set(slot.layerObject, target);
+            }
+            target.offsets.push(2048 + 3 * index);
+        }
         if (slot.clickTarget && slot.layerObject) clickTargets.set(slot.layerObject, index);
         const effect = slot.effect >= 0 ? slot.layerObject.getEffect(slot.effect) : null;
         slot.owner = slot.layer === -1 ? general :
@@ -1011,6 +1034,8 @@
         if (!Object.hasOwn(slot.owner, key) || slot.owner === general &&
             !Object.getOwnPropertyDescriptor(general, key).get)
             field(slot.owner, key, slot.width, slot.value);
+        if (key === 'anchor' && slot.width === 1 && slot.owner === slot.layerObject)
+            slot.sample = () => textAnchor.index(slot.owner.anchor);
         if (alias) {
             // Keep the pass's exact two spellings and their editor labels.
             // Never overwrite a distinct uniform already declared on this material.
@@ -1231,27 +1256,8 @@
         static now() { return frame[2]; }
     }
     const noop = () => {};
-    // Storage is bounded and scene-local. Never persist or consult user files.
-    const screenStorage = new Map(), globalStorage = new Map();
-    function storage(location) {
-        unsupported(64);
-        return location === 'global' ? globalStorage : screenStorage;
-    }
-    const localStorage = Object.freeze({
-        LOCATION_SCREEN: 'screen',
-        LOCATION_GLOBAL: 'global',
-        get(key, location) { return storage(location).get(String(key)); },
-        set(key, value, location) {
-            const map = storage(location);
-            key = String(key);
-            if (key.length > 256 || (!map.has(key) && screenStorage.size + globalStorage.size >= 128))
-                throw new RangeError('Storage limit.');
-            map.set(key, value);
-        },
-        remove(key, location) { storage(location).delete(String(key)); },
-        delete(key, location) { return storage(location).delete(String(key)); },
-        clear(location) { storage(location).clear(); return true; }
-    });
+    const storage = createStorage(persistentStorage, () => frameReady, unsupported);
+    const localStorage = storage.api;
     const globals = {
         engine, input, thisScene, Vec2, Vec3, Vec4, Mat3, Mat4, localStorage, Date: SceneDate, IScene: graph.IScene,
         IEngineAnimationOptions: tweens.options,
@@ -1275,9 +1281,7 @@
             DEPTH_TEST_DISABLED: 'disabled', DEPTH_TEST_ENABLED: 'enabled',
             HORIZONTAL_ALIGN_LEFT: 'left', HORIZONTAL_ALIGN_CENTER: 'center', HORIZONTAL_ALIGN_RIGHT: 'right',
             VERTICAL_ALIGN_CENTER: 'center', VERTICAL_ALIGN_TOP: 'top', VERTICAL_ALIGN_BOTTOM: 'bottom',
-            ANCHOR_NONE: 'none', ANCHOR_CENTER: 'center', ANCHOR_TOP: 'top', ANCHOR_TOP_RIGHT: 'topright',
-            ANCHOR_RIGHT: 'right', ANCHOR_BOTTOM_RIGHT: 'bottomright', ANCHOR_BOTTOM: 'bottom',
-            ANCHOR_BOTTOM_LEFT: 'bottomleft', ANCHOR_LEFT: 'left', ANCHOR_TOP_LEFT: 'topleft'
+            ...anchorConstants
         }),
         ILightLayer: Object.freeze({ TYPE_POINT: 'lpoint', TYPE_SPOT: 'lspot', TYPE_TUBE: 'ltube', TYPE_DIRECTIONAL: 'ldirectional' }),
         ISoundLayer,
@@ -1347,7 +1351,10 @@
             typeof module.cursorClick === 'function';
         slot.pointer = slot.buttons || typeof module.cursorMove === 'function' ||
             typeof module.cursorEnter === 'function' || typeof module.cursorLeave === 'function';
-        if (slot.pointer) slot.requests |= slot.buttons ? 4 | 16 : 16;
+        if (slot.pointer) {
+            slot.requests |= slot.buttons ? 4 | 16 : 16;
+            if (slot.layerObject) pointerLayers.get(slot.layerObject).handlers.push(slot);
+        }
         status(slot, 1);
         if (!slot.failed) scripts.push(slot);
     }
@@ -1376,7 +1383,35 @@
         return !slot.failed && !slot.destroyed && !graph.pending.has(layer) &&
             layer.solid && pointerEpoch.get(layer) === slot.pointerEpoch;
     }
-    function pointer(slot) {
+    // Freeze the hit stack before callbacks can reorder or destroy layers.
+    // Click propagation is independent of hover and captured drag releases.
+    function dispatchPointer() {
+        // Only button edges need the full draw order. Leave ordinary hover,
+        // motion and cancellation in their original script order.
+        if ((frame[19] & 20) !== 20 || frame[11] < 0 || (frame[11] > 0) === pressed) {
+            for (const slot of scripts) pointer(slot, false);
+            return;
+        }
+        let blocked = false, count = 0;
+        for (let i = layers.length - 1; i >= 0; --i) {
+            const layer = layers[i], target = pointerLayers.get(layer);
+            if (!target) continue;
+            pointerOrder[count++] = target;
+            target.over = false;
+            if (blocked || !layer.solid || !layer.visible || graph.pending.has(layer)) continue;
+            for (const offset of target.offsets) {
+                if (frame[offset] <= 0) continue;
+                target.over = true;
+                blocked = layer.disablepropagation;
+                break;
+            }
+        }
+        for (let i = 0; i < count; ++i) {
+            const target = pointerOrder[i];
+            for (const slot of target.handlers) pointer(slot, target.over);
+        }
+    }
+    function pointer(slot, buttonHit) {
         const layer = slot.layerObject;
         if (!slot.pointer || !layer || slot.failed || slot.destroyed || graph.pending.has(layer)) return;
         if (!(frame[19] & 16)) {
@@ -1387,7 +1422,7 @@
         if (epoch !== slot.pointerEpoch || !layer.solid) slot.down = false;
         slot.pointerEpoch = epoch;
         const i = 2048 + 3 * slot.index;
-        const over = layer.solid && frame[i] > 0;
+        const over = layer.solid && layer.visible && frame[i] > 0;
         if (!over && !slot.over && !slot.down) return;
         const uv = new Vec2(frame[i + 1], frame[i + 2]);
         const event = { worldPosition: input.cursorWorldPosition, uv,
@@ -1401,14 +1436,15 @@
         if ((dragging || over && !slot.callbackKey) && (oldX !== frame[8] || oldY !== frame[9]))
             invoke(slot, 'cursorMove', event);
         if (!slot.buttons || !acceptsPointer(slot)) return;
+        const hit = over && buttonHit;
         if (frame[11] < 0) {
             slot.down = false;
             if (frame[19] & 4) unsupported(4);
-        } else if (over && frame[11] && !pressed) {
+        } else if (hit && frame[11] && !pressed) {
             slot.down = true;
             invoke(slot, 'cursorDown', event);
-        } else if (!frame[11] && pressed && (over || slot.down)) {
-            const clicked = over && slot.down;
+        } else if (!frame[11] && pressed && (hit || slot.down)) {
+            const clicked = hit && slot.down;
             slot.down = false;
             invoke(slot, 'cursorUp', event);
             if (clicked && acceptsPointer(slot)) invoke(slot, 'cursorClick', event);
@@ -1427,7 +1463,7 @@
                 entry.down = false;
                 continue;
             }
-            const over = frame[offset] > 0;
+            const over = pointerLayers.get(layer).over && frame[offset] > 0;
             if (frame[11] > 0 && !pressed) entry.down = over;
             if (!frame[11] && pressed && entry.down) {
                 entry.down = false;
@@ -1531,7 +1567,7 @@
             pressed = false;
             for (const slot of scripts) slot.down = false;
         }
-        for (const slot of scripts) pointer(slot);
+        dispatchPointer();
         if (clicks.length) dispatchClicks();
         oldX = frame[8];
         oldY = frame[9];
@@ -1564,5 +1600,5 @@
         timers.clear();
         clicks.length = 0;
     }
-    return [prepare, install, tick, close];
+    return [prepare, install, tick, close, storage.restore, storage.drain];
 })

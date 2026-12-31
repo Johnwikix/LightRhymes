@@ -58,6 +58,10 @@ internal sealed record WallpaperLayer(WallpaperPixels Pixels, double CenterX, do
     internal bool ProgramRetry { get; init; }
     internal bool RecoveredCapture { get; init; }
     internal bool ExpandedLayer { get; init; }
+    // Device-only image filters keep an independently drawable original
+    // stack. Both alternatives are prepared before the first frame.
+    internal WallpaperPass[]? BasePasses { get; init; }
+    internal bool OptionalStack => ExpandedLayer || BasePasses != null;
     internal bool InlineCapture => ProjectedCapture &&
         (Passes is [WallpaperBlend { InlineCapture: true }] || Passes is [WallpaperDialect shader] &&
             Array.Exists(shader.Instructions, static op => op.Op == WallpaperOpcode.CapturedColor));

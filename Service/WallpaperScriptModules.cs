@@ -33,8 +33,10 @@ internal sealed partial record WallpaperScene
             [WallpaperField.Origin, WallpaperField.Angles, WallpaperField.Scale, WallpaperField.Color,
              WallpaperField.Visible, WallpaperField.Alpha, WallpaperField.Rate];
         private static readonly WallpaperField[] WritableFields = [.. LayerFields, WallpaperField.Text];
-        private bool _writesPointSize, _writesMaxWidth;
+        private bool _writesPointSize, _writesMaxWidth, _writesTextAnchor;
         private bool _queriesWorld;
+        private bool _mayChangePropagation;
+        private bool _usesStorage;
 
         private static string FieldName(WallpaperField field) => field switch
         {
@@ -59,6 +61,8 @@ internal sealed partial record WallpaperScene
         // never a parser, a capability check or a substitute for executing the module.
         private void InspectWrites(JsonElement owner, string source, bool thisObjectIsLayer)
         {
+            _usesStorage |= source.Contains("localStorage", StringComparison.Ordinal);
+            _mayChangePropagation |= source.Contains("disablepropagation", StringComparison.Ordinal);
             InspectTweenWrites(owner, source, thisObjectIsLayer);
             InspectAnimationQueries(source);
             _queriesWorld |= source.Contains("getTransformMatrix", StringComparison.Ordinal) ||
@@ -100,6 +104,7 @@ internal sealed partial record WallpaperScene
                 source.Contains("enumerateLayers", StringComparison.Ordinal);
             _writesPointSize |= WritesTextField("pointsize");
             _writesMaxWidth |= WritesTextField("maxwidth");
+            _writesTextAnchor |= WritesTextField("anchor");
             foreach (string key in SpatialKeys)
                 if (WritesTextField(key)) _spatialWrites.Add(key);
 
@@ -324,6 +329,7 @@ internal sealed partial record WallpaperScene
                     Add(Field(layer, "zoom"), WallpaperField.Material, "zoom");
                 }
                 Add(Field(layer, "text"), WallpaperField.Text);
+                if (!Empty(Field(layer, "text"))) Add(Field(layer, "anchor"), WallpaperField.Text, "anchor");
                 Add(Field(layer, "maxwidth"), WallpaperField.Material, "maxwidth");
                 Add(Field(layer, "pointsize"), WallpaperField.Material, "pointsize");
                 Add(Field(layer, "intensity"), WallpaperField.Material, "intensity");
@@ -428,6 +434,7 @@ internal sealed partial record WallpaperScene
                 BindSounds(ordered);
                 var all = ordered.ToArray();
                 all[0].Package = BuildModules(all, layers);
+                if (_usesStorage) all[0].Storage = properties.Plan?.Source.Storage;
                 Record(-1, null, -1, "", WallpaperSceneLimitations.Script,
                     "SceneScript requires the isolated interpreter. Failed modules retain local or saved values.",
                     stage: WallpaperDiagnosticStage.Lowering);
@@ -656,6 +663,7 @@ internal sealed partial record WallpaperScene
                     json.WriteNumber("parent", Number(Field(item, "parent")));
                 json.WriteStartObject("fields");
                 json.WriteBoolean("solid", Value(Field(item, "solid")).ValueKind != JsonValueKind.False);
+                json.WriteBoolean("disablepropagation", Enabled(item, "disablepropagation"));
                 if (Text(item, "light") is "point" or "lpoint" or "lspot" or "ltube" or "ldirectional")
                 {
                     json.WriteString("light", Text(item, "light"));
@@ -690,6 +698,11 @@ internal sealed partial record WallpaperScene
                         initial = field == WallpaperField.Angles ? start.Degrees() : start;
                     if (field == WallpaperField.Visible) json.WriteBoolean(key, initial.Truth);
                     else WriteValue(key, initial);
+                }
+                if (!Empty(Field(item, "text")))
+                {
+                    var anchor = WallpaperTextAnchor.Parse(WallpaperScript.TextPreview(Value(Field(item, "anchor"))));
+                    json.WriteString("anchor", anchor.Name);
                 }
                 if (WallpaperScript.TextPreview(Value(Field(item, "text"))) is { } text)
                 {

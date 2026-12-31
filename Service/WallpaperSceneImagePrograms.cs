@@ -181,7 +181,7 @@ internal sealed partial record WallpaperScene
             try
             {
                 if (_compilerUnavailable) throw new NotSupportedException();
-                int available = Limits.MaxPrograms - _litPrograms.Count;
+                int available = (expanded ? capacity!.Programs : Limits.MaxPrograms) - _litPrograms.Count;
                 if (_imagePrograms.Count <= available)
                 {
                     foreach (var item in _imagePrograms)

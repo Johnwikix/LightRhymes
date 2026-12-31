@@ -8,7 +8,8 @@
 
 // See WallpaperScriptSession. The worker never maps IPC memory into JavaScript.
 // Every byte received from the interpreter is untrusted at the rendering end.
-enum { Capacity = 5 << 20, FrameOffset = 4 << 20, MaxBindings = 1024 };
+enum { StorageOffset = 5 << 20, StorageLimit = 100000, Capacity = StorageOffset + 2 * StorageLimit,
+       FrameOffset = 4 << 20, MaxBindings = 1024 };
 typedef struct {
     uint32_t magic, version, generation, bytes, count, request, response, fault;
     uint32_t reserved[8];
@@ -184,17 +185,55 @@ static int copy_frame(JSContext *ctx, JSValue buffer, void *frame, size_t length
     return 1;
 }
 
+// Two bounded snapshots, first window-local then project-wide. The owner of
+// the frame also owns these slots. A zero length means no change this turn.
+static int sync_storage(JSContext *ctx, Header *wire, JSValue fn, int sending)
+{
+    for (int i = 0; i < 2; ++i) {
+        char *bytes = (char *)wire + StorageOffset + i * StorageLimit;
+        uint32_t *slot = &wire->reserved[4 + i];
+        uint32_t length = *slot;
+        if (!sending && !length) continue;
+        if (length > StorageLimit) return 0;
+        JSValue args[2] = { JS_NewInt32(ctx, i), JS_UNDEFINED };
+        if (!sending) {
+            args[1] = JS_NewStringLen(ctx, bytes, length);
+            if (JS_IsException(args[1])) return 0;
+        }
+        JSValue result = JS_Call(ctx, fn, JS_UNDEFINED, sending ? 1 : 2, args);
+        JS_FreeValue(ctx, args[1]);
+        if (JS_IsException(result)) return 0;
+        *slot = 0;
+        if (sending && !JS_IsUndefined(result)) {
+            size_t size;
+            const char *value = JS_ToCStringLen(ctx, &size, result);
+            if (!value || !size || size > StorageLimit) {
+                if (value) JS_FreeCString(ctx, value);
+                JS_FreeValue(ctx, result);
+                return 0;
+            }
+            memcpy(bytes, value, size);
+            *slot = (uint32_t)size;
+            JS_FreeCString(ctx, value);
+        }
+        JS_FreeValue(ctx, result);
+    }
+    return 1;
+}
+
 static int run(JSRuntime *rt, JSContext *ctx, Budget *budget, Header *wire, HANDLE request, HANDLE response)
 {
     const uint32_t generation = wire->generation, count = wire->count, length = wire->bytes;
     uint32_t layers = wire->reserved[0], limit = wire->reserved[1];
     uint32_t bones = wire->reserved[2], text_slots = wire->reserved[3];
-    if (wire->magic != 0x57455343 || wire->version != 5 || !generation || layers > 4096 || limit > 128 || bones > 2048 ||
+    const uint32_t persistent = wire->reserved[6];
+    if (wire->magic != 0x57455343 || wire->version != 6 || !generation || layers > 4096 || limit > 128 || bones > 2048 ||
+        persistent > 1 || wire->reserved[7] ||
         !count || count > MaxBindings || (text_slots && text_slots < limit) || text_slots > count + limit ||
         !length || length >= FrameOffset - sizeof(Header)) return 2;
     const size_t input = (2048 + 3 * count + 12 * bones) * sizeof(double);
     const size_t output = (8 + 7 * count + layers + limit * 32) * sizeof(double) + text_slots * 256 * sizeof(uint16_t);
-    if (input + output > Capacity - FrameOffset) return 2;
+    if (input + output > StorageOffset - FrameOffset) return 2;
     uint8_t *frame = (uint8_t *)wire + FrameOffset;
     JSValue args[] = { JS_ParseJSON(ctx, (const char *)(wire + 1), length, "scene"),
         JS_NewArrayBufferCopy(ctx, frame, input), JS_NewArrayBufferCopy(ctx, frame + input, output),
@@ -202,10 +241,13 @@ static int run(JSRuntime *rt, JSContext *ctx, Budget *budget, Header *wire, HAND
         asset(ctx, 106, "matrix", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT),
         asset(ctx, 107, "tween", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT),
         asset(ctx, 108, "camera", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT),
-        asset(ctx, 109, "compatibility", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT) };
+        asset(ctx, 109, "compatibility", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT),
+        asset(ctx, 110, "storage", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT),
+        JS_NewBool(ctx, persistent) };
     const int argc = (int)(sizeof(args) / sizeof(args[0]));
     JSValue factory = asset(ctx, 101, "host", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT);
     JSValue host = JS_UNDEFINED, tick = JS_UNDEFINED, close = JS_UNDEFINED;
+    JSValue restore = JS_UNDEFINED, drain = JS_UNDEFINED;
     int code = 3;
     if (JS_IsException(factory)) goto cleanup;
     for (int i = 0; i < argc; ++i)
@@ -214,26 +256,36 @@ static int run(JSRuntime *rt, JSContext *ctx, Budget *budget, Header *wire, HAND
     if (JS_IsException(host) || !attach(ctx, host, args[0], count, budget)) goto cleanup;
     tick = JS_GetPropertyUint32(ctx, host, 2);
     close = JS_GetPropertyUint32(ctx, host, 3);
+    restore = JS_GetPropertyUint32(ctx, host, 4);
+    drain = JS_GetPropertyUint32(ctx, host, 5);
     if (!JS_IsFunction(ctx, tick) || !JS_IsFunction(ctx, close)) goto cleanup;
     uint32_t sequence = 1;
     for (;;) {
         code = 4;
         if (wire->generation != generation || wire->request != sequence) break;
+        if (persistent && !sync_storage(ctx, wire, restore, 0)) break;
         JSValue result = JS_Call(ctx, tick, JS_UNDEFINED, 0, NULL);
         int ok = !JS_IsException(result) && jobs(rt) && !budget->interrupted;
         JS_FreeValue(ctx, result);
         if (!ok || !copy_frame(ctx, args[2], frame + input, output, 1)) break;
+        if (persistent && !sync_storage(ctx, wire, drain, 1)) break;
         wire->response = sequence++;
         if (!SetEvent(response) || WaitForSingleObject(request, INFINITE) != WAIT_OBJECT_0) break;
         *budget = (Budget){ GetTickCount64() + 80, 1024, 0 };
         if (!wire->request) {
-            JS_FreeValue(ctx, JS_Call(ctx, close, JS_UNDEFINED, 0, NULL));
+            JSValue final = JS_Call(ctx, close, JS_UNDEFINED, 0, NULL);
+            int closed = !JS_IsException(final);
+            JS_FreeValue(ctx, final);
+            if (!closed || (persistent && !sync_storage(ctx, wire, drain, 1))) break;
+            wire->reserved[7] = 1;
             code = 0;
             break;
         }
         if (!copy_frame(ctx, args[1], frame, input, 0)) break;
     }
 cleanup:
+    JS_FreeValue(ctx, drain);
+    JS_FreeValue(ctx, restore);
     JS_FreeValue(ctx, close);
     JS_FreeValue(ctx, tick);
     JS_FreeValue(ctx, host);

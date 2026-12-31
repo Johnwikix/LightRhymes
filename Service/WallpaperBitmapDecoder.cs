@@ -25,7 +25,8 @@ internal static class WallpaperBitmapDecoder
     // A candidate must never take over the active renderer's property stream
     // until the caller has accepted its resource and input requirements.
     internal static async Task<WallpaperScene> LoadCandidateAsync(string projectPath, CancellationToken token,
-        bool allowDialect, WallpaperPropertySource? properties, bool shareImagePrograms = true, bool expanded = false)
+        bool allowDialect, WallpaperPropertySource? properties, bool shareImagePrograms = true,
+        WallpaperSceneCapacity? capacity = null)
     {
         // A rebuild can land between two cache hits, during worker compilation
         // or while decoding images. Retry the whole plan once, never one pass.
@@ -36,7 +37,7 @@ internal static class WallpaperBitmapDecoder
             try
             {
                 var scene = await LoadOnceAsync(projectPath, token, allowDialect, properties, shareImagePrograms,
-                    expanded).ConfigureAwait(false);
+                    capacity).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 if (!allowDialect || generation == WallpaperDialectCompiler.Generation)
                 {
@@ -104,14 +105,14 @@ internal static class WallpaperBitmapDecoder
             : JsonElement.DeepEquals(first, second);
 
     private static async Task<WallpaperScene> LoadOnceAsync(string projectPath, CancellationToken token, bool allowDialect,
-        WallpaperPropertySource? properties, bool shareImagePrograms, bool expanded)
+        WallpaperPropertySource? properties, bool shareImagePrograms, WallpaperSceneCapacity? capacity)
     {
         // The parser needs the exact retained byte count before admitting the next
         // image. Bridge asynchronous WinRT on one dedicated loader thread only.
         var scene = await Task.Factory.StartNew(
             () => WallpaperScene.Load(projectPath, token,
                 static (source, ct) => DecodeAsync(source, ct).GetAwaiter().GetResult(), allowDialect, properties,
-                shareImagePrograms, expanded),
+                shareImagePrograms, capacity),
             token, TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false);
         var textures = new Dictionary<WallpaperPixels, WallpaperPixels>(ReferenceEqualityComparer.Instance);
         for (int i = 0; i < scene.Layers.Length; i++)
@@ -119,12 +120,18 @@ internal static class WallpaperBitmapDecoder
             token.ThrowIfCancellationRequested();
             var layer = scene.Layers[i];
             var pixels = await DecodeSharedAsync(layer.Pixels).ConfigureAwait(false);
+            int retained = 0;
             for (int j = 0; j < layer.Passes.Length; j++)
             {
                 var pass = layer.Passes[j];
                 if (scene.TargetPlan?.Added(pass) != true)
                     layer.Passes[j] = await DecodeEffectAsync(pass).ConfigureAwait(false);
+                if (layer.BasePasses is { } original && retained < original.Length &&
+                    ReferenceEquals(original[retained], pass))
+                    original[retained++] = layer.Passes[j];
             }
+            if (layer.BasePasses != null && retained != layer.BasePasses.Length)
+                throw new InvalidDataException("Invalid optional pass order.");
             var particle = layer.Particle;
             if (particle != null && !ReferenceEquals(particle.Pixels, pixels))
                 particle = particle with { Pixels = pixels };

@@ -789,7 +789,7 @@ namespace WinExSpectrumTest.ViewModel
                 return;
             if (name == nameof(AppSettings.VideoResult))
             {
-                if (_editingWallpaper && _editors.Length > 0 && _settings.VideoResult != null) UpdateVisibleProperties();
+                if (_editingWallpaper && _editorPath != null) UpdateVisibleProperties();
                 UpdateSceneLabel();
                 OnPropertyChanged(nameof(HdrStatusText));
                 OnPropertyChanged(nameof(GpuReconstructionStatus));

@@ -7,6 +7,38 @@ using System.Text.Json;
 
 namespace WinExSpectrumTest.Service;
 
+// The worker exposes strings to SceneScript and publishes only the index.
+// Match the ITextLayer.ANCHOR_* order in Host.js, including the zero default.
+internal readonly record struct WallpaperTextAnchor(int Index)
+{
+    private static readonly (string Name, Vector2 Direction)[] Anchors =
+    [
+        ("none", default), ("center", default), ("top", new(0, 1)), ("topright", new(-1, 1)),
+        ("right", new(-1, 0)), ("bottomright", new(-1, -1)), ("bottom", new(0, -1)),
+        ("bottomleft", new(1, -1)), ("left", new(1, 0)), ("topleft", new(1, 1))
+    ];
+
+    internal static int Count => Anchors.Length;
+    internal string Name => Anchors[Index].Name;
+    internal Vector2 Offset(Vector2 crop) => Anchors[Index].Direction * crop;
+
+    internal static WallpaperTextAnchor Parse(string? name)
+    {
+        for (int i = 1; i < Anchors.Length; i++)
+            if (Anchors[i].Name == name) return new(i);
+        return default;
+    }
+
+    // Scene units, positive down as in the compositor's parallax shift.
+    // Cross products leave the uncropped axis exactly zero at every resolution.
+    internal static Vector2 Crop(int width, int height, int viewWidth, int viewHeight)
+    {
+        if (viewWidth <= 0 || viewHeight <= 0) return default;
+        double delta = (double)width * viewHeight - (double)height * viewWidth;
+        return delta > 0 ? new((float)(.5 * delta / viewHeight), 0) : new(0, (float)(-.5 * delta / viewWidth));
+    }
+}
+
 internal sealed record WallpaperText(WallpaperScript? Script, WallpaperScript.Value Initial,
     float AlignX, float AlignY, float CellWidth, float CellHeight, WallpaperScript? SizeScript, float PointSize,
     double AdvanceWidth, WallpaperScript? WidthScript, WallpaperTextLimits Limits)
@@ -18,6 +50,18 @@ internal sealed record WallpaperText(WallpaperScript? Script, WallpaperScript.Va
     // need a separate rasterized text surface and its own texture coordinates.
     internal WallpaperOpacity? Opacity { get; init; }
     internal WallpaperFont? Font { get; init; }
+    internal WallpaperTextAnchor ScreenAnchor { get; init; }
+    internal WallpaperScript? AnchorScript { get; init; }
+
+    internal Vector2 ScreenOffset(WallpaperScriptPlayer? player, Vector2 crop)
+    {
+        if (crop == default) return default;
+        if (AnchorScript is not { Index: >= 0 } binding || player == null) return ScreenAnchor.Offset(crop);
+        double value = player[binding].X;
+        return value >= 0 && value < WallpaperTextAnchor.Count && value == (int)value
+            ? new WallpaperTextAnchor((int)value).Offset(crop) : default;
+    }
+
     // Optional physical capacity. SourceWidth/Height remain the authored
     // effect resolution for pixel radii, offsets and transparent padding.
     internal (int Width, int Height)? RasterSize { get; init; }
@@ -238,9 +282,14 @@ internal sealed partial record WallpaperScene
                 ? Bind(pointSize, WallpaperField.Material, name: "pointsize", supplied: new(points)) : null;
             var widthScript = limitWidth && (_writesMaxWidth || Field(widthField, "script").ValueKind == JsonValueKind.String)
                 ? Bind(widthField, WallpaperField.Material, name: "maxwidth", supplied: new(widthLimit)) : null;
+            var anchorField = Field(item, "anchor");
+            var anchor = WallpaperTextAnchor.Parse(WallpaperScript.TextPreview(Value(anchorField)));
+            var anchorScript = _writesTextAnchor || Field(anchorField, "script").ValueKind == JsonValueKind.String
+                ? Bind(anchorField, WallpaperField.Material, name: "anchor", supplied: new(anchor.Index)) : null;
             if (script != null) bindings = [.. bindings, script];
             if (sizeScript != null) bindings = [.. bindings, sizeScript];
             if (widthScript != null) bindings = [.. bindings, widthScript];
+            if (anchorScript != null) bindings = [.. bindings, anchorScript];
             if (font == null)
                 Report(node, WallpaperSceneLimitations.Font, "Font unavailable. Using system glyphs.");
             else if (!font.Covers(sample))
@@ -258,7 +307,7 @@ internal sealed partial record WallpaperScene
                 OpacityAnimation = ReadAnimation(alpha, "c0", baseline, 1, 0, opacity: true),
                 Text = new(script, initial, alignX, alignY, cell.X, cell.Y, sizeScript, points,
                     advance, widthScript, limits)
-                    { Opacity = opacity, Font = font },
+                    { Opacity = opacity, Font = font, ScreenAnchor = anchor, AnchorScript = anchorScript },
                 Shear = pose.Shear,
                 Plane = new(Enabled(item, "perspective") ? _particleFocalScale : 0, pose.Z),
                 LocalSize = (advance, lineHeight),

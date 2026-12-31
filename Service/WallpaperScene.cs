@@ -27,7 +27,7 @@ internal sealed partial record WallpaperScene
 
     internal static WallpaperScene Load(string projectPath, CancellationToken cancellation,
         Func<WallpaperPixels, CancellationToken, WallpaperPixels>? decode = null, bool allowDialect = true,
-        WallpaperPropertySource? source = null, bool shareImagePrograms = true, bool expanded = false)
+        WallpaperPropertySource? source = null, bool shareImagePrograms = true, WallpaperSceneCapacity? capacity = null)
     {
         cancellation.ThrowIfCancellationRequested();
         if (!WallpaperLibrary.IsLocalPath(projectPath) || !WallpaperLibrary.IsProjectPath(projectPath))
@@ -48,16 +48,16 @@ internal sealed partial record WallpaperScene
             var bindings = new WallpaperPropertyBindings(project.RootElement, plan, cancellation);
             using var bound = bindings.Resolve(scene.RootElement, cancellation);
             var original = scene.RootElement.Clone();
-            return new Loader(assets, cancellation, bindings, decode, allowDialect, shareImagePrograms, expanded)
+            return new Loader(assets, cancellation, bindings, decode, allowDialect, shareImagePrograms, capacity)
                 .Parse(entry, original, bound?.RootElement.Clone() ?? original);
         }
-        catch (ImageCompilationException error) when (expanded)
+        catch (ImageCompilationException error) when (capacity != null)
         {
             // The device still owns the decoded ordinary plan. Never replace
             // it with a newly parsed fallback or retry an unavailable worker.
             throw new NotSupportedException("Expanded scene program unavailable.", error);
         }
-        catch (ImageCompilationException error) when (shareImagePrograms && !expanded)
+        catch (ImageCompilationException error) when (shareImagePrograms && capacity == null)
         {
             // Do not retry an unavailable (including timed-out) worker. An
             // invalid packet instead uses the ordinary per-effect fallback.
@@ -123,7 +123,7 @@ internal sealed partial record WallpaperScene
     private sealed partial class Loader(WallpaperScenePackage assets, CancellationToken cancellation,
         WallpaperPropertyBindings properties,
         Func<WallpaperPixels, CancellationToken, WallpaperPixels>? decode = null, bool allowDialect = true,
-        bool shareImagePrograms = true, bool expanded = false)
+        bool shareImagePrograms = true, WallpaperSceneCapacity? capacity = null)
     {
         private readonly Dictionary<int, WallpaperObjectIr?> _objects = [];
         private readonly HashSet<int> _parentIds = [];
@@ -388,6 +388,7 @@ internal sealed partial record WallpaperScene
                 int layerCount = layers.Count;
                 int programs = _dialectPrograms.Count;
                 _programBudgetHit = false;
+                _budgetLayer = -1;
                 int refractions = _remainingRefractions;
                 _deferProjection = false;
                 _usingProjection = false;
@@ -483,9 +484,9 @@ internal sealed partial record WallpaperScene
                         else if (!_retryingExpanded && !retryDevice && !export && _imagePrograms != null &&
                             !_compilerUnavailable &&
                             expandedRetries?.Count is not >= WallpaperDialectHlsl.MaxPrograms &&
-                            CanRetryExpanded(node, diagnosticStart))
+                            CanRetryExpanded(node))
                         {
-                            if (!expanded) retryDevice = true;
+                            if (capacity == null) retryDevice = true;
                             else
                             {
                                 // As for projection, the final attempt supplies
@@ -524,10 +525,10 @@ internal sealed partial record WallpaperScene
             BindTextEffects(layers, ir.Objects);
             // Weighted casts and blur composites already have native
             // operators. Upgrade them only after admitting other materials.
-            UpgradeDialect(layers, lateUpgrades: true);
+            UpgradeDialect(layers, UpgradePhase.Weighted);
             // Masks already have a native implementation. Keep existing layers
             // and unmasked variants ahead of the optional replacements.
-            UpgradeDialect(layers, maskUpgrades: true);
+            UpgradeDialect(layers, UpgradePhase.Mask);
             // A controlled fill can consume a mask, a blend snapshot and script
             // slots. Preserve the existing scene and restore painter order before
             // linking the shared visibility and transform hierarchy.
@@ -687,7 +688,11 @@ internal sealed partial record WallpaperScene
                 _retryingPrograms = false;
             }
             if (meshes.Length == 0 && !layers.Exists(static layer => layer.Lighting != null)) lights = [];
-            if (expandedRetries != null)
+            UpgradeRemainingVariants(layers);
+            bool retryImages = !_compilerUnavailable && CanRetryImages(layers, ir.Objects);
+            if (retryImages && capacity == null) retryDevice = true;
+            bool replay = expandedRetries != null || retryImages && capacity != null;
+            if (replay)
             {
                 // Finish all ordinary reservations, including native upgrades,
                 // before adding a layer. Link scripts only once, afterwards,
@@ -701,8 +706,8 @@ internal sealed partial record WallpaperScene
                 _retryingPrograms = true;
                 _replayingCaptures = true;
                 _captureAreaBudget = 0;
-                expandedRetries.Sort(static (a, b) => a.Index.CompareTo(b.Index));
-                foreach (var node in expandedRetries)
+                expandedRetries?.Sort(static (a, b) => a.Index.CompareTo(b.Index));
+                foreach (var node in expandedRetries ?? [])
                 {
                     cancellation.ThrowIfCancellationRequested();
                     int at = order.BinarySearch(node.Index);
@@ -713,6 +718,10 @@ internal sealed partial record WallpaperScene
                     Admit(node, ~at, supplemental: true);
                     recovered |= layers.Count > before;
                 }
+                // Missing compositions always have priority over enhancements
+                // to an existing image, both here and during frame recording.
+                if (retryImages && !recovered)
+                    recovered = RetryImageEffects(layers, ir.Objects, ref targetSlots);
                 _retryingExpanded = false;
                 _retryingPrograms = false;
             }
@@ -737,9 +746,9 @@ internal sealed partial record WallpaperScene
                 _parallax = null;
             ExpandChildren(layers);
             CompleteStationaryBursts(layers, width, height);
-            if (expandedRetries == null) FinishPlacement();
+            if (!replay) FinishPlacement();
             WallpaperLayer[] admitted = [.. layers];
-            if (expandedRetries == null) ReplaceNativeKernels(admitted);
+            if (!replay) ReplaceNativeKernels(admitted);
             bool shared = CompleteImagePrograms(recovered);
             PrepareCanvasDepth(admitted, meshes);
             var groups = PlanGroups(admitted, meshes, ir.Objects);
@@ -1472,15 +1481,16 @@ internal sealed partial record WallpaperScene
             return true;
         }
 
-        private WallpaperPixels? Texture(string path, bool image, int mip = 0)
+        private WallpaperPixels? Texture(string path, bool image, int mip = 0, bool straightMip = false)
         {
             // Only the primary image sampler remaps cropped texels. A mask or particle
             // referencing the same path needs a separate full source in that case.
-            if (path.Contains('\0') || mip != 0 && image) throw new InvalidDataException();
+            if (path.Contains('\0') || (mip != 0 || straightMip) && image) throw new InvalidDataException();
             // The suffix cannot appear in a valid VFS path. This key is used only
             // for the retained texture and rollback, never for opening the file.
             string key = mip == 0 ? path : path + '\0' + mip.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            bool gradientMask = !image && mip == 0 && path == BlendGradient + ".tex" && !assets.Contains(path);
+            if (straightMip) key += "\0straight";
+            bool gradientMask = !image && !straightMip && mip == 0 && path == BlendGradient + ".tex" && !assets.Contains(path);
             if (gradientMask) key += "\0installed-mask";
             if (image && _images.TryGetValue(path, out var cropped)) return cropped;
             if (_textures.TryGetValue(key, out var result)) return result;
@@ -1497,13 +1507,18 @@ internal sealed partial record WallpaperScene
             cache.Add(key, null);
             _remainingTextureReads--;
             _newTextures.Add((key, image));
-            if (!gradientMask && mip == 0 && assets.TryReadStream(path, Math.Min(_remainingPixels, limit)) is { } streamed)
+            if (!gradientMask && !straightMip && mip == 0 &&
+                assets.TryReadStream(path, Math.Min(_remainingPixels, limit)) is { } streamed)
             {
                 _remainingLogical -= checked(streamed.Width * streamed.Height);
                 return ReserveTexture(streamed) ? cache[path] = streamed : null;
             }
             var bytes = gradientMask ? WallpaperBuiltinTextures.ReadBlendGradient(cancellation) : assets.ReadTexture(path);
-            if (bytes == null && mip != 0) return null;
+            // Missing static TEX levels use the same installed asset list.
+            // Never substitute for a present but invalid project override.
+            if (bytes == null && (mip != 0 || straightMip) &&
+                (!path.EndsWith(".tex", StringComparison.OrdinalIgnoreCase) || ProjectTexture(path[..^4]) != null))
+                return null;
             bytes ??= path switch
             {
                 "materials/util/noise.tex" => WallpaperBuiltinTextures.Read("util/noise", cancellation),
@@ -1518,7 +1533,9 @@ internal sealed partial record WallpaperScene
                 _ => null
             };
             if (bytes == null) return null;
-            if (mip == 0 && _videoSize is { } video && _variants.Count == 0 &&
+            if (straightMip && (bytes.Length < 55 || !bytes.AsSpan().StartsWith("TEXV"u8) ||
+                BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(22)) != 0)) throw new InvalidDataException();
+            if (!straightMip && mip == 0 && _videoSize is { } video && _variants.Count == 0 &&
                 (_limitations & WallpaperSceneLimitations.Material) == 0 &&
                 WallpaperTexture.TryGetVideo(bytes, video.Width, video.Height, out _video)) return null;
             if (image && assets.IsPackage && WallpaperVideo.IsVideo(bytes))
@@ -1556,9 +1573,18 @@ internal sealed partial record WallpaperScene
                 _limitations |= WallpaperSceneLimitations.Budget;
                 return null;
             }
-            result = WallpaperTexture.Decode(bytes, limit, cancellation, blockCompressed: image, mip: mip,
-                retainOpaque: _hasMeshes);
-            if (bytes.AsSpan().StartsWith("TEXV"u8))
+            result = WallpaperTexture.Decode(bytes, limit, cancellation, straightAlpha: straightMip,
+                blockCompressed: image, mip: mip, retainOpaque: _hasMeshes);
+            if (straightMip)
+            {
+                if (result.Encoded || result.Atlas != null || result.Stream != null) throw new InvalidDataException();
+                result = result with
+                {
+                    StraightAlpha = true,
+                    TextureFormat = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(18))
+                };
+            }
+            else if (bytes.AsSpan().StartsWith("TEXV"u8))
                 result = result with { TextureFlags = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(22)) };
             var logical = result.MipSource ?? (result.Width, result.Height);
             _remainingLogical -= checked(logical.Width * logical.Height);

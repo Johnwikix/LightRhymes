@@ -28,6 +28,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     {
         internal readonly WallpaperSkin Source;
         internal readonly int Offset;
+        internal int CornerCount { get; private set; }
         private readonly Matrix3x2[] _inverseBind, _deform;
         private readonly Matrix4x4[] _pose;
         private readonly SkinCorner[] _vertices;
@@ -53,6 +54,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             Vector4 rowX, Vector4 rowY, Vector4 rowW, int width, int height, double budget, out double projected)
         {
             projected = 0;
+            CornerCount = 0;
             var skin = Source;
             var mesh = skin.Rig.Mesh!;
             for (int i = 0; i < _pose.Length; i++)
@@ -87,8 +89,16 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             double determinant = Math.Abs((double)rowX.X * rowY.Y - (double)rowX.Y * rowY.X) * .25 * width * height;
             double dx = Math.Abs(rowX.X) * width + Math.Abs(rowY.X) * height;
             double dy = Math.Abs(rowX.Y) * width + Math.Abs(rowY.Y) * height;
+            var choices = skin.Rig.Islands?.TriangleChoices;
+            int selected = choices != null ? skin.SampleAppearance(scripts, seconds) : -1;
+            int written = 0;
             for (int i = 0; i < mesh.Indices.Length; i += 3)
             {
+                if (choices != null)
+                {
+                    int choice = choices[i / 3];
+                    if (choice >= 0 && choice != selected) continue;
+                }
                 ref readonly var first = ref _vertices[mesh.Indices[i]];
                 ref readonly var second = ref _vertices[mesh.Indices[i + 1]];
                 ref readonly var third = ref _vertices[mesh.Indices[i + 2]];
@@ -113,10 +123,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                         dy * (Math.Abs(b.Y - a.Y) + Math.Abs(c.Y - a.Y));
                 }
                 if (!(projected <= budget)) return false;
-                destination[i] = first;
-                destination[i + 1] = second;
-                destination[i + 2] = third;
+                destination[written] = first;
+                destination[written + 1] = second;
+                destination[written + 2] = third;
+                written += 3;
             }
+            CornerCount = written;
             return true;
 
             Vector2 Project(Vector4 vertex)
@@ -205,7 +217,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         // exclusive slice and may submit exactly one final draw in this frame.
         commands.SetGraphicsRootShaderResourceView(root, _skinBuffer!.GPUVirtualAddress + (ulong)(skin.Offset * sizeof(SkinCorner)));
         commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
-        commands.DrawInstanced((uint)skin.Source.Rig.Mesh!.Indices.Length, 1, 0, 0);
+        commands.DrawInstanced((uint)skin.CornerCount, 1, 0, 0);
         commands.IASetPrimitiveTopology(PrimitiveTopology.TriangleStrip);
     }
 

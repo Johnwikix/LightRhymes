@@ -40,6 +40,11 @@ internal sealed partial record WallpaperScene
         private void Report(WallpaperEffectIr effect, WallpaperSceneLimitations limitation, string reason,
             int operationIndex = -1)
         {
+            if (limitation == WallpaperSceneLimitations.Budget && !_retryingExpanded)
+            {
+                _budgetLayer = effect.LayerIndex;
+                RememberImageEffect(effect);
+            }
             Record(effect.LayerIndex, effect.SourceId, effect.Index, effect.Descriptor?.Path ?? "",
                 limitation, reason, operationIndex, WallpaperDiagnosticStage.Lowering);
         }
@@ -109,6 +114,12 @@ internal sealed partial record WallpaperScene
                 {
                     case "origin" or "angles" or "scale" or "parent" or "attachment":
                         transform = true;
+                        break;
+                    case "path" when field.Value.ValueKind == JsonValueKind.Object:
+                        // Particle path layers provide geometry, never a draw.
+                        transform = true;
+                        break;
+                    case "pathquality" when Field(item, "path").ValueKind == JsonValueKind.Object:
                         break;
                     case "id" or "name" or "visible" or "parallaxDepth" or "solid" or "locktransforms":
                         break;

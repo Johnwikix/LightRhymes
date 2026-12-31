@@ -16,21 +16,22 @@ namespace WinExSpectrumTest.Service;
 
 // Immutable after load. The host never opens a Workshop font with a Windows
 // font API. Only scalar-indexed advances and tightly bounded R8 masks return.
-internal sealed class WallpaperFont(float em, float line)
+internal sealed class WallpaperFont(float em, float line, float baseline)
 {
     internal const int FileLimit = 20 * 1024 * 1024;
     internal const int MaxGlyphs = 256;
     private const int Width = WallpaperGlyphs.WideWidth, Height = WallpaperGlyphs.WideHeight;
-    private const int Header = 20 + 4 * MaxGlyphs, Tile = 4 + Width * Height;
+    private const int Header = 24 + 4 * MaxGlyphs, Tile = 8 + Width * Height;
     private const int Offset = Header + Tile * MaxGlyphs, Capacity = Offset + FileLimit;
-    private const int Magic = 0x31474657;
+    private const int Magic = 0x32474657;
     private readonly Dictionary<int, Glyph> _glyphs = new(MaxGlyphs);
     internal readonly record struct Glyph(float Advance, Vector2 Offset, Vector2 Size, Vector4 Pixels, bool Substitute = false);
 
-    // One horizontal layout unit is half an em. A fallback still has the
-    // existing two-column wide tile and baseline-independent line box.
+    // One horizontal layout unit is half an em. Uncached characters still
+    // use the two-column system glyph tile.
     internal Vector2 Cell => new(Width / em, Height / line);
     internal Vector2 Step => new(em * .5f, line);
+    internal float Baseline => baseline / line;
     // Empty labels have no saved layout. Use the nominal 300 dpi scale
     // observed in the scene previews. Non-empty previews retain their size.
     internal Vector2 StepPerPoint => Step * (300f / (72 * em));
@@ -66,11 +67,12 @@ internal sealed class WallpaperFont(float em, float line)
     internal void Substitute(int scalar, WallpaperFont alternate)
     {
         if (_glyphs.Count >= MaxGlyphs || !Missing(scalar) || !alternate._glyphs.TryGetValue(scalar, out var glyph)) return;
-        // Keep a common em size. Vertical coordinates are in units of the
-        // primary line, so a fallback with a larger line box may overhang.
+        // Share both em size and baseline. Each face's tile was centered on
+        // its own line box, whose ascent/descent ratio can be quite different.
         float scale = alternate.Step.Y / alternate.Step.X * Step.X / Step.Y;
         Vector2 factor = new(1, scale);
-        _glyphs.Add(scalar, glyph with { Offset = glyph.Offset * factor, Size = glyph.Size * factor, Substitute = true });
+        var offset = glyph.Offset * factor + new Vector2(0, Baseline - alternate.Baseline * scale);
+        _glyphs.Add(scalar, glyph with { Offset = offset, Size = glyph.Size * factor, Substitute = true });
     }
 
     // Append rows to the shared atlas, keeping both the original ASCII prefix
@@ -82,7 +84,30 @@ internal sealed class WallpaperFont(float em, float line)
             (remainingPixels * 4 - prefix.Data.Length) / (prefix.Width * Height), 0, 64);
         private readonly List<byte[]> _rows = [];
         private readonly List<(int Right, int Bottom)> _closed = [];
+        private readonly List<(WallpaperFont Face, int Scalar, byte[] Tile)> _pending = [];
         private int _x, _bottom;
+
+        // The final row is often the only place a full em fits. Retry there
+        // after all previews, keeping at most one worker batch worth of masks.
+        internal void Defer(WallpaperFont face, int scalar, ReadOnlySpan<byte> tile)
+        {
+            if (_pending.Count == MaxGlyphs) return;
+            _pending.Add((face, scalar, tile.ToArray()));
+            // Reserve this scalar while choosing fallback batches. It has
+            // authored ink and should not cause another font to be loaded.
+            face._glyphs[scalar] = default;
+        }
+
+        internal void CompleteHints()
+        {
+            if (_rows.Count != 0) _closed.Add((_x, _bottom));
+            foreach (var (face, scalar, tile) in _pending)
+            {
+                face._glyphs.Remove(scalar);
+                face.Add(this, scalar, tile, optional: true, retry: false);
+            }
+            _pending.Clear();
+        }
 
         internal Vector4 Place(ReadOnlySpan<byte> pixels, int x, int y, int w, int h, bool optional = false)
         {
@@ -145,11 +170,13 @@ internal sealed class WallpaperFont(float em, float line)
         }
     }
 
-    private void Add(Page page, int scalar, ReadOnlySpan<byte> data, bool optional)
+    private void Add(Page page, int scalar, ReadOnlySpan<byte> tile, bool optional, bool retry = true)
     {
-        float advance = MemoryMarshal.Read<float>(data);
+        float advance = MemoryMarshal.Read<float>(tile);
         if (!(advance >= .25f && advance <= Width - 4)) return;
-        data = data[4..];
+        int dx = MemoryMarshal.Read<short>(tile[4..]), dy = MemoryMarshal.Read<short>(tile[6..]);
+        if (Math.Abs(dx) > Width + 1 || Math.Abs(dy) > Height + 1) return;
+        var data = tile[8..];
         int left = Width, top = Height, right = -1, bottom = -1;
         for (int y = 0; y < Height; y++)
         {
@@ -164,7 +191,7 @@ internal sealed class WallpaperFont(float em, float line)
         float units = advance / Step.X;
         if (bottom < 0)
         {
-            if (!optional) _glyphs[scalar] = new(units, default, default, default);
+            _glyphs[scalar] = new(units, default, default, default);
             return;
         }
         // A transparent texel on every edge prevents bilinear filtering from
@@ -172,8 +199,12 @@ internal sealed class WallpaperFont(float em, float line)
         if (left < 1 || top < 1 || right >= Width - 1 || bottom >= Height - 1) return;
         int w = right - left + 3, h = bottom - top + 3;
         Vector4 frame = page.Place(data, left - 1, top - 1, w, h, optional);
-        if (frame == default) return;
-        Vector2 center = new(left - 1 + .5f * (w - Width), top - 1 + .5f * (h - Height));
+        if (frame == default)
+        {
+            if (optional && retry) page.Defer(this, scalar, tile);
+            return;
+        }
+        Vector2 center = new(dx + left - 1 + .5f * (w - Width), dy + top - 1 + .5f * (h - Height));
         _glyphs[scalar] = new(units, center / Step, new Vector2(w, h) / Step, frame);
     }
 
@@ -264,7 +295,8 @@ internal sealed class WallpaperFont(float em, float line)
         }
         finally { Gate.Release(); }
         cancel.ThrowIfCancellationRequested();
-        var font = new WallpaperFont(BitConverter.ToSingle(result, 12), BitConverter.ToSingle(result, 16));
+        var font = new WallpaperFont(BitConverter.ToSingle(result, 12), BitConverter.ToSingle(result, 16),
+            BitConverter.ToSingle(result, 20));
         for (int i = 0; i < scalars.Length; i++)
             font.Add(page, scalars[i], result.AsSpan(Header + i * Tile, Tile), i >= required);
         return font;
@@ -294,7 +326,7 @@ internal sealed class WallpaperFont(float em, float line)
             header[0] = Magic;
             header[1] = data.Length;
             header[2] = scalars.Length;
-            scalars.CopyTo(header[5..]);
+            scalars.CopyTo(header[6..]);
             data.AsSpan().CopyTo(packet[Offset..]);
             cancel.ThrowIfCancellationRequested();
             using var process = Native.StartFont(container, directory, exe, job, section);
@@ -320,9 +352,11 @@ internal sealed class WallpaperFont(float em, float line)
             cancel.ThrowIfCancellationRequested();
             var em = BitConverter.Int32BitsToSingle(header[3]);
             var line = BitConverter.Int32BitsToSingle(header[4]);
+            var baseline = BitConverter.Int32BitsToSingle(header[5]);
             if (header[0] != Magic || header[1] != data.Length || header[2] != scalars.Length ||
-                !scalars.SequenceEqual(header.Slice(5, scalars.Length)) ||
-                !(em is >= 16 and <= 72 && line is >= 16 and <= 89)) throw new InvalidDataException();
+                !scalars.SequenceEqual(header.Slice(6, scalars.Length)) ||
+                !(em is >= 16 and <= 72 && line is >= 16 and <= 89 && Math.Abs(baseline) <= line * .5f + .001f))
+                throw new InvalidDataException();
             return packet[..(Header + scalars.Length * Tile)].ToArray();
         }
         finally { Native.UnmapViewOfFile(mapped); }
@@ -359,8 +393,7 @@ internal sealed partial record WallpaperScene
                     _hints.TryGetValue(script.GetString()!, out var hints) && hints.LiteralGlyphs is { } glyphs)
                 {
                     if (!literals.TryGetValue(name, out var extra)) literals[name] = extra = [];
-                    foreach (char ch in glyphs)
-                        if (extra.Count < WallpaperScriptHints.MaximumLiteralGlyphs) extra.Add(ch);
+                    AddHints(extra, glyphs);
                 }
                 if (WallpaperScript.TextPreview(Value(text)) is not { Length: <= WallpaperScript.Value.LabelLimit } preview)
                     continue;
@@ -370,6 +403,25 @@ internal sealed partial record WallpaperScene
                     if (rune.Value > '~') scalars.Add(rune.Value);
                 }
             }
+            // A controller on a different property can update an existing
+            // label or create one with a preloaded face. Direct text scripts
+            // keep priority over these shared, speculative characters.
+            HashSet<int> shared = [];
+            foreach (var hints in _hints.Values)
+                if (hints.LiteralGlyphs is { } glyphs &&
+                    (hints.Code.Contains(".text=", StringComparison.Ordinal) ||
+                     hints.Code.Contains(".text+=", StringComparison.Ordinal) ||
+                     hints.Code.Contains(".createLayer(", StringComparison.Ordinal)))
+                    AddHints(shared, glyphs);
+            foreach (var (name, scalars) in sets)
+            {
+                if (shared.Count == 0) break;
+                if (!literals.TryGetValue(name, out var extra)) literals[name] = extra = [];
+                foreach (int scalar in shared)
+                    if (extra.Count < WallpaperScriptHints.MaximumLiteralGlyphs && !scalars.Contains(scalar))
+                        extra.Add(scalar);
+            }
+
             long start = Stopwatch.GetTimestamp();
             Span<int> buffer = stackalloc int[WallpaperFont.MaxGlyphs];
             var missing = new Dictionary<WallpaperFont.Alternate, HashSet<int>>();
@@ -385,9 +437,11 @@ internal sealed partial record WallpaperScene
                     if (literals.TryGetValue(name, out var extra))
                     {
                         extra.ExceptWith(scalars);
-                        if (extra.Count > buffer.Length - count) literals.Remove(name);
-                        else
-                            foreach (int scalar in extra) buffer[count++] = scalar;
+                        foreach (int scalar in extra)
+                        {
+                            if (count == buffer.Length) break;
+                            buffer[count++] = scalar;
+                        }
                     }
                     var font = WallpaperFont.Load(page, data, buffer[..count], cancellation, scalars.Count);
                     _fonts[name] = font;
@@ -405,8 +459,18 @@ internal sealed partial record WallpaperScene
                     // in the host or relax the AppContainer launch restrictions.
                 }
             }
-            // Pack system substitutes only after all authored faces have had
-            // priority. Unknown live text still uses the asynchronous cache.
+            // System faces needed only by scripts run last, after all required
+            // batches, under the same time limit and with no new atlas rows.
+            foreach (var (name, extra) in literals)
+            {
+                if (!_fonts.TryGetValue(name, out var primary)) continue;
+                foreach (int scalar in extra)
+                {
+                    var choice = WallpaperFont.Select(scalar);
+                    if (primary.Missing(scalar) && !missing.ContainsKey(choice)) missing[choice] = [];
+                }
+            }
+            var alternates = new Dictionary<WallpaperFont.Alternate, WallpaperFont>();
             foreach (var (choice, scalars) in missing)
             {
                 cancellation.ThrowIfCancellationRequested();
@@ -416,7 +480,6 @@ internal sealed partial record WallpaperScene
                     if (WallpaperFont.ReadAlternate(choice) is not { } data) continue;
                     int count = 0;
                     foreach (int scalar in scalars) buffer[count++] = scalar;
-                    // Never start an additional system font worker for a hint.
                     int limit = Math.Min(buffer.Length, count + WallpaperScriptHints.MaximumLiteralGlyphs);
                     foreach (var (name, extra) in literals)
                     {
@@ -425,15 +488,34 @@ internal sealed partial record WallpaperScene
                             if (count < limit && primary.Missing(scalar) && WallpaperFont.Select(scalar) == choice &&
                                 !buffer[..count].Contains(scalar)) buffer[count++] = scalar;
                     }
-                    var alternate = WallpaperFont.Load(page, data, buffer[..count], cancellation, scalars.Count);
-                    foreach (var (name, font) in _fonts)
-                    foreach (int scalar in buffer[..count])
-                        if (sets[name].Contains(scalar) || literals.GetValueOrDefault(name)?.Contains(scalar) == true)
-                            font.Substitute(scalar, alternate);
+                    alternates[choice] = WallpaperFont.Load(page, data, buffer[..count], cancellation, scalars.Count);
                 }
                 catch (Exception error) when (FontUnavailable(error)) { }
             }
+            cancellation.ThrowIfCancellationRequested();
+            page.CompleteHints();
+            foreach (var (name, font) in _fonts)
+            {
+                Substitute(font, sets[name]);
+                if (literals.TryGetValue(name, out var extra)) Substitute(font, extra);
+            }
             return page.Finish();
+
+            void Substitute(WallpaperFont font, HashSet<int> scalars)
+            {
+                foreach (int scalar in scalars)
+                    if (font.Missing(scalar) && alternates.TryGetValue(WallpaperFont.Select(scalar), out var face))
+                        font.Substitute(scalar, face);
+            }
+
+            static void AddHints(HashSet<int> target, string glyphs)
+            {
+                foreach (Rune rune in glyphs.EnumerateRunes())
+                {
+                    if (target.Count >= WallpaperScriptHints.MaximumLiteralGlyphs) break;
+                    target.Add(rune.Value);
+                }
+            }
         }
 
         private static bool FontUnavailable(Exception error) =>

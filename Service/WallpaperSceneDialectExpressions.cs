@@ -27,6 +27,11 @@ internal sealed partial class WallpaperDialectReader
     private readonly Dictionary<string, (int Size, JsonElement Annotation)> _uniforms = new(StringComparer.Ordinal);
     private int _samplers, _resolutions;
     private readonly int[] _levels = new int[10];
+    // One compiler-only logical slot. The usual live remap must find
+    // physical space for both levels within the four existing SRVs.
+    private const int AdjacentLevel = 10;
+    private int _fractionalSlot = -1;
+    private float _fraction;
     internal bool MissingPointerState { get; private set; }
     internal bool OpaqueFill { get; init; }
 
@@ -40,7 +45,8 @@ internal sealed partial class WallpaperDialectReader
         var physical = command;
         if (command.Op is Op.Sample or Op.Resolution)
         {
-            Require((uint)command.Index < 10, "logical texture index");
+            Require((uint)command.Index < AdjacentLevel ||
+                command is { Op: Op.Sample, Index: AdjacentLevel } && _fractionalSlot >= 0, "logical texture index");
             physical = command with { Index = 0 };
         }
         // Band uploads are placed before the remaining constants after pruning.
@@ -312,6 +318,7 @@ internal sealed partial class WallpaperDialectReader
         }
         else if (SpectrumOf(name, out var spectrum)) left = SpectrumValue(spectrum);
         else if (name == _packedVarying) left = PackedInput();
+        else if (name == _offsetTable) left = TableElement();
         else if (_vars.TryGetValue(FieldName(Element(name)), out var v))
         {
             Require(v.IndexBound == 0, "index-only variable in arithmetic");
@@ -451,15 +458,23 @@ internal sealed partial class WallpaperDialectReader
         return true;
     }
 
-    // Samples share a single SRV per logical slot. Check before instruction
-    // interning so identical coordinates cannot hide a second level.
-    private void RegisterSample(int slot, int mip = 0)
+    // Each logical sampler has one fixed LOD, with two views for a fractional
+    // value. Check before interning so identical UVs cannot hide a mixed level.
+    private void RegisterSample(int slot, int mip = 0, float fraction = 0)
     {
         int bit = 1 << slot;
-        Require((_samplers & bit) == 0 || _levels[slot] == mip, "mixed texture levels");
-        if (mip > 0)
-            Require((_inputMask & bit) == 0 && (slot != 1 || !_layerBound) && _textures[slot] != null,
+        Require((_samplers & bit) == 0 || _levels[slot] == mip && fraction ==
+            (slot == _fractionalSlot ? _fraction : 0), "mixed texture levels");
+        if (mip > 0 || fraction > 0)
+            Require((_inputMask & bit) == 0 && (slot != 1 || !_layerBound) && MediaInputs?[slot] == null &&
+                (_textures[slot] ?? _defaultsBySlot[slot]) != null,
                 "explicit mip requires a static material texture");
+        if (fraction > 0)
+        {
+            Require(_fractionalSlot < 0 || _fractionalSlot == slot, "multiple fractional mip inputs");
+            _fractionalSlot = slot;
+            _fraction = fraction;
+        }
         _samplers |= bit;
         _levels[slot] = mip;
     }
@@ -497,6 +512,7 @@ internal sealed partial class WallpaperDialectReader
             }
             else uv = ConstantSample(slot) ? Vector(2, [Num(.5f)]) : Expression();
             int mip = 0;
+            float fraction = 0;
             if (name == "texSample2DLod")
             {
                 Eat(",");
@@ -509,14 +525,20 @@ internal sealed partial class WallpaperDialectReader
                     int index = _code[level.A].Index;
                     if (!_dynamicSlots.Contains(index)) value = _constants[index][level.Index & 3];
                 }
-                Require(float.IsFinite(value) && (value <= 0 || value <= 14 && value == MathF.Truncate(value)),
-                    "texture LOD must resolve to the base level or a static integer");
-                if (value > 0) mip = (int)value;
+                Require(float.IsFinite(value) && value <= 14 &&
+                    (!_mesh || value <= 0 || value == MathF.Truncate(value)), "invalid or dynamic texture LOD");
+                if (value > 0)
+                {
+                    mip = (int)value;
+                    fraction = value - mip;
+                }
             }
             Eat(")");
             if (_mesh) slot = MeshSampler(slot, mip);
-            else RegisterSample(slot, mip);
-            return Emit(new(Op.Sample, uv, Index: slot));
+            else RegisterSample(slot, mip, fraction);
+            int lower = Emit(new(Op.Sample, uv, Index: slot));
+            return fraction == 0 ? lower : Emit(new(Op.Mix, lower,
+                Emit(new(Op.Sample, uv, Index: AdjacentLevel)), Num(fraction)));
         }
         if (name == "mul")
         {
@@ -674,7 +696,7 @@ internal sealed partial class WallpaperDialectReader
         // require an otherwise unused framebuffer or substitute a texture.
         if (OpaqueFill && !_mesh && !_vertex && name is "mix" or "lerp" && count == 3 &&
             _code[args[0]] is { Op: Op.Swizzle, Index: 0x324 } background &&
-            _code[background.A] is { Op: Op.Sample, Index: > 0 } read &&
+            _code[background.A] is { Op: Op.Sample, Index: > 0 and < AdjacentLevel } read &&
             (_inputMask & (1 << read.Index)) == 0 && _textures[read.Index] == null &&
             _defaultsBySlot[read.Index] == "_rt_FullFrameBuffer" &&
             _code[args[1]] is { Op: Op.Swizzle, Index: 0x324 } foreground &&
