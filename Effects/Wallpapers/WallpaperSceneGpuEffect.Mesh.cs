@@ -26,7 +26,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     {
         // Both the canvas and perspective camera can render mirrored objects.
         // Each b1 slice is independently addressable.
-        private const int CameraBytes = 1280;
+        // 73 camera vectors, 16 optional volume parameters and zero padding
+        // for the coverage reset. Each view must stay 256-byte aligned.
+        private const int CameraBytes = 1536;
         private const int CameraCount = 4;
         private const int ModelBytes = 256;
         private const int ModelStart = CameraBytes * CameraCount;

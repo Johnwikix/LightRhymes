@@ -385,6 +385,7 @@ internal sealed partial record WallpaperScene
                         supplied: new(0)) is { } atlas) layer.Scripts = [.. layer.Scripts, atlas];
                 }
                 programs.AddRange(layer.Scripts);
+                if (layer.Text?.RotationVisibility is { } rotationVisibility) programs.Add(rotationVisibility);
                 if (layer.Text?.Opacity is { } opacity)
                 {
                     if (opacity.Visibility != null) programs.Add(opacity.Visibility);

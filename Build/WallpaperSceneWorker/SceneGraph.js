@@ -67,7 +67,7 @@
         for (const [k, v] of Object.entries(source))
             options[k] = Array.isArray(v) ? v.slice() : v?.copy?.() ?? v;
         if (source.instanceoverride) options.instanceoverride = { ...source.instanceoverride };
-        options.name = original?.name ?? layer.name;
+        if (original) options.name = original.name;
         const prototype = original ?? dynamic.get(layer).prototype;
         if (prototype?.parent != null) options.parent = prototype.parent;
         if (prototype?.attachment) options.attachment = prototype.attachment;
@@ -130,7 +130,7 @@
         }
         const values = {
             origin: [3, [0,0,0]], scale: [3, 1], angles: [3, 0], alpha: [1, 1],
-            color: [3, 1], size: [2, [def.width, def.height]], parallaxDepth: [2, 0],
+            color: [3, 1], size: [2, [def.width, def.height]], parallaxDepth: [2, 1],
             alignment: [-1, 'center'], visible: [0, true], solid: [0, true],
             disablepropagation: [0, false], perspective: [0, false]
         };
@@ -138,7 +138,7 @@
             text: [-1, ''], pointsize: [1, 32], anchor: [-1, 'none'], horizontalalign: [-1, 'center'], verticalalign: [-1, 'center'],
             limitwidth: [0, false], maxwidth: [1, 0], limitrows: [0, false], maxrows: [1, 16], limituseellipsis: [0, false]
         });
-        const fields = {};
+        const fields = { name: layer.name };
         if (def.kind === 2) {
             const font = def.fontLayer == null ? prototype?.fields.font : data.layers[def.fontLayer].fields.font;
             if (font != null) {

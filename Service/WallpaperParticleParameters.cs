@@ -154,8 +154,6 @@ internal sealed partial record WallpaperScene
                             Drag = Scalar(item, "drag", 0)
                         };
                         var blend = ReadBlend(item);
-                        if (blend.HasValue && p.PathMotion?.EndBehavior == ParticlePathEnd.Delete)
-                            throw new NotSupportedException();
                         motion.Add(new(followPath ? ParticleMotionKind.Path : ParticleMotionKind.Movement, blend));
                         break;
                     case "forcepath":

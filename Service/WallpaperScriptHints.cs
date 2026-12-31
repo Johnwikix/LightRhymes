@@ -11,6 +11,7 @@ internal readonly record struct WallpaperScriptHints(string Code, WallpaperScrip
     internal bool CursorEvents { get; init; }
     internal const int MaximumLiteralGlyphs = 64;
     internal string? LiteralGlyphs { get; init; }
+    internal List<string>? LiteralText { get; init; }
 
     internal static WallpaperScriptHints Read(string source)
     {
@@ -19,7 +20,8 @@ internal readonly record struct WallpaperScriptHints(string Code, WallpaperScrip
         lexer.Scan(0);
         return new(lexer.Code.ToString(), lexer.Inputs, lexer.Clock)
         {
-            CursorEvents = lexer.CursorEvents, LiteralGlyphs = lexer.LiteralGlyphs?.ToString()
+            CursorEvents = lexer.CursorEvents, LiteralGlyphs = lexer.LiteralGlyphs?.ToString(),
+            LiteralText = lexer.LiteralText
         };
     }
 
@@ -29,6 +31,8 @@ internal readonly record struct WallpaperScriptHints(string Code, WallpaperScrip
         internal WallpaperScriptCapabilities Inputs;
         internal bool Clock, CursorEvents;
         internal StringBuilder? LiteralGlyphs;
+        internal List<string>? LiteralText;
+        private int _literalLength;
         private HashSet<Rune>? _literalScalars;
         private int _at, _export, _animate;
         private Dictionary<string, string>? _memberNames;
@@ -137,8 +141,16 @@ internal readonly record struct WallpaperScriptHints(string Code, WallpaperScrip
         {
             // Only use unescaped literal segments, including the fixed parts
             // of templates. Expressions still belong to the interpreter.
-            if (value.Length is 0 or > 256 || _literalScalars?.Count >= MaximumLiteralGlyphs ||
+            if (value.Length is 0 or > WallpaperScript.Value.WireLimit ||
                 value.Contains('\\') || !value.ContainsAnyInRange('\u0080', '\uffff')) return;
+            // Preserve order and duplicates within a literal for contextual
+            // shaping. Never evaluate expressions or concatenate fragments.
+            if (_literalLength + value.Length <= 512 && LiteralText?.Count is not >= 16)
+            {
+                (LiteralText ??= []).Add(value.ToString());
+                _literalLength += value.Length;
+            }
+            if (_literalScalars?.Count >= MaximumLiteralGlyphs) return;
             Span<char> buffer = stackalloc char[2];
             foreach (Rune rune in value.EnumerateRunes())
             {

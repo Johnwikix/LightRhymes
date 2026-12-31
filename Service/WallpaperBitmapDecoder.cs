@@ -163,8 +163,18 @@ internal static class WallpaperBitmapDecoder
                 {
                     token.ThrowIfCancellationRequested();
                     for (int j = 0; j < layer.Passes.Length; j++)
-                        if (targets.Added(layer.Passes[j]))
-                            layer.Passes[j] = await DecodeEffectAsync(layer.Passes[j]).ConfigureAwait(false);
+                    {
+                        var pass = layer.Passes[j];
+                        if (!targets.Added(pass)) continue;
+                        var decoded = await DecodeEffectAsync(pass).ConfigureAwait(false);
+                        layer.Passes[j] = decoded;
+                        // A late alias can be part of the preserved stack too.
+                        // Both draws must use the same decoded inputs and keep
+                        // the identity used to price their common local work.
+                        if (layer.BasePasses is { } original && !ReferenceEquals(pass, decoded))
+                            for (int k = 0; k < original.Length; k++)
+                                if (ReferenceEquals(original[k], pass)) original[k] = decoded;
+                    }
                 }
                 scene.ValidateUploads(token);
                 return scene;
@@ -222,7 +232,8 @@ internal static class WallpaperBitmapDecoder
         }
     }
 
-    private static async Task<WallpaperPixels> DecodeAsync(WallpaperPixels source, CancellationToken token)
+    internal static async Task<WallpaperPixels> DecodeAsync(WallpaperPixels source, CancellationToken token,
+        (int Width, int Height)? downscale = null)
     {
         using var memory = new MemoryStream(source.Data, writable: false);
         using var stream = memory.AsRandomAccessStream();
@@ -232,9 +243,23 @@ internal static class WallpaperBitmapDecoder
         if (decoder.FrameCount != 1 || decoder.PixelWidth != source.Width || decoder.PixelHeight != source.Height
             || decoder.PixelWidth is 0 or > 16384 || decoder.PixelHeight is 0 or > 16384)
             throw new InvalidDataException("Wallpaper texture dimensions do not match its image.");
+        var transform = new BitmapTransform();
+        if (downscale is { } target)
+        {
+            if (target.Width <= 0 || target.Height <= 0 || target.Width > source.Width || target.Height > source.Height)
+                throw new InvalidDataException();
+            transform.ScaledWidth = (uint)target.Width;
+            transform.ScaledHeight = (uint)target.Height;
+            transform.InterpolationMode = BitmapInterpolationMode.Fant;
+            source = source with
+            {
+                Width = target.Width, Height = target.Height,
+                StoredWidth = target.Width, StoredHeight = target.Height
+            };
+        }
         var alpha = source.StraightAlpha ? BitmapAlphaMode.Straight : BitmapAlphaMode.Premultiplied;
         var pixels = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, alpha,
-            new BitmapTransform(), ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage)
+            transform, ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage)
             .AsTask(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         byte[] data = pixels.DetachPixelData();

@@ -59,7 +59,7 @@ internal static class WallpaperBuiltinTextures
         return null;
     }
 
-    private static bool IsSpriteMap(string key)
+    internal static bool IsSpriteMap(string key)
     {
         if (key.Length > 128 || !(key.StartsWith("particle/", StringComparison.Ordinal) ||
             key.StartsWith("sprites/", StringComparison.Ordinal))) return false;

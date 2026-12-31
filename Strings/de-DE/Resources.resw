@@ -1015,6 +1015,10 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoGpuStatus" xml:space="preserve"><value>Videos nutzen ihre eigene Bildrate und keine Szenenrekonstruktion.</value></data>
   <data name="VideoProperties.Header" xml:space="preserve"><value>Szeneneigenschaften</value></data>
   <data name="VideoProperties.Description" xml:space="preserve"><value>Änderungen gelten für dieses Fenster und Projekt. Einige Einstellungen laden die Szene neu.</value></data>
+  <data name="SceneTextureChoose.Content" xml:space="preserve"><value>Bild wählen</value></data>
+  <data name="SceneTextureClear.Content" xml:space="preserve"><value>Original</value></data>
+  <data name="SceneTextureMissing.Text" xml:space="preserve"><value>Gespeichertes Bild nicht verfügbar. Wähle ein anderes Bild oder das Original.</value></data>
+  <data name="SceneTextureError" xml:space="preserve"><value>Wähle eine lokale PNG- oder JPEG-Datei mit bis zu 16 MiB und 16.777.216 Pixeln.</value></data>
   <data name="VideoResetProperties.Content" xml:space="preserve"><value>Zurücksetzen</value></data>
   <data name="VideoResetPropertiesTitle" xml:space="preserve"><value>Standardwerte dieser Szene für dieses Fenster wiederherstellen?</value></data>
   <data name="VideoResetStorageTitle" xml:space="preserve"><value>Standardwerte für dieses Fenster wiederherstellen und die Skriptdaten der Szene für dieses Fenster sowie die gemeinsam genutzten Daten aller Fenster löschen?</value></data>

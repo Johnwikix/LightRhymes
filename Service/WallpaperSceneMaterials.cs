@@ -11,6 +11,8 @@ internal sealed record WallpaperSequence(WallpaperPass[] Operators) : WallpaperP
     // A non-null amount marks a complete optional terminal sequence. Its
     // final draw, plus this many local reads, require projection admission.
     internal int? ProjectedReads { get; init; }
+    // A local producer prepends draws to the consumer's declared graph.
+    internal WallpaperRenderGraph? Consumer { get; init; }
 }
 
 internal sealed record WallpaperCopy() : WallpaperPass(null, 0);
@@ -173,12 +175,13 @@ internal sealed partial record WallpaperScene
                 var textureBinding = mediaProgram ? null : UserTexture(step);
                 bool dynamicTexture = mediaProgram || textureBinding != null;
                 bool animated = dynamicTexture || Animated(step.Material) || Animated(step.Override);
-                if (textureBinding?.Type == "user")
-                    Report(effect, WallpaperSceneLimitations.Material,
-                        "Dynamic texture unavailable. Using the declared static texture.", operation);
+                if (textureBinding?.Type == "user" &&
+                    SelectedTexture(textureBinding.Name, out var issue) == null && issue != WallpaperSceneLimitations.None)
+                    Report(effect, issue, "Scene texture unavailable. Using the declared overlay.", operation);
                 var compatibility = native ? InspectShader(step) : ShaderCompatibility.Incompatible;
                 nativeFallback &= native && compatibility != ShaderCompatibility.Incompatible;
-                if (textureBinding?.Type == "user" && step.LayerTexture == null && new EffectInputs(step).Texture(1) == null &&
+                if (textureBinding?.Type == "user" && ImportedTexture(textureBinding.Name) == null &&
+                    step.LayerTexture == null && new EffectInputs(step).Texture(1) == null &&
                     (!native || compatibility == ShaderCompatibility.Incompatible))
                 {
                     Report(effect, WallpaperSceneLimitations.Material, "Dynamic texture requires a native binding.", operation);
@@ -245,7 +248,7 @@ internal sealed partial record WallpaperScene
                     translatedCombine: true) is { } convolution)
                 operators = convolution.Operators;
             bool defer = deferSingleShader && !nativeFallback && operators is [WallpaperDialect];
-            if (!planOnly && !defer && !CompileOperators(effect, operators, ref operation))
+            if (!planOnly && !defer && !CompileMaterial(effect, operators, nativeFallback, ref operation))
             {
                 if (!nativeFallback) return null;
                 ReleaseTextures(start);
@@ -256,6 +259,19 @@ internal sealed partial record WallpaperScene
             if (upgrade && _upgrades.Count < WallpaperTargetPool.Capacity)
                 _upgrades[graph] = effect;
             return operators.Length == 1 ? operators[0] : new WallpaperSequence(operators);
+        }
+
+        private bool CompileMaterial(WallpaperEffectIr effect, WallpaperPass[] operators, bool nativeFallback,
+            ref int operation)
+        {
+            // A live script can address a parameter the native draw lacks.
+            // Try the checked image packet while its owning material is still
+            // in scope. Only bodies fitting the existing physical limit qualify.
+            bool previous = _retryingPrograms;
+            if (nativeFallback && _imagePrograms != null && operators is [WallpaperDialect { Bindings.Length: > 0 }])
+                _retryingPrograms = true;
+            try { return CompileOperators(effect, operators, ref operation); }
+            finally { _retryingPrograms = previous; }
         }
 
         private bool CompileOperators(WallpaperEffectIr effect, WallpaperPass[] operators, ref int operation)
@@ -379,8 +395,9 @@ internal sealed partial record WallpaperScene
             bool routed = step.Inputs.Length == 2;
             var binding = UserTexture(step);
             bool system = binding?.Type == "system";
+            var selected = binding?.Type == "user" ? ImportedTexture(binding.Name) : null;
             var image = routed || system && binding!.Fallback == "util/white" ? null :
-                step.LayerTexture ?? StaticMap(values.Texture(1) ?? "util/white");
+                selected ?? step.LayerTexture ?? StaticMap(values.Texture(1) ?? "util/white");
             if (system)
             {
                 if (MediaTexture(binding!, image) is { } overlay) image = overlay;
@@ -550,7 +567,15 @@ internal sealed partial record WallpaperScene
             int slot = precise ? 2 : 1;
             if (precise && ((!combine && values.Combo("BLURALPHA", 1) == 0) ||
                 (!combine || values.Combo("ENABLEMASK") == 0) && values.Texture(slot) != null)) return null;
-            return new WallpaperBlur(combine ? Mask(values, slot) : null, Pair(values, "scale", Vector2.One),
+            var scale = Pair(values, "scale", Vector2.One);
+            // Both native Gaussian vertex programs declare g_Scale as a
+            // linked vec2. Horizontal and vertical passes read different axes.
+            if (precise || step.Shader == "effects/blur_gaussian")
+            {
+                var (source, key) = values.Find("scale");
+                if (properties.TryLinkedSlider(Field(source, key), out float linked)) scale = new(linked);
+            }
+            return new WallpaperBlur(combine ? Mask(values, slot) : null, scale,
                 kernel, kernel, values.Combo("BLENDMODE"), values.Combo("COMPOSITE"),
                 Color(values, "compositecolor", "ui_editor_properties_color"),
                 (float)Param(values, "compositealpha", 1), Pair(values, "compositeoffset", Vector2.Zero),

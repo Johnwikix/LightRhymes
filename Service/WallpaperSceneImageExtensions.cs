@@ -11,11 +11,13 @@ internal sealed partial record WallpaperScene
         // A diagnostic list can fill up before a later effect is considered.
         // Retain bounded declaration indices independently of that list.
         private SortedSet<(int Layer, int Effect)>? _imageRetries;
+        private HashSet<(int Layer, int Effect)>? _mipRetries;
 
         private void RememberImageEffect(WallpaperEffectIr effect)
         {
             if (!allowDialect || effect.Index < 0 || _imageRetries?.Count >= WallpaperTargetPool.Capacity ||
-                effect.Graph is not { CanLower: true, History: null, Feedback.Length: 0 } ||
+                effect.Graph is not { History: null, Feedback.Length: 0 } graph ||
+                !graph.CanLower && LocalProducer(effect) == null ||
                 effect.SourceId is not int id || _objects.GetValueOrDefault(id)?.Model is not
                     { Source: WallpaperLayerSource.Image, Texture: not null }) return;
             (_imageRetries ??= []).Add((effect.LayerIndex, effect.Index));
@@ -23,12 +25,12 @@ internal sealed partial record WallpaperScene
 
         private bool CanRetryImages(List<WallpaperLayer> layers, WallpaperObjectIr[] objects)
         {
-            if (_imageRetries == null || _dynamicRequested || _hasMeshes || _cameraTrack != null ||
-                _videoSize != null || _projectionRetries != null || _storageRetries != null ||
-                _textStorageRetries != null || layers.Exists(static layer => layer.ProjectedCapture ||
-                    layer.RasterizeText || layer.Lighting != null || layer.Skin != null)) return false;
+            if (_imageRetries == null || _dynamicRequested && _mipRetries == null || _hasMeshes || _cameraTrack != null ||
+                _videoSize != null || _projectionRetries != null ||
+                _textStorageRetries != null || layers.Exists(static layer => layer.RasterizeText)) return false;
             foreach (var (owner, index) in _imageRetries)
             {
+                if (_dynamicRequested && _mipRetries?.Contains((owner, index)) != true) continue;
                 var layer = layers.Find(l => l.SourceIndex == owner);
                 if (layer != null && TryInsertAt(layer, objects[owner], index, out _)) return true;
             }
@@ -50,15 +52,16 @@ internal sealed partial record WallpaperScene
         {
             insert = 0;
             if (layer is not { Source: WallpaperLayerSource.Image, Passes.Length: < 12,
-                Particle: null, Text: null, Skin: null, Rig: null, Lighting: null, Quad: null,
-                ImageDepth.Enabled: false, ColorBlendMode: 0, Pixels.Video: null, Pixels.Stream: null,
+                Particle: null, Text: null, Quad: null, ProjectedCapture: false,
+                ImageDepth.Enabled: false, Pixels.Video: null, Pixels.Stream: null,
                 Pixels.Atlas: null, Pixels.Media: WallpaperMediaSlot.None } ||
+                layer.Rig != null && layer.Skin == null ||
                 node.Id is not int id || _exportRequests.Contains(id) || GroupAncestor(node) != null ||
                 (uint)index >= node.Effects.Length) return false;
             var effect = node.Effects[index];
-            if (effect.Graph is not { CanLower: true, History: null, Feedback.Length: 0 } graph ||
+            if (effect.Graph is not { History: null, Feedback.Length: 0 } graph ||
                 Switchable(effect) || Value(Field(effect.Instance, "visible")).ValueKind == JsonValueKind.False ||
-                HasLayerInput(graph) || RequiresOutput(effect)) return false;
+                (!graph.CanLower || HasLayerInput(graph)) && LocalProducer(effect) == null || RequiresOutput(effect)) return false;
             foreach (var step in graph.Steps)
                 if (step.Kind != WallpaperOperationKind.Draw || step.LayerTexture != null ||
                     Animated(step.Material) || Animated(step.Override) ||
@@ -66,21 +69,30 @@ internal sealed partial record WallpaperScene
                     return false;
 
             // Only insert between whole surviving effects in declaration
-            // order. A folded opacity or a surface shared outside the stack
-            // cannot safely be reinterpreted as an intermediate image.
+            // order. Keep an entire group of folded masks on the same side.
             int previous = -1;
             foreach (var pass in layer.Passes)
             {
-                if (!IndependentFilter(pass) || pass.Graph is not { } existing) return false;
-                int ordinal = Array.FindIndex(node.Effects, item => item.Graph?.Resources == existing.Resources);
-                if (ordinal <= previous || ordinal == index) return false;
-                previous = ordinal;
+                // Lighting is charged at the first local target on the GPU.
+                // It must remain the same local operation in both stacks.
+                bool lit = layer.Lighting != null && ReferenceEquals(pass, layer.Passes[0]);
+                if (lit && (layer.Passes.Length < 2 || pass is not WallpaperDialect { LitInput: true }) ||
+                    !IndependentFilter(pass, lit, retained: true) || pass.Graph is not { } existing) return false;
+                var declared = (pass as WallpaperSequence)?.Consumer ?? existing;
+                int ordinal = Array.FindIndex(node.Effects, item => item.Graph?.Resources == declared.Resources);
+                int last = pass is WallpaperOpacity opacity ? Math.Max(ordinal, opacity.LastOpacityIndex) : ordinal;
+                if (ordinal <= previous || ordinal <= index && index <= last) return false;
+                previous = last;
                 if (ordinal < index) insert++;
             }
-            return true;
+            // Preserve the terminal draw that owns the scene-color read.
+            // A dynamic clone must also retain its existing source contract.
+            if (layer.ColorBlendMode != 0 && insert == layer.Passes.Length) return false;
+            if (_dynamicRequested && (insert == 0 || insert == layer.Passes.Length)) return false;
+            return layer.Lighting == null || insert > 0;
         }
 
-        private static bool IndependentFilter(WallpaperPass pass)
+        private static bool IndependentFilter(WallpaperPass pass, bool litSource = false, bool retained = false)
         {
             if (pass is not { Visibility: null, Patch: null, TerminalMask: false, Graph:
                     { History: null, Feedback.Length: 0, CommitCount: 0 } graph } ||
@@ -88,7 +100,10 @@ internal sealed partial record WallpaperScene
             for (int i = 0; i < graph.Steps.Length; i++)
             {
                 var op = pass is WallpaperSequence sequence ? sequence.Operators[i] : pass;
-                if (op is WallpaperDialect { HasDynamicInputs: true } or WallpaperDialect { LitInput: true } ||
+                // Existing draws are retained by reference in both stacks and
+                // linked once. An inserted draw cannot add any controller.
+                if (!retained && op is WallpaperDialect { HasDynamicInputs: true } ||
+                    !litSource && op is WallpaperDialect { LitInput: true } ||
                     graph.Steps[i].LayerTexture != null || WallpaperSceneCapacity.Reads(op, graph.Steps[i]) < 0)
                     return false;
             }
@@ -96,12 +111,16 @@ internal sealed partial record WallpaperScene
         }
 
         private bool RetryImageEffects(List<WallpaperLayer> layers, WallpaperObjectIr[] objects,
-            ref WallpaperTargetSlot[]? slots)
+            ref WallpaperTargetSlot[]? slots, bool mipOnly)
         {
             bool added = false;
             var replay = new List<WallpaperLayer>(layers.Count * 2);
-            foreach (var (owner, index) in _imageRetries!)
+            var candidates = new List<(int Layer, int Effect)>(_imageRetries!);
+            int ordinary = candidates.Count;
+            for (int turn = 0; turn < candidates.Count; turn++)
             {
+                var (owner, index) = candidates[turn];
+                if ((mipOnly || _dynamicRequested) && _mipRetries?.Contains((owner, index)) != true) continue;
                 cancellation.ThrowIfCancellationRequested();
                 int at = layers.FindIndex(l => l.SourceIndex == owner);
                 var node = objects[owner];
@@ -120,14 +139,29 @@ internal sealed partial record WallpaperScene
                     _scriptOwner = node.Instance;
                     var effect = ResolvePrograms(node.Effects[index]);
                     int operation = -1;
-                    if (ReadPass(effect, ref operation, planOnly: true) is not { } filter ||
+                    var planned = effect.Graph is { CanLower: false }
+                        ? PlanLinkedImage(effect) : ReadPass(effect, ref operation, planOnly: true);
+                    if (planned is not { } filter ||
                         _bindings != checkpoint.Bindings || _remainingFrames != checkpoint.Frames) continue;
-                    filter = filter with { Graph = effect.Graph };
+                    if (filter is WallpaperSequence { Consumer: not null }) effect = effect with { Graph = filter.Graph };
+                    else filter = filter with { Graph = effect.Graph };
                     if (!IndependentFilter(filter)) continue;
+                    // Give independent stacks first claim on the device's
+                    // optional reads. A wide gather on a large surface can
+                    // otherwise evict several fully drawable effects. The
+                    // second turn revalidates the insertion and its inputs.
+                    if (turn < ordinary && ordinary > 1 &&
+                        (layer.ColorBlendMode != 0 || Array.Exists(layer.Passes, HasController) ||
+                         filter is WallpaperSequence rays && Array.Exists(rays.Operators, static op =>
+                             op is WallpaperDialect { Samples: > WallpaperDialectHlsl.MaxSampleCost })))
+                    {
+                        candidates.Add((owner, index));
+                        continue;
+                    }
                     WallpaperPass[] passes = [.. layer.Passes.AsSpan(0, insert), filter, .. layer.Passes.AsSpan(insert)];
                     layers[at] = layer with { Passes = passes, BasePasses = layer.BasePasses ?? layer.Passes };
                     if (!FitsExpandedReads(layers)) continue;
-                    // The same draw clock is replayed on the device. Charge
+                    // The same draw clock is replayed on the device. Reserve
                     // both command lists and allow aliasing between them.
                     replay.Clear();
                     foreach (var item in layers)
@@ -169,6 +203,11 @@ internal sealed partial record WallpaperScene
                 }
             }
             return added;
+
+            static bool HasController(WallpaperPass pass) =>
+                pass is WallpaperDialect { HasDynamicInputs: true } ||
+                pass is WallpaperSequence sequence && Array.Exists(sequence.Operators,
+                    static op => op is WallpaperDialect { HasDynamicInputs: true });
         }
     }
 }

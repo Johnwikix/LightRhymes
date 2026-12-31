@@ -6,6 +6,7 @@ namespace WinExSpectrumTest.Service;
 internal readonly record struct WallpaperMaterialBinding(int Slot, int Width, string Name,
     WallpaperAnimation?[]? Tracks, WallpaperScript? Script);
 internal readonly record struct WallpaperAudioBinding(int Slot, int Resolution, int Start, bool Right, int FirstLane = 0);
+internal readonly record struct WallpaperQuadRotation(Vector2 Pivot, float Speed);
 
 internal sealed record WallpaperDialect(WallpaperInstruction[] Instructions, Vector4[] Constants,
     WallpaperPixels?[] Textures, int Samples, int TextureMask) : WallpaperPass(null, 0)
@@ -19,6 +20,7 @@ internal sealed record WallpaperDialect(WallpaperInstruction[] Instructions, Vec
     internal bool HasProgram => Program != null || Reservation != null;
     internal WallpaperDialectCompiler.Program? CanvasProgram { get; set; }
     internal bool LitInput { get; init; }
+    internal WallpaperQuadRotation? Rotation { get; init; }
     internal bool RepeatSource { get; init; }
     internal bool CropCapture { get; init; }
     internal bool CanDrawBaseImage { get; init; }

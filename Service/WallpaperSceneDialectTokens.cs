@@ -112,7 +112,36 @@ internal sealed partial class WallpaperDialectReader
         int start = comment.IndexOf('{');
         if (start < 0) return;
         Require(comment.Length <= 4096 && _metadata.Count < 192, "annotation budget");
-        var meta = Annotation(comment[start..]);
+        var json = comment[start..];
+        JsonElement meta;
+        try { meta = Annotation(json); }
+        catch (JsonException) when (combo && !off && string.IsNullOrWhiteSpace(code))
+        {
+            // A standalone editor switch uses "material" only for its UI label.
+            // Recover a missing closing quote at exactly one unambiguous field
+            // boundary. Never repair uniform bindings or the switch itself.
+            const string prefix = "{\"material\":\"";
+            int end = json.IndexOf(",\"combo\":\"", StringComparison.Ordinal);
+            if (!json.StartsWith(prefix, StringComparison.Ordinal) || end <= prefix.Length ||
+                json.AsSpan(prefix.Length, end - prefix.Length).ContainsAny("\"\\,:{}[]")) throw;
+            meta = JsonElement.Parse(json.Insert(end, "\""), new JsonDocumentOptions
+            {
+                MaxDepth = 6, AllowDuplicateProperties = false
+            });
+            if (!meta.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String ||
+                !type.ValueEquals("options") || !meta.TryGetProperty("default", out var selected) ||
+                selected.ValueKind != JsonValueKind.Number || !selected.TryGetInt32(out int setting) ||
+                setting is not (0 or 1)) throw;
+            if (meta.TryGetProperty("require", out var prerequisite))
+            {
+                if (meta.GetPropertyCount() != 5 || prerequisite.ValueKind != JsonValueKind.Object ||
+                    prerequisite.GetPropertyCount() != 1) throw;
+                foreach (var pair in prerequisite.EnumerateObject())
+                    if (!_switches.Contains(pair.Name) || pair.Value.ValueKind != JsonValueKind.Number ||
+                        !pair.Value.TryGetInt32(out int flag) || flag is not (0 or 1)) throw;
+            }
+            else if (meta.GetPropertyCount() != 4) throw;
+        }
         Require(meta.ValueKind == JsonValueKind.Object, "annotation");
         _metadata.Add((_vertex, line), meta);
         if (!_mesh && !combo && meta.TryGetProperty("formatcombo", out var format) &&

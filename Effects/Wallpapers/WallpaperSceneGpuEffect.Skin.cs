@@ -32,10 +32,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         private readonly Matrix3x2[] _inverseBind, _deform;
         private readonly Matrix4x4[] _pose;
         private readonly SkinCorner[] _vertices;
+        private readonly bool _cullBack;
         private readonly float[]? _boneOpacity;
 
-        internal SkinDraw(WallpaperSkin source, int offset)
+        internal SkinDraw(WallpaperSkin source, int offset, bool cullBack)
         {
+            _cullBack = cullBack;
             Source = source;
             Offset = offset;
             var bones = source.Rig.Bones;
@@ -90,6 +92,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             double dx = Math.Abs(rowX.X) * width + Math.Abs(rowY.X) * height;
             double dy = Math.Abs(rowX.Y) * width + Math.Abs(rowY.Y) * height;
             var choices = skin.Rig.Islands?.TriangleChoices;
+            double facing = _cullBack ? WallpaperImageFacing.Determinant(rowX, rowY, rowW) : 0;
             int selected = choices != null ? skin.SampleAppearance(scripts, seconds) : -1;
             int written = 0;
             for (int i = 0; i < mesh.Indices.Length; i += 3)
@@ -103,6 +106,10 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 ref readonly var second = ref _vertices[mesh.Indices[i + 1]];
                 ref readonly var third = ref _vertices[mesh.Indices[i + 2]];
                 Vector4 a = first.PositionUv, b = second.PositionUv, c = third.PositionUv;
+                // Bind positions are Y-up. Their conversion to UV space above
+                // reverses the winding relative to the ordinary image strip.
+                if (_cullBack && facing * ((b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X)) <= 0)
+                    continue;
                 if (rowW != Vector4.UnitZ)
                 {
                     Vector2 p = Project(a), q = Project(b), r = Project(c);
@@ -140,12 +147,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         }
     }
 
-    private SkinDraw PrepareSkin(WallpaperSkin skin)
+    private SkinDraw PrepareSkin(WallpaperSkin skin, bool cullBack)
     {
         int first = _cornerCount;
         _cornerCount += skin.Rig.Mesh!.Indices.Length;
         if (_cornerCount > 131072) throw new InvalidDataException("Puppet corner budget exceeded.");
-        return new(skin, first);
+        return new(skin, first, cullBack);
     }
 
     private void AllocateSkinBuffer(ID3D12Device device)
@@ -158,9 +165,10 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     }
 
     private bool PrepareSkinFrame(SkinDraw skin, ProjectedFilter? filter, Vector4 rowX, Vector4 rowY, Vector4 rowW,
-        int width, int height, ref Pass[] passes, ref long frameReads, out bool recovered)
+        int width, int height, ref Pass[] passes, ref long frameReads, out bool recovered, out long coverage)
     {
         recovered = false;
+        coverage = 0;
         // Check before the first command of the layer, including history writes.
         // A folded mesh can shade the same pixel many times. The viewport
         // reservation already pays for part of its weighted terminal cost.
@@ -170,7 +178,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             RejectedSkinFrames++;
             return false;
         }
-        long coverage = (long)Math.Ceiling(pixels);
+        coverage = (long)Math.Ceiling(pixels);
         if (passes.Length == 0 || filter is { NativeReplacement: true, OverBudget: true })
         {
             // A missing terminal has no reservation. Charge its entire

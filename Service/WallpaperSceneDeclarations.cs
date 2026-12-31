@@ -61,6 +61,8 @@ internal sealed partial record WallpaperScene
         private WallpaperSceneIr ReadDeclarations(string entry, JsonElement original, JsonElement root,
             JsonElement properties)
         {
+            _sceneFogDeclared = HasFogDeclaration(root) || HasFogDeclaration(Field(root, "general")) ||
+                HasFogDeclaration(Field(root, "camera"));
             var objects = Field(root, "objects");
             var layers = new WallpaperObjectIr[objects.GetArrayLength()];
             int index = 0;
@@ -340,21 +342,25 @@ internal sealed partial record WallpaperScene
             string source = WallpaperScenePackage.Normalize(primary);
             bool independent = standard && !depth.Enabled && Empty(Field(pass, "usertextures"));
             var combos = Field(pass, "combos");
-            if (standard && shader is "genericimage2" or "genericimage3" or "genericimage4" &&
+            // Only stock image draws carry winding through to the projected
+            // terminal. Keep capture, solid and custom shader contracts separate.
+            bool generic = shader is "genericimage" or "genericimage2" or "genericimage3" or "genericimage4";
+            bool cullBack = generic && Field(pass, "cullmode") is { ValueKind: JsonValueKind.String } cull &&
+                cull.ValueEquals("normal");
+            if (cullBack && StaticImageState(pass) && Text(pass, "blending") is "translucent" or "normal" or "" &&
+                test is "" or "disabled" or "enabled" && write is "" or "disabled" or "enabled")
+                standard = InstalledImageDefaults(shader);
+            if (shader == "genericimage" && Text(pass, "blending") == "additive" && StaticImageState(pass) &&
+                Text(pass, "cullmode") is "" or "nocull" or "normal" &&
+                test is "" or "disabled" && write is "" or "disabled" &&
+                AdditiveImage(pass) is { } additive && InstalledImageDefaults(shader))
+                return new(model, material, GraphCompiler.Source(shader, pass), source)
+                    { AdditiveImage = additive, CullBack = cullBack };
+            if (standard && !(_sceneFogDeclared && shader == "genericimage4") &&
+                shader is "genericimage2" or "genericimage3" or "genericimage4" &&
                 LitImageContract(shader, pass, textures, combos))
                 return new(model, material, GraphCompiler.Source(shader, pass), source)
-                    { Lighting = true, ImageDepth = depth };
-            if (combos.ValueKind == JsonValueKind.Object)
-            {
-                foreach (var combo in combos.EnumerateObject())
-                {
-                    if (combo.Value.ValueKind != JsonValueKind.Number || !combo.Value.TryGetInt32(out int value) ||
-                        (combo.Name.ToUpperInvariant(), value) is not (("VERSION", 2) or ("SPRITESHEET", 0 or 1) or
-                            ("LIGHTING" or "REFLECTION", 0)))
-                        standard = false;
-                }
-            }
-            else if (!Empty(combos)) standard = false;
+                    { Lighting = true, ImageDepth = depth, CullBack = cullBack };
             WallpaperTextureBinding? binding = null;
             var dynamicTextures = Field(pass, "usertextures");
             if (!Empty(dynamicTextures))
@@ -367,12 +373,12 @@ internal sealed partial record WallpaperScene
                     catch (NotSupportedException) { standard = false; }
                 }
             }
-            bool generic = shader is "genericimage" or "genericimage2" or "genericimage3" or "genericimage4";
             if (generic && !_imageOverrides.ContainsKey(shader))
                 _imageOverrides[shader] = assets.Contains("shaders/" + shader + ".vert") ||
                     assets.Contains("shaders/" + shader + ".frag");
-            if (!standard || textures.GetArrayLength() != 1 || !Empty(Field(pass, "constantshadervalues")) ||
-                !Empty(Field(pass, "usershadervalues")) || !generic || _imageOverrides[shader])
+            if (!standard || !generic || _imageOverrides[shader] || !Empty(Field(pass, "usershadervalues")) ||
+                !UnlitImageContract(shader, pass, _sceneFogDeclared, out bool needsStock) ||
+                needsStock && !InstalledImageDefaults(shader))
                 return new(model, material, GraphCompiler.Source("genericimage"), source,
                     Issue: WallpaperSceneLimitations.Material,
                     Reason: "Unsupported image variant or shader override. Showing only its base texture.")
@@ -381,7 +387,7 @@ internal sealed partial record WallpaperScene
                         ImageProgram = independent && !generic ? GraphCompiler.Source(shader, pass) : null
                     };
             return new(model, material, GraphCompiler.Source(shader, pass), source)
-                { TextureBinding = binding, ImageDepth = depth };
+                { TextureBinding = binding, ImageDepth = depth, CullBack = cullBack };
         }
     }
 }

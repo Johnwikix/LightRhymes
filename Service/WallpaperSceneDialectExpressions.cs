@@ -22,6 +22,7 @@ internal sealed partial class WallpaperDialectReader
     internal readonly List<(int Slot, int Width, string Key, JsonElement Value)> Parameters = [];
     private readonly HashSet<int> _dynamicSlots = [];
     internal Func<string, bool>? IsScriptTarget { get; init; }
+    internal WallpaperPropertyBindings? ProjectProperties { get; init; }
     private readonly Dictionary<string, int> _slots = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _parameters = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (int Size, JsonElement Annotation)> _uniforms = new(StringComparer.Ordinal);
@@ -53,6 +54,18 @@ internal sealed partial class WallpaperDialectReader
         int constants = command.Op == Op.SineSum ? WallpaperDialectHlsl.MaxConstants : _constants.Count;
         try { _width[id] = WallpaperDialectHlsl.Check(physical, _width.AsSpan(0, id), constants, 15, CurrentStage); }
         catch (InvalidDataException) { Require(false, "incompatible expression types"); }
+        // Static maps are UNORM. A single fetched component is finite and
+        // nonnegative even for an invalid UV (ReadSlot returns zero). Keep
+        // the original signed zero, never fold a runtime or graph input.
+        if (FoldZeroSamples && !_vertex && !_mesh && command.Op == Op.Multiply && _width[id] == 1 &&
+            _code[command.A].Op == Op.Swizzle && _code[_code[command.A].A] is
+                { Op: Op.Sample, Index: > 0 and < AdjacentLevel } read &&
+            (_inputMask & (1 << read.Index)) == 0 && MediaInputs?[read.Index] == null &&
+            (read.Index != 1 || !_layerBound) && _levels[read.Index] == 0 && _fractionalSlot != read.Index &&
+            Scalar(command.B, out float weight) && weight == 0 &&
+            (_textures[read.Index] ?? _defaultsBySlot[read.Index]) is { } key &&
+            _texture!(key) is { Atlas: null, Stream: null, Video: null, Media: WallpaperMediaSlot.None })
+            return command.B;
         // Remove redundant vector reconstruction caused by partial writes.
         // This never simplifies arithmetic, so NaNs and zero divisors are not
         // silently folded away.
@@ -245,6 +258,9 @@ internal sealed partial class WallpaperDialectReader
             }
         }
         for (int i = 0; i < size; i++) Require(Math.Abs(value[i]) <= 1e8f, "material range");
+        if (size == 2 && Property(meta, "linked").ValueKind == JsonValueKind.True &&
+            ProjectProperties?.TryLinkedSlider(property, out float scale) == true)
+            value = new(scale, scale, 0, 0);
         int location = _constants.Count;
         _constants.Add(value);
         Parameters.Add((location, size, key!, property));

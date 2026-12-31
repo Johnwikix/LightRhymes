@@ -719,5 +719,143 @@ internal static partial class WallpaperMeshShaderSource
 
     internal const string ShadowCode = "#define MESH_SHADOWS 1\n" + Receiver + "\n" + Code;
     internal const string ShadowCanvasCode = "#define MESH_SHADOWS 1\n" + Receiver + "\n" + CanvasCode;
+
+    internal const string Volume = LightLayout + "\nstruct VolumeCamera\n" + CameraLayout + "\n" + """
+        cbuffer Camera : register(b1)
+        {
+            VolumeCamera view;
+            float4 medium[16]; // density, scattering, falloff exponent, directional distance
+        };
+        cbuffer Frustum : register(b0)
+        {
+            float4 rightNear, upFar, forward, reduced;
+        };
+        Texture2D<float> depth : register(t0);
+        Texture2D<float4> radiance : register(t1);
+
+        float4 VolumeVS(uint id : SV_VertexID) : SV_Position
+        {
+            return float4(float2(id & 1, id >> 1) * 2 - 1, 0, 1);
+        }
+
+        float ViewDepth(int2 pixel)
+        {
+            float z = depth.Load(int3(pixel, 0));
+            return rcp((1 - z) / rightNear.w + z / upFar.w);
+        }
+
+        // In the plane of the light apex and the ray, coordinates are
+        // (perpendicular distance, signed distance along the ray). The
+        // projected cone edges bound two half-planes a*t >= b.
+        bool ClipEdge(float a, float b, inout float first, inout float last)
+        {
+            if (abs(a) < 1e-7) return b <= 0;
+            float t = b / a;
+            if (a > 0) first = max(first, t);
+            else last = min(last, t);
+            return first < last;
+        }
+
+        float LocalLight(MeshLight lamp, float4 params, float3 ray, float start, float end)
+        {
+            float radius = lamp.radianceRadius.w * .99;
+            float3 delta = view.eyeTime.xyz - lamp.positionType.xyz;
+            float center = -dot(delta, ray);
+            float3 offset = delta + center * ray;
+            float d2 = dot(offset, offset);
+            float span2 = radius * radius - d2;
+            if (span2 <= 0) return 0;
+            float span = sqrt(span2);
+            float first = max(-span, start - center);
+            float last = min(span, end - center);
+            if (last <= first) return 0;
+
+            bool spot = lamp.positionType.w == 1;
+            float3 axis = lamp.directionExponent.xyz;
+            float outer = lamp.cones.y;
+            if (spot)
+            {
+                float d = sqrt(d2);
+                float p = dot(axis, offset) / max(d, 1e-12);
+                float q = dot(axis, ray);
+                float overlap = p*p + q*q - outer*outer;
+                if (overlap <= 0) return 0;
+                float sine = sqrt(overlap);
+                if (!ClipEdge(p*outer + q*sine, d*(q*outer - p*sine), first, last)) return 0;
+                if (!ClipEdge(q*sine - p*outer, -d*(q*outer + p*sine), first, last)) return 0;
+            }
+
+            float total = 0;
+            [unroll] for (int i = 1; i <= 5; ++i)
+            {
+                float t = lerp(first, last, i / 6.0);
+                float distance = sqrt(d2 + t*t);
+                float falloff = params.z > 0 ? pow(saturate(1 - distance / radius), params.z) : 1;
+                if (spot)
+                {
+                    float angle = dot(axis, offset + t*ray) / max(distance, 1e-12);
+                    falloff *= smoothstep(outer, max(outer + 1e-6, lamp.cones.x), angle);
+                }
+                total += falloff;
+            }
+            float path = (last - first) / radius * (spot ? 1 : .5);
+            return (total / 5) * (1 - exp(-params.x * path));
+        }
+
+        float4 VolumePS(float4 position : SV_Position) : SV_Target
+        {
+            float2 uv = position.xy * reduced.zw;
+            float z = ViewDepth(int2(uv * view.viewport.xy));
+            float2 ndc = uv * float2(2, -2) + float2(-1, 1);
+            float3 direction = forward.xyz + ndc.x * rightNear.xyz + ndc.y * upFar.xyz;
+            float scale = length(direction);
+            float start = rightNear.w * scale, end = z * scale;
+            float3 ray = direction / scale;
+            float3 sum = 0;
+            [loop] for (int i = 0; i < int(view.skyCount.w); ++i)
+            {
+                float4 params = medium[i];
+                if (params.x <= 0) continue;
+                MeshLight lamp = view.lights[i];
+                float factor;
+                if (lamp.positionType.w == 2)
+                {
+                    // In an unshadowed homogeneous medium every tap is one.
+                    float path = min(max(0, end - start), params.w) * .03;
+                    factor = 1 - exp(-params.x * path);
+                }
+                else factor = LocalLight(lamp, params, ray, start, end);
+                sum += lamp.radianceRadius.rgb * (.25 * params.y * factor);
+            }
+            // Store linear depth logarithmically so a distant far plane fits FP16.
+            return float4(min(sum, 65504), log2(z));
+        }
+
+        float4 VolumeCombinePS(float4 position : SV_Position) : SV_Target
+        {
+            float target = ViewDepth(int2(position.xy));
+            float2 uv = position.xy * view.viewport.zw * reduced.xy - .5;
+            float2 phase = frac(uv);
+            float3 sum = 0;
+            float weight = 0;
+            [unroll] for (int i = 0; i < 4; ++i)
+            {
+                int2 corner = int2(i & 1, i >> 1);
+                int2 pixel = clamp(int2(floor(uv)) + corner, 0, int2(reduced.xy) - 1);
+                float4 tap = radiance.Load(int3(pixel, 0));
+                float2 bilinear = lerp(1 - phase, phase, corner);
+                float dz = (exp2(tap.a) - target) / max(.01, .02 * target);
+                float w = bilinear.x * bilinear.y / (1 + dz * dz);
+                weight += w;
+                sum += w * tap.rgb;
+            }
+            sum /= max(1e-5, weight);
+            float energy = max(sum.x, max(sum.y, sum.z));
+            float opacity = 1 - exp(-energy);
+            float3 color = sum / max(energy, 1e-4);
+            float3 linearColor = lerp(color / 12.92, pow((color + .055) / 1.055, 2.4), step(.04045, color));
+            return float4(linearColor * opacity, opacity);
+        }
+        """;
 }
 

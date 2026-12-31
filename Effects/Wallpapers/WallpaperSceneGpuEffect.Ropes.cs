@@ -63,7 +63,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             var start = rope.Offset + (rope.Cursor ? cursor : Vector3.Zero);
             if (rope.Sequence == 0)
             {
-                sprite.Position += start;
+                sprite.Position += WorldSpace && _config.Spawn.Path != null
+                    ? Vector3.TransformNormal(start, _model) : start;
                 sprite.SpawnPosition = sprite.Position;
                 return;
             }

@@ -148,6 +148,23 @@ internal sealed class WallpaperPropertyBindings
         return default;
     }
 
+    // The scene walk cannot distinguish a linked shader vector from a
+    // position, direction or color. Project a slider only at a typed read.
+    internal bool TryLinkedSlider(JsonElement parameter, out float value)
+    {
+        value = 0;
+        if (Text(Field(parameter, "user")) is not { } key ||
+            Field(parameter, "value").ValueKind != JsonValueKind.String ||
+            Field(parameter, "script").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null) ||
+            Field(parameter, "animation").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null) ||
+            !_definitions.TryGetValue(key, out var definition) || definition.Type != "slider" ||
+            definition.Value.ValueKind != JsonValueKind.Number || !definition.Value.TryGetSingle(out float scalar) ||
+            !float.IsFinite(scalar) || Math.Abs(scalar) > 1_000_000) return false;
+        Plan?.StaticKeys.Add(key);
+        value = scalar;
+        return true;
+    }
+
     internal static bool TryRgb(ReadOnlySpan<char> color, out Vector3 rgb)
     {
         rgb = default;

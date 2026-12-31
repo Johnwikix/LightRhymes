@@ -13,6 +13,7 @@ internal sealed partial record WallpaperDynamicTemplate
     internal WallpaperOpacity? Opacity { get; init; }
     internal WallpaperDialect? Shader { get; init; }
     internal WallpaperImageDepth ImageDepth { get; init; }
+    internal bool CullBack { get; init; }
     internal WallpaperScriptPose? Parent { get; init; }
     internal WallpaperJoint? Attachment { get; init; }
     internal float Brightness { get; init; } = 1;
@@ -139,7 +140,7 @@ internal sealed partial record WallpaperScene
                     var shader = DynamicModelShader(model, ref pixels);
                     templates.Add(new(key, null, ImageSize(default, pixels), WallpaperTemplateKind.Image)
                     {
-                        Pixels = pixels, Shader = shader, ImageDepth = model.ImageDepth
+                        Pixels = pixels, Shader = shader, ImageDepth = model.ImageDepth, CullBack = model.CullBack
                     });
                 }
                 catch (Exception error) when (IsDeclarationError(error))
@@ -346,16 +347,26 @@ internal sealed partial record WallpaperScene
             return null;
         }
 
-        private WallpaperPixels DynamicPixels(WallpaperModelIr model)
+        private WallpaperPixels DynamicPixels(WallpaperModelIr model, double width = 0, double height = 0)
         {
+            if (model.AdditiveImage != null) throw new NotSupportedException();
             if (model is { Graph: not null, Source: WallpaperLayerSource.Image, Issue: WallpaperSceneLimitations.None,
                 TextureBinding: { Type: "system" } binding, Texture: { } path })
             {
                 var fallback = path == "util/white" ? null : MaterialTexture(path);
                 return MediaTexture(binding, fallback) ?? throw new NotSupportedException();
             }
-            if (model is not { Graph: not null, Source: WallpaperLayerSource.Image } ||
-                model.TextureBinding != null) throw new NotSupportedException();
+            if (model is not { Graph: not null, Source: WallpaperLayerSource.Image }) throw new NotSupportedException();
+            if (model.TextureBinding != null)
+            {
+                if (model.TextureBinding.Type != "user" || model.Issue != WallpaperSceneLimitations.None)
+                    throw new NotSupportedException();
+                if (SelectedTexture(model.TextureBinding.Name, out var issue, width, height) is { } selected)
+                    return selected;
+                if (issue != WallpaperSceneLimitations.None)
+                    Record(-1, null, -1, model.Model.Path, issue, "Template texture unavailable. Using the declared image.",
+                        stage: WallpaperDiagnosticStage.Lowering);
+            }
             var pixels = model.Texture == null ? _solid :
                 model.Material == null ? Texture(model.Texture, image: true) : MaterialTexture(model.Texture, image: true);
             if (pixels == null) throw new FileNotFoundException();
@@ -430,7 +441,8 @@ internal sealed partial record WallpaperScene
                 }
                 terminal = effect;
             }
-            var pixels = DynamicPixels(model);
+            var imageBounds = Vector(item, "size");
+            var pixels = DynamicPixels(model, imageBounds.X, imageBounds.Y);
             var shader = DynamicModelShader(model, ref pixels);
             bool canKeepMask = false;
             if (terminal != null)
@@ -458,7 +470,7 @@ internal sealed partial record WallpaperScene
             return new("", id, localSize, WallpaperTemplateKind.Image)
             {
                 Pixels = pixels, Opacity = opacity, Shader = shader, CanKeepStaticMask = canKeepMask,
-                ImageDepth = model.ImageDepth
+                ImageDepth = model.ImageDepth, CullBack = model.CullBack
             };
         }
 
@@ -519,7 +531,18 @@ internal sealed partial record WallpaperScene
                     if (match == null) return null;
                     shader.Bindings[i] = input with { Script = match };
                 }
-                if (CompileDialect(effect, shader, step.OperationIndex) is not { } compiled) return null;
+                // Templates arrive after ordinary draws have reserved their programs.
+                // Let the same bounded packet planner fit this draw alongside them,
+                // without displacing a layer or changing the separate-program fallback.
+                bool previous = _retryingPrograms;
+                WallpaperDialect? compiled;
+                try
+                {
+                    _retryingPrograms = _imagePrograms != null;
+                    compiled = CompileDialect(effect, shader, step.OperationIndex);
+                }
+                finally { _retryingPrograms = previous; }
+                if (compiled == null) return null;
                 if (Array.Exists(compiled.Bindings, static binding => binding.Script != null))
                     Report(effect, WallpaperSceneLimitations.Script,
                         "Clones share the prototype material script. Independent clone script contexts are unavailable.");

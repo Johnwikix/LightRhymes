@@ -58,6 +58,8 @@ internal sealed class WallpaperPropertyPlan
     internal readonly WallpaperUserProperty[] Initial;
     private readonly WallpaperProperty[] _rows;
     private readonly Dictionary<string, string> _overrides = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string?> _textures = new(StringComparer.Ordinal);
+    internal string? TextureSelection(string name) => _textures.GetValueOrDefault(name, "");
     private volatile WallpaperUserProperty[] _current;
     internal WallpaperUserProperty[] Current => _current;
 
@@ -67,8 +69,17 @@ internal sealed class WallpaperPropertyPlan
         Source = source;
         _rows = rows;
         _current = Initial = Snapshot(values);
-        foreach (var row in rows)
+        for (int i = 0; i < rows.Length; i++)
         {
+            var row = rows[i];
+            if (row.Type == "scenetexture")
+            {
+                // Import IDs never enter the JSON projected to the scene or
+                // script host. Replacing one import with another needs a reload.
+                StaticKeys.Add(row.Name);
+                _textures.Add(row.Name, Initial[i].Text);
+                continue;
+            }
             string value = row.Read(values);
             if (value != row.Default) _overrides.Add(row.Name, value);
         }
@@ -78,7 +89,16 @@ internal sealed class WallpaperPropertyPlan
     {
         var next = new WallpaperUserProperty[_rows.Length];
         for (int i = 0; i < next.Length; i++)
-            _rows[i].TryValue(_rows[i].Read(values), out next[i]);
+        {
+            var row = _rows[i];
+            if (row.Type == "scenetexture" && values != null && values.TryGetValue(row.Name, out var saved))
+            {
+                // Keep a malformed selection distinct from an explicit reset
+                // so clearing it also clears the loader's fallback diagnostic.
+                if (!row.TryValue(saved, out next[i])) next[i] = new(row.Name, default);
+            }
+            else row.TryValue(row.Read(values), out next[i]);
+        }
         return next;
     }
 

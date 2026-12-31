@@ -2,6 +2,43 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2026-12-31 扩展 Scene 粒子、复杂文字和三维体积光
+
+- `WallpaperSceneParticlePools.cs`、`WallpaperSceneGpuEffect.Host.cs` 和粒子绘制按设备余量扩大独立发射器的模拟与可见容量，保留基础方案和覆盖面积保护。
+- `WallpaperFontWorker/Shaping.inl`、`WallpaperSceneGlyphRuns.cs`、`WallpaperSceneTextLayout.cs` 等改进连写、双向文本和组合字符，文字末步旋转同步绘制与命中区域。
+- `WallpaperSceneSpatial*.cs`、`WallpaperSceneMeshShader.cs`、`WallpaperSceneGpuEffect.MeshVolumes.cs` 和 `ShaderCatalog.cs` 为三维场景接入点光、聚光和方向光的体积散射及深度遮挡。
+- `WallpaperSceneDynamic.cs` 在已有管线中合并短着色器变体，保留更多可动态创建的图层模板。
+- `WallpaperSceneLayerInputs.cs`、`WallpaperSceneImageProducers.cs` 和 `WallpaperSceneGraph.cs` 支持更多跨层背景和独立图片输入，并验证可省略的零强度折射。
+- `WallpaperPropertyBindings.cs`、`WallpaperSceneDialectExpressions.cs` 和 `WallpaperSceneMaterials.cs` 把场景滑块应用到声明双轴联动的二维参数，统一原生和译制的高斯模糊缩放。
+
+## 2026-12-31 扩展 Scene 滤镜、粒子容量和自选纹理
+
+- `WallpaperSceneDialect*.cs`、`WallpaperTexture.cs`、`WallpaperSceneBudget.cs`、`WallpaperSceneImageExtensions.cs` 补齐径向模糊、单级纹理和降采样光束变体，优先保留已有滤镜。
+- `WallpaperParticles.cs`、`WallpaperSceneGpuEffect.Particle*.cs` 在子发射器等资源分配后复用剩余容量，紧凑存储简单粒子，按当前视口核算覆盖面积。
+- `WindowSettingsPage.xaml`、`SettingViewModel.SceneProperties.cs`、`WallpaperSceneTextures.cs` 和八种语言资源支持为场景图片属性选择 PNG 或 JPEG、恢复原图并提示文件失效。
+- `WallpaperSceneFont*.cs` 按原程序的候选字体顺序核对缺字和脚本预载字符，保留实际字宽。
+- `WallpaperSceneSpatial*.cs`、`WallpaperSceneGpuEffect.Graph.cs`、`WallpaperSceneGpuEffect.Text.cs` 区分体积光参数与启用开关，按实际投影面积复核受光图片预算。
+- `WallpaperScriptTargets.cs` 识别通过数组元素修改当前图层缩放的脚本，恢复初始缩放为零的频谱柱。
+
+## 2026-12-31 修复壁纸图库闪退，扩展 Scene 材质、事件粒子与动态文字
+
+- `WindowSettingsPage.Video.cs`、`WindowSettingsPage.xaml.cs` 延后缩略图解码，在后台打开文件，避免图库布局时重入 XAML。控件复用、卸载及页面断开后丢弃旧请求。
+- `WallpaperSceneImageDefaults.cs`、`WallpaperShaderSource.cs` 等补齐图片默认状态和滚动叠加材质，更新直绘与蒙皮管线缓存键。
+- `WallpaperSceneDialectReader.cs`、`WallpaperSceneDialectFixedImage.cs` 等兼容可无歧义恢复的声明、带类型的辅助过程及固定图片表达式，图片着色器协议升至 20。
+- `WallpaperSceneDialectBinding.cs`、`WallpaperSceneImagePrograms.cs` 在加载末段重新利用程序槽，保留受脚本和动画控制的参数、投影采样余量及既有资源上限。
+- `WallpaperBuiltinTextures.cs`、`WallpaperSceneDialectBinding.cs` 允许辅助采样器引用本机已安装的静态精灵纹理，作品内同名文件优先。
+- `WallpaperParticleChildren.cs`、`WallpaperSceneGpuEffect.Children.cs` 等让出生、跟随和死亡触发的子发射器独立计时，支持预热、延迟、路径发射、移动及受力。
+- `WallpaperSceneGlyphRuns.cs`、`WallpaperSceneGlyphShaping.cs` 等在后台为脚本产生的未预载文本塑形，成组发布字形并同步绘制、命中和特效布局。
+
+## 2026-12-31 Scene 支持动态粒子路径和复杂文字塑形，补全一批材质变体
+
+- `WallpaperSceneDialectBinding.cs`、`WallpaperSceneImageExtensions.cs`、`WallpaperScenePrograms.cs` 等扩展作品着色器、蒙皮和光照变体，保留脚本参数并核验运动模糊历史输入。详细档覆盖本机上轮待确认的 33 处差异。
+- `WallpaperSceneImageDefaults.cs`、`WallpaperSceneDeclarations.cs` 核验默认常量及未启用的法线、反射和雾效输入，减少图片材质回退。
+- `WallpaperSceneBudget.cs`、`WallpaperSceneGpuEffect.Graph.cs` 等按互斥方案计算执行成本，允许大尺寸中间目标使用已获批的扩展额度。
+- `WallpaperParticlePathAnimation.cs`、`WallpaperSceneGpuEffect.ParticlePaths.cs`、`GpuRenderer.cs` 等让粒子跟随父层、脚本与关键帧驱动的曲线，支持延迟发射，修正路径恢复、低帧率移动、释放和删除。
+- `WallpaperFontWorker/Shaping.inl`、`WallpaperSceneFontShaping.cs`、`WallpaperSceneTextLayout.cs` 等通过 DirectWrite 预制上下文字形，按字形簇和双向级别排版、命中与绘制。
+- `WallpaperScriptModules.cs`、`SceneGraph.js`、`WallpaperScriptStorage.cs` 等修正视差默认值、动态图层改名后的初始配置、跨窗口合并和 UTF-8 存储配额处理。
+
 ## 2026-12-31 Scene 支持路径粒子和脚本存储，改进材质变体与混排
 
 - `WallpaperScenePrograms.cs`、`WallpaperSceneDialectBinding.cs`、`WallpaperSceneDialectVariants.cs` 区分编辑器标签与实际材质差异，按剩余预算编译混合、渐变和可共用的变体，保留媒体输入与动态参数。

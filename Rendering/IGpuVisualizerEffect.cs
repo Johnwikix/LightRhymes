@@ -93,6 +93,13 @@ internal interface IGpuVisualizerEffect : IDisposable
     void RecordScene(ID3D12GraphicsCommandList commands, CpuDescriptorHandle target);
 }
 
+// Simulation rules that depend on the configured rate must not infer it
+// from a long render, a minimized window, or a presentation stall.
+internal interface IGpuFrameRateAware
+{
+    void SetFrameRate(double framesPerSecond);
+}
+
 /// <summary>Optional frame storage for effects whose scene can overlap the previous frame's reconstruction.</summary>
 internal interface IBufferedGpuEffect
 {

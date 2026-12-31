@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
@@ -7,6 +8,142 @@ namespace WinExSpectrumTest.Service;
 
 internal sealed partial record WallpaperScene
 {
+    private sealed partial class Loader
+    {
+        private HashSet<(int Layer, int Effect)>? _identityRefractions;
+
+        // Keep declaration findings for hidden and rejected layers. A retry can
+        // roll back by list index, so reconcile only after admission is final.
+        private void FinalizeRefractionDiagnostics(WallpaperLayer[] admitted)
+        {
+            if (_identityRefractions is not { Count: > 0 } resolved) return;
+            for (int i = _diagnostics.Count - 1; i >= 0; i--)
+            {
+                var finding = _diagnostics[i];
+                if (finding is not { Stage: WallpaperDiagnosticStage.Declaration, OperationIndex: 0,
+                    Limitation: WallpaperSceneLimitations.Effect, Reason: UnresolvedExternal } ||
+                    !resolved.Contains((finding.LayerIndex, finding.EffectIndex))) continue;
+                foreach (var layer in admitted)
+                {
+                    if (layer.SourceIndex != finding.LayerIndex || layer.SourceId != finding.SourceId) continue;
+                    _diagnostics.RemoveAt(i);
+                    break;
+                }
+            }
+        }
+
+        private static bool IsBackgroundRefraction(WallpaperRenderGraph graph) =>
+            graph is { DeferredOperation: 0, History: null, Feedback.Length: 0, Swaps.Length: 0,
+                Resources: [_, { Name: "compose", LayerSized: true }, { Name: "out", LayerSized: true }],
+                Steps: [
+                    { Shader: "effectcomposebackground", Inputs: [
+                        { Slot: 0, Kind: WallpaperInputKind.Resource, Resource: 0 },
+                        { Slot: 1, Kind: WallpaperInputKind.External, Symbol: "_rt_FullFrameBuffer" }] },
+                    { Shader: "effects/refract", Inputs: [
+                        { Slot: 0, Kind: WallpaperInputKind.Resource, Resource: 1 }] }] };
+
+        // mix(background, source, source.a) with source.a == 1 yields the
+        // original opaque texel. The second pass adds normal.xy * sign(s)
+        // * s² * mask to its UV. At literal zero both local draws are copies.
+        private bool IsIdentityRefraction(WallpaperEffectIr effect, WallpaperRenderGraph graph,
+            List<WallpaperPass> prefix, WallpaperPixels pixels)
+        {
+            if (effect.Operations.Length != 2 || effect.Index != prefix.Count ||
+                !Empty(Field(effect.Instance, "combos")) || _hasMaterialScripts ||
+                effect.SourceId is not int id || _objects.GetValueOrDefault(id) is not
+                    { Model: { Issue: WallpaperSceneLimitations.None, AdditiveImage: null } } owner ||
+                owner.Index != effect.LayerIndex || !Empty(Field(owner.Instance, "shape")) ||
+                !Empty(Field(owner.Model.Model.Data, "puppet"))) return false;
+            // Iris only moves UVs. Clamp and wrap both preserve a constant
+            // alpha, including at the texture boundary.
+            foreach (var pass in prefix)
+                if (pass is not WallpaperIris { OpacityMask: null, Visibility: null,
+                    Graph.Steps: [var iris] } || InspectShader(iris) != ShaderCompatibility.Installed) return false;
+
+            var compose = graph.Steps[0];
+            var refract = graph.Steps[1];
+            var inputs = new EffectInputs(refract);
+            if (inputs.Constant("strength") is not { ValueKind: JsonValueKind.Number } strength ||
+                Number(strength, double.NaN) != 0 || WritesMaterial("strength") ||
+                !StaticPass(compose, 2) || !StaticPass(refract, 3) ||
+                InspectShader(compose) != ShaderCompatibility.Installed ||
+                !SameHeader("common_fragment.h", refract.Scope) || !SameHeader("common_normal.h", refract.Scope))
+                return false;
+            foreach (string stage in Stages)
+            {
+                string path = "shaders/effects/refract" + stage;
+                if (assets.ReadShader(path, refract.Scope) is not { } actual ||
+                    assets.ReadBuiltinShader(path, "effects/refraction/") is not { } reference ||
+                    !actual.AsSpan().SequenceEqual(reference)) return false;
+            }
+            _ = VectorValue(inputs.Constant("scale"), 1);
+            // Require finite, static normalized texture inputs even though
+            // their contributions vanish. The caller rolls back these reads.
+            return inputs.Texture(1) is string normal && NormalizedMap(normal) &&
+                (inputs.Texture(2) is not string mask || NormalizedMap(mask)) && OpaqueSource(pixels);
+
+            bool NormalizedMap(string key) => MaterialTexture(key) is
+                { Atlas: null, Stream: null, Video: null, Encoded: false };
+
+            bool StaticPass(WallpaperRenderStep step, int slots)
+            {
+                if (MappedValues(step) || Animated(step.Material) || Animated(step.Override) ||
+                    !Empty(Field(step.Override, "shader"))) return false;
+                return Valid(step.Material) && Valid(step.Override);
+
+                bool Valid(JsonElement source)
+                {
+                    if (Empty(source)) return true;
+                    if (!SupportedState(source)) return false;
+                    foreach (var item in source.EnumerateObject())
+                    {
+                        if (item.Name is "shader" or "id" or "blending" or "cullmode" or "depthtest" or "depthwrite") continue;
+                        if (item.Name == "textures" && item.Value.ValueKind == JsonValueKind.Array &&
+                            item.Value.GetArrayLength() <= slots) continue;
+                        if (item.Name != "constantshadervalues" || slots != 3 ||
+                            item.Value.ValueKind != JsonValueKind.Object) return false;
+                        foreach (var value in item.Value.EnumerateObject())
+                            if (value.Name is not ("strength" or "scale") ||
+                                value.Value.ValueKind == JsonValueKind.Object) return false;
+                    }
+                    return true;
+                }
+            }
+        }
+
+        private bool OpaqueSource(WallpaperPixels pixels)
+        {
+            if (pixels.StoredWidth != pixels.Width || pixels.StoredHeight != pixels.Height ||
+                pixels.Channels != 4 || pixels.StraightAlpha) return false;
+            if (pixels.BlockCompressed) return pixels.OpaqueBlocks;
+            ReadOnlySpan<byte> bytes = pixels.Data;
+            if (!pixels.Encoded)
+            {
+                if (bytes.Length != (long)pixels.Width * pixels.Height * 4) return false;
+                for (int i = 3; i < bytes.Length; i += 4)
+                {
+                    if ((i & 65535) == 3) cancellation.ThrowIfCancellationRequested();
+                    if (bytes[i] != 255) return false;
+                }
+                return true;
+            }
+            // A validated RGB PNG can still carry a transparent color key.
+            // tRNS must precede the first IDAT. Bound the metadata walk.
+            if (bytes.Length < 33 || bytes[0] != 137 || bytes[25] != 2) return false;
+            bytes = bytes[33..];
+            for (int i = 0; i < 256 && bytes.Length >= 12; i++)
+            {
+                int size = BinaryPrimitives.ReadInt32BigEndian(bytes);
+                if (size < 0 || size > bytes.Length - 12 || bytes[4..8].SequenceEqual("tRNS"u8)) return false;
+                if (bytes[4..8].SequenceEqual("IDAT"u8)) return true;
+                bytes = bytes[(size + 12)..];
+            }
+            return false;
+        }
+    }
+
+    private const string UnresolvedExternal = "Unresolved external target.";
+
     // This compiler handles resource dependencies only. The material backend still has
     // to accept every shader, fixed state, input slot and variant before a graph can run.
     private static partial class GraphCompiler
@@ -141,7 +278,7 @@ internal sealed partial record WallpaperScene
                 foreach (var input in bindings)
                 {
                     if (input.Kind == WallpaperInputKind.History) reads.Add(input.Symbol!);
-                    if (input.Kind == WallpaperInputKind.External) Defer(operationIndex, "Unresolved external target.");
+                    if (input.Kind == WallpaperInputKind.External) Defer(operationIndex, UnresolvedExternal);
                     if (input.Kind == WallpaperInputKind.Layer) Defer(operationIndex, "Layer input requires a separate producer.");
                 }
                 steps[i] = new(shader, pass, operation.Override, declaration, bindings, i + 1,

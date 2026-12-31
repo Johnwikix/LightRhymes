@@ -76,6 +76,11 @@ internal sealed unsafe partial class GpuGraphics : IDisposable
     }
     private ColorOutputPipelines _pipelines = null!;
     private IGpuVisualizerEffect _effect = null!;
+
+    internal void SetFrameRate(double framesPerSecond)
+    {
+        if (_effect is IGpuFrameRateAware aware) aware.SetFrameRate(framesPerSecond);
+    }
     private readonly SpectrumAnalyzer _analyzer;
     private GpuSceneOptions _options;
     private GpuRenderSize _size;

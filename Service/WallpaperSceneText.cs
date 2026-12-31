@@ -49,6 +49,8 @@ internal sealed record WallpaperText(WallpaperScript? Script, WallpaperScript.Va
     // Uniform alpha commutes with glyph coverage. A mask or a filter would
     // need a separate rasterized text surface and its own texture coordinates.
     internal WallpaperOpacity? Opacity { get; init; }
+    internal WallpaperQuadRotation? FoldedRotation { get; init; }
+    internal WallpaperScript? RotationVisibility { get; init; }
     internal WallpaperFont? Font { get; init; }
     internal WallpaperTextAnchor ScreenAnchor { get; init; }
     internal WallpaperScript? AnchorScript { get; init; }
@@ -85,7 +87,8 @@ internal sealed record WallpaperText(WallpaperScript? Script, WallpaperScript.Va
         var limits = Limits;
         if (WidthScript is { Index: >= 0 } width && player != null)
             limits = limits with { Width = (float)Math.Clamp(player[width].X, 0, 32768) };
-        return new(value, AlignX, AlignY, scale, AdvanceWidth * scale, limits, Font);
+        return new(value, AlignX, AlignY, scale, AdvanceWidth * scale, limits, Font,
+            Script == null ? null : player?.LiveText);
     }
 
     internal static Vector4 Frame(char character, int rows)
@@ -111,11 +114,11 @@ internal sealed record WallpaperText(WallpaperScript? Script, WallpaperScript.Va
             cluster.Contains('\ufe0f') ? 2 : 1;
     }
 
-    internal static float MeasureAdvance(ReadOnlySpan<char> cluster, WallpaperFont? font)
+    internal static float MeasureAdvance(ReadOnlySpan<char> cluster, WallpaperFont? font, int tile = 0)
     {
         if (font != null)
         {
-            float width = font.Lookup(cluster).Advance;
+            float width = font.Lookup(cluster, tile).Advance;
             if (width > 0) return width;
         }
         return Advance(cluster);
@@ -125,19 +128,22 @@ internal sealed record WallpaperText(WallpaperScript? Script, WallpaperScript.Va
     {
         float columns = 0, column = 0;
         int lines = 1;
+        ReadOnlySpan<WallpaperFont.Cluster> plan = font == null ? default : font.Plan(text);
         while (!text.IsEmpty)
         {
-            int n = StringInfo.GetNextTextElementLength(text);
+            var cluster = plan.IsEmpty ? default : plan[0];
+            int n = cluster.Length > 0 ? cluster.Length : StringInfo.GetNextTextElementLength(text);
             if (text[0] is '\n' or '\r')
             {
                 lines++;
                 column = 0;
             }
-            else
+            else if (text[0] <= '~' || !WallpaperFont.Invisible(text[..n]))
             {
-                column += MeasureAdvance(text[..n], font);
+                column += MeasureAdvance(text[..n], font, cluster.Tile);
                 columns = Math.Max(columns, column);
             }
+            if (!plan.IsEmpty) plan = plan[n..];
             text = text[n..];
         }
         return new(columns > 0 ? columns : 1, lines);
@@ -294,10 +300,10 @@ internal sealed partial record WallpaperScene
                 Report(node, WallpaperSceneLimitations.Font, "Font unavailable. Using system glyphs.");
             else if (!font.Covers(sample))
                 Report(node, WallpaperSceneLimitations.Font, "Preview contains glyphs outside the loaded font.");
-            // Late strings may require fallback, and no bidirectional shaping
-            // or styled blocks are inferred from a successful face load.
+            // A font match alone cannot guarantee a precomputed layout for
+            // future strings, oversized batches, or styled blocks.
             if (script != null || Enabled(item, "blockalign") || Enabled(item, "opaquebackground") ||
-                sample.ContainsAnyInRange('\u0590', '\u0dff') || sample.ContainsAnyInRange('\ufb1d', '\ufdff'))
+                font != null && sample.ContainsAnyInRange('\u0080', '\uffff') && font.Plan(sample).IsEmpty)
                 _limitations |= WallpaperSceneLimitations.Font;
             var opacity = ReadTextOpacity(node);
             var alpha = Field(item, "alpha");

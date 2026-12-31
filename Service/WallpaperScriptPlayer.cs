@@ -1,10 +1,30 @@
 using System;
+using System.Collections.Generic;
+using System.Numerics;
 
 namespace WinExSpectrumTest.Service;
 
 // State belongs to a single renderer and never to the shared decoded scene.
 internal sealed class WallpaperScriptPlayer : IDisposable
 {
+    // Borrowed from the renderer so hit testing can use its last published text layout.
+    internal WallpaperGlyphs.LiveRuns? LiveText { get; set; }
+    private Dictionary<WallpaperText, Matrix3x2>? _textTransforms;
+
+    // A shared scene can have several players with different times and
+    // fallback decisions. Store the inverse of the last rendered pass here.
+    internal void RegisterTextTransform(WallpaperText text) =>
+        (_textTransforms ??= new(ReferenceEqualityComparer.Instance))[text] = Matrix3x2.Identity;
+
+    internal void SetTextInverse(WallpaperText text, Matrix3x2 inverse) => _textTransforms![text] = inverse;
+
+    internal bool ProjectText(WallpaperText text, double x, double y, out Vector2 uv)
+    {
+        if (_textTransforms != null && _textTransforms.TryGetValue(text, out var inverse) && !inverse.IsIdentity)
+            (x, y) = (x * inverse.M11 + y * inverse.M21 + inverse.M31,
+                x * inverse.M12 + y * inverse.M22 + inverse.M32);
+        return text.Resolve(this).TryProject(x, y, out uv);
+    }
     private readonly WallpaperScriptSession? _session;
     private readonly WallpaperScriptCapabilities _localCapabilities;
     internal WallpaperScriptCapabilities LocalCapabilities => _localCapabilities;
@@ -49,6 +69,7 @@ internal sealed class WallpaperScriptPlayer : IDisposable
 
     public void Dispose()
     {
+        LiveText = null;
         _session?.Stop();
         GC.SuppressFinalize(this);
     }

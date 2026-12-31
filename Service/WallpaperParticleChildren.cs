@@ -57,8 +57,7 @@ internal sealed partial record WallpaperScene
                         trigger != ParticleTrigger.Static && count == 0) continue;
                     if (angles.X != 0 || angles.Y != 0 || Scalar(item, "controlpointstartindex", 0) != 0 ||
                         Scalar(item, "flags", 0) != 0 || count != (int)count ||
-                        trigger == ParticleTrigger.Static && probability != 1 ||
-                        trigger != ParticleTrigger.Static && angles.Z != 0)
+                        trigger == ParticleTrigger.Static && probability != 1)
                         throw new NotSupportedException();
                     links.Add(new(name, trigger, (int)count, probability, origin, scale, angles.Z));
                 }
@@ -174,20 +173,33 @@ internal sealed partial record WallpaperScene
             {
                 // One fixed-size pool per child definition, not one emitter per birth.
                 int concurrent = link.Trigger == ParticleTrigger.Follow ? parent.Count : particle.Rate > 0 ? 2048 :
-                    (int)Math.Min(2048, Math.Ceiling(parent.Rate * particle.Lifetime.Y *
+                    (int)Math.Min(2048, Math.Ceiling(parent.Rate * (particle.Lifetime.Y + particle.Spawn.Delay) *
                         Math.Max(dynamicRate ? 4 : 0, parent.Controls.Count)) + parent.Burst + 1);
                 int groups = Math.Min(link.MaxCount, concurrent);
                 double live = Math.Ceiling(particle.Lifetime.Y * particle.Rate *
                     Math.Max(dynamicRate ? 4 : 0, particle.Controls.Count));
                 int perGroup = (int)Math.Min(particle.Count, live + particle.Burst);
                 if (perGroup <= 0) return null;
+                // Round starttime up to complete float ticks before the first
+                // live step, with a coarser tick for large systems.
+                float dt = particle.Count < 500 ? .05f : .2f;
+                float warmup = 0;
+                int ticks = 0;
+                while (warmup < particle.StartTime)
+                {
+                    warmup += dt;
+                    ticks++;
+                }
+                if (ticks > 240) _limitations |= WallpaperSceneLimitations.Budget;
                 particle = particle with
                 {
                     Trigger = link.Trigger, Probability = link.Probability,
                     Count = (int)Math.Min((long)groups * perGroup, int.MaxValue),
                     MaxGroups = groups, PerGroup = perGroup,
-                    ParentScale = link.Scale,
-                    EventWarmup = particle.StartTime,
+                    EventTransform = Matrix4x4.CreateScale(link.Scale) * Matrix4x4.CreateRotationZ(link.Angle) *
+                        Matrix4x4.CreateTranslation(link.Origin),
+                    WarmupTicks = ticks,
+                    EventWarmup = (double)dt * ticks,
                     StartTime = parent.StartTime
                 };
             }

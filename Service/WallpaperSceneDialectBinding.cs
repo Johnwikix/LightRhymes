@@ -21,6 +21,7 @@ internal sealed partial record WallpaperScene
         private readonly Dictionary<WallpaperRenderStep, (WallpaperEffectIr Effect, string Reason)> _variants =
             new(ReferenceEqualityComparer.Instance);
         private Dictionary<WallpaperPass, WallpaperDialect>? _nativeReplacements;
+        private HashSet<WallpaperPass>? _zeroSampleRetries;
         private HashSet<WallpaperPass>? _programLimitedVariants;
 
         // Admission can replay a graph several times. Keep a single provisional
@@ -50,7 +51,8 @@ internal sealed partial record WallpaperScene
                     {
                         var step = graph.Steps[i];
                         if (!_variants.TryGetValue(step, out var pending) ||
-                            !ReferenceEquals(graph, pending.Effect.Graph)) continue;
+                            pending.Effect.LayerIndex != layer.SourceIndex ||
+                            !ReferenceEquals(graph.Steps, pending.Effect.Graph?.Steps)) continue;
                         var operation = pass is WallpaperSequence sequence ? sequence.Operators[i] : pass;
                         if (operation is not WallpaperDialect { Program: not null, NativeFallback: not null } program)
                             continue;
@@ -64,7 +66,23 @@ internal sealed partial record WallpaperScene
                 Report(pending.Effect, WallpaperSceneLimitations.Material, pending.Reason, step.OperationIndex);
         }
 
-        private enum UpgradePhase { Ordinary, Weighted, Mask, Overlay, Shared }
+        private enum UpgradePhase { Ordinary, Weighted, Mask, Overlay, Shared, Controlled, Late, Storage, Recovered }
+
+        // An expanded image has two plans. The device checks the preserved
+        // one against the original, down to operator types and shader order.
+        // Retry only the added graphs, never a pass common to both stacks.
+        private void UpgradeRecovered(List<WallpaperLayer> layers)
+        {
+            if (_variants.Count == 0 || _upgrades.Count == 0) return;
+            var replay = new List<WallpaperLayer>(layers.Count * 2);
+            foreach (var layer in layers)
+            {
+                if (layer.BasePasses is { Length: > 0 } original)
+                    replay.Add(layer with { Passes = original, BasePasses = null });
+                replay.Add(layer);
+            }
+            UpgradeDialect(replay, UpgradePhase.Recovered);
+        }
 
         private void UpgradeRemainingVariants(List<WallpaperLayer> layers)
         {
@@ -76,6 +94,8 @@ internal sealed partial record WallpaperScene
             {
                 UpgradeDialect(layers, UpgradePhase.Overlay);
                 if (_programLimitedVariants != null) UpgradeDialect(layers, UpgradePhase.Shared);
+                UpgradeDialect(layers, UpgradePhase.Controlled);
+                UpgradeDialect(layers, UpgradePhase.Late);
             }
             finally { _retryingPrograms = false; }
         }
@@ -93,10 +113,14 @@ internal sealed partial record WallpaperScene
                 for (int i = 0; i < passes.Length; i++)
                 {
                     var pass = passes[i];
+                    if (phase == UpgradePhase.Recovered && (!layer.OptionalStack ||
+                        layer.BasePasses != null && Array.Exists(layer.BasePasses, p => ReferenceEquals(p, pass))))
+                        continue;
                     // A local shake mask is part of the authored program (slot
                     // three). A folded opacity pass is a separate terminal read.
                     if (pass is WallpaperDialect or DeferredPass or WallpaperOpacity { FusedFill: true } ||
-                        phase != UpgradePhase.Shared && (pass.OpacityMask != null) != (phase == UpgradePhase.Mask) ||
+                        phase is not (UpgradePhase.Shared or UpgradePhase.Recovered or UpgradePhase.Storage) &&
+                            (pass.OpacityMask != null) != (phase == UpgradePhase.Mask) ||
                         pass.OpacityMask != null && !pass.TerminalMask && pass is not WallpaperShake ||
                         pass.TerminalMask && (pass.OpacityMask == null || i != passes.Length - 1 || pass is WallpaperSequence) ||
                         pass.Graph is not { } graph || !_upgrades.TryGetValue(graph, out var effect)) continue;
@@ -107,7 +131,21 @@ internal sealed partial record WallpaperScene
                         var sequence = pass as WallpaperSequence;
                         if (step.Kind != WallpaperOperationKind.Draw || step.DeclaredShader != null ||
                             sequence?.Operators[j] is WallpaperDialect) continue;
-                        if (phase == UpgradePhase.Shared)
+                        if (phase is UpgradePhase.Recovered or UpgradePhase.Storage or UpgradePhase.Late)
+                        {
+                            if (!_variants.TryGetValue(step, out var known) || known.Reason != UnverifiedVariant ||
+                                phase == UpgradePhase.Storage && ReferenceEquals(graph, effect.Graph) ||
+                                !Empty(Field(step.Material, "usertextures")) ||
+                                !Empty(Field(step.Override, "usertextures")) ||
+                                Animated(step.Material) || Animated(step.Override)) continue;
+                        }
+                        else if (phase == UpgradePhase.Controlled)
+                        {
+                            if ((sequence?.Operators[j] ?? pass) is not
+                                (WallpaperGodRays or WallpaperWaves) || MappedValues(step) ||
+                                !Animated(step.Material) && !Animated(step.Override)) continue;
+                        }
+                        else if (phase == UpgradePhase.Shared)
                         {
                             // A newly folded mask or inline capture invalidates
                             // the earlier placement, even for the same IR step.
@@ -117,8 +155,8 @@ internal sealed partial record WallpaperScene
                         else if (phase == UpgradePhase.Overlay)
                         {
                             // Reuse an already admitted overlay and its controller after ordinary
-                            // upgrades. A layer capture has a different lifetime and UV contract.
-                            if (pass is not WallpaperBlend { InlineCapture: false, Overlay: not null } ||
+                            // upgrades. Inline sources require a proven, single direct UV read.
+                            if (pass is not WallpaperBlend { Overlay: not null } ||
                                 graph.Steps.Length != 1 || MappedValues(step)) continue;
                         }
                         else if (phase != UpgradePhase.Mask &&
@@ -131,8 +169,15 @@ internal sealed partial record WallpaperScene
                         {
                             var native = sequence?.Operators[j] ?? pass;
                             if (InspectShader(step) is not (ShaderCompatibility.Variant or ShaderCompatibility.EditorVariant) ||
-                                TryDialect(effect, step, native: native, retainOverlay: phase == UpgradePhase.Overlay)
+                                TryDialect(effect, step, native: native,
+                                    foldZeroSamples: phase == UpgradePhase.Late,
+                                    retainController: phase is UpgradePhase.Overlay or UpgradePhase.Controlled)
                                     is not { } shader) continue;
+                            if (native is WallpaperBlend { InlineCapture: true })
+                            {
+                                if (!layer.InlineCapture || InlineCapture(shader) is not WallpaperDialect direct) continue;
+                                shader = direct;
+                            }
                             // Give complete compositions first claim on slots freed
                             // by merging. Replay remaining native upgrades afterward.
                             if (reserveShared && _savedPrograms != 0 &&
@@ -145,10 +190,23 @@ internal sealed partial record WallpaperScene
                                 pass = Replace(corrected);
                             if (pass.TerminalMask && (pass.Visibility != null || !LocalShaderInputs(shader) ||
                                 !TryReserveTerminalMask(shader, pass, out shader))) continue;
+                            if (phase == UpgradePhase.Late && native is WallpaperPulse &&
+                                layer.Source is WallpaperLayerSource.Compose or WallpaperLayerSource.Fullscreen &&
+                                i == passes.Length - 1 && graph.Steps.Length == 1 && pass.Visibility == null &&
+                                LocalShaderInputs(shader) && shader.Samples <= NativeReads(native))
+                                shader = shader with { ReplacesNativeKernel = true };
                             passes[i] = Replace(shader);
                             if (passes[i] is WallpaperSequence trial && !ValidLayout(effect, trial.Operators, step.OperationIndex))
                                 continue;
-                            if (!FitsWithCandidate(layers, null))
+                            if (phase is UpgradePhase.Recovered or UpgradePhase.Storage)
+                            {
+                                // Translation changes the reads and program slots,
+                                // never the graph's target sizes or draw clock.
+                                if (phase == UpgradePhase.Recovered && !FitsExpandedReads(layers) ||
+                                    !FitsWithCandidate(layers, null, packing: true))
+                                    continue;
+                            }
+                            else if (!FitsWithCandidate(layers, null))
                             {
                                 // Keep a parsed candidate only when it owns no new
                                 // textures or bindings that rollback would release.
@@ -197,10 +255,16 @@ internal sealed partial record WallpaperScene
             int reads = NativeReads(pass);
             if (reads <= 0) return;
             var substitute = shader.Samples <= reads ? shader : FoldWhiteMask(shader);
-            if (substitute.Samples <= reads && (sameTextures ||
+            if (substitute.Samples > reads)
+            {
+                if (pass is WallpaperPulse { NoiseAmount: 0, OpacityMask: null, Patch: null })
+                    (_zeroSampleRetries ??= new(ReferenceEqualityComparer.Instance)).Add(pass);
+                return;
+            }
+            if (sameTextures ||
                 Array.TrueForAll(substitute.Textures, image => image == null ||
                     ReferenceEquals(image, pass.Mask) || ReferenceEquals(image, pass.TimeOffset) ||
-                    ReferenceEquals(image, pass.OpacityMask))))
+                    ReferenceEquals(image, pass.OpacityMask)))
                 (_nativeReplacements ??= new(ReferenceEqualityComparer.Instance))[pass] = substitute;
         }
 
@@ -285,13 +349,33 @@ internal sealed partial record WallpaperScene
             return shader;
         }
 
-        private void ReplaceNativeKernels(WallpaperLayer[] layers)
+        // Wait until both stacks are placed. Charging a replacement as a new
+        // variable-cost pass during expanded replay can displace a later draw.
+        private void RetryNativeKernels(List<WallpaperLayer> layers, bool expanded)
         {
-            if (_nativeReplacements == null) return;
+            if (_compilerUnavailable || _zeroSampleRetries == null &&
+                (_nativeReplacements == null || _imagePrograms == null)) return;
+            // A separate projected capture competes with other terminal draws
+            // for spare local reads. Its viewport charge is known only at draw
+            // time. Keep the existing local reserve for projection recovery.
+            if (layers.Exists(static layer => layer.ProjectedCapture && layer.MaterializeSource)) return;
+            _retryingExpanded = expanded;
+            _retryingPrograms = _imagePrograms != null;
+            try { ReplaceNativeKernels(layers, retry: true); }
+            finally
+            {
+                _retryingPrograms = false;
+                _retryingExpanded = false;
+            }
+        }
+
+        private void ReplaceNativeKernels(List<WallpaperLayer> layers, bool retry = false)
+        {
+            if (!retry && _nativeReplacements == null) return;
             // Only an existing filtered skin may need extra terminal reads for
             // folded faces. A fixed native kernel already covers its draw.
             // New skin replacements are priced after deformation each frame.
-            bool dynamicCosts = Array.Exists(layers, static l => l.RasterizeText || l.Lighting != null ||
+            bool dynamicCosts = layers.Exists(static l => l.RasterizeText || l.Lighting != null ||
                 l.Skin != null && l.Passes is [.., WallpaperDialect or WallpaperBlur or WallpaperSequence]);
             // BuildDialect reserves one slot per draw, including templates
             // installed after all ordinary layers and reused by every clone.
@@ -300,17 +384,24 @@ internal sealed partial record WallpaperScene
                 foreach (var template in _dynamicPlan.Templates)
                     if (template.Shader != null) slots--;
             foreach (var layer in layers)
-            foreach (var pass in layer.Passes)
             {
-                if (pass is WallpaperDialect) slots--;
-                if (pass is WallpaperSequence sequence)
-                    foreach (var op in sequence.Operators)
-                        if (op is WallpaperDialect) slots--;
+                CountSlots(layer.Passes);
+                if (layer.BasePasses != null) CountSlots(layer.BasePasses);
+            }
+            void CountSlots(WallpaperPass[] passes)
+            {
+                foreach (var pass in passes)
+                {
+                    if (pass is WallpaperDialect) slots--;
+                    if (pass is WallpaperSequence sequence)
+                        foreach (var op in sequence.Operators)
+                            if (op is WallpaperDialect) slots--;
+                }
             }
             foreach (var layer in layers)
             {
                 if (layer is not { Source: WallpaperLayerSource.Image, Text: null,
-                    Lighting: null, Quad: null, ColorBlendMode: 0 } || layer.ImageDepth.Enabled ||
+                    Lighting: null, Quad: null, ColorBlendMode: 0 } || layer.ImageDepth.Enabled || layer.ExpandedLayer ||
                     layer.Rig != null && layer.Skin == null ||
                     layer.Passes is [.., WallpaperSequence { ProjectedReads: not null }] or
                         [.., WallpaperDialect { TerminalMask: true }]) continue;
@@ -321,20 +412,57 @@ internal sealed partial record WallpaperScene
                     if (slots <= 0) return;
                     if (dynamicCosts && (i == passes.Length - 1 || _storageRetries != null)) continue;
                     var pass = passes[i];
-                    if (!_nativeReplacements.TryGetValue(pass, out var shader) ||
-                        pass.Graph is not { History: null, Feedback.Length: 0, Steps: [var step] } graph ||
-                        !_upgrades.TryGetValue(graph, out var effect) ||
-                        shader.Instructions.Length > 96) continue;
-                    if (_dialectPrograms.Count + _litPrograms.Count >= WallpaperDialectHlsl.MaxPrograms &&
-                        !_dialectPrograms.Exists(code => code.AsSpan().SequenceEqual(shader.Instructions))) continue;
+                    if (pass.Graph is not { History: null, Feedback.Length: 0, Steps: [var step] } graph ||
+                        !_upgrades.TryGetValue(graph, out var effect)) continue;
                     cancellation.ThrowIfCancellationRequested();
+                    if (retry && _zeroSampleRetries?.Remove(pass) == true)
+                        RetryZeroSample(effect, step, pass);
+                    if (_nativeReplacements == null || !_nativeReplacements.TryGetValue(pass, out var shader) ||
+                        shader.Instructions.Length > 96) continue;
+                    int original = -1;
+                    if (layer.BasePasses is { } prior)
+                    {
+                        original = Array.FindIndex(prior, item => ReferenceEquals(item, pass));
+                        if (slots < 2 || original < 0) continue;
+                        // A former terminal made local by an insertion has
+                        // its own extra-read charge in the expanded plan.
+                        if (original == prior.Length - 1 && i != passes.Length - 1)
+                        {
+                            passes[i] = shader with { Graph = graph };
+                            bool fits = FitsExpandedReads(layers);
+                            passes[i] = pass;
+                            if (!fits) continue;
+                        }
+                    }
+                    if (_dialectPrograms.Count + _litPrograms.Count >= ProgramLimit &&
+                        !_dialectPrograms.Exists(code => code.AsSpan().SequenceEqual(shader.Instructions)) &&
+                        !FitsImagePrograms([shader])) continue;
                     if (CompileDialect(effect, shader, step.OperationIndex) is { } compiled)
                     {
                         passes[i] = compiled with { Graph = graph, NativeFallback = pass, ReplacesNativeKernel = true };
-                        slots--;
+                        if (original >= 0) layer.BasePasses![original] = passes[i];
+                        slots -= original >= 0 ? 2 : 1;
                     }
                 }
             }
+        }
+
+        private void RetryZeroSample(WallpaperEffectIr effect, WallpaperRenderStep step, WallpaperPass pass)
+        {
+            // The static native weight is only a hint. The reader must prove
+            // the authored operand itself is immutable, zero and multiplied
+            // by a finite UNORM fetch. Script collection has already finished.
+            if (MappedValues(step) || Animated(step.Material) || Animated(step.Override) ||
+                !Empty(Field(step.Material, "usertextures")) || !Empty(Field(step.Override, "usertextures"))) return;
+            var checkpoint = TextureCheckpoint();
+            try
+            {
+                if (TryDialect(effect, step, native: pass, foldZeroSamples: true) is { } shader &&
+                    LocalShaderInputs(shader) && shader.Samples <= NativeReads(pass))
+                    RegisterNativeReplacement(pass, shader, TextureCheckpoint() == checkpoint);
+            }
+            catch (Exception error) when (IsDeclarationError(error)) { }
+            finally { ReleaseTextures(checkpoint); }
         }
 
         private bool Animated(JsonElement source)
@@ -374,7 +502,8 @@ internal sealed partial record WallpaperScene
         }
 
         private WallpaperDialect? TryDialect(WallpaperEffectIr effect, WallpaperRenderStep step,
-            bool imageMaterial = false, bool imageQuad = false, WallpaperPass? native = null, bool retainOverlay = false)
+            bool imageMaterial = false, bool imageQuad = false, WallpaperPass? native = null,
+            bool retainController = false, bool foldZeroSamples = false)
         {
             if (!allowDialect)
             {
@@ -424,6 +553,25 @@ internal sealed partial record WallpaperScene
                     Constant, Field(step.Material, "combos"), Field(step.Override, "combos"), switches)
                 {
                     ImageQuad = imageQuad,
+                    TerminalTextQuad = _bindingText && native == null && !imageMaterial && !imageQuad &&
+                        effect.SourceId is int textId && _objects.GetValueOrDefault(textId) is
+                            { Effects: [.., var textLast] } textOwner &&
+                        textOwner.Index == effect.LayerIndex && effect.Instance.Equals(textLast.Instance) &&
+                        effect.Graph is { Steps: [var textStep], History: null, Feedback.Length: 0 } &&
+                        ReferenceEquals(textStep, step) &&
+                        step.Inputs is [{ Slot: 0, Resource: 0, Kind: WallpaperInputKind.Resource }],
+                    ReducedIntermediate = !imageMaterial && !imageQuad && !_bindingText && native == null &&
+                        effect.Graph is { History: null, Feedback.Length: 0 } local &&
+                        step.Output > 0 && step.Output < local.Steps.Length &&
+                        local.Resources[step.Output].Scale >= 2 &&
+                        step.Inputs is [{ Slot: 0, Kind: WallpaperInputKind.Resource }],
+                    FixedImage = !imageMaterial && !imageQuad && native == null && !_bindingText &&
+                        effect.FixedImage.X > 0 &&
+                        step.Inputs is [{ Slot: 0, Resource: 0, Kind: WallpaperInputKind.Resource }] &&
+                        effect.Graph is { Steps.Length: 1, History: null, Feedback.Length: 0 } &&
+                        !MappedValues(step) && !Animated(step.Material) && !Animated(step.Override)
+                            ? effect.FixedImage : default,
+                    FoldZeroSamples = foldZeroSamples,
                     SiblingSwitches = imageMaterial ? null : SiblingSwitches(effect, step),
                     // Direct quads opt in explicitly. A regular image effect
                     // with a previous framebuffer is the opposite host path.
@@ -473,6 +621,7 @@ internal sealed partial record WallpaperScene
                          Field(_scriptOwner, "effects") is { ValueKind: JsonValueKind.Array } effects &&
                          effects.GetArrayLength() == 1),
                     SelectMip = StaticMip,
+                    ProjectProperties = properties,
                     IsScriptTarget = _materialWrites.Count == 0 ? null :
                         key => WritesMaterial(key, values.Find(key).Name)
                 };
@@ -480,11 +629,20 @@ internal sealed partial record WallpaperScene
                 // straight data even where alpha is zero. Reuse the bounded,
                 // uncropped material texture path also used for meshes.
                 var shader = reader.Parse(vertex, fragment, imageQuad || mapped != null
-                    ? key => MeshTexture(key) : StaticMap, step.LayerTexture);
-                if (retainOverlay)
+                    ? key => MeshTexture(key) : StaticDialectMap, step.LayerTexture);
+                if (retainController)
                 {
-                    if (native is not WallpaperBlend { InlineCapture: false } blend ||
-                        RetainOverlay(blend, values, reader, shader) is not { } retained) return null;
+                    WallpaperDialect? retained = native switch
+                    {
+                        WallpaperBlend blend => RetainOverlay(blend, values, reader, shader),
+                        WallpaperGodRays rays when step.Shader == "effects/godrays_cast" =>
+                            RetainScalar(values, reader, shader, "rayintensity", (float)rays.Intensity,
+                                rays.IntensityTrack, rays.IntensityScript),
+                        WallpaperWaves waves => RetainScalar(values, reader, shader, "strength", (float)waves.Strength,
+                            waves.StrengthTrack, waves.StrengthScript),
+                        _ => null
+                    };
+                    if (retained == null) return null;
                     shader = retained;
                 }
                 else shader = BindParameters(effect, step, reader, shader);
@@ -551,14 +709,22 @@ internal sealed partial record WallpaperScene
                 shader.Audio.Length != 0 || shader.Bands != null ||
                 (native.TextureBinding?.Type == "system") != (native.Overlay.Media != WallpaperMediaSlot.None))
                 return null;
-            bool controlled = native.MultiplyScript != null || native.MultiplyTrack != null;
+            return RetainScalar(values, reader, shader, "multiply", native.Multiply, native.MultiplyTrack,
+                native.MultiplyScript);
+        }
+
+        private WallpaperDialect? RetainScalar(EffectInputs values, WallpaperDialectReader reader,
+            WallpaperDialect shader, string parameter, float initial, WallpaperAnimation? track, WallpaperScript? script)
+        {
+            if (shader.Audio.Length != 0 || shader.Bands != null) return null;
+            bool controlled = script != null || track != null;
             int target = -1;
-            var (_, name) = values.Find("multiply");
+            var (_, name) = values.Find(parameter);
             foreach (var (slot, width, key, property) in reader.Parameters)
             {
-                if (controlled && key == "multiply")
+                if (controlled && key == parameter)
                 {
-                    if (target != -1 || width != 1 || shader.Constants[slot].X != native.Multiply ||
+                    if (target != -1 || width != 1 || shader.Constants[slot].X != initial ||
                         !property.Equals(values.Constant(key))) return null;
                     target = slot;
                 }
@@ -569,9 +735,18 @@ internal sealed partial record WallpaperScene
             if (target < 0) return null;
             return shader with
             {
-                Bindings = [new(target, 1, name, native.MultiplyTrack == null ? null : [native.MultiplyTrack],
-                    native.MultiplyScript)]
+                Bindings = [new(target, 1, name, track == null ? null : [track], script)]
             };
+        }
+
+        private WallpaperPixels StaticDialectMap(string key)
+        {
+            // An auxiliary sampler may name an installed sprite. Keep even
+            // malformed project overrides authoritative, including PNG/JPEG.
+            // These are data channels, so use the bounded straight-alpha cache.
+            if (WallpaperBuiltinTextures.IsSpriteMap(key) && ProjectTexture("materials/" + key) == null)
+                return MeshTexture(key);
+            return StaticMap(key);
         }
 
         private WallpaperPixels StaticMip(string path, int mip, bool straight)

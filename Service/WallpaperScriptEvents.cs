@@ -93,7 +93,7 @@ internal sealed partial class WallpaperScript
                         frame.CameraTrack != null ? frame.CursorClip :
                         (frame.Cursor - new Vector2(shift.X, -shift.Y)) * 2 / frame.Canvas - Vector2.One;
                     if (!quad.Valid || !quad.TryLocal(ndc, out var local)) return false;
-                    if (Text != null) return Text.Resolve(player).TryProject(local.X, local.Y, out uv);
+                    if (Text != null) return player.ProjectText(Text, local.X, local.Y, out uv);
                     uv = local + new Vector2(.5f);
                     return Math.Abs(local.X) <= .5f && Math.Abs(local.Y) <= .5f;
                 }
@@ -125,7 +125,7 @@ internal sealed partial class WallpaperScript
             var (sin, cos) = Math.SinCos(angle * Math.PI / 180);
             double localY = dy * cos - dx * sin;
             double localX = dx * cos + dy * sin + shear * localY;
-            if (Text != null) return Text.Resolve(player).TryProject(localX / w, localY / h, out uv);
+            if (Text != null) return player.ProjectText(Text, localX / w, localY / h, out uv);
             double u = .5 + localX / w, v = .5 + localY / h;
             // Captured motion continues beyond the edge of the quad. Keep
             // local coordinates separate from the press and click hit test.

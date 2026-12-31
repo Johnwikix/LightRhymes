@@ -38,6 +38,8 @@ internal sealed record WallpaperModelIr(WallpaperDeclaration Model, WallpaperMat
 {
     internal WallpaperTextureBinding? TextureBinding { get; init; }
     internal WallpaperImageDepth ImageDepth { get; init; }
+    internal bool CullBack { get; init; }
+    internal WallpaperAdditiveImage? AdditiveImage { get; init; }
     internal bool Lighting { get; init; }
     internal WallpaperRenderGraph? ImageProgram { get; init; }
 }
@@ -55,6 +57,7 @@ internal sealed record WallpaperEffectIr(int LayerIndex, int Index, JsonElement 
     WallpaperRenderGraph? Graph, WallpaperSceneLimitations Issue)
 {
     internal int? SourceId { get; init; }
+    internal System.Numerics.Vector2 FixedImage { get; init; }
 }
 
 // Declaration findings include hidden content. Only lowering and rejection of

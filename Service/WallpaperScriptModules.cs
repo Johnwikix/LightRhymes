@@ -558,7 +558,7 @@ internal sealed partial record WallpaperScene
                 foreach (var property in _defaults.EnumerateObject())
                 {
                     string type = Text(property.Value, "type");
-                    if (type is not ("slider" or "bool" or "color" or "combo" or "textinput" or "text")) continue;
+                    if (type is not ("slider" or "bool" or "color" or "combo" or "textinput" or "text" or "scenetexture")) continue;
                     var value = Value(property.Value);
                     if (Empty(value) || value.ValueKind is JsonValueKind.Array or JsonValueKind.Object) continue;
                     if (indices.Count >= 4096) throw new InvalidDataException();
@@ -567,7 +567,10 @@ internal sealed partial record WallpaperScene
                     json.WriteNumber("index", indices.Count - 1);
                     json.WriteString("type", type);
                     json.WritePropertyName("value");
-                    value.WriteTo(json);
+                    // The worker can test whether an image was bound. It never
+                    // receives a path, an import ID or an authored file name.
+                    if (type == "scenetexture") json.WriteStringValue(HasImportedTexture(property.Name) ? "selected" : "");
+                    else value.WriteTo(json);
                     json.WriteEndObject();
                     Check();
                 }
@@ -719,9 +722,10 @@ internal sealed partial record WallpaperScene
                 }
                 foreach (string key in (ReadOnlySpan<string>)["pointsize", "maxwidth", "maxrows", "brightness"])
                     if (!Empty(Field(item, key))) json.WriteNumber(key, Number(Field(item, key)));
-                if (output != null) WriteValue("parallaxDepth", WallpaperScript.Value.Vector(output.ParallaxDepth));
-                else if (_parallax != null && _dynamicPlan != null)
-                    WriteValue("parallaxDepth", WallpaperScript.Value.Vector(ReadDepth(item)));
+                // A disabled camera zeroes the draw offset, not the layer's
+                // declared depth. Hidden controllers can also query this field.
+                var depth = _parallax != null && output != null ? output.ParallaxDepth : ReadDepth(item);
+                WriteValue("parallaxDepth", WallpaperScript.Value.Vector(depth));
                 if (!Empty(Field(item, "perspective"))) json.WriteBoolean("perspective", Enabled(item, "perspective"));
                 else if (Text(item, "model").Length != 0) json.WriteBoolean("perspective", _cameraTrack != null);
                 // Object fields are in local space. Draw dimensions already

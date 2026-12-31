@@ -92,6 +92,11 @@ internal sealed partial class WallpaperScenePackage
 
     private int _remainingFontBytes = 40 * MiB;
 
+    // The engine's fallback face belongs to the installation. A package
+    // with a font of the same name may override only an explicit font.
+    internal byte[]? ReadEmojiFallback() =>
+        ReadBuiltin("fonts/TwemojiMozilla.ttf", ref _remainingFontBytes, font: true);
+
     internal byte[]? ReadFont(string name)
     {
         string path = Normalize(name);

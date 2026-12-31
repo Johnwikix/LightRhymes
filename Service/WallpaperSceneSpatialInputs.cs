@@ -10,7 +10,8 @@ internal enum WallpaperSpatialField
     Perspective, Color, Intensity, Radius, Exponent, InnerCone, OuterCone, TubeEnd,
     Alpha, Brightness, Metallic, Roughness, Light, Reflectivity, AlphaCutoff, UvScrollSpeed,
     SpecularTint, TintFront, TintBack, TintPigmentation, TintExponent, EmissiveColor,
-    EmissiveBrightness, RimAmount, RimExponent, CastShadow, LightSourceSize, Cascade0, Cascade1, Cascade2
+    EmissiveBrightness, RimAmount, RimExponent, CastShadow, LightSourceSize, Cascade0, Cascade1, Cascade2,
+    CastVolume, VolumeDensity, VolumeScattering, VolumeExponent, VolumeDistance
 }
 
 internal sealed record WallpaperSpatialInput(WallpaperSpatialField Field, WallpaperScript.Value Initial,
@@ -40,7 +41,8 @@ internal sealed partial record WallpaperScene
         private readonly Dictionary<int, List<(int Index, JsonElement Properties)>> _modelProperties = [];
         private static readonly string[] SpatialKeys =
             ["perspective", "intensity", "radius", "exponent", "innercone", "outercone", "controlpoint",
-             "lightsourcesize", "cascadedistance0", "cascadedistance1", "cascadedistance2"];
+             "lightsourcesize", "cascadedistance0", "cascadedistance1", "cascadedistance2", "castvolumetrics",
+             "density", "volumetricsscattering", "volumetricsexponent", "distance"];
         private readonly HashSet<string> _spatialWrites = new(StringComparer.Ordinal);
 
         // The editor exposes castshadow as a declaration, but does not
@@ -76,6 +78,15 @@ internal sealed partial record WallpaperScene
                 Add("lightsourcesize", WallpaperSpatialField.LightSourceSize, new(light.SourceSize));
             if (light.Kind != WallpaperLightKind.Tube && !light.LegacyPoint)
                 light.ShadowInput = ShadowInput(item, light.CastShadow, programs);
+            if (light.Volume is { } volume)
+            {
+                Add("castvolumetrics", WallpaperSpatialField.CastVolume, new(volume.Enabled ? 1 : 0));
+                Add("density", WallpaperSpatialField.VolumeDensity, new(volume.Density));
+                Add("volumetricsscattering", WallpaperSpatialField.VolumeScattering, new(volume.Scattering));
+                if (light.Kind == WallpaperLightKind.Directional)
+                    Add("distance", WallpaperSpatialField.VolumeDistance, new(volume.Distance));
+                else Add("volumetricsexponent", WallpaperSpatialField.VolumeExponent, new(volume.Exponent));
+            }
             light.Inputs = [.. inputs];
 
             void Add(string name, WallpaperSpatialField field, WallpaperScript.Value initial)
@@ -213,7 +224,8 @@ internal sealed partial record WallpaperScene
                 {
                     _declarations[program] = _declarations[program] with
                     {
-                        MeshPart = material, Boolean = field is WallpaperSpatialField.Perspective or WallpaperSpatialField.CastShadow,
+                        MeshPart = material, Boolean = field is WallpaperSpatialField.Perspective or
+                            WallpaperSpatialField.CastShadow or WallpaperSpatialField.CastVolume,
                         Alias = material >= 0 ? MeshLabel(key) : null
                     };
                     programs.Add(program);

@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <dwrite_3.h>
+#include <icu.h>
 #include <wrl/client.h>
 #include <cmath>
 #include <cstdlib>
@@ -8,11 +9,12 @@ using Microsoft::WRL::ComPtr;
 
 namespace
 {
-    // Fixed offsets shared with WallpaperSceneFont.cs. No paths, font names,
-    // user text or handles besides the single inherited section are accepted.
-    constexpr UINT32 magic = 0x32474657;
+    // Fixed offsets shared with WallpaperSceneFont.cs. The only text input
+    // consists of bounded scene previews and literal script fragments.
+    constexpr UINT32 magic = 0x33474657;
     constexpr UINT32 maxFont = 20 * 1024 * 1024;
     constexpr UINT32 maxGlyphs = 256;
+    constexpr UINT32 maxText = 4096, maxLabel = 1024;
     constexpr UINT32 width = 128, height = 96;
     struct Tile
     {
@@ -20,33 +22,36 @@ namespace
         INT16 x, y;
         BYTE coverage[width * height];
     };
+    struct Cluster
+    {
+        UINT16 length;
+        BYTE level, paragraph;
+        INT32 tile; // 0 uses scalar lookup, positive is a one-based tile index.
+    };
     struct Packet
     {
         UINT32 version, bytes, count;
         float em, line, baseline;
         UINT32 scalars[maxGlyphs];
+        UINT32 length, tiles;
+        WCHAR text[maxText];
+        BYTE starts[maxText];
+        Cluster clusters[maxText];
         Tile glyphs[maxGlyphs];
         BYTE data[maxFont];
     };
-    static_assert(offsetof(Packet, data) == 24 + 4 * maxGlyphs + (8 + width * height) * maxGlyphs);
+    static_assert(offsetof(Packet, data) == 32 + 4 * maxGlyphs + 11 * maxText + (8 + width * height) * maxGlyphs);
 
-    bool draw(IDWriteFactory5* factory, IDWriteFontFace* face, UINT32 scalar,
-        float em, float design, float baseline, Tile& output)
+    bool paint(IDWriteFactory5* factory, const DWRITE_GLYPH_RUN& run, float advance,
+        float baseline, Tile& output, UINT32 scalar = 0)
     {
-        UINT16 index{};
-        if (scalar > 0x10ffff || (scalar >= 0xd800 && scalar <= 0xdfff) ||
-            FAILED(face->GetGlyphIndices(&scalar, 1, &index)) || !index) return false;
-        DWRITE_GLYPH_METRICS glyph{};
-        if (FAILED(face->GetDesignGlyphMetrics(&index, 1, &glyph))) return false;
-        const float advance = glyph.advanceWidth * design;
-        if (advance <= 0 || advance > width - 4) return false;
-
-        DWRITE_GLYPH_RUN run{ face, em, 1, &index, &advance, nullptr, FALSE, 0 };
+        if (!(advance >= .25f && advance <= width - 4)) return false;
+        const float xOrigin = (width + ((run.bidiLevel & 1) ? advance : -advance)) * .5f;
         ComPtr<IDWriteGlyphRunAnalysis> analysis;
         if (FAILED(static_cast<IDWriteFactory2*>(factory)->CreateGlyphRunAnalysis(&run, nullptr,
             DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_MEASURING_MODE_NATURAL,
             DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-            (width - advance) / 2, baseline, &analysis))) return false;
+            xOrigin, baseline, &analysis))) return false;
         constexpr auto texture = DWRITE_TEXTURE_ALIASED_1x1;
         RECT ink{};
         if (FAILED(analysis->GetAlphaTextureBounds(texture, &ink))) return false;
@@ -75,10 +80,26 @@ namespace
         return true;
     }
 
+    bool draw(IDWriteFactory5* factory, IDWriteFontFace* face, UINT32 scalar,
+        float em, float design, float baseline, Tile& output)
+    {
+        UINT16 index{};
+        if (scalar > 0x10ffff || (scalar >= 0xd800 && scalar <= 0xdfff) ||
+            FAILED(face->GetGlyphIndices(&scalar, 1, &index)) || !index) return false;
+        DWRITE_GLYPH_METRICS glyph{};
+        if (FAILED(face->GetDesignGlyphMetrics(&index, 1, &glyph))) return false;
+        const float advance = glyph.advanceWidth * design;
+        DWRITE_GLYPH_RUN run{ face, em, 1, &index, &advance, nullptr, FALSE, 0 };
+        return paint(factory, run, advance, baseline, output, scalar);
+    }
+
+#include "Shaping.inl"
+
     int raster(Packet& packet)
     {
         const UINT32 bytes = packet.bytes, count = packet.count;
-        if (packet.version != magic || bytes < 12 || bytes > maxFont || !count || count > maxGlyphs) return 2;
+        if (packet.version != magic || bytes < 12 || bytes > maxFont || !count || count > maxGlyphs ||
+            packet.length > maxText) return 2;
         ComPtr<IDWriteFactory5> factory;
         if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED, __uuidof(IDWriteFactory5),
             reinterpret_cast<IUnknown**>(factory.GetAddressOf())))) return 3;
@@ -110,6 +131,8 @@ namespace
         for (UINT32 i = 0; i < count; ++i)
             if (!draw(factory.Get(), face.Get(), packet.scalars[i], em, design, baseline, packet.glyphs[i]))
                 packet.glyphs[i].advance = 0;
+        packet.tiles = count;
+        if (packet.length) shape(packet, factory.Get(), face.Get(), baseline, design);
         face.Reset();
         file.Reset();
         factory->UnregisterFontFileLoader(loader.Get());

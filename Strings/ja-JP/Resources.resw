@@ -1015,6 +1015,10 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoGpuStatus" xml:space="preserve"><value>動画は元のフレームレートで再生され、シーンの再構成は適用されません。</value></data>
   <data name="VideoProperties.Header" xml:space="preserve"><value>シーンの設定</value></data>
   <data name="VideoProperties.Description" xml:space="preserve"><value>変更はこのウィンドウと作品に保存されます。一部の設定ではシーンが再読み込みされます。</value></data>
+  <data name="SceneTextureChoose.Content" xml:space="preserve"><value>画像を選択</value></data>
+  <data name="SceneTextureClear.Content" xml:space="preserve"><value>元の画像に戻す</value></data>
+  <data name="SceneTextureMissing.Text" xml:space="preserve"><value>保存した画像を利用できません。別の画像を選択するか、元の画像に戻してください。</value></data>
+  <data name="SceneTextureError" xml:space="preserve"><value>16 MiB 以下、総画素数が 16,777,216 以下のローカル PNG または JPEG 画像を選択してください。</value></data>
   <data name="VideoResetProperties.Content" xml:space="preserve"><value>初期値に戻す</value></data>
   <data name="VideoResetPropertiesTitle" xml:space="preserve"><value>このウィンドウでこの作品の設定を初期値に戻しますか？</value></data>
   <data name="VideoResetStorageTitle" xml:space="preserve"><value>このウィンドウの設定を初期値に戻し、このシーンのスクリプトデータのうち、このウィンドウ用のデータと全ウィンドウの共有データを消去しますか？</value></data>

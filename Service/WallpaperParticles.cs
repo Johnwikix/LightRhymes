@@ -17,6 +17,107 @@ internal sealed partial record WallpaperScene
         private WallpaperObjectIr? _lastParticle;
         private bool _retryLastParticle;
 
+        private readonly record struct ParticleRequest(WallpaperObjectIr Node, WallpaperParticle Original,
+            int Requested, double Area, bool DynamicRate);
+        private Dictionary<WallpaperParticle, ParticleRequest>? _particleRequests;
+        private List<ParticleDemand>? _poolDemands;
+
+        private void CheckParticleBirthBudget(WallpaperParticle particle, int maximum, bool dynamicRate)
+        {
+            if ((dynamicRate && particle.Count < maximum) ||
+                (dynamicRate ? 1000 : particle.Controls.Count) * particle.Rate *
+                    Math.Max(particle.StartTime, .25) > ParticleBirthLimit(particle.DrawCount))
+                _limitations |= WallpaperSceneLimitations.Budget;
+        }
+
+        // Maximum quad area is a conservative first reservation, not a limit
+        // on how many particles can be simulated. Reuse only slots left after
+        // the children, templates and stationary bursts have been placed.
+        private void CompleteParticlePools(List<WallpaperLayer> layers)
+        {
+            if (_particleRequests == null) return;
+            List<(int Index, int Missing)> pending = new(_particleRequests.Count);
+            for (int i = 0; i < layers.Count; i++)
+            {
+                if (layers[i].Particle is not { } p || !_particleRequests.TryGetValue(p, out var request)) continue;
+                // Event instances reserve owner and history storage against
+                // their parent's original pool. Static descendants are independent.
+                if (i + 1 < layers.Count && HasParticleEvents(layers, i))
+                {
+                    ReportCapacity(p, request);
+                    continue;
+                }
+                pending.Add((i, request.Requested - p.Count));
+            }
+            pending.Sort(static (a, b) => a.Missing != b.Missing
+                ? a.Missing.CompareTo(b.Missing) : a.Index.CompareTo(b.Index));
+            int remaining = pending.Count;
+            foreach (var (index, missing) in pending)
+            {
+                var layer = layers[index];
+                var p = layer.Particle!;
+                var request = _particleRequests[p];
+                int add = Math.Min(missing, _remainingParticles / remaining);
+                int slots = p.Count + add;
+                int count = p.CanCompact ? Math.Min(request.Requested, slots * 2) : slots;
+                if (count > p.Count)
+                {
+                    // Unused fill is divided separately. A particle can survive
+                    // off screen, then become visible without being born again.
+                    double reserved = p.Count * request.Area;
+                    double extra = Math.Max(0, Math.Min(add * request.Area,
+                        Math.Min(12 - reserved, _remainingParticleArea / remaining)));
+                    var original = request.Original;
+                    double nominal = Math.Min(original.Count,
+                        Math.Ceiling(original.Lifetime.Y * original.Rate * original.Controls.Count));
+                    p = p with
+                    {
+                        Count = count,
+                        CompactSlots = count > slots ? slots : 0,
+                        Rate = count < nominal ? original.Rate * count / nominal : original.Rate,
+                        ReservedCount = p.Count,
+                        ReservedArea = reserved + extra
+                    };
+                    _remainingParticles -= add;
+                    _remainingParticleArea -= extra;
+                    layers[index] = layer with { Particle = p };
+                }
+                // Only independent streams can grow without resizing child,
+                // rope, path or playback state already linked to this pool.
+                if (p.DrawCount < request.Requested && p.Parent < 0 && p.Trigger == ParticleTrigger.Static &&
+                    !p.SpriteAndTrail && p.Rope == null && p.Path == null && p.Spawn.Path == null &&
+                    p.Secondary.Path == null && p.Motion.Length <= 4 && p.Turbulence.Length <= 1 &&
+                    p.Attractions.Length <= 1 && !request.DynamicRate)
+                {
+                    var original = request.Original;
+                    double nominal = Math.Min(original.Count,
+                        Math.Ceiling(original.Lifetime.Y * original.Rate * original.Controls.Count));
+                    (_poolDemands ??= []).Add(new(index, request.Requested, original.Rate, nominal, request.Area));
+                }
+                else ReportCapacity(p, request);
+                remaining--;
+            }
+            _particleRequests = null;
+
+            void ReportCapacity(WallpaperParticle p, ParticleRequest request)
+            {
+                if (p.Count < request.Requested)
+                    Report(request.Node, WallpaperSceneLimitations.Budget,
+                        $"Simulated particles limited to {p.Count}/{request.Requested}.");
+                if (p.CompactSlots > 0)
+                    Report(request.Node, WallpaperSceneLimitations.Budget,
+                        $"Particle visibility limited to {p.DrawCount} of {p.Count} simulated particles.");
+                CheckParticleBirthBudget(p, request.Original.Count, request.DynamicRate);
+            }
+
+            static bool HasParticleEvents(List<WallpaperLayer> layers, int parent)
+            {
+                for (int i = parent + 1; i < layers.Count; i++)
+                    if (layers[i].Particle?.Parent == parent) return true;
+                return false;
+            }
+        }
+
         // A rotated strip of width s crosses a horizontal scanline over at
         // most s / |cos(angle)|. Translation, including parallax and wind,
         // never increases this bound. Only reclaim the difference for fixed
@@ -191,6 +292,8 @@ internal sealed partial record WallpaperScene
             if (count < 1 || rate == 0 && instantaneous == 0 && !_queriesParticles) return null;
             if (rope && (triggered || instantaneous != 0 || duration != 0 || secondaryRate > 0))
                 throw new NotSupportedException();
+            float delay = Scalar(source, "delay", 0, 0, 86_400);
+            if (delay > 0 && rope) throw new NotSupportedException();
             float speed = ((int)flags & 0x10) == 0 ? Multiplier(overrides, "speed") : 1;
             float lifetime = Multiplier(overrides, "lifetime");
             if (lifetime == 0 || controls.Size == 0 && !ParticleCanChange(item, "size")) return null;
@@ -232,8 +335,11 @@ internal sealed partial record WallpaperScene
                 TrailMaxLength = kind == "spritetrail" ? Scalar(renderer, "maxlength", 10, 0, 1000) : 0,
                 SpriteAndTrail = !Empty(renderers) && renderers.GetArrayLength() == 2,
                 TrailFirst = kind == "spritetrail" && Text(renderers[0], "name") == "spritetrail",
-                Spawn = SpawnSource(source, speed),
-                Secondary = secondaryRate > 0 ? SpawnSource(emitter[1], speed) : default,
+                Spawn = SpawnSource(source, speed) with { Delay = delay },
+                Secondary = secondaryRate > 0 ? SpawnSource(emitter[1], speed) with
+                {
+                    Delay = Scalar(emitter[1], "delay", 0, 0, 86_400)
+                } : default,
                 SecondaryFraction = secondaryRate > 0 ? secondaryRate / (double)rate : 0
             };
             if (kind == "spritetrail" && (!particle.HasTrail || particle.TrailMinLength > particle.TrailMaxLength))
@@ -244,9 +350,9 @@ internal sealed partial record WallpaperScene
             if (particle.Spawn.Path != null || particle.Secondary.Path != null || particle.PathMotion != null ||
                 particle.PathForces.Length > 0)
             {
-                if (triggered || particle.Rope is { Sequence: > 0 }) throw new NotSupportedException();
+                if (particle.Rope is { Sequence: > 0 }) throw new NotSupportedException();
                 var geometry = ResolveParticlePath(item);
-                if (geometry != null && geometry.SegmentCount * particle.PathForces.Length > WallpaperParticlePath.ForceBudget)
+                if (geometry != null && geometry.Capacity * particle.PathForces.Length > WallpaperParticlePath.ForceBudget)
                 {
                     _limitations |= WallpaperSceneLimitations.Budget;
                     throw new NotSupportedException();
@@ -289,8 +395,7 @@ internal sealed partial record WallpaperScene
                 "sphererandom" => false,
                 _ => throw new NotSupportedException()
             };
-            if (Scalar(source, "controlpoint", 0) != 0 ||
-                Scalar(source, "delay", 0) != 0 || Scalar(source, "cone", 0) != 0)
+            if (Scalar(source, "controlpoint", 0) != 0 || Scalar(source, "cone", 0) != 0)
                 throw new NotSupportedException();
             // Sphere defaults to a flattened volume in both scene types.
             // Only the box enables the depth axis in a 3D project by default.

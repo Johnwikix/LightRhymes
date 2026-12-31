@@ -105,11 +105,19 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         {
             if (_sceneDepthViews != null)
                 depth = device.CreateCommittedResource(new HeapProperties(HeapType.Default), HeapFlags.None,
-                    ResourceDescription.Texture2D(Format.D32_Float, (uint)width, (uint)height, 1, 1, 1, 0,
+                    ResourceDescription.Texture2D(_volume == null ? Format.D32_Float : Format.R32_Typeless,
+                        (uint)width, (uint)height, 1, 1, 1, 0,
                         ResourceFlags.AllowDepthStencil), ResourceStates.DepthWrite, new ClearValue(Format.D32_Float, 1, 0));
             if (_refractionCount > 0) snapshot = Snapshot(_canvasViews != null);
             if (_reflectionSlot >= 0) reflection = Snapshot();
-            if (depth != null) device.CreateDepthStencilView(depth, null, _dsv);
+            if (depth != null)
+            {
+                _volume?.Resize(this, device, depth, width, height);
+                device.CreateDepthStencilView(depth, new DepthStencilViewDescription
+                {
+                    Format = Format.D32_Float, ViewDimension = DepthStencilViewDimension.Texture2D
+                }, _dsv);
+            }
             if (snapshot != null) device.CreateShaderResourceView(snapshot, null,
                 _views.GetCPUDescriptorHandleForHeapStart() + RefractionSlot * _stride);
             if (snapshot != null && _canvasViews != null) device.CreateRenderTargetView(snapshot, null, _canvasView);

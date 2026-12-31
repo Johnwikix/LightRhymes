@@ -365,24 +365,47 @@ internal sealed partial class WallpaperDialectReader
         // Keep those there: a compact gather cannot share a program with a
         // regular sample. One helper site may still serve many directions.
         if (count <= MaxUnrolledIterations && (_sampleSites != 1 || _blur)) return false;
-        if (CollectionsMarshal.AsSpan(_tokens)[_at..] is not
+        var body = CollectionsMarshal.AsSpan(_tokens)[_at..];
+        if (body is not
             [
                 { Text: "{" }, { Text: "vec4" }, { Text: var tap }, { Text: "=" },
                 { Text: "texSample2D" }, { Text: "(" }, { Text: var sampler }, { Text: "," },
                 { Text: var uv }, { Text: ")" }, { Text: ";" },
-                { Text: var cursor }, { Text: "-=" }, { Text: var delta }, { Text: ";" },
+                { Text: var cursor }, { Text: "-=" }, { Text: var delta }, { Text: ";" }, ..
+            ]) return false;
+        body = body[15..];
+        // Some gathers tint each tap before weighting the RGBA sum. The
+        // interpolation endpoints must be uniform RGB inputs and use the
+        // same normalized index as the final weight.
+        string? from = null, to = null, denominator = null;
+        if (body is [
+                { Text: var tint }, { Text: "." }, { Text: "rgb" }, { Text: "*=" }, { Text: "mix" },
+                { Text: "(" }, { Text: var start }, { Text: "," }, { Text: var finish }, { Text: "," },
+                { Text: var t }, { Text: "/" }, { Text: var span }, { Text: ")" }, { Text: ";" }, ..
+            ])
+        {
+            if (tap != tint || t != counter || _functions.ContainsKey("mix") ||
+                _vars.ContainsKey(start) || _vars.ContainsKey(finish) ||
+                !_uniforms.TryGetValue(start, out var a) || a.Size != 3 ||
+                !_uniforms.TryGetValue(finish, out var b) || b.Size != 3) return false;
+            from = start;
+            to = finish;
+            denominator = span;
+            body = body[15..];
+        }
+        if (body is not [
                 { Text: var sum }, { Text: "+=" }, { Text: var value }, { Text: "*" },
                 { Text: "(" }, { Text: var index }, { Text: "/" }, { Text: var divisor },
                 { Text: ")" }, { Text: ";" }, { Text: "}" }, ..
             ] ||
-            uv != cursor || tap != value || index != counter ||
+            uv != cursor || tap != value || index != counter || denominator != null && denominator != divisor ||
             !_slots.TryGetValue(sampler, out int slot) || slot != 0 || _vars.ContainsKey(sampler) ||
             uv == delta || sampler == counter || _vars.Count >= 95 ||
             !_vars.TryGetValue(uv, out var coord) || coord is not { Width: 2, Defined: 3, ReadOnly: false } ||
             !_vars.TryGetValue(delta, out var stride) || stride is not { Width: 2, Defined: 3 } ||
             !_vars.TryGetValue(sum, out var color) || color is not { Width: 4, Defined: 15, ReadOnly: false } ||
             !_vars.TryGetValue(divisor, out var scale) || scale is not { Width: 1, Defined: 1, Integer: false, ReadOnly: true } ||
-            !Literal(scale.Id, count - 1))
+            !Literal(scale.Id, count - 1) || from != null && color.Id != Vector(4, [Num(0)]))
             return false;
 
         // Validate the declaration and operand types with the ordinary
@@ -401,7 +424,9 @@ internal sealed partial class WallpaperDialectReader
             _vars[uv] = Variable.Full(2, after);
         }
         else _vars[uv] = new(2);
-        _vars[sum] = Variable.Full(4, Emit(new(Op.LinearGather, coord.Id, stride.Id, color.Id, Index: count)));
+        var gather = from == null ? new WallpaperInstruction(Op.LinearGather, coord.Id, stride.Id, color.Id, Index: count)
+            : new WallpaperInstruction(Op.LinearGather, coord.Id, stride.Id, Uniform(from), Uniform(to!), count);
+        _vars[sum] = Variable.Full(4, Emit(gather));
         return true;
     }
 

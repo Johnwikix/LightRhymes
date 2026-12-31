@@ -8,6 +8,8 @@ namespace WinExSpectrumTest.Effects.Wallpapers;
 
 internal sealed unsafe partial class WallpaperSceneGpuEffect
 {
+    internal int ParticleFillSkips { get; private set; }
+
     // Matches ParticleVS. GpuGraphics fences each non-buffered frame before this upload is reused.
     private struct ParticleInstance
     {
@@ -16,6 +18,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
 
     private sealed partial class ParticleEmitter
     {
+        internal int FillSkips { get; private set; }
+
         private struct Sprite
         {
             internal int HistorySlot;
@@ -23,7 +27,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             internal int Group;
             internal long Sequence;
             internal Vector3 SpawnPosition;
-            internal double Birth, Death;
+            internal double Birth, Death, CreatedAt;
             internal PathState Path;
             internal float Life, Width, Alpha, Rotation, Spin, Random;
             internal Vector3 Position, Velocity, Color;
@@ -35,6 +39,22 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         private readonly record struct StationarySprite(Vector3 Position, Vector3 Color, Vector2 Tilt,
             float Width, float Alpha, float Rotation, float Random, Vector2 InitialWave);
         private readonly StationarySprite[]? _stationary;
+        private readonly CompactSprite[]? _compact;
+
+        private struct CompactSprite(in Sprite source)
+        {
+            internal double Birth = source.Birth;
+            internal Vector3 Position = source.Position, Velocity = source.Velocity, Color = source.Color;
+            internal float Life = source.Life, Width = source.Width, Alpha = source.Alpha;
+            internal float Rotation = source.Rotation, Random = source.Random;
+
+            internal readonly Sprite Expand() => new()
+            {
+                Birth = Birth, Death = Birth + Life, Life = Life,
+                Position = Position, Velocity = Velocity, Color = Color,
+                Width = Width, Alpha = Alpha, Rotation = Rotation, Random = Random
+            };
+        }
 
         private double _focalLength;
         internal float CanvasDistance => (float)_focalLength;
@@ -58,6 +78,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         private readonly bool _dynamicRate;
         private readonly bool _constantMotion;
         private long _lastBirth;
+        private double _streamStart = -1;
+        private bool _burstPending = true;
+        private long _resumeRateAfter;
         private double _emissions;
         private double _secondaryEmissions;
         private float _windGain = 1;
@@ -79,9 +102,11 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         internal bool Additive => _config.Additive;
         internal bool Cursor => _config.UsesCursor;
 
-        internal ParticleEmitter(WallpaperParticle config, int index, int first, bool dynamicRate)
+        internal ParticleEmitter(WallpaperParticle config, int index, int first, bool dynamicRate,
+            Dictionary<WallpaperParticlePath, WallpaperParticlePath>? paths = null)
         {
             First = first;
+            if (config.ReplaySteps > 0) _maxSteps = Math.Min(_maxSteps, config.ReplaySteps);
             _attractionCenters = config.Attractions.Length == 0 ? [] : new Vector3[config.Attractions.Length];
             _seed = unchecked((uint)(index + 1) * 2654435761u);
             if (config.StationaryCount > 0)
@@ -92,13 +117,27 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 _pool = [];
                 _stationary = new StationarySprite[config.StationaryCount];
             }
+            else if (config.CompactSlots != 0)
+            {
+                // Allow for a 16-byte (byte, double) expiry queue node even
+                // for a stream that does not need one. No extra upload slots.
+                if (!config.CanCompact || config.CompactSlots <= 0 || config.Count > 2 * config.CompactSlots ||
+                    (sizeof(CompactSprite) + 16) * 2 > sizeof(Sprite)) throw new InvalidDataException();
+                _pool = [];
+                _compact = new CompactSprite[config.Count];
+            }
             else _pool = new Sprite[config.Count];
             _dynamicRate = dynamicRate || config.Spawn.Audio.Enabled || config.SecondaryFraction > 0;
-            if (config.Path is { } path && config.PathForces.Length != 0)
+            if (config.Path is { } path)
             {
-                _forceIndex = new(path);
-                _maxSteps = Math.Clamp(WallpaperParticlePath.ForceBudget /
-                    (path.SegmentCount * config.PathForces.Length), 1, 240);
+                var geometry = path.ForPlayback(paths);
+                if (geometry != path) config = config with { Path = geometry };
+                if (config.PathForces.Length != 0 || config.PathMotion != null &&
+                    (config.Spawn.Path == null || config.SecondaryFraction > 0 && config.Secondary.Path == null))
+                    _pathIndex = new(geometry);
+                _livePathDeath = config.PathMotion?.EndBehavior == ParticlePathEnd.Delete &&
+                    (geometry.Animation != null || Array.Exists(config.Motion,
+                        static op => op.Kind == ParticleMotionKind.Path && op.Blend != null));
             }
             _constantMotion = config.Gravity == default && config.Drag == 0 && config.AngularDrag == 0 &&
                 config.AngularForce == 0 && config.TiltForce == default &&
@@ -121,6 +160,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             _active = 0;
             _expiredCount = 0;
             _lastBirth = 0;
+            _streamStart = -1;
+            _burstPending = true;
+            _resumeRateAfter = 0;
             _lastTime = 0;
             _elapsed = 0;
             _emissions = 0;
@@ -145,8 +187,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 _pendingEmission = 0;
             }
             int previous = _playback.Epoch == next.Epoch ? _playback.Requested : 0;
-            int requested = Math.Clamp(next.Requested - previous, 0, _pool.Length);
-            _pendingEmission = Math.Min(_pendingEmission + requested, _pool.Length);
+            int requested = Math.Clamp(next.Requested - previous, 0, _config.Count);
+            _pendingEmission = Math.Min(_pendingEmission + requested, _config.Count);
             _playback = next;
         }
 
@@ -173,7 +215,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             Vector3 pathDirection = default;
             double? progress = null;
             if (spawn.Path is { } placement)
-                progress = SpawnAlongPath(placement, sequence, secondary, ref state, out offset, out pathDirection);
+                progress = SpawnAlongPath(placement, secondary, ref state, out offset, out pathDirection);
             else if (spawn.Box)
             {
                 var direction = Sample(-Vector3.One, Vector3.One, ref state) * spawn.Directions;
@@ -206,7 +248,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 velocity = config.VelocityMin + (config.VelocityMax - config.VelocityMin) * fraction;
             }
             if (spawn.Path != null)
-                velocity += pathDirection * Range(spawn.RadialSpeed, Unit(ref state));
+                pathDirection *= Range(spawn.RadialSpeed, Unit(ref state));
             else if (spawn.RadialSpeed != Vector2.Zero && offset.LengthSquared() > 0)
                 velocity += Vector3.Normalize(offset) * Range(spawn.RadialSpeed, Unit(ref state));
             if (config.TurbulentVelocity is { } wind)
@@ -219,11 +261,16 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     (1 - cos) * Vector3.Dot(axis, forward) * axis;
                 velocity += direction * (Range(wind.Speed, Unit(ref state)) * _windGain);
             }
+            // Path positions and radial speeds already use simulation space.
+            // Random and turbulent velocity initializers use emitter axes.
+            if (spawn.Path != null)
+                velocity = (WorldSpace ? Vector3.TransformNormal(velocity, _model) : velocity) + pathDirection;
             // Sample all randomized channels, even when a color override is
             // active, so the remaining seed sequence stays reproducible.
             var particle = new Sprite
             {
-                Sequence = sequence, HistorySlot = -1, Birth = birth, Death = birth + life, Life = life,
+                Sequence = sequence, HistorySlot = -1, CreatedAt = _lastTime,
+                Birth = birth, Death = birth + life, Life = life,
                 SpawnPosition = spawn.Origin + offset, Position = spawn.Origin + offset, Velocity = velocity,
                 Width = Math.Min(65536, Range(config.Size, MathF.Pow(Unit(ref state), config.SizeExponent)) * _controls.Size),
                 Alpha = Range(config.Alpha, Unit(ref state)) * _controls.Alpha,
@@ -265,6 +312,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             }
             _expiredCount = 0;
             double first = Math.Max(_lastTime, now - _config.Lifetime.Y);
+            if (_compact != null)
+            {
+                AdvanceCompact(now, first, cursor, rateMultiplier);
+                _lastTime = now;
+                return;
+            }
             int retained = 0;
             // Preserve birth order, especially for overlapping translucent sprites.
             for (int i = 0; i < _active; i++)
@@ -272,47 +325,106 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 ref var sprite = ref _pool[i];
                 if (now < sprite.Death) _pool[retained++] = sprite;
                 else if (_groups != null) _groups[sprite.Group].Count--;
-                else Expire(ref sprite, now, cursor);
+                else Expire(ref sprite, cursor);
             }
             _active = retained;
             double rate = _config.Rate * rateMultiplier;
-            if (_parent != null) EmitChildren(now, rate * _primaryGain);
-            else if (_config.SecondaryFraction != 0) EmitPair(now, rate, cursor);
+            if (_parent != null)
+            {
+                AdvanceChildren(now, rate * _primaryGain, cursor);
+                _lastTime = now;
+                return;
+            }
+            if (_config.SecondaryFraction != 0) EmitPair(now, rate, cursor);
             else Emit(now, first, rate * _primaryGain, cursor);
             if (_pendingEmission > 0) EmitRequested(now);
+            retained = 0;
             for (int i = 0; i < _active; i++)
             {
                 ref var sprite = ref _pool[i];
                 double from = Math.Max(sprite.Birth, first);
                 if (from < now) Integrate(ref sprite, from, now, cursor);
+                if (!_livePathDeath) continue;
+                if (sprite.Death <= now)
+                {
+                    if (_expired != null && _expiredCount < _expired.Length && sprite.Death > _lastTime)
+                        _expired[_expiredCount++] = sprite;
+                    continue;
+                }
+                if (i != retained) _pool[retained] = sprite;
+                retained++;
+            }
+            if (_livePathDeath && retained != _active)
+            {
+                _active = retained;
+                // A moving endpoint invalidates the deadline predicted at birth.
+                if (_deaths != null)
+                {
+                    _deaths.Clear();
+                    for (int i = 0; i < retained; i++) _deaths.Enqueue(0, _pool[i].Death);
+                }
             }
             if (_config.Rope != null) UpdateTrails(now);
             _lastTime = now;
+        }
+
+        private void Store(in Sprite particle)
+        {
+            if (_compact != null) _compact[_active++] = new(particle);
+            else _pool[_active++] = particle;
+        }
+
+        private void AdvanceCompact(double now, double first, Vector3 cursor, double rateMultiplier)
+        {
+            var points = _compact!;
+            int retained = 0;
+            for (int i = 0; i < _active; i++)
+            {
+                ref var point = ref points[i];
+                if (point.Birth + point.Life <= now) continue;
+                if (i != retained) points[retained] = point;
+                retained++;
+            }
+            _active = retained;
+            Emit(now, first, _config.Rate * rateMultiplier * _primaryGain, cursor);
+            if (_pendingEmission > 0) EmitRequested(now);
+            if (_config.Motion.Length == 0) return;
+            for (int i = 0; i < _active; i++)
+            {
+                ref var point = ref points[i];
+                var sprite = point.Expand();
+                Integrate(ref sprite, Math.Max(point.Birth, first), now, cursor);
+                point.Position = sprite.Position;
+                point.Velocity = sprite.Velocity;
+            }
         }
 
         private void EmitRequested(double now)
         {
             // Only independent sprite systems get a playback binding. Reuse the
             // admitted pool, including for explicit bursts while emission is paused.
-            int requested = Math.Min(_pendingEmission, _pool.Length - _active);
+            int requested = Math.Min(_pendingEmission, _config.Count - _active);
             _pendingEmission = 0;
+            if (!_pathAvailable && _config.Spawn.Path != null) return;
             while (_deaths!.TryPeek(out _, out double death) && death <= now) _deaths.Dequeue();
-            int limit = Math.Min(requested, WallpaperScene.ParticleBirthLimit(_pool.Length));
-            for (int i = 0; i < limit && _deaths.Count < _pool.Length; i++)
+            int limit = Math.Min(requested, WallpaperScene.ParticleBirthLimit(_config.DrawCount));
+            for (int i = 0; i < limit && _deaths.Count < _config.Count; i++)
             {
                 var particle = Create(-(long)_playback.Requested + i, now);
                 if (WorldSpace) PlaceInWorld(ref particle);
                 if (particle.Death <= now) continue;
                 _deaths.Enqueue(0, particle.Death);
-                _pool[_active++] = particle;
+                Store(particle);
             }
         }
 
         private void EmitPair(double now, double rate, Vector3 cursor)
         {
+            if (_active == _pool.Length && (_config.Spawn.Delay > 0 || _config.Secondary.Delay > 0 ||
+                _config.Spawn.Path != null || _config.Secondary.Path != null)) return;
             double dt = now - _lastTime;
-            double firstRate = rate * (1 - _config.SecondaryFraction) * _primaryGain;
-            double secondRate = rate * _config.SecondaryFraction * _secondaryGain;
+            double firstRate = _lastTime < _config.Spawn.Delay ? 0 : rate * (1 - _config.SecondaryFraction) * _primaryGain;
+            double secondRate = _lastTime < _config.Secondary.Delay ? 0 : rate * _config.SecondaryFraction * _secondaryGain;
             double a = _emissions, b = _secondaryEmissions;
             _emissions += firstRate * dt;
             _secondaryEmissions += secondRate * dt;
@@ -329,69 +441,101 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 bool secondary = tb < ta;
                 double birth = Math.Min(now, _lastTime + Math.Min(ta, tb));
                 long sequence = secondary ? 2 * nextB++ - 1 : 2 * (nextA++ - 1);
+                if (!_pathAvailable && (secondary ? _config.Secondary : _config.Spawn).Path != null) continue;
                 while (_deaths!.TryPeek(out _, out double death) && death <= birth) _deaths.Dequeue();
                 if (_deaths.Count == _pool.Length) continue;
                 if (_active >= _pool.Length) break;
                 var sprite = Create(sequence, birth, secondary);
-                if (WorldSpace) PlaceInWorld(ref sprite);
+                if (WorldSpace) PlaceInWorld(ref sprite, secondary);
                 _deaths.Enqueue(0, sprite.Death);
                 if (now < sprite.Death) _pool[_active++] = sprite;
-                else Expire(ref sprite, now, cursor);
+                else Expire(ref sprite, cursor);
             }
         }
 
         private void Emit(double now, double first, double rate, Vector3 cursor)
         {
-            if (_lastTime == 0 && _config.Burst != 0 && _playback.State == 1)
+            // Crossing zero at the end of a tick does not retroactively
+            // create particles or consume active duration.
+            if (_lastTime < _config.Spawn.Delay) return;
+            if (_streamStart < 0) _streamStart = _lastTime;
+            bool timed = _config.Spawn.Delay > 0 || _config.Spawn.Path != null;
+            if (_config.Duration > 0)
+            {
+                if (_lastTime - _streamStart >= _config.Duration) return;
+                if (!timed) now = Math.Min(now, _config.Duration);
+            }
+            // A full pool consumes active time, but not a pending burst or
+            // the rate accumulator. Expired entries can occupy the queue
+            // until the next accepted birth, including during the delay.
+            bool integrate = _dynamicRate || timed && _deaths != null;
+            if (timed && _deaths != null)
+            {
+                while (_deaths.TryPeek(out _, out double death) && death <= _lastTime) _deaths.Dequeue();
+                if (_deaths.Count == _config.Count) return;
+            }
+            bool initial = _burstPending;
+            _burstPending = false;
+            bool skip = !_pathAvailable && _config.Spawn.Path != null;
+            if (!skip && initial && _config.Burst != 0 && _playback.State == 1)
             {
                 // emitParticles can fill the pool at simulation time zero while
                 // the clock is frozen. Those births still count at t=0 even
                 // when their lifetimes end before the first positive tick.
-                int capacity = _pool.Length - (_deaths?.Count ?? _active);
+                int capacity = _config.Count - (_deaths?.Count ?? _active);
                 for (int i = 0; i < Math.Min(_config.Burst, capacity); i++)
                 {
-                    var particle = Create(i, 0);
+                    var particle = Create(i, _lastTime);
                     if (WorldSpace) PlaceInWorld(ref particle);
                     _deaths?.Enqueue(0, particle.Death);
-                    if (now < particle.Death) _pool[_active++] = particle;
-                    else Expire(ref particle, now, cursor);
+                    if (now < particle.Death) Store(particle);
+                    else Expire(ref particle, cursor);
                 }
-            }
-            if (_config.Duration > 0)
-            {
-                if (_lastTime >= _config.Duration) return;
-                now = Math.Min(now, _config.Duration);
             }
             // Integrate rate over this interval only. Changes, including a zero rate, must
             // neither move live particles' birth times nor discard a fractional emission.
             double previous = _emissions;
-            _emissions = _dynamicRate ? previous + (now - _lastTime) * rate : now * rate;
+            _emissions = integrate ? previous + (now - _lastTime) * rate : (now - _streamStart) * rate;
             long newest = (long)Math.Floor(_emissions);
-            long oldest = Math.Max((long)Math.Floor(previous), newest - WallpaperScene.ParticleBirthLimit(_pool.Length));
-            if (_deaths == null) oldest = Math.Max(oldest, (long)Math.Floor(Math.Max(0, first - _eventWindow) * rate));
+            long due = Math.Max((long)Math.Floor(previous), _resumeRateAfter);
+            // The initial burst is debited against future rate slots after
+            // evaluating the first active frame, even if the path was absent.
+            if (initial && timed && _config.Burst != 0 && _playback.State == 1)
+                _resumeRateAfter = newest + _config.Burst;
+            if (skip || newest <= due) return;
+            long oldest = Math.Max(due, newest - WallpaperScene.ParticleBirthLimit(_config.DrawCount));
+            if (_deaths == null)
+            {
+                if (_expired == null)
+                    oldest = Math.Max(oldest, (long)Math.Floor(Math.Max(0, first - _streamStart) * rate));
+                // Count virtual births skipped by fast pre-roll, but never
+                // advance the sequence when the path was absent.
+                if (_config.Spawn.Path != null) _primaryPathSequence += oldest - due;
+            }
             // Bit 1 limits the continuous stream only. The startup burst above
             // remains intact, and a slow emitter may skip a frame entirely.
             if (_config.LimitOnePerFrame) oldest = Math.Max(oldest, newest - 1);
             for (long emission = oldest; emission < newest; emission++)
             {
-                double birth = _dynamicRate
+                double birth = integrate
                     ? _lastTime + (emission + 1 - previous) / rate
-                    : (emission + 1) / rate;
-                long sequence = _config.LimitOnePerFrame ? _lastBirth++ + _config.Burst : emission + _config.Burst;
+                    : _streamStart + (emission + 1) / rate;
+                long sequence = _config.LimitOnePerFrame ? _lastBirth++ + _config.Burst :
+                    emission + (initial || _resumeRateAfter == 0 ? _config.Burst : 0);
                 // Test the cap at the time of birth, not at the end of the current frame.
                 // An expired particle can still have prevented a birth between two render calls.
                 if (_deaths != null)
                 {
                     while (_deaths.TryPeek(out _, out double death) && death <= birth) _deaths.Dequeue();
-                    if (_deaths.Count == _pool.Length) continue;
+                    if (_deaths.Count == _config.Count) continue;
                 }
-                if (_active >= _pool.Length) break;
+                if (_active >= _config.Count) break;
                 var sprite = Create(sequence, birth);
                 if (_config.Rope != null) PrepareRope(ref sprite, sequence, cursor);
                 if (WorldSpace) PlaceInWorld(ref sprite);
                 _deaths?.Enqueue(0, sprite.Death);
-                if (now < sprite.Death) _pool[_active++] = sprite;
-                else Expire(ref sprite, now, cursor);
+                if (now < sprite.Death) Store(sprite);
+                else Expire(ref sprite, cursor);
             }
         }
 
@@ -403,8 +547,10 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             double delta = to - from;
             // Path operators act once per live tick, in declaration order.
             // Replay only pre-roll and large discontinuities in bounded slices.
-            bool pathTick = (p.PathMotion != null || _forceIndex != null) && _lastTime >= p.StartTime && delta <= 1;
-            int steps = _constantMotion || pathTick ? 1 : Math.Clamp((int)Math.Ceiling(delta * 60 - 1e-7), 1, _maxSteps);
+            bool pathTick = (p.PathMotion != null || p.PathForces.Length != 0) && _lastTime >= p.StartTime && delta <= 1;
+            bool split = pathTick && _pathHalfSteps && _maxSteps >= 2;
+            int steps = split ? 2 : _constantMotion || pathTick ? 1 :
+                Math.Clamp((int)Math.Ceiling(delta * 60 - 1e-7), 1, _maxSteps);
             double interval = delta / steps;
             float dt = (float)interval;
             if (sprite.Path.RestoreVelocity)
@@ -428,7 +574,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                             Move(ref sprite, step);
                             break;
                         case ParticleMotionKind.Path:
-                            MoveAlongPath(ref sprite, interval * weight, i == steps - 1, out additiveVelocity);
+                            MoveAlongPath(ref sprite, interval * weight, i == steps - 1, split && i == 0,
+                                time - interval, out additiveVelocity);
                             break;
                         case ParticleMotionKind.PathForce:
                             ApplyPathForce(ref sprite, p.PathForces[command.Index], step);
@@ -471,6 +618,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     sprite.Path.RestoreVelocity = !sprite.Path.Released;
                     sprite.Velocity += additiveVelocity;
                 }
+                if (_livePathDeath && sprite.Death <= time) break;
             }
         }
 
@@ -602,9 +750,11 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
 
         internal int Write(ParticleInstance* buffer, in Layer layer, Vector3 cursor, double elapsed, double clipX, double clipY,
             double x, double y, double sin, double cos, double opacity, ref double budget,
-            in WallpaperParticleControls controls, ReadOnlySpan<float> bands = default)
+            in WallpaperParticleControls controls, ReadOnlySpan<float> bands = default,
+            WallpaperScriptPlayer? player = null, double? sceneTime = null, bool pathHalfSteps = false)
         {
             var p = _config;
+            FillSkips = 0;
             _controls = controls;
             // Playback rate advances the entire simulation. Emission count
             // integrates over that clock, and changing either never rewinds it.
@@ -616,17 +766,14 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     : (_elapsed == 0 ? p.StartTime : _lastTime) + Math.Max(0, elapsed - _elapsed) * controls.Rate);
             _elapsed = elapsed;
             BindSpace(layer, x, y, sin, cos);
-            if (p.Path is { } path && !BindPath(path)) return 0;
+            _pathHalfSteps = pathHalfSteps;
+            _pathAvailable = p.Path is { } path && BindPath(path, player, sceneTime ?? elapsed);
             _primaryGain = p.Spawn.Audio.Gain(bands);
             _secondaryGain = p.Secondary.Audio.Gain(bands);
             if (p.TurbulentVelocity is { } wind) _windGain = wind.Audio.Gain(bands);
             for (int j = 0; j < p.Turbulence.Length; j++) _turbulenceGain[j] = p.Turbulence[j].Audio.Gain(bands);
-            if (_vortex is { Audio.Enabled: true } vortex)
-            {
-                float gain = vortex.Audio.Gain(bands);
-                _vortex = vortex with { Speed = vortex.Speed * gain, SpeedDelta = vortex.SpeedDelta * gain };
-            }
-            if (_attractionCenters.Length != 0) BindAttractions(cursor);
+            if (p.Vortex is { Audio.Enabled: true } vortex) _vortexGain = vortex.Audio.Gain(bands);
+            if (_parent == null) BindForces(cursor);
             Advance(seconds, cursor, controls.Count);
             if (_config.Rope != null)
                 return WriteRope(buffer, seconds, clipX, clipY, opacity, ref budget);
@@ -645,9 +792,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         {
             var p = _config;
             int visible = 0;
+            int boundGroup = -1;
+            double reserveForLater = Math.Max(0, budget - p.ReservedArea);
+            double supplemental = p.ExtraArea;
             Sprite point = default;
             point.Life = p.Lifetime.Y;
-            for (int i = 0; i < _active && visible < p.Count; i++)
+            for (int i = 0; i < _active && visible < p.DrawCount; i++)
             {
                 if (_stationary != null)
                 {
@@ -660,15 +810,28 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     point.Rotation = sample.Rotation;
                     point.Random = sample.Random;
                 }
-                ref readonly var sprite = ref (_stationary == null ? ref _pool[i] : ref point);
+                else if (_compact != null) point = _compact[i].Expand();
+                ref readonly var sprite = ref (_pool.Length != 0 ? ref _pool[i] : ref point);
                 float age = (float)(seconds - sprite.Birth);
                 float fraction = age / sprite.Life;
                 double alpha = SpriteAlpha(sprite, age, fraction, opacity);
                 if (alpha <= 0) continue;
                 double size = SpriteSize(sprite, age, fraction);
                 if (size <= 0) continue;
+                if (_groups != null && sprite.Group != boundGroup)
+                {
+                    boundGroup = sprite.Group;
+                    BindModel(ChildModel(_groups[boundGroup]));
+                }
                 Vector3 position = SpritePosition(sprite, seconds - sprite.Birth, fraction, i);
-                if (!ProjectSprite(sprite, position, size, aspect, trail, clipX, -clipY, out var instance, ref budget)) continue;
+                // Preserve the original visible prefix even if the camera or a
+                // script enlarged it. Additional draws cannot spend later layers'
+                // fill allowance. Offscreen points never consume that prefix.
+                double reserve = p.ReservedCount > 0 && visible >= p.ReservedCount ? reserveForLater : 0;
+                bool extra = p.BaseDrawCount > 0 && visible >= p.BaseDrawCount;
+                ref double available = ref (extra ? ref supplemental : ref budget);
+                if (!ProjectSprite(sprite, position, size, aspect, trail, clipX, -clipY,
+                    out var instance, ref available, extra ? 0 : reserve)) continue;
                 Vector3 color = SpriteColor(sprite, fraction);
                 if (p.Palette is { } palette)
                 {

@@ -1074,6 +1074,10 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoGpuStatus" xml:space="preserve"><value>Video wallpaper uses the media frame rate and skips scene reconstruction.</value></data>
   <data name="VideoProperties.Header" xml:space="preserve"><value>Scene properties</value></data>
   <data name="VideoProperties.Description" xml:space="preserve"><value>Changes are saved for this window and project. Some settings reload the scene.</value></data>
+  <data name="SceneTextureChoose.Content" xml:space="preserve"><value>Choose image</value></data>
+  <data name="SceneTextureClear.Content" xml:space="preserve"><value>Use original</value></data>
+  <data name="SceneTextureMissing.Text" xml:space="preserve"><value>Saved image unavailable. Choose another image or use the original.</value></data>
+  <data name="SceneTextureError" xml:space="preserve"><value>Choose a local PNG or JPEG file up to 16 MiB and 16,777,216 pixels.</value></data>
   <data name="VideoResetProperties.Content" xml:space="preserve"><value>Restore defaults</value></data>
   <data name="VideoResetPropertiesTitle" xml:space="preserve"><value>Restore this scene’s default properties for this window?</value></data>
   <data name="VideoResetStorageTitle" xml:space="preserve"><value>Restore defaults for this window and clear the scene’s script data for this window and its shared data across all windows?</value></data>

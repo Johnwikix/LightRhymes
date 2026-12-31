@@ -88,12 +88,79 @@ internal sealed partial record WallpaperScene
                 byte[]? reference = assets.ReadBuiltinShader("shaders/" + referenceName + suffix, scope);
                 bool labelChanged = false;
                 if (reference == null || !SameSource(data, reference, out labelChanged) &&
+                    !(suffix == ".frag" && SameHistorySource(referenceName, data, reference)) &&
                     !(mask && suffix == ".frag" && SameMaskedSource(data, reference)))
                     result = ShaderCompatibility.Variant;
                 else if (labelChanged && result == ShaderCompatibility.Installed)
                     result = ShaderCompatibility.EditorVariant;
             }
             return result;
+        }
+
+        // The native history path validates the current and previous image
+        // edges, and accepts only a binary mask with a supplied texture when
+        // enabled. Its editor default therefore cannot supply a live texture.
+        // Check the exact sampler roles and the rest of both stages verbatim.
+        private static bool SameHistorySource(string program, ReadOnlySpan<byte> authored, ReadOnlySpan<byte> installed)
+        {
+            if (program is not ("effects/motionblur_accumulation" or "effects/motionblur_combine") ||
+                authored.Length > 16384 || installed.Length > 16384) return false;
+            bool accumulation = program == "effects/motionblur_accumulation";
+            int slots = 0;
+            bool condition = false;
+            while (!authored.IsEmpty && !installed.IsEmpty)
+            {
+                var a = Line(ref authored).TrimEnd((byte)'\r');
+                var b = Line(ref installed).TrimEnd((byte)'\r');
+                if (accumulation && !condition && b.SequenceEqual("#if MASK"u8) &&
+                    (a.SequenceEqual("#if MASK == 1"u8) || a.SequenceEqual(b)))
+                {
+                    condition = true;
+                    continue;
+                }
+                if (!b.StartsWith("uniform sampler2D "u8))
+                {
+                    if (!a.SequenceEqual(b) || b.StartsWith("#"u8) && !b.SequenceEqual("#endif"u8)) return false;
+                    continue;
+                }
+                int marker = b.IndexOf("; // "u8);
+                if (marker < 0 || a.Length < marker + 5 || !a[..(marker + 5)].SequenceEqual(b[..(marker + 5)]))
+                    return false;
+                int slot = b[..marker] switch
+                {
+                    _ when b[..marker].SequenceEqual("uniform sampler2D g_Texture0"u8) => 0,
+                    _ when accumulation && b[..marker].SequenceEqual("uniform sampler2D g_Texture1"u8) => 1,
+                    _ when accumulation && b[..marker].SequenceEqual("uniform sampler2D g_Texture2"u8) => 2,
+                    _ => -1
+                };
+                if (slot < 0 || (slots & 1 << slot) != 0) return false;
+                slots |= 1 << slot;
+                try
+                {
+                    var options = new JsonDocumentOptions { MaxDepth = 2, AllowDuplicateProperties = false };
+                    var old = JsonElement.Parse(a[(marker + 5)..], options);
+                    var current = JsonElement.Parse(b[(marker + 5)..], options);
+                    if (old.ValueKind != JsonValueKind.Object || current.ValueKind != JsonValueKind.Object) return false;
+                    if (slot == 2)
+                    {
+                        if (Field(current, "combo").GetString() != "MASK" ||
+                            Field(current, "mode").GetString() != "opacitymask" ||
+                            current.GetPropertyCount() != 4 || old.GetPropertyCount() != 6 ||
+                            Field(old, "material").GetString() != "mask" ||
+                            Field(old, "default").GetString() != "util/white") return false;
+                    }
+                    else if (current.GetPropertyCount() != 1 || Field(current, "hidden").ValueKind != JsonValueKind.True ||
+                        old.GetPropertyCount() != 3 ||
+                        Field(old, "material").GetString() != (slot == 0 ? "framebuffer" : "previous") ||
+                        string.IsNullOrWhiteSpace(Field(old, "label").GetString())) return false;
+                    foreach (var item in current.EnumerateObject())
+                        if (!old.TryGetProperty(item.Name, out var value) || !JsonElement.DeepEquals(item.Value, value))
+                            return false;
+                }
+                catch (JsonException) { return false; }
+                catch (InvalidOperationException) { return false; }
+            }
+            return authored.IsEmpty && installed.IsEmpty && condition == accumulation && slots == (accumulation ? 7 : 1);
         }
 
         // A material with an explicitly bound opacity mask fixes MASK=1. Accept

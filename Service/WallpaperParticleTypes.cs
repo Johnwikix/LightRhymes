@@ -38,7 +38,8 @@ internal readonly record struct ParticleAudio(int First, int Last, float Low, fl
 }
 
 internal readonly record struct ParticleSpawn(bool Box, Vector3 Origin, Vector3 Directions, Vector3 Sign,
-    Vector3 MinDistance, Vector3 MaxDistance, Vector2 RadialSpeed, ParticleAudio Audio, ParticlePathSpawn? Path = null);
+    Vector3 MinDistance, Vector3 MaxDistance, Vector2 RadialSpeed, ParticleAudio Audio,
+    ParticlePathSpawn? Path = null, float Delay = 0);
 
 internal readonly record struct ParticleTurbulence(Vector2 Speed, Vector2 Phase, float Scale, float TimeScale,
     float Offset, Vector3 Mask, ParticleAudio Audio);
@@ -100,14 +101,15 @@ internal sealed partial record WallpaperParticle(WallpaperPixels Pixels, int Cou
     internal float Probability { get; init; } = 1;
     internal int MaxGroups { get; init; }
     internal int PerGroup { get; init; }
-    internal Vector3 ParentScale { get; init; } = Vector3.One;
+    internal Matrix4x4 EventTransform { get; init; } = Matrix4x4.Identity;
+    internal int WarmupTicks { get; init; }
     internal int Burst { get; init; }
     internal float Duration { get; init; }
     internal double EventWarmup { get; init; }
     internal bool LimitOnePerFrame { get; init; }
     // Static points retain only birth attributes. Count still bounds all GPU writes.
     internal int StationaryCount { get; init; }
-    internal bool StationaryBurst => Rate == 0 && Burst > 0 && Lifetime.X == Lifetime.Y &&
+    internal bool StationaryBurst => Rate == 0 && Burst > 0 && Spawn.Delay == 0 && Lifetime.X == Lifetime.Y &&
         Rope == null && Path == null && PathMotion == null && !HasTrail && Gravity == default && Spawn.RadialSpeed == default &&
         VelocityMin == default && VelocityMax == default && TurbulentVelocity == null &&
         AngularVelocity == default && AngularForce == 0 && SpinMin == default && SpinMax == default &&
@@ -143,7 +145,21 @@ internal sealed partial record WallpaperParticle(WallpaperPixels Pixels, int Cou
     internal bool SpriteAndTrail { get; init; }
     internal bool TrailFirst { get; init; }
     internal int RendererCount => SpriteAndTrail ? 2 : 1;
-    internal int InstanceSlots => checked(Count * RendererCount);
+    internal int InstanceSlots => checked(DrawCount * RendererCount);
+    internal int DrawCount => CompactSlots > 0 ? CompactSlots : Count;
+    internal int CompactSlots { get; init; }
+    // Linear streams need neither per-particle paths and history nor event
+    // identifiers. The renderer checks the storage ratio at initialization.
+    internal bool CanCompact => Parent < 0 && Trigger == ParticleTrigger.Static && StationaryCount == 0 &&
+        SecondaryFraction == 0 && Path == null && Spawn.Path == null && PathMotion == null &&
+        Rope == null && !SpriteAndTrail && TiltMin == default && TiltMax == default &&
+        Motion is [] or [{ Kind: ParticleMotionKind.Movement, Blend: null }];
+    // A nonzero count marks a pool expanded after all other reservations.
+    internal int ReservedCount { get; init; }
+    internal double ReservedArea { get; init; }
+    internal int BaseDrawCount { get; init; }
+    internal double ExtraArea { get; init; }
+    internal int ReplaySteps { get; init; }
     internal int Flags { get; init; }
     internal Vector3 ColorMax { get; init; } = Color;
     internal ParticleSpawn Spawn { get; init; }

@@ -88,7 +88,8 @@ internal sealed partial record WallpaperScene
 
         private WallpaperPass[]? ReadPasses(WallpaperEffectIr[] effects, int width, int height,
             ref double opacity, bool hasFade, bool requireComplete = false, bool group = false, bool solid = false,
-            bool projectable = false, bool directBackdrop = false)
+            bool projectable = false, bool directBackdrop = false, bool fixedImage = false,
+            WallpaperPixels? fixedPixels = null)
         {
             if (effects.Length == 0) return requireComplete ? null : [];
             List<WallpaperPass> passes = [];
@@ -96,6 +97,11 @@ internal sealed partial record WallpaperScene
             for (int index = 0; index < effects.Length; index++)
             {
                 var effect = effects[index];
+                if (_linkedTails?.Contains((effect.LayerIndex, effect.Index)) == true) continue;
+                // Keep the immutable logical resolution on this particular
+                // invocation, including when admission is deferred.
+                if (fixedImage && effects.Length == 1)
+                    effect = effect with { FixedImage = new(width, height) };
                 cancellation.ThrowIfCancellationRequested();
                 bool hidden = Value(Field(effect.Instance, "visible")).ValueKind == JsonValueKind.False;
                 bool toggle = Switchable(effect);
@@ -106,6 +112,17 @@ internal sealed partial record WallpaperScene
                 bool retained = false;
                 try
                 {
+                    if (!hidden && effect.Graph is { CanLower: false } pending && IsBackgroundRefraction(pending))
+                    {
+                        var key = (effect.LayerIndex, effect.Index);
+                        _identityRefractions?.Remove(key);
+                        if (!toggle && fixedImage && fixedPixels != null &&
+                            IsIdentityRefraction(effect, pending, passes, fixedPixels))
+                        {
+                            (_identityRefractions ??= []).Add(key);
+                            continue;
+                        }
+                    }
                     effect = ResolvePrograms(effect);
                     // A solid owns its rasterized color, unlike a backdrop
                     // capture. Bypassing its last stateless draw can present
@@ -152,7 +169,7 @@ internal sealed partial record WallpaperScene
                     if (pass is WallpaperOpacity { Visibility: null } alpha && effect.Graph.Feedback.Length == 0 &&
                         (!requireComplete || group && passes.Count != 0 && index == effects.Length - 1))
                     {
-                        if (FoldOpacity(passes, alpha))
+                        if (FoldOpacity(passes, alpha, effect.Index))
                         {
                             retained = true;
                             continue;
@@ -360,7 +377,7 @@ internal sealed partial record WallpaperScene
 
         private static bool SupportedBlend(int mode) => mode is 0 or 1 or 2 or 6 or 7 or 9 or 11 or 12 or 14 or 22 or >= 26 and <= 32;
 
-        private static bool FoldOpacity(List<WallpaperPass> passes, WallpaperOpacity current)
+        private static bool FoldOpacity(List<WallpaperPass> passes, WallpaperOpacity current, int effectIndex)
         {
             if (current.Script != null || passes.Count > 0 && passes[^1] is WallpaperOpacity prior &&
                 (prior.Script != null || prior.Visibility != null)) return false;
@@ -373,6 +390,7 @@ internal sealed partial record WallpaperScene
             passes[^1] = last with
             {
                 Alpha = last.Alpha * current.Alpha,
+                LastOpacityIndex = effectIndex,
                 Track = last.Track ?? current.Track,
                 Mask = last.Mask ?? current.Mask,
                 TimeOffset = last.TimeOffset ?? (last.Mask != null ? current.Mask : null),

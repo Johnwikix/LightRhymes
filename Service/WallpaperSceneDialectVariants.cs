@@ -21,6 +21,7 @@ internal sealed partial class WallpaperDialectReader
             name => _headers.Contains("\"" + name + "\""), _constant, default, default)
         {
             IsScriptTarget = IsScriptTarget,
+            ProjectProperties = ProjectProperties,
             MediaInputs = MediaInputs,
             AllowCompactBlend = AllowCompactBlend
         };

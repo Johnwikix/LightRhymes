@@ -14,7 +14,7 @@ internal static class WallpaperPropertyCondition
     {
         internal static Operand From(string type, string value) => type switch
         {
-            "combo" or "textinput" => new(Kind.String, 0, value),
+            "combo" or "textinput" or "scenetexture" => new(Kind.String, 0, value),
             "bool" when value is "true" or "false" => new(Kind.Boolean, value == "true" ? 1 : 0),
             "slider" when Numeric(value, out double n) => new(Kind.Number, n),
             _ => default

@@ -38,6 +38,7 @@ internal static class ShaderCatalog
         Pair(WallpaperShaderSource.Code, "ParticleVS", "ParticlePS", "RefractPS", "DistanceSpritePS");
         Pair(WallpaperShaderSource.Code, "RopeVS", "RopePS");
         Pair(WallpaperMeshShaderSource.Code, "MeshVS", "MeshPS");
+        Pair(WallpaperMeshShaderSource.Volume, "VolumeVS", "VolumePS", "VolumeCombinePS");
         Pair(WallpaperMeshShaderSource.Caster, "CasterVS", "CasterPS", "TranslucentCasterPS");
         compile(WallpaperMeshShaderSource.ShadowCode, "MeshPS", "ps_5_0");
         compile(WallpaperMeshShaderSource.ShadowCanvasCode, "CanvasMeshPS", "ps_5_0");

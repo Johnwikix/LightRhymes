@@ -353,9 +353,26 @@ internal sealed partial record WallpaperScene
                         if (binding.Hover || binding.Cursor || binding.ReceivesButton || binding.CursorEvents) binding.HitRegion = region;
                 }
             }
+            // Child declarations are reserved now but flattened only after
+            // script bindings are finalized. A child can be the sole path user.
+            void LinkParticlePaths(WallpaperParticle particle)
+            {
+                if (particle.Path is { SourceId: int pathId, Pose: null } path)
+                {
+                    // Link once, after admission, so a geometry-only layer has
+                    // the same controller slots and parent clock as drawables.
+                    path.Pose = PoseFor(pathId, 0);
+                    if (path.Pose == null) _limitations |= WallpaperSceneLimitations.Timeline;
+                    else if (path.Animation is { } animation)
+                        LinkPathAnimation(animation, _namedLayers.ById(pathId), programs);
+                }
+                if (_families.TryGetValue(particle, out var children))
+                    foreach (var (_, child) in children) LinkParticlePaths(child.Particle!);
+            }
             for (int i = 0; i < layers.Count; i++)
             {
                 var layer = layers[i];
+                if (layer.Particle != null) LinkParticlePaths(layer.Particle);
                 if (layer.Source == WallpaperLayerSource.Fullscreen) continue;
                 WallpaperScriptPose? node;
                 if (layer.SourceId is int id)

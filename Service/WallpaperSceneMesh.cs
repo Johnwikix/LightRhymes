@@ -112,6 +112,8 @@ internal sealed record WallpaperMeshMaterial(string Shader, WallpaperPixels?[] T
 
 internal enum WallpaperLightKind { Point, Spot, Directional, Tube }
 
+internal readonly record struct WallpaperVolume(bool Enabled, float Density, float Scattering, float Exponent, float Distance);
+
 // Cones are stored as cosines of half angles. Direction points out of the light.
 internal sealed record WallpaperLight(WallpaperLightKind Kind, Vector3 Position, Vector3 Direction,
     Vector3 Color, float Intensity, float Radius, float InnerCone, float OuterCone, float Exponent)
@@ -119,6 +121,7 @@ internal sealed record WallpaperLight(WallpaperLightKind Kind, Vector3 Position,
     internal const int DefaultInnerCone = 20, DefaultOuterCone = 30;
     internal int Order { get; init; } = -1;
     internal bool LegacyPoint { get; init; }
+    internal WallpaperVolume? Volume { get; init; }
     internal bool CastShadow { get; init; }
     internal float SourceSize { get; init; }
     internal Vector3 Cascades { get; init; } = new(3, 10, 100);

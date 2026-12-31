@@ -110,7 +110,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             if (template.Particle is { } particle)
             {
                 if (template.Emitters is <= 0 or > 16 || particle.Count <= 0 ||
-                    particle.InstanceSlots > (4096 - particles) / template.Emitters || particle.Parent >= 0 ||
+                    particle.InstanceSlots > (source.ParticleSlots - particles) / template.Emitters || particle.Parent >= 0 ||
                     particle.Rope != null || particle.Refract) throw new InvalidDataException();
                 particles += particle.InstanceSlots * template.Emitters;
                 _particleNeedsCursor |= particle.UsesCursor;
@@ -119,14 +119,15 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 var pool = _dynamicEmitters[i] = new ParticleEmitter[template.Emitters];
                 for (int j = 0; j < pool.Length; j++)
                 {
-                    pool[j] = new(particle, capacity, capacity, true);
+                    pool[j] = new(particle, capacity, capacity, true, _pathInstances);
                     capacity += particle.InstanceSlots;
                 }
             }
             _templates[i] = new(0, 0, 0, 0, 0, 1, null, null, null, null, Vector4.One,
                 p.Width, p.Height, p.Atlas, passes, default,
                 null, [], template.Brightness, null, new(p.X, p.Y, -p.Width, p.Height), draw, null, null, 0, null, false,
-                ImageDepth: ImageDepthState(device, template.ImageDepth, false), Video: _images[slot].Video);
+                ImageDepth: ImageDepthState(device, template.ImageDepth, false), Video: _images[slot].Video,
+                CullBack: template.CullBack);
             _metrics[i] = _metrics[i] with
             {
                 Cell = template.Cell, AdvancePerPoint = template.AdvancePerPoint, Font = template.Font,

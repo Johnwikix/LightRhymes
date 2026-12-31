@@ -33,7 +33,8 @@ internal enum WallpaperScriptGaps
 {
     None, Api = 1, Animation = 2, Button = 4, Media = 8, Thumbnail = 16,
     Glyphs = 32, VolatileStorage = 64, HostOnly = 128, Topology = 256,
-    MutedSound = 512, UnavailableSound = 1024, Compatibility = 2048
+    MutedSound = 512, UnavailableSound = 1024, Compatibility = 2048,
+    StorageQuota = 4096 // Host-only, outside the worker's 12-bit status.
 }
 
 [Flags]
@@ -620,13 +621,9 @@ internal sealed class WallpaperScriptSession
                     double requestMask = snapshot[5];
                     if (!(requestMask >= 0 && requestMask <= 63 && requestMask == (int)requestMask))
                         throw new InvalidDataException();
-                    if (storage != null)
-                    {
-                        storage.Receive(storageSizes, storageBytes);
-                        if (storage.Volatile) Gaps |= WallpaperScriptGaps.VolatileStorage;
-                    }
+                    bool quotaExceeded = ReceiveStorage(storage, storageSizes, storageBytes);
                     var capabilities = (WallpaperScriptCapabilities)(int)requestMask;
-                    bool changed = _state != WallpaperScriptStatus.Running || capabilities != _capabilities;
+                    bool changed = _state != WallpaperScriptStatus.Running || capabilities != _capabilities || quotaExceeded;
                     _capabilities = capabilities;
                     _state = WallpaperScriptStatus.Running;
                     Volatile.Write(ref _completed, seq);
@@ -636,7 +633,7 @@ internal sealed class WallpaperScriptSession
                 header[5] = 0;
                 Native.SetEvent(request);
                 if (Native.WaitForSingleObject(process, 100) == 0 && header[15] == 1 && header[7] == 0)
-                    storage?.Receive(storageSizes, storageBytes);
+                    ReceiveStorage(storage, storageSizes, storageBytes);
             }
             finally
             {
@@ -647,6 +644,17 @@ internal sealed class WallpaperScriptSession
             }
         }
         finally { Native.UnmapViewOfFile(ptr); }
+    }
+
+    private bool ReceiveStorage(WallpaperScriptStorage? storage, ReadOnlySpan<uint> sizes, ReadOnlySpan<byte> bytes)
+    {
+        if (storage == null) return false;
+        bool wasOverLimit = storage.MergeExceededLimit;
+        storage.Receive(sizes, bytes);
+        if (storage.Volatile) Gaps |= WallpaperScriptGaps.VolatileStorage;
+        if (!storage.MergeExceededLimit || wasOverLimit) return false;
+        Gaps |= WallpaperScriptGaps.StorageQuota;
+        return true;
     }
 
     private bool Wait(SafeFileHandle reply, SafeFileHandle process, int timeout)
@@ -695,7 +703,7 @@ internal sealed class WallpaperScriptSession
         Errors = Check(0, values.Length);
         FirstError = Check(1, values.Length - 1);
         FirstStage = Check(3, 4);
-        Gaps = (WallpaperScriptGaps)Check(2, 4095);
+        Gaps = (Gaps & WallpaperScriptGaps.StorageQuota) | (WallpaperScriptGaps)Check(2, 4095);
         for (int i = 0; i < values.Length; i++)
         {
             InvalidSlot = i;

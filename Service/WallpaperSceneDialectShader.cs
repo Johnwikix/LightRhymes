@@ -31,7 +31,7 @@ internal static partial class ShaderCompiler
         }
         """;
     internal const string DialectProfile = "ps_6_0";
-    internal const int DialectVersion = 18;
+    internal const int DialectVersion = 20;
     internal const int MeshDialectVersion = 0x4D530001;
     internal const int LitImageVersion = 0x4C490004;
     internal const int CanvasDepthVersion = 0x4344000A;

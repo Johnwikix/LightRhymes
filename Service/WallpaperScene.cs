@@ -18,7 +18,8 @@ internal sealed partial record WallpaperScene
     // coverage and instance counts are bounded separately, even after scripts run.
     internal const int SourceLimit = 128;
     internal const int GlyphLimit = 4096;
-    // Including pre-warm, at most 128 * 256 + 4096 * 8 birth attempts across the scene per frame.
+    // Pre-warm and steady emission share the same limit per reserved draw
+    // slot, including when compact simulation can retain more live points.
     private const int EmitterLimit = 128;
     internal static int ParticleBirthLimit(int capacity) => 256 + 8 * capacity;
 
@@ -147,7 +148,7 @@ internal sealed partial record WallpaperScene
         private byte[]? _video;
         private int _videoCount, _videoBytes, _videoPixels;
         private WallpaperParallax? _parallax;
-        private int _remainingParticles = 4096;
+        private int _remainingParticles = BaseParticleSlots;
         private int _remainingEmitters = EmitterLimit;
         private int _remainingSources = SourceLimit;
         private readonly HashSet<WallpaperPixels> _sharedSprites = new(ReferenceEqualityComparer.Instance);
@@ -201,7 +202,8 @@ internal sealed partial record WallpaperScene
             _hasMeshes = Array.Exists(ir.Objects, static node => node.Mesh != null);
             if (allowDialect && shareImagePrograms && !_hasMeshes && _cameraTrack == null &&
                 !Array.Exists(ir.Objects, static node => node.Model is { ImageDepth.Enabled: true } or { ImageProgram: not null }) &&
-                Array.Exists(ir.Objects, static node => node.Model is { Texture: null } && node.Effects.Length != 0))
+                (Array.Exists(ir.Objects, static node => node.Model is { Texture: null } && node.Effects.Length != 0) ||
+                 (!_dynamicRequested || _cloneRequested) && NeedsImagePackets(ir.Objects)))
                 _imagePrograms = [];
             // Keep the original program order for meshes, lit source
             // variants and projected materials. Their bindings are finalized
@@ -278,7 +280,16 @@ internal sealed partial record WallpaperScene
                 if (node.Mesh != null || Text(node.Instance, "light").Length != 0 ||
                     !Empty(Field(node.Instance, "camera"))) continue;
                 if (LinkedBackdrop(node) is { } source)
+                {
                     (linked ??= []).Add((node, source));
+                    if (node.Model?.Source == WallpaperLayerSource.Image)
+                    {
+                        // Keep the image and its ordinary passes even when
+                        // there is no room to publish the requested backdrop.
+                        (_linkedTails ??= []).Add((node.Index, node.Effects[^1].Index));
+                        Admit(node, layers.Count);
+                    }
+                }
                 else if (node.Model is { Texture: null, Graph: not null, Source: WallpaperLayerSource.Image } &&
                     !PlainSolid(node.Instance) || node.Model is { Source: not WallpaperLayerSource.Image,
                         ImageProgram: null } && node.Effects.Length == 0)
@@ -566,6 +577,8 @@ internal sealed partial record WallpaperScene
                 FitsWithCandidate(layers, null);
                 foreach (var (consumer, source) in linked)
                 {
+                    bool image = consumer.Model?.Source == WallpaperLayerSource.Image;
+                    if (image && order.BinarySearch(consumer.Index) < 0) continue;
                     int id = source.Id!.Value;
                     int at = order.BinarySearch(source.Index);
                     var checkpoint = TextureCheckpoint();
@@ -581,9 +594,20 @@ internal sealed partial record WallpaperScene
                             added = true;
                         }
                     }
-                    int count = layers.Count;
-                    Admit(consumer, ~order.BinarySearch(consumer.Index), supplemental: true);
-                    if (!added || layers.Count > count) continue;
+                    if (image)
+                    {
+                        int index = order.BinarySearch(consumer.Index);
+                        if (_capturedLayers.Contains(id) && TryAppendLinkedImage(layers, index, consumer)) continue;
+                        Report(consumer.Effects[^1], WallpaperSceneLimitations.Effect,
+                            "Cannot place the image and its linked backdrop together.");
+                    }
+                    else
+                    {
+                        int count = layers.Count;
+                        Admit(consumer, ~order.BinarySearch(consumer.Index), supplemental: true);
+                        if (layers.Count > count) continue;
+                    }
+                    if (!added) continue;
                     layers.RemoveAt(at);
                     order.RemoveAt(at);
                     _capturedLayers.Remove(id);
@@ -687,7 +711,8 @@ internal sealed partial record WallpaperScene
                 }
                 _retryingPrograms = false;
             }
-            if (meshes.Length == 0 && !layers.Exists(static layer => layer.Lighting != null)) lights = [];
+            bool hasVolumes = Array.Exists(lights, static light => light.Volume != null);
+            if (!hasVolumes && meshes.Length == 0 && !layers.Exists(static layer => layer.Lighting != null)) lights = [];
             UpgradeRemainingVariants(layers);
             bool retryImages = !_compilerUnavailable && CanRetryImages(layers, ir.Objects);
             if (retryImages && capacity == null) retryDevice = true;
@@ -698,7 +723,7 @@ internal sealed partial record WallpaperScene
                 // before adding a layer. Link scripts only once, afterwards,
                 // so new visibility gates and uniforms get their real handles.
                 FinishPlacement();
-                ReplaceNativeKernels([.. layers]);
+                ReplaceNativeKernels(layers);
                 _targets = new(packing: true, expanded: true);
                 _candidateTargets = new(packing: true, expanded: true);
                 _layerStart = new(packing: true, expanded: true);
@@ -720,8 +745,9 @@ internal sealed partial record WallpaperScene
                 }
                 // Missing compositions always have priority over enhancements
                 // to an existing image, both here and during frame recording.
-                if (retryImages && !recovered)
-                    recovered = RetryImageEffects(layers, ir.Objects, ref targetSlots);
+                if (retryImages && (!recovered || _mipRetries != null))
+                    recovered |= RetryImageEffects(layers, ir.Objects, ref targetSlots, mipOnly: recovered);
+                if (recovered) UpgradeRecovered(layers);
                 _retryingExpanded = false;
                 _retryingPrograms = false;
             }
@@ -739,22 +765,25 @@ internal sealed partial record WallpaperScene
             if (scripts.Length == 0 || scripts[0].Package == null) _dynamicPlan = null;
             if (recovered && _dynamicPlan != null && RequiresTemplateTargets(_dynamicPlan))
                 throw new NotSupportedException("Expanded scene cannot use dynamic intermediate targets.");
-            if (layers.Count == 0 && meshes.Length == 0 && _video == null && _dynamicPlan is not { Limit: > 0 })
+            if (!hasVolumes && layers.Count == 0 && meshes.Length == 0 && _video == null && _dynamicPlan is not { Limit: > 0 })
                 throw new WallpaperSceneUnsupportedException([.. _diagnostics], _omittedDiagnostics);
             if (_parallax != null && !_usesParallaxUniform && _dynamicPlan is not { Limit: > 0 } &&
                 !layers.Exists(static layer => layer.ParallaxDepth != Vector2.Zero))
                 _parallax = null;
             ExpandChildren(layers);
             CompleteStationaryBursts(layers, width, height);
+            CompleteParticlePools(layers);
             if (!replay) FinishPlacement();
+            if (!replay) ReplaceNativeKernels(layers);
+            RetryNativeKernels(layers, recovered);
             WallpaperLayer[] admitted = [.. layers];
-            if (!replay) ReplaceNativeKernels(admitted);
             bool shared = CompleteImagePrograms(recovered);
             PrepareCanvasDepth(admitted, meshes);
             var groups = PlanGroups(admitted, meshes, ir.Objects);
             ReportRemainingVariants(admitted, meshes);
+            FinalizeRefractionDiagnostics(admitted);
             if (assets.BudgetExceeded) _limitations |= WallpaperSceneLimitations.Budget;
-            return new((int)width, (int)height, admitted)
+            var scene = new WallpaperScene((int)width, (int)height, admitted)
             {
                 Ir = ir,
                 Expanded = recovered,
@@ -787,6 +816,7 @@ internal sealed partial record WallpaperScene
                 PerspectiveScale = _particleFocalScale,
                 Parallax = _parallax
             };
+            return _poolDemands == null ? scene : scene.PlanParticlePools(_poolDemands);
 
             void FinishPlacement()
             {
@@ -963,9 +993,10 @@ internal sealed partial record WallpaperScene
             if (!group && ((opacity == 0 && fade == null && !dynamicAlpha) || IsFullyTransparent(node.Effects))) return null;
             if (model.Issue != WallpaperSceneLimitations.None && model.ImageProgram == null)
                 Report(node, model.Issue, model.Reason!, skipped: model.Graph == null);
-            var media = model is { Issue: WallpaperSceneLimitations.None, TextureBinding.Type: "system" }
+            var binding = model is { Issue: WallpaperSceneLimitations.None, TextureBinding: not null }
                 ? model.TextureBinding : MediaInstance(node);
-            if (model.TextureBinding != null && media == null)
+            var media = binding?.Type == "system" ? binding : null;
+            if (model.TextureBinding != null && binding == null)
                 Report(node, WallpaperSceneLimitations.Material, "Using the declared image instead of a dynamic texture.");
             if (model.Graph == null) return null;
             bool composite = model.Source != WallpaperLayerSource.Image;
@@ -979,7 +1010,15 @@ internal sealed partial record WallpaperScene
             var size = Vector(item, "size");
             int checkpointFailures = _textureBudgetFailures;
             WallpaperPixels? pixels;
-            if (media != null && model.Texture == null)
+            WallpaperPixels? selected = null;
+            if (binding?.Type == "user")
+            {
+                selected = SelectedTexture(binding.Name, out var issue, size.X, size.Y);
+                if (selected == null && issue != WallpaperSceneLimitations.None)
+                    Report(node, issue, "Scene texture unavailable. Using the declared image.");
+            }
+            if (selected != null) pixels = selected;
+            else if (media != null && model.Texture == null)
             {
                 pixels = MediaTexture(media, null);
                 if (size.X <= 0 || size.Y <= 0 || pixels == null)
@@ -1081,7 +1120,7 @@ internal sealed partial record WallpaperScene
             else
             {
                 pixels = model.Material == null ? Texture(model.Texture, image: true)
-                    : MaterialTexture(model.Texture, image: media == null);
+                    : MaterialTexture(model.Texture, image: media == null && model.AdditiveImage == null);
                 if (media != null)
                 {
                     if (pixels != null && size.X <= 0 && size.Y <= 0)
@@ -1149,7 +1188,10 @@ internal sealed partial record WallpaperScene
                 ReadPasses(node.Effects, width, height, ref opacity, fade != null || dynamicAlpha,
                     requireComplete: local, group: group, solid: fill,
                     projectable: composite && !group && !readBackdrop && CanReadBackdrop(node, projected: true),
-                    directBackdrop: readBackdrop);
+                    directBackdrop: readBackdrop, fixedImage: model is { Source: WallpaperLayerSource.Image,
+                        Texture: not null, TextureBinding: null, ImageProgram: null, Lighting: false } &&
+                        media == null && pixels is { Atlas: null, Video: null, Stream: null, MipSource: null } &&
+                        width == pixels.Width && height == pixels.Height, fixedPixels: pixels);
             if (passes == null || (local && passes.Length == 0))
             {
                 if (_deferProjection) return null;
@@ -1162,6 +1204,15 @@ internal sealed partial record WallpaperScene
             if (composite && !transparent && !readBackdrop) _remainingRefractions--;
             int blend = model.Texture == null ? LayerBlend(node, solid: true) : 0;
             if (blend < 0) return null;
+            var additive = model.AdditiveImage;
+            if (additive != null && (node.Effects.Length != 0 || media != null ||
+                pixels is not { Atlas: null, Video: null, Stream: null } ||
+                pixels.Width != pixels.StoredWidth || pixels.Height != pixels.StoredHeight ||
+                !Empty(Field(item, "colorBlendMode")) && Number(Field(item, "colorBlendMode"), -1) != 0))
+            {
+                Report(node, WallpaperSceneLimitations.Material, "Additive material requires a direct image draw.");
+                additive = null;
+            }
             return new(pixels, x, canvasHeight - y, w, h, rotation, opacity)
             {
                 Shear = pose.Shear,
@@ -1169,6 +1220,8 @@ internal sealed partial record WallpaperScene
                 Plane = model.Source == WallpaperLayerSource.Fullscreen ? default :
                     new(Enabled(item, "perspective") ? _particleFocalScale : 0, pose.Z),
                 ImageDepth = model.ImageDepth,
+                CullBack = model.CullBack,
+                AdditiveImage = additive,
                 ColorBlendMode = blend,
                 ReadBackdrop = readBackdrop,
                 ProjectedCapture = _usingProjection,
@@ -1349,22 +1402,27 @@ internal sealed partial record WallpaperScene
                 _limitations |= WallpaperSceneLimitations.Budget;
                 return null;
             }
+            var original = particle;
+            bool reconsider = live < requested && node != null && !independent && !triggered &&
+                particle.Rope == null && !particle.SpriteAndTrail;
             if (independent && live < requested)
                 particle = particle with { StationaryCount = (int)requested };
             else if (live < requested)
             {
-                _limitations |= WallpaperSceneLimitations.Budget;
-                if (node != null)
-                    Report(node, WallpaperSceneLimitations.Budget, $"Simulated particles limited to {live}/{requested}.");
+                if (!reconsider)
+                {
+                    _limitations |= WallpaperSceneLimitations.Budget;
+                    if (node != null)
+                        Report(node, WallpaperSceneLimitations.Budget, $"Simulated particles limited to {live}/{requested}.");
+                }
                 double nominal = Math.Min(particle.Count, Math.Ceiling(peak * particle.Controls.Count));
                 if (!triggered && live < nominal) particle = particle with { Rate = particle.Rate * live / nominal };
             }
-            if ((dynamicRate && live < particle.Count) ||
-                (dynamicRate ? 1000 : particle.Controls.Count) * particle.Rate * Math.Max(particle.StartTime, .25) > ParticleBirthLimit(live))
-            {
-                _limitations |= WallpaperSceneLimitations.Budget;
-            }
             particle = particle with { Count = live };
+            if (reconsider)
+                (_particleRequests ??= new(ReferenceEqualityComparer.Instance)).Add(particle,
+                    new(node!, original, (int)requested, area, dynamicRate));
+            else CheckParticleBirthBudget(particle, original.Count, dynamicRate);
             _remainingEmitters--;
             if (_sharedSprites.Add(particle.Pixels)) _remainingSources--;
             if (particle.Refract) _remainingRefractions--;
@@ -1574,7 +1632,8 @@ internal sealed partial record WallpaperScene
                 return null;
             }
             result = WallpaperTexture.Decode(bytes, limit, cancellation, straightAlpha: straightMip,
-                blockCompressed: image, mip: mip, retainOpaque: _hasMeshes);
+                blockCompressed: image, mip: mip, retainOpaque: _hasMeshes,
+                clampSingleLevel: mip > 0 && !straightMip);
             if (straightMip)
             {
                 if (result.Encoded || result.Atlas != null || result.Stream != null) throw new InvalidDataException();

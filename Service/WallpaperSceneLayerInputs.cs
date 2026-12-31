@@ -52,6 +52,7 @@ internal sealed partial record WallpaperScene
     {
         private readonly HashSet<int> _exportRequests = [];
         private readonly HashSet<int> _capturedLayers = [];
+        private HashSet<(int Layer, int Effect)>? _linkedTails;
 
         private void RegisterExports(WallpaperObjectIr node)
         {
@@ -67,7 +68,11 @@ internal sealed partial record WallpaperScene
         {
             // Only a leaf with a known earlier paint position may be read.
             // Both surfaces must be independent of parent/group ordering.
-            if (!allowDialect || node.Effects.Length == 0 || !CanReadBackdrop(node) ||
+            bool image = node.Model is { Source: WallpaperLayerSource.Image, Texture: not null,
+                ImageProgram: null, ImageDepth.Enabled: false, Lighting: false } && node.ParentId == null &&
+                node.Id is int target && !_parentIds.Contains(target) && !_exportRequests.Contains(target) &&
+                Number(Field(node.Instance, "colorBlendMode")) == 0;
+            if (!allowDialect || node.Effects.Length == 0 || !image && !CanReadBackdrop(node) ||
                 Field(node.Instance, "dependencies") is not { ValueKind: JsonValueKind.Array } dependencies ||
                 dependencies.GetArrayLength() != 1 || dependencies[0].ValueKind != JsonValueKind.Number ||
                 !dependencies[0].TryGetInt32(out int id) ||
@@ -77,11 +82,56 @@ internal sealed partial record WallpaperScene
                 Field(source.Instance, "visible").ValueKind != JsonValueKind.False ||
                 !CanReadBackdrop(source) || !UnfilteredComposition(source) ||
                 Enabled(source.Model.Model.Data, "projectlayer")) return null;
+            if (image)
+            {
+                var tail = node.Effects[^1];
+                if (tail.Graph is not { } graph || !IsBackdropInput(graph, out int producer) || producer != id ||
+                    Switchable(tail) || Value(Field(tail.Instance, "visible")).ValueKind == JsonValueKind.False ||
+                    RequiresOutput(tail)) return null;
+                return source;
+            }
             foreach (var effect in node.Effects)
                 if (effect.Graph is { } graph && IsBackdropInput(graph, out int producer) && producer == id &&
                     (Value(Field(effect.Instance, "visible")).ValueKind != JsonValueKind.False || Switchable(effect)))
                     return source;
             return null;
+        }
+
+        private bool TryAppendLinkedImage(List<WallpaperLayer> layers, int index, WallpaperObjectIr owner)
+        {
+            var layer = layers[index];
+            if (layer is not { Source: WallpaperLayerSource.Image, Particle: null, Text: null, Skin: null,
+                Rig: null, Lighting: null, Quad: null, BasePasses: null, Passes.Length: < 12 } ||
+                layer.MaterializeSource) return false;
+            var saved = _scriptOwner;
+            var checkpoint = TextureCheckpoint();
+            bool retained = false;
+            try
+            {
+                _scriptOwner = owner.Instance;
+                var effect = ResolveLayerInput(ResolvePrograms(owner.Effects[^1]));
+                int operation = -1;
+                if (effect.Graph is not { CanLower: true } graph ||
+                    ReadPass(effect, ref operation, planOnly: true) is not WallpaperDialect
+                        { HasDynamicInputs: false, LitInput: false } filter) return false;
+                WallpaperPass[] passes = [.. layer.Passes, filter with { Graph = graph }];
+                layers[index] = layer with { Passes = passes };
+                if (!FitsWithCandidate(layers, null) ||
+                    CompileDialect(effect, filter, operation) is not { } compiled) return false;
+                passes[^1] = compiled with { Graph = graph };
+                retained = true;
+                return true;
+            }
+            catch (Exception error) when (IsDeclarationError(error)) { return false; }
+            finally
+            {
+                _scriptOwner = saved;
+                if (!retained)
+                {
+                    layers[index] = layer;
+                    ReleaseTextures(checkpoint);
+                }
+            }
         }
 
         private static bool IsBackdropInput(WallpaperRenderGraph graph, out int id)
@@ -154,9 +204,22 @@ internal sealed partial record WallpaperScene
                     Issue = WallpaperSceneLimitations.None
                 };
             WallpaperPixels? pixels;
+            bool imported = false;
             try
             {
-                pixels = ReadLayerInput(effect.SourceId, graph);
+                // A selected overlay supersedes the symbolic layer edge. Do
+                // not charge a second decoded image for its unused fallback.
+                if (properties.Plan != null && graph is { DeferredOperation: 0, History: null, Feedback.Length: 0,
+                    Steps: [{ Shader: "effects/blend" or "effects/blendgradient", Inputs:
+                        [{ Slot: 0, Kind: WallpaperInputKind.Resource, Resource: 0 } input,
+                         { Slot: 1, Kind: WallpaperInputKind.Layer }] } blend] } &&
+                    UserTexture(blend with { Inputs = [input] }) is { Type: "user" } binding &&
+                    SelectedTexture(binding.Name, out _) is { } selected)
+                {
+                    imported = true;
+                    pixels = selected;
+                }
+                else pixels = ReadLayerInput(effect.SourceId, graph);
             }
             catch (Exception error) when (IsDeclarationError(error))
             {
@@ -166,6 +229,12 @@ internal sealed partial record WallpaperScene
             }
             if (pixels == null)
             {
+                if (LocalProducer(effect) != null)
+                {
+                    Report(effect, WallpaperSceneLimitations.Budget,
+                        "Linked image filters require independent local targets.", graph.DeferredOperation);
+                    return effect;
+                }
                 Report(effect, WallpaperSceneLimitations.Effect,
                     "Layer input has no verified current image or independent producer.", graph.DeferredOperation);
                 return effect;
@@ -180,8 +249,9 @@ internal sealed partial record WallpaperScene
                 DeferredReason = null,
                 DeferredOperation = -1
             };
-            Report(effect, WallpaperSceneLimitations.Material,
-                "Using the linked layer's static local image without its own render target.", step.OperationIndex);
+            if (!imported)
+                Report(effect, WallpaperSceneLimitations.Material,
+                    "Using the linked layer's static local image without its own render target.", step.OperationIndex);
             return effect with { Graph = lowered, Issue = WallpaperSceneLimitations.None };
         }
 

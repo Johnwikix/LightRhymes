@@ -762,6 +762,7 @@ namespace WinExSpectrumTest.ViewModel
             if (_disposed) return;
             _disposed = true;
             _propertyRead?.Cancel();
+            CancelTextureImports();
             CancelWallpaperScan();
             _settingsSaveTimer.Stop();
             _settingsSaveTimer.Tick -= OnSaveSettingsTick;

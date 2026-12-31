@@ -54,6 +54,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         private readonly bool[] _ready = new bool[Count];
         private readonly uint[] _lastSeen = new uint[Count];
         private WallpaperGlyphs.Rasterizer? _fonts;
+        internal WallpaperGlyphs.LiveRuns Runs => _fonts!.Runs;
         private ID3D12Resource? _upload;
         private byte* _mapped;
         private int _next;
@@ -72,6 +73,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         internal void Begin(ID3D12GraphicsCommandList commands, Image[] images)
         {
             _frame++;
+            Runs.Begin(_frame);
             ID3D12Resource texture = images[imageSlot].Texture;
             // As for streamed textures, BeginCommands has waited for the last
             // submission. Every copy in this batch gets a distinct footprint.
@@ -79,7 +81,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             for (int i = 0; i < Batch; i++)
             {
                 int offset = i * Bytes;
-                if (!_fonts!.TryCopy(new Span<byte>(_mapped + offset, Bytes), Pitch, out int slot)) break;
+                var staging = new Span<byte>(_mapped + offset, Bytes);
+                if (!TryStage(staging, (i & 1) != 0, out int slot)) break;
                 if (!copying)
                 {
                     commands.ResourceBarrierTransition(texture, ResourceStates.PixelShaderResource, ResourceStates.CopyDest);
@@ -101,6 +104,24 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 commands.ResourceBarrierTransition(texture, ResourceStates.CopyDest, ResourceStates.PixelShaderResource);
         }
 
+        private bool TryStage(Span<byte> staging, bool preferScalar, out int slot)
+        {
+            // Alternate when both queues are busy. Reserve a whole atlas
+            // search only for the bounded number of actual uploads.
+            if (preferScalar && _fonts!.TryCopy(staging, Pitch, out slot)) return true;
+            if (Runs.HasUpload())
+            {
+                slot = Claim(Count);
+                if (slot >= 0)
+                {
+                    Runs.Upload(staging, Pitch, slot, prefixHeight);
+                    return true;
+                }
+                Runs.Reject();
+            }
+            return _fonts!.TryCopy(staging, Pitch, out slot);
+        }
+
         internal int Resolve(ReadOnlySpan<char> cluster)
         {
             if (cluster.Length > WallpaperGlyphs.MaxCluster || _fonts!.Failed)
@@ -114,21 +135,33 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 _lastSeen[existing] = _frame;
                 return _ready[existing] ? existing : -1;
             }
+            if (!_fonts.CanRequest) return -1;
+            int slot = Claim(16);
+            if (slot < 0 || !_fonts.Request(key, slot)) return -1;
+            _map.Add(key, slot);
+            _keys[slot] = key;
+            _lastSeen[slot] = _frame;
+            _ready[slot] = false;
+            return -1;
+        }
+
+        private int Claim(int attempts)
+        {
             // Never evict a pending, just uploaded or recently referenced tile.
             // Bounded search makes cache pressure independent of the string.
-            for (int attempt = 0; attempt < 16; attempt++)
+            for (int attempt = 0; attempt < attempts; attempt++)
             {
                 int slot = _next;
                 _next = (_next + 1) % Count;
                 bool used = _keys[slot].A != 0;
                 if (used && (!_ready[slot] || _frame - _lastSeen[slot] <= 2)) continue;
-                if (!_fonts.Request(key, slot)) return -1;
-                if (used) _map.Remove(_keys[slot]);
-                _map.Add(key, slot);
-                _keys[slot] = key;
-                _lastSeen[slot] = _frame;
-                _ready[slot] = false;
-                return -1;
+                if (!Runs.TryEvict(slot)) continue;
+                if (used)
+                {
+                    _map.Remove(_keys[slot]);
+                    _keys[slot] = default;
+                }
+                return slot;
             }
             Fallback = true;
             return -1;
@@ -147,16 +180,21 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
 
     private bool TryProjectText(Pass[] passes, ProjectedFilter filter, in WallpaperTextFlow flow,
         WallpaperText text, in WallpaperProjectedQuad glyphs, out WallpaperTextBlock block,
-        out WallpaperProjectedQuad projection, bool measureOnly = false)
+        out WallpaperProjectedQuad projection, out WallpaperProjectedQuad original, bool measureOnly = false)
     {
         block = default;
-        projection = default;
+        projection = original = default;
+        if (!measureOnly && filter.TextRotation != null) _scripts?.SetTextInverse(text, Matrix3x2.Identity);
         // A disabled chain can use the exact original atlas path, including
         // subpixel positions. No extra round trip through UNORM storage.
         int i = 1;
         while (i < passes.Length && passes[i].Gate is { } gate && gate.Hidden(_scripts))
             i += gate.Length;
-        if (i == passes.Length) return false;
+        bool rotate = filter.TextRotation != null && (text.FoldedRotation != null
+            ? text.RotationVisibility is not { } visible ||
+                (_scripts?.HasResult(visible) == true ? _scripts[visible] : visible.Initial).Truth
+            : filter.Terminal?.Hidden(_scripts) != true);
+        if (i == passes.Length && !rotate) return false;
         var target = passes[0].Output!.Value.Spec;
         var bounds = filter.InitialText;
         var cell = new Vector2(text.CellWidth, text.CellHeight);
@@ -166,22 +204,50 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         // lesser of the visible pixel density and the atlas density per axis.
         var logical = filter.LogicalTextSize;
         var interior = logical - new Vector2(2);
+        // Keep a transparent logical texel on all sides for clamp addressing. The
+        // inverse transforms cancel exactly at the original text anchor.
+        var region = bounds with
+        {
+            Width = bounds.Width * logical.X / (logical.X - 2),
+            Height = bounds.Height * logical.Y / (logical.Y - 2)
+        };
+        original = new(Expand(glyphs.X), Expand(glyphs.Y), Expand(glyphs.Z), Expand(glyphs.W));
+        var projected = glyphs;
+        Matrix3x2 inverse = Matrix3x2.Identity;
+        if (rotate && filter.TextRotation is { } rotation)
+        {
+            // Vertex positions are in centered Y-up pixels. Conjugate the
+            // rotation into the Y-down text layout before applying the MVP.
+            var units = new Vector2(region.Width, -region.Height) / logical;
+            var pivot = new Vector2(region.X, region.Y) + rotation.Pivot * units;
+            float angle = (float)(_seconds % (5 * 86400)) * rotation.Speed;
+            var transform = Matrix3x2.CreateTranslation(-pivot) * Matrix3x2.CreateScale(Vector2.One / units)
+                * Matrix3x2.CreateRotation(angle) * Matrix3x2.CreateScale(units) * Matrix3x2.CreateTranslation(pivot);
+            projected = new(Transform(glyphs.X), Transform(glyphs.Y), Transform(glyphs.Z), Transform(glyphs.W));
+            transform.Translation *= (float)flow.Scale;
+            if (!projected.Valid || !Matrix3x2.Invert(transform, out inverse)) return false;
+
+            Vector4 Transform(Vector4 row) => new(
+                row.X * transform.M11 + row.Y * transform.M12,
+                row.X * transform.M21 + row.Y * transform.M22,
+                row.Z + row.X * transform.M31 + row.Y * transform.M32, row.W);
+        }
         if (text.RasterSize != null)
             interior *= new Vector2(target.Width, target.Height) / logical;
         var atlas = bounds.AtlasSize(cell);
         if (interior.X < atlas.X || interior.Y < atlas.Y)
         {
             Vector2 scale = new(.5f * _size.Width, .5f * _size.Height);
-            var dx = new Vector2(glyphs.X.X, glyphs.Y.X);
-            var dy = new Vector2(glyphs.X.Y, glyphs.Y.Y);
-            if (glyphs.W != Vector4.UnitZ)
+            var dx = new Vector2(projected.X.X, projected.Y.X);
+            var dy = new Vector2(projected.X.Y, projected.Y.Y);
+            if (projected.W != Vector4.UnitZ)
             {
                 // d(X/W) = (dX - ndcX * dW) / W. On visible pixels |ndc| <= 1.
                 // Use the closest corner, clipped to the near plane.
-                var w = glyphs.W;
+                var w = projected.W;
                 float closest = w.Z + w.X * bounds.X + w.Y * bounds.Y -
                     .5f * (MathF.Abs(w.X) * bounds.Width + MathF.Abs(w.Y) * bounds.Height);
-                float distance = MathF.Max(glyphs.Z.W, closest);
+                float distance = MathF.Max(projected.Z.W, closest);
                 if (!(distance > 0))
                 {
                     if (!measureOnly) TextEffectBudgetSkips++;
@@ -197,17 +263,11 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 return false;
             }
         }
-        // Keep a transparent logical texel on all sides for clamp addressing. The
-        // inverse transforms cancel exactly at the original text anchor.
-        var region = bounds with
-        {
-            Width = bounds.Width * logical.X / (logical.X - 2),
-            Height = bounds.Height * logical.Y / (logical.Y - 2)
-        };
-        projection = new(Expand(glyphs.X), Expand(glyphs.Y), Expand(glyphs.Z), Expand(glyphs.W));
+        projection = rotate ? new(Expand(projected.X), Expand(projected.Y), Expand(projected.Z), Expand(projected.W)) : original;
         if (measureOnly) return true;
         long samples = (long)projection.PixelBound(_size.Width, _size.Height) * filter.Samples;
-        if (samples > TerminalSampleLimit - TerminalFilters.ProjectedPixels - AdditionalSkinSamples -
+        if (TerminalFilters.ChargeTextLocally ||
+            samples > TerminalSampleLimit - TerminalFilters.ProjectedPixels - AdditionalSkinSamples -
             _lightingSamples - TextFilterSamples)
         {
             // Keep all existing terminal reservations intact. Charge every
@@ -222,6 +282,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             TextLocalSamples += samples;
         }
         else TextFilterSamples += samples;
+        if (filter.TextRotation != null) _scripts?.SetTextInverse(text, inverse);
         block = region;
         return true;
 
@@ -256,7 +317,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 char ch = element.Start < 0 ? '.' : text[element.Start];
                 if (ch is ' ' or '\t' or '\u3000') continue;
                 var cluster = element.Start < 0 ? ".".AsSpan() : text.Slice(element.Start, element.Length);
-                var face = flow.Font?.Lookup(cluster) ?? default;
+                var face = flow.Lookup(cluster, element.Tile);
                 bool packed = face.Advance > 0;
                 if ((!packed || face.Substitute) && flow.Font != null)
                 {
@@ -284,7 +345,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 }
                 _remainingGlyphs--;
                 _remainingTextArea -= cost;
-                int slot = wide && _glyphCache != null ? _glyphCache.Resolve(cluster) : -1;
+                int slot = wide && _glyphCache != null && element.Tile != WallpaperGlyphs.LiveRuns.PendingTile
+                    ? _glyphCache.Resolve(cluster) : -1;
                 if (wide && slot < 0) span = cell.X;
                 constants[0] = Cell(x, span, height, dx, centerY);
                 constants[1] = Cell(y, span, height, dx, centerY);

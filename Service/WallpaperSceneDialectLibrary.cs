@@ -13,7 +13,10 @@ internal sealed partial class WallpaperDialectReader
         int sine = Emit(new(Op.Sin, angle)), cosine = Emit(new(Op.Cos, angle));
         int horizontal = Emit(new(Op.Subtract, Emit(new(Op.Multiply, x, cosine)), Emit(new(Op.Multiply, y, sine))));
         int vertical = Emit(new(Op.Add, Emit(new(Op.Multiply, x, sine)), Emit(new(Op.Multiply, y, cosine))));
-        return Vector(2, [horizontal, vertical]);
+        int result = Vector(2, [horizontal, vertical]);
+        if (!_vertex && FixedImage.X > 0)
+            (_rotations ??= [])[result] = new(Op.Rotate2, vector, angle);
+        return result;
     }
 
     // Only the verified composite header contributes these uniforms. Use

@@ -35,7 +35,7 @@ internal sealed partial record WallpaperScene
 
         private (WallpaperMesh[], WallpaperLight[]) ReadSpatialObjects(WallpaperObjectIr[] nodes)
         {
-            if (!_hasMeshes && !Array.Exists(nodes, static node => node.Model?.Lighting == true)) return ([], []);
+            bool surfaces = _hasMeshes || Array.Exists(nodes, static node => node.Model?.Lighting == true);
             List<WallpaperMesh> meshes = [];
             List<WallpaperLight> lights = [];
             Dictionary<string, WallpaperMeshData?> geometries = new(StringComparer.OrdinalIgnoreCase);
@@ -45,6 +45,7 @@ internal sealed partial record WallpaperScene
             {
                 string light = Text(node.Instance, "light");
                 if (node.Mesh == null && light == "") continue;
+                if (!surfaces && !VolumeRequested(node.Instance)) continue;
                 cancellation.ThrowIfCancellationRequested();
                 try
                 {
@@ -201,6 +202,58 @@ internal sealed partial record WallpaperScene
                 m.M14 == 0 && m.M24 == 0 && m.M34 == 0 && MathF.Abs(m.M44 - 1) < 1e-4f;
         }
 
+        private bool VolumeRequested(JsonElement item)
+        {
+            var flag = Field(item, "castvolumetrics");
+            return _spatialWrites.Contains("castvolumetrics") || !Empty(flag) &&
+                (Value(flag).ValueKind != JsonValueKind.False || DynamicVolumeFlag(flag));
+        }
+
+        private static bool DynamicVolumeFlag(JsonElement value) =>
+            !Empty(Field(value, "animation")) || !Empty(Field(value, "script"));
+
+        private WallpaperVolume? ReadVolume(WallpaperObjectIr node, string name, float outer)
+        {
+            var item = node.Instance;
+            if (!VolumeRequested(item)) return null;
+            var flag = Field(item, "castvolumetrics");
+            string? reason = null;
+            if (_cameraTrack == null) reason = "Volume lighting requires a 3D camera.";
+            else if (name is not ("lpoint" or "lspot" or "ldirectional"))
+                reason = "Volume lighting requires an lpoint, lspot or ldirectional light.";
+            else if (!Empty(flag) && Value(flag).ValueKind is not (JsonValueKind.True or JsonValueKind.False) && !DynamicVolumeFlag(flag))
+                reason = "Unresolved volume lighting switch.";
+            else if (MayEnable("castshadow") || MayEnable("usecookie"))
+                reason = "Shadowed or cookie-projected volume lighting unavailable.";
+            else if (name == "lspot" && outer is <= 0 or >= 90)
+                reason = "Volume spot requires an outer half-angle between 0 and 90 degrees.";
+            else if (assets.Contains("shaders/common_volumetrics.h") || assets.Contains("shaders/common_depth.h") ||
+                assets.Contains("shaders/volumetricscombine.frag") || assets.Contains("materials/util/volumetrics_combine.json") ||
+                assets.Contains("shaders/volumetricsback.frag") || assets.Contains("materials/util/volumetrics_back.json") ||
+                (name == "ldirectional"
+                    ? assets.Contains("shaders/volumetricsdirectional.frag") || assets.Contains("materials/util/volumetrics_directional.json")
+                    : assets.Contains("shaders/volumetricsfront.frag") || assets.Contains("materials/util/volumetrics_front.json")))
+                reason = "Custom volume lighting programs unavailable.";
+            if (reason != null)
+            {
+                Report(node, WallpaperSceneLimitations.Material, reason);
+                return null;
+            }
+            if (_sceneFogDeclared)
+                Report(node, WallpaperSceneLimitations.Material, "Scene fog modulation of volume lighting unavailable.");
+            return new(Enabled(item, "castvolumetrics"), Param("density", 2, 10000),
+                Param("volumetricsscattering", .5, 10000), Param("volumetricsexponent", 1, 128),
+                Param("distance", 100, 1e7));
+
+            bool MayEnable(string key)
+            {
+                var value = Field(item, key);
+                return !Empty(value) && (Value(value).ValueKind != JsonValueKind.False || DynamicVolumeFlag(value));
+            }
+            float Param(string key, double fallback, double max) =>
+                (float)Math.Clamp(Number(Field(item, key), fallback), 0, max);
+        }
+
         private WallpaperLight ReadLight(WallpaperObjectIr node, Matrix4x4 world, string name)
         {
             var kind = name switch
@@ -215,8 +268,6 @@ internal sealed partial record WallpaperScene
             bool castShadow = Enabled(item, "castshadow");
             if (castShadow && name is "point" or "ltube")
                 Report(node, WallpaperSceneLimitations.Material, "Legacy point and tube lights have no shadow projection.");
-            if (Number(Field(item, "density")) > 0)
-                Report(node, WallpaperSceneLimitations.Material, "Volume lighting unavailable.");
             float Param(string key, double fallback, double max) =>
                 (float)Math.Clamp(Number(Field(item, key), fallback), 0, max);
             float outer = Param("outercone", WallpaperLight.DefaultOuterCone, 179.9);
@@ -231,6 +282,7 @@ internal sealed partial record WallpaperScene
                 MathF.Cos(inner * MathF.PI / 180), MathF.Cos(outer * MathF.PI / 180), Param("exponent", 1, 128))
             {
                 Order = node.Index,
+                Volume = ReadVolume(node, name, outer),
                 CastShadow = castShadow,
                 SourceSize = name == "lpoint" ? Param("lightsourcesize", 0, 1e7) : 0,
                 Cascades = kind == WallpaperLightKind.Directional

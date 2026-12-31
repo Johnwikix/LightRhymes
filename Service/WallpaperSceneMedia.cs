@@ -121,6 +121,15 @@ internal sealed partial record WallpaperScene
         private WallpaperPixels?[]? MediaInputs(WallpaperRenderStep step, int mask, string?[] textures)
         {
             var bindings = UserTextures(step);
+            if (bindings.ValueKind == JsonValueKind.Array && bindings.GetArrayLength() == 2 &&
+                bindings[1].ValueKind == JsonValueKind.String && UserTexture(step) is { Type: "user" } user &&
+                ImportedTexture(user.Name) is { } selected)
+            {
+                if ((mask & 2) != 0) throw new NotSupportedException();
+                var inputs = new WallpaperPixels?[textures.Length];
+                inputs[1] = selected;
+                return inputs;
+            }
             if (!HasSystemTexture(bindings)) return null;
             var result = new WallpaperPixels?[textures.Length];
             for (int i = 0; i < bindings.GetArrayLength(); i++)
@@ -184,7 +193,8 @@ internal sealed partial record WallpaperScene
             var textures = Field(instance, "textures");
             var combos = Field(instance, "combos");
             if (bindings.ValueKind != JsonValueKind.Array || bindings.GetArrayLength() != 1 ||
-                Text(bindings[0], "type") != "system" || textures.ValueKind != JsonValueKind.Array ||
+                bindings[0].ValueKind != JsonValueKind.String && Text(bindings[0], "type") != "system" ||
+                textures.ValueKind != JsonValueKind.Array ||
                 textures.GetArrayLength() != 1 || textures[0].ValueKind != JsonValueKind.String ||
                 !textures[0].ValueEquals("util/white") || Number(Field(combos, "version")) != 2) return null;
             foreach (var field in instance.EnumerateObject())

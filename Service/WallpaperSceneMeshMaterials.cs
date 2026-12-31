@@ -370,6 +370,7 @@ internal sealed partial record WallpaperScene
                     key => MeshConstant(pass, key), Field(pass, "combos"), default, switches)
                 {
                     MeshNormalFormat = material.Textures[1]?.TextureFormat ?? 0,
+                    ProjectProperties = properties,
                     IsScriptTarget = key => WritesMaterial(key, MeshLabel(key))
                 };
                 var (vertex, pixel) = reader.ParseMesh(v, f, material.VertexLayout);

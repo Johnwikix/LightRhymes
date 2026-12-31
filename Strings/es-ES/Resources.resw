@@ -1015,6 +1015,10 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoGpuStatus" xml:space="preserve"><value>El vídeo usa su propia frecuencia de fotogramas y omite la reconstrucción de escenas.</value></data>
   <data name="VideoProperties.Header" xml:space="preserve"><value>Propiedades de la escena</value></data>
   <data name="VideoProperties.Description" xml:space="preserve"><value>Los cambios se guardan para esta ventana y este proyecto. Algunos ajustes recargan la escena.</value></data>
+  <data name="SceneTextureChoose.Content" xml:space="preserve"><value>Elegir imagen</value></data>
+  <data name="SceneTextureClear.Content" xml:space="preserve"><value>Usar original</value></data>
+  <data name="SceneTextureMissing.Text" xml:space="preserve"><value>La imagen guardada no está disponible. Elige otra o usa la original.</value></data>
+  <data name="SceneTextureError" xml:space="preserve"><value>Elige una imagen PNG o JPEG local de hasta 16 MiB y 16.777.216 píxeles.</value></data>
   <data name="VideoResetProperties.Content" xml:space="preserve"><value>Restablecer</value></data>
   <data name="VideoResetPropertiesTitle" xml:space="preserve"><value>¿Restablecer las propiedades de esta escena en esta ventana?</value></data>
   <data name="VideoResetStorageTitle" xml:space="preserve"><value>¿Restaurar los valores predeterminados de esta ventana y borrar los datos de scripts de esta escena para esta ventana y los compartidos entre todas las ventanas?</value></data>

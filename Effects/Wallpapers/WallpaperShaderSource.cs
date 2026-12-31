@@ -793,6 +793,13 @@ internal static class WallpaperShaderSource
         // sample in that large program can return a coordinate or zero.
         float4 DirectLayerPS(Vertex input) : SV_Target
         {
+            // The direct pass uses ONE, INV_SRC_ALPHA. With premultiplied
+            // radiance and zero output alpha this adds RGB and retains dst A.
+            [branch] if (((uint)tint.w & 8u) != 0)
+            {
+                float4 source = Primary(input.uv + motion.xy);
+                return float4(FinishLayer(input, source).rgb, 0);
+            }
             float4 texel;
             [branch] if (tint.w == 1)
                 texel = image.Load(int3(int2(input.position.xy) + int2(motion.xy), 0));

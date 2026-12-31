@@ -32,10 +32,10 @@ internal readonly record struct WallpaperTextBlock(float Width, float Height, fl
         for (int i = 0; i < lines[rows - 1].End; i++)
         {
             var glyph = elements[i];
-            if (flow.Font != null)
+            if (flow.Font != null || glyph.Tile <= WallpaperGlyphs.LiveRuns.FirstTile)
             {
                 var cluster = glyph.Start < 0 ? ".".AsSpan() : text.Slice(glyph.Start, glyph.Length);
-                var tile = flow.Font.Lookup(cluster);
+                var tile = flow.Lookup(cluster, glyph.Tile);
                 if (tile.Advance > 0)
                 {
                     width = Math.Max(width, columns + tile.Size.X + 2 * MathF.Abs(tile.Offset.X) - glyph.Advance);
@@ -254,6 +254,31 @@ internal sealed partial record WallpaperScene
                 WallpaperPass[] passes = [.. original.Passes, pass];
                 layers[index] = original with { Passes = passes, SourceWidth = width, SourceHeight = height };
                 bool fits = FitsWithCandidate(layers, null);
+                // A pure texture read on the final planar quad contributes
+                // geometry only. Fold it into a single direct alpha-preserving
+                // color pass on the padded text surface. Inside the covered
+                // quad frac(uv) == uv. Avoid folding masks, offsets, and
+                // screen-dependent effects or sharing their visibility.
+                if (!fits && original.Text is { FoldedRotation: null } text &&
+                    original.Passes is [.., WallpaperDialect { TerminalMask: false, TextureMask: 1,
+                        Samples: 1, Visibility: null } previous] && PreservesInputAlpha(previous) &&
+                    !Array.Exists(previous.Instructions, static op => op.Op is WallpaperOpcode.ProjectLayer
+                        or WallpaperOpcode.ProjectedXY or WallpaperOpcode.Ddx or WallpaperOpcode.Ddy) &&
+                    pass is WallpaperDialect { Rotation: { } rotation, TextureMask: 1, Samples: 1,
+                        TerminalMask: false, HasDynamicInputs: false, NativeFallback: null,
+                        Instructions: [{ Op: WallpaperOpcode.UV }, { Op: WallpaperOpcode.Sample, A: 0, Index: 0 }]
+                            or [{ Op: WallpaperOpcode.UV }, { Op: WallpaperOpcode.Frac, A: 0 },
+                                { Op: WallpaperOpcode.Sample, A: 1, Index: 0 }] })
+                {
+                    layers[index] = original with
+                    {
+                        Text = text with { FoldedRotation = rotation, RotationVisibility = visibility }
+                    };
+                    // Restore replay counters and resource lifetimes after
+                    // the rejected extra target, before the next candidate.
+                    retained = FitsWithCandidate(layers, null);
+                    return retained;
+                }
                 if (!fits && _programBudgetHit && WallpaperAxisFilter.Match(pass) is { } convolution)
                 {
                     pass = convolution;

@@ -155,6 +155,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             float size = source.SourceSize;
             float radius = source.Radius, intensity = source.Intensity, exponent = source.Exponent;
             float inner = source.InnerCone, outer = source.OuterCone;
+            var volume = source.Volume.GetValueOrDefault();
             foreach (var input in source.Inputs)
             {
                 var value = input.Read(scripts, seconds);
@@ -166,6 +167,11 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     case SpatialField.Exponent: exponent = Math.Clamp(value.X, 0, 128); break;
                     case SpatialField.InnerCone: inner = Cosine(value.X); break;
                     case SpatialField.OuterCone: outer = Cosine(value.X); break;
+                    case SpatialField.CastVolume: volume = volume with { Enabled = value.X != 0 }; break;
+                    case SpatialField.VolumeDensity: volume = volume with { Density = Math.Clamp(value.X, 0, 10000) }; break;
+                    case SpatialField.VolumeScattering: volume = volume with { Scattering = Math.Clamp(value.X, 0, 10000) }; break;
+                    case SpatialField.VolumeExponent: volume = volume with { Exponent = Math.Clamp(value.X, 0, 128) }; break;
+                    case SpatialField.VolumeDistance: volume = volume with { Distance = Math.Clamp(value.X, 0, 1e7f) }; break;
                     case SpatialField.LightSourceSize: size = Math.Clamp(value.X, 0, 1e7f); break;
                     case SpatialField.Cascade0: cascades.X = Math.Clamp(value.X, 0, 1e7f); break;
                     case SpatialField.Cascade1: cascades.Y = Math.Clamp(value.X, 0, 1e7f); break;
@@ -176,6 +182,17 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 }
             }
             if (source.Kind == WallpaperLightKind.Tube) direction = Vector3.Transform(tubeEnd, world);
+            if (source.Volume != null)
+            {
+                bool active = visible && volume.Enabled && volume.Density > 0 && volume.Scattering > 0 &&
+                    intensity > 0 && color != Vector3.Zero &&
+                    (source.Kind != WallpaperLightKind.Spot || outer is > 0 and < 1) &&
+                    (source.Kind != WallpaperLightKind.Directional || volume.Distance > 0);
+                uint mask = 1u << index;
+                VolumeMask = active ? VolumeMask | mask : VolumeMask & ~mask;
+                ((Vector4*)_mapped)[73 + index] = active
+                    ? new(volume.Density, volume.Scattering, volume.Exponent, volume.Distance) : default;
+            }
             _shadows?.UpdateLight(index, position, direction, world, outer, radius, size, cascades,
                 visible && intensity > 0 && color != Vector3.Zero &&
                 (source.ShadowInput == null || source.ShadowInput.Read(scripts, seconds).X != 0));

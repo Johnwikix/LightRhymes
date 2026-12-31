@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -8,7 +9,6 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Vanara.PInvoke;
-using Windows.Storage;
 using WinExSpectrumTest.Service;
 using WinExSpectrumTest.ViewModel;
 
@@ -16,6 +16,25 @@ namespace WinExSpectrumTest.View;
 
 public sealed partial class WindowSettingsPage
 {
+    private async void ChooseSceneTexture(object sender, RoutedEventArgs args) => await RunActionAsync(sender, async () =>
+    {
+        if (ViewModel is not { } vm || sender is not Button { DataContext: WallpaperPropertyEditor row } ||
+            await PickFileAsync(".png", ".jpg", ".jpeg") is not { } path ||
+            ViewModel != vm || !_owner.CanEditWindow(Target)) return;
+        try { await vm.SetSceneTextureAsync(row, path); }
+        catch (Exception error)
+        {
+            AppLog.Caught(error);
+            if (ViewModel == vm) await AskAsync("ActionFailed", _resources.GetString("SceneTextureError"));
+        }
+    });
+
+    private async void ClearSceneTexture(object sender, RoutedEventArgs args) => await RunActionAsync(sender, async () =>
+    {
+        if (ViewModel is { } vm && sender is Button { DataContext: WallpaperPropertyEditor row } &&
+            _owner.CanEditWindow(Target)) await vm.SetSceneTextureAsync(row, null);
+    });
+
     private void OnSceneNumberLostFocus(object sender, RoutedEventArgs args)
     {
         if (sender is TextBox { DataContext: WallpaperPropertyEditor row } input && row.Definition.Type == "slider")
@@ -83,37 +102,67 @@ public sealed partial class WindowSettingsPage
         }
     }
 
-    // GridView recycles containers. Never assign the previous item's bitmap after a filter or scroll.
     private static readonly SemaphoreSlim ThumbnailReaders = new(4);
+    private readonly Dictionary<Image, long> _thumbnailRequests = new(ReferenceEqualityComparer.Instance);
+    private long _nextThumbnail;
 
-    private void OnThumbnailLoaded(object sender, RoutedEventArgs args) => _ = LoadThumbnailAsync((Image)sender);
+    private void OnThumbnailLoaded(object sender, RoutedEventArgs args) => QueueThumbnail((Image)sender);
 
     private void OnThumbnailChanged(FrameworkElement sender, DataContextChangedEventArgs args)
     {
-        if (sender.IsLoaded) _ = LoadThumbnailAsync((Image)sender);
+        if (sender.IsLoaded) QueueThumbnail((Image)sender);
     }
 
     private void OnThumbnailUnloaded(object sender, RoutedEventArgs args)
     {
-        ((Image)sender).Source = null;
+        var image = (Image)sender;
+        _thumbnailRequests.Remove(image);
+        image.Source = null;
     }
 
-    private static async Task LoadThumbnailAsync(Image image)
+    private void QueueThumbnail(Image image)
     {
-        image.Source = null;
-        if (image.DataContext is not WallpaperItem { Project.PreviewPath: { } path } item) return;
-        await ThumbnailReaders.WaitAsync();
+        // GridView can change DataContext during a protected XAML layout pass.
+        // A free semaphore completes synchronously, so explicitly leave that
+        // stack before setting Source or activating any imaging components.
+        if (App.IsExiting || ViewModel == null) return;
+        long request = ++_nextThumbnail;
+        _thumbnailRequests[image] = request;
+        if (!DispatcherQueue.TryEnqueue(() => _ = LoadThumbnailAsync(image, request)))
+            _thumbnailRequests.Remove(image);
+    }
+
+    private async Task LoadThumbnailAsync(Image image, long request)
+    {
+        bool Current() => !App.IsExiting && ViewModel != null &&
+            _thumbnailRequests.TryGetValue(image, out long live) && live == request && image.IsLoaded;
+
+        bool acquired = false;
         try
         {
-            if (!image.IsLoaded || image.DataContext != item) return;
-            var file = await StorageFile.GetFileFromPathAsync(path);
-            using var stream = await file.OpenReadAsync();
-            if (!image.IsLoaded || image.DataContext != item) return;
+            if (!Current()) return;
+            image.Source = null;
+            if (image.DataContext is not WallpaperItem { Project.PreviewPath: { } path } item) return;
+            await ThumbnailReaders.WaitAsync();
+            acquired = true;
+            if (!Current() || image.DataContext != item) return;
+
+            // StorageFile activation can synchronously pump COM messages.
+            // Open on the pool and stream the compressed file to the decoder.
+            using var file = await Task.Run(() => new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.Read | FileShare.Delete, 4096, FileOptions.Asynchronous | FileOptions.RandomAccess));
+            if (!Current() || image.DataContext != item) return;
+            using var stream = file.AsRandomAccessStream();
             var bitmap = new BitmapImage { DecodePixelWidth = 256, AutoPlay = false };
             await bitmap.SetSourceAsync(stream);
-            if (image.IsLoaded && image.DataContext == item) image.Source = bitmap;
+            if (Current() && image.DataContext == item) image.Source = bitmap;
         }
         catch (Exception error) { AppLog.Caught(error, "Loading wallpaper thumbnail"); }
-        finally { ThumbnailReaders.Release(); }
+        finally
+        {
+            if (acquired) ThumbnailReaders.Release();
+            if (_thumbnailRequests.TryGetValue(image, out long live) && live == request)
+                _thumbnailRequests.Remove(image);
+        }
     }
 }

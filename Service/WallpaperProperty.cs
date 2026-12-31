@@ -41,6 +41,7 @@ internal sealed record WallpaperProperty(string Name, string Label, string Type,
                 return true;
             case "combo" when Array.IndexOf(Choices, text) >= 0:
             case "textinput" when SafeText(text):
+            case "scenetexture" when text.Length == 0 || WallpaperSceneTexture.IsSelection(text):
                 result = new(Name, default, text);
                 return true;
             default:
@@ -124,12 +125,15 @@ internal sealed record WallpaperProperty(string Name, string Label, string Type,
                 or "hasOwnProperty" or { Length: 0 or > 128 } || !SafeText(pair.Name)) continue;
             var node = pair.Value;
             string type = Text(node, "type");
-            if (type is not ("slider" or "color" or "bool" or "combo" or "textinput")) continue;
+            if (type is not ("slider" or "color" or "bool" or "combo" or "textinput" or "scenetexture")) continue;
             var value = Field(node, "value");
             string? initial = (type, value.ValueKind) switch
             {
                 ("bool", JsonValueKind.True or JsonValueKind.False) or ("slider", JsonValueKind.Number) => value.GetRawText(),
                 ("color" or "combo" or "textinput", JsonValueKind.String) => value.GetString(),
+                // Only a picker result may identify an import. A non-empty
+                // authored value is diagnosed by the loader and never opened.
+                ("scenetexture", JsonValueKind.String) => "",
                 _ => null
             };
             if (initial == null) continue;

@@ -97,6 +97,11 @@ internal sealed partial record WallpaperScene
                 source.Contains("visible", StringComparison.Ordinal);
             if (!Empty(owner))
             {
+                if (WritesLayerArrayScale(source))
+                {
+                    _trackTargets.Add((owner, WallpaperField.Scale));
+                    _writes.Add((owner, WallpaperField.Scale));
+                }
                 foreach (var field in TargetFields)
                 {
                     string key = FieldName(field);
@@ -257,6 +262,77 @@ internal sealed partial record WallpaperScene
         }
 
         private static bool IsIdentifier(char c) => char.IsAsciiLetterOrDigit(c) || c is '$' or '_';
+
+        // A zero-sized first sprite may be updated alongside its clones. The
+        // callbacks can be declared in either order. Only connect a local
+        // indexed read to a push on the same array, never a scene-wide write.
+        private static bool WritesLayerArrayScale(ReadOnlySpan<char> source)
+        {
+            const string push = ".push(thisLayer)";
+            if (!source.Contains(push, StringComparison.Ordinal)) return false;
+            // Hints.Code removed comments and ordinary strings. Mask the
+            // remaining quoted names and asset paths before matching aliases.
+            if (source.Contains('\''))
+            {
+                var code = source.ToArray();
+                bool quoted = false;
+                foreach (ref char c in code.AsSpan())
+                {
+                    if (c == '\'') quoted = !quoted;
+                    else if (quoted) c = ' ';
+                }
+                if (quoted) return false;
+                source = code;
+            }
+            var rest = source;
+            int scans = 16;
+            while (scans-- > 0 && rest.IndexOf(push, StringComparison.Ordinal) is int pos && pos >= 0)
+            {
+                int start = pos;
+                while (start > 0 && IsIdentifier(rest[start - 1])) start--;
+                var array = rest[start..pos];
+                bool member = start > 0 && rest[start - 1] == '.';
+                rest = rest[(pos + push.Length)..];
+                if (member || array.Length is 0 or > 64) continue;
+                var reads = source;
+                while (reads.IndexOf('=') is int equals && equals >= 0)
+                {
+                    var left = reads[..equals];
+                    reads = reads[(equals + 1)..];
+                    if (!reads.StartsWith(array) || reads.Length <= array.Length || reads[array.Length] != '[') continue;
+                    int end = array.Length + 1;
+                    while (end < reads.Length && IsIdentifier(reads[end])) end++;
+                    var index = reads[(array.Length + 1)..end];
+                    if (index.IsEmpty || char.IsAsciiDigit(index[0]) && index is not "0" ||
+                        !reads[end..].StartsWith("];")) continue;
+                    int name = left.Length;
+                    while (name > 0 && IsIdentifier(left[name - 1])) name--;
+                    var alias = left[name..];
+                    var prefix = left[..name];
+                    if (alias.Length is 0 or > 64 || !(prefix.EndsWith("let ") || prefix.EndsWith("var ") ||
+                        prefix.EndsWith("const "))) continue;
+                    if (--scans < 0) return false;
+                    if (WritesAliasScale(reads[(end + 2)..], alias)) return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool WritesAliasScale(ReadOnlySpan<char> body, ReadOnlySpan<char> alias)
+        {
+            int depth = 0;
+            for (int i = 0; i < body.Length; i++)
+            {
+                if (body[i] == '{') depth++;
+                if (body[i] == '}' && --depth < 0) break;
+                if (depth != 0 || i > 0 && (IsIdentifier(body[i - 1]) || body[i - 1] == '.') ||
+                    !body[i..].StartsWith(alias)) continue;
+                var tail = body[(i + alias.Length)..];
+                if (tail.StartsWith("=") && !tail.StartsWith("==")) break;
+                if (Assignment(tail, "scale")) return true;
+            }
+            return false;
+        }
 
         private static bool Writes(ReadOnlySpan<char> source, ReadOnlySpan<char> target, string key)
         {

@@ -97,7 +97,7 @@ internal sealed class WallpaperImageProgram(WallpaperDialect shader)
         }
     }
 
-    internal static List<Slot>? Pack(List<WallpaperImageProgram> entries, int limit, bool expanded = false)
+    internal static List<Slot>? Pack(List<WallpaperImageProgram> entries, int limit)
     {
         if (entries.Count > limit * Limits.MaxImageCases) return null;
         var ordered = entries.ToArray();
@@ -108,7 +108,7 @@ internal sealed class WallpaperImageProgram(WallpaperDialect shader)
         if (Place() is { } slots) return slots;
         Array.Reverse(ordered);
         var reversed = Place();
-        if (reversed != null || !expanded) return reversed;
+        if (reversed != null) return reversed;
 
         // The last replay may mix long inexpensive programs with short,
         // high-tap kernels. Try one more ordering, never a combinatorial
@@ -153,6 +153,22 @@ internal sealed partial record WallpaperScene
         private List<WallpaperObjectIr>? _programRetries;
         private bool _retryingPrograms;
 
+        // A stack of ordinary image filters can also exhaust the physical
+        // slots without a single composition. Keep small scenes on the
+        // direct path and leave the separate lighting programs untouched.
+        private static bool NeedsImagePackets(WallpaperObjectIr[] objects)
+        {
+            int draws = 0;
+            foreach (var node in objects)
+            {
+                if (node.Model is { Lighting: true }) return false;
+                if (node.Model is not { Source: WallpaperLayerSource.Image }) continue;
+                foreach (var effect in node.Effects)
+                    draws += effect.Graph?.Steps.Length ?? 0;
+            }
+            return draws > Limits.MaxPrograms;
+        }
+
         private bool RegisterImageProgram(WallpaperDialect program)
         {
             if (_candidateTargets.Register(program, ProgramLimit)) return true;
@@ -172,7 +188,7 @@ internal sealed partial record WallpaperScene
             foreach (var op in operators)
                 if (op is WallpaperDialect shader && !trial.Exists(item => item.Matches(shader)))
                     trial.Add(new(shader));
-            return WallpaperImageProgram.Pack(trial, ProgramLimit - _litPrograms.Count, _retryingExpanded) != null;
+            return WallpaperImageProgram.Pack(trial, ProgramLimit - _litPrograms.Count) != null;
         }
 
         private bool CompleteImagePrograms(bool expanded)
@@ -188,7 +204,7 @@ internal sealed partial record WallpaperScene
                         new WallpaperImageProgram.Slot(item).Compile(cancellation);
                     return false;
                 }
-                var slots = WallpaperImageProgram.Pack(_imagePrograms, available, expanded) ?? throw new InvalidDataException();
+                var slots = WallpaperImageProgram.Pack(_imagePrograms, available) ?? throw new InvalidDataException();
                 foreach (var slot in slots) slot.Compile(cancellation);
                 return true;
             }

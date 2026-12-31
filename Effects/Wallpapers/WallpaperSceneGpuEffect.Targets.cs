@@ -85,7 +85,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 descriptions[i] = description;
                 var allocation = device.GetResourceAllocationInfo(description);
                 if (allocation.Alignment != alignment || allocation.SizeInBytes == 0 ||
-                    allocation.SizeInBytes > WallpaperTargetPool.ByteLimit ||
+                    allocation.SizeInBytes > (ulong)(expanded ? WallpaperSceneCapacity.TargetBytes : WallpaperTargetPool.ByteLimit) ||
                     allocation.SizeInBytes % alignment != 0) return false;
                 int area = spec.Width * spec.Height;
                 group.Format = spec.Format;

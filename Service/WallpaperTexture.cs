@@ -157,7 +157,8 @@ internal static partial class WallpaperTexture
     }
 
     internal static WallpaperPixels Decode(ReadOnlySpan<byte> data, int maxPixels, CancellationToken cancellation,
-        bool straightAlpha = false, bool blockCompressed = false, int mip = 0, bool retainOpaque = false)
+        bool straightAlpha = false, bool blockCompressed = false, int mip = 0, bool retainOpaque = false,
+        bool clampSingleLevel = false)
     {
         cancellation.ThrowIfCancellationRequested();
         if (mip != 0 && (mip is < 1 or > 14 || !data.StartsWith("TEXV"u8)))
@@ -210,7 +211,8 @@ internal static partial class WallpaperTexture
         {
             if (pages != 1 || codec != Raw)
                 throw new NotSupportedException("Explicit mip requires a single raw TEX page.");
-            return DecodeMip(data, format, width, height, mip, straightAlpha, straightAlpha && blockCompressed, cancellation);
+            return DecodeMip(data, format, width, height, mip, straightAlpha, straightAlpha && blockCompressed,
+                clampSingleLevel, cancellation);
         }
         if ((flags & SpriteSheet) != 0 && codec == Raw)
             return DecodeAtlas(data, pages, format, maxPixels, cancellation, straightAlpha,
@@ -341,9 +343,13 @@ internal static partial class WallpaperTexture
     // Validate the entire chain before allocating only the requested level.
     // The base size has already passed both the storage and logical pixel caps.
     private static WallpaperPixels DecodeMip(ReadOnlySpan<byte> data, int format, int width, int height,
-        int mip, bool straightAlpha, bool keepBlocks, CancellationToken cancellation)
+        int mip, bool straightAlpha, bool keepBlocks, bool clampSingleLevel, CancellationToken cancellation)
     {
         int count = ReadInt(ref data);
+        // A sampler on an explicitly single-level resource clamps every
+        // positive LOD to zero. Validate that sole level and the end of the
+        // container below. A damaged or incomplete chain must still fail.
+        if (clampSingleLevel && count == 1) mip = 0;
         if (count <= mip || count > 1 + BitOperations.Log2((uint)Math.Max(width, height)))
             throw new InvalidDataException("Invalid or absent TEX mip level.");
         ReadOnlySpan<byte> payload = default;

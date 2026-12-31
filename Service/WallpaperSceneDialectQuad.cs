@@ -9,10 +9,58 @@ internal sealed partial class WallpaperDialectReader
 {
     internal bool EffectQuad { get; init; }
     internal bool TerminalQuad { get; init; }
+    internal bool TerminalTextQuad { get; init; }
+    private string? _mutablePosition;
+    private WallpaperQuadRotation? _rotation;
     internal System.Numerics.Vector2 EffectSize { get; init; }
     private bool[]? _cornerValues;
     private enum PositionSpace { Homogeneous, Clip }
     private Dictionary<string, PositionSpace>? _positions;
+
+    // The quad's position cannot become an ordinary fragment expression.
+    // Accept one closed rigid transform immediately consumed by the MVP.
+    // Keep both the UV and any mask varyings in the original vertex space.
+    private void RotatePosition()
+    {
+        string position = Take();
+        Require(_common && !_written && _rotation == null && _blockDepth == 1 && _calling.Count == 0 &&
+            position == _mutablePosition && !_functions.ContainsKey("rotateVec2"), "position rotation");
+        Eat(".");
+        Eat("xy");
+        Eat("=");
+        Eat("rotateVec2");
+        Eat("(");
+        Eat(position);
+        Eat(".");
+        Eat("xy");
+        Eat("-");
+        string pivot = Peek;
+        Require(_uniforms.ContainsKey(pivot) && !_vars.ContainsKey(pivot), "rotation pivot uniform");
+        var center = FixedVector(2);
+        Eat(",");
+        bool timeFirst = Match("g_Time");
+        if (timeFirst) Eat("*");
+        float speed = FixedVector(1).X;
+        if (!timeFirst)
+        {
+            Eat("*");
+            Eat("g_Time");
+        }
+        Require(_uniforms.TryGetValue("g_Time", out var time) && time.Size == 1 && !_vars.ContainsKey("g_Time") &&
+            Math.Abs(speed) <= 1e4f && Math.Abs(center.X) <= 16384 && Math.Abs(center.Y) <= 16384,
+            "rotation parameters");
+        Eat(")");
+        Eat("+");
+        Eat(pivot);
+        Eat(";");
+        Eat("gl_Position");
+        // Reuse the ordinary homogeneous W and MVP validation, but require
+        // the matrix input to be this exact modified alias.
+        Require(_at + 5 < _tokens.Count && _tokens[_at + 1].Text == "mul" &&
+            _tokens[_at + 3].Text == "vec4" && _tokens[_at + 5].Text == position, "rotation projection");
+        Position();
+        _rotation = new(new(center.X, center.Y), speed);
+    }
 
     private bool HomogeneousInput(int at) => at < _tokens.Count &&
         (_positions?.TryGetValue(_tokens[at].Text, out var space) == true && space == PositionSpace.Homogeneous ||

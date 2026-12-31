@@ -16,7 +16,9 @@ internal sealed partial class WallpaperDialectReader
         internal static Variable Full(int width, int id, bool frozen = false) => new(width, id, (1 << width) - 1, frozen);
     }
     private enum Direction { Input, Output, InOut }
-    private readonly record struct Argument(string Name, int Width, int Count, Direction Direction, bool Constant);
+    private const int MaxProcedureArguments = 20;
+    private readonly record struct Argument(string Name, int Width, int Count, Direction Direction, bool Constant,
+        bool Integer);
     private sealed record Function(int Start, int Result, List<Argument> Parameters);
     private Dictionary<string, Variable> _vars = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<Function>> _functions = new(StringComparer.Ordinal);
@@ -30,6 +32,7 @@ internal sealed partial class WallpaperDialectReader
     private readonly List<(int At, string Name, Variable Value)> _globalConstants = [];
     private readonly Dictionary<string, string> _uniformTypes = new(StringComparer.Ordinal);
     private readonly string?[] _defaultsBySlot = new string?[10];
+    private bool _opacityMask;
     private Func<string, WallpaperPixels>? _texture;
     internal Func<string, int, bool, WallpaperPixels>? SelectMip { get; init; }
     internal WallpaperPixels?[]? MediaInputs { get; init; }
@@ -37,7 +40,9 @@ internal sealed partial class WallpaperDialectReader
     private bool _position, _matrix, _written;
     internal bool ImageQuad { get; init; }
     internal bool AllowCompactBlend { get; init; }
+    internal bool FoldZeroSamples { get; init; }
     internal bool AllowSamplerRequirements { get; init; }
+    internal bool ReducedIntermediate { get; init; }
     private bool _positionUsesMatrix;
     private int _blockDepth;
     private string Peek => _tokens[_at].Text;
@@ -61,6 +66,7 @@ internal sealed partial class WallpaperDialectReader
         Prune();
         if (_bandMap != null) BindBands();
         Require(_code.Count <= WallpaperDialectHlsl.MaxInstructions, "live operator budget");
+        ResolveMaskDimensions();
         // Retain graph binding indices, including explicit history. Never
         // alias a static mask over a live graph or layer input.
         int used = _samplers | _resolutions;
@@ -101,9 +107,53 @@ internal sealed partial class WallpaperDialectReader
         if (_stencil) OrderStencil(instructions);
         else if (_audioBindings.Count != 0 && !_hasRecurrence) OrderLiterals(instructions);
         int samples = 0;
-        try { samples = WallpaperDialectHlsl.SampleCost(instructions); }
+        try { samples = WallpaperDialectHlsl.SampleCost(instructions, reducedGather: ReducedIntermediate && mask == 1); }
         catch (InvalidDataException) { Require(false, "texture instructions or recurrence budget"); }
-        return new(instructions, [.. _constants], maps, samples, mask) { Audio = [.. _audioBindings], Bands = _bandMap };
+        return new(instructions, [.. _constants], maps, samples, mask)
+        {
+            Audio = [.. _audioBindings], Bands = _bandMap, Rotation = _rotation
+        };
+    }
+
+    // Older blur variants read the dimensions of an absent third texture
+    // while sampling their opacity mask from the second. Follow every live
+    // use of that resolution. Only repair the conventional mask coordinate
+    // (uv * logical / stored), never a missing sample or a general size read.
+    private void ResolveMaskDimensions()
+    {
+        if (!_blur || !_opacityMask || _samplers != 3 || _inputMask != 1 || _resolutions != 4 ||
+            _textures[1] == null || _layerBound || _textures[2] != null || _defaultsBySlot[2] != null ||
+            MediaInputs?[1] != null || MediaInputs?[2] != null || _slots.ContainsKey("g_Texture2")) return;
+
+        Span<bool> usesSize = stackalloc bool[_code.Count];
+        int size = -1;
+        for (int i = 0; i < _code.Count; i++)
+        {
+            var op = _code[i];
+            if (op.Op == Op.Resolution)
+            {
+                size = i;
+                usesSize[i] = true;
+                continue;
+            }
+            usesSize[i] = op.A >= 0 && usesSize[op.A] || op.B >= 0 && usesSize[op.B] ||
+                op.C >= 0 && usesSize[op.C] || op.D >= 0 && usesSize[op.D];
+            if (!usesSize[i] || op.Op != Op.Sample) continue;
+            if (op.Index != 1 || _code[op.A] is not { Op: Op.Construct, A: var x, B: var y, C: -1 } ||
+                !Axis(x, 0) || !Axis(y, 1)) return;
+            usesSize[i] = false;
+        }
+        if (size < 0 || usesSize[^1]) return;
+        _code[size] = new(Op.Resolution, Index: 1);
+        _resolutions = 2;
+
+        bool Axis(int id, int axis) =>
+            _code[id] is { Op: Op.Divide, A: var product, B: var stored } &&
+            _code[product] is { Op: Op.Multiply, A: var uv, B: var logical } &&
+            _code[uv] is { Op: Op.Swizzle, A: var source, Index: var lane } &&
+            _code[source].Op == Op.UV && lane == 0x100 + axis &&
+            _code[logical] == new WallpaperInstruction(Op.Swizzle, size, Index: lane + 2) &&
+            _code[stored] == new WallpaperInstruction(Op.Swizzle, size, Index: lane);
     }
 
     // An unrolled spectrum index can intern a numeric literal long before
@@ -308,6 +358,7 @@ internal sealed partial class WallpaperDialectReader
                 MarkLive(live);
             }
         }
+        if (length > WallpaperDialectHlsl.MaxInstructions && TryPackFixedImage()) return;
         if (!_mesh && !_hasRecurrence && _audioBindings.Count == 0 &&
             (_bandMap != null || MarkLive(live) > WallpaperDialectHlsl.MaxInstructions))
         {
@@ -453,7 +504,7 @@ internal sealed partial class WallpaperDialectReader
                     Require(Peek == "", "unexpected entry suffix");
                     break;
                 }
-                bool procedure = type == "void" && !_mesh && !_vertex;
+                bool procedure = type == "void" && !_mesh;
                 if (width == 0) width = Aggregate(type);
                 Require(width != 0 || procedure, "function signature");
                 List<Argument> args = [];
@@ -465,8 +516,10 @@ internal sealed partial class WallpaperDialectReader
                         Direction direction = Match("inout") ? Direction.InOut :
                             Match("out") ? Direction.Output : Direction.Input;
                         if (direction == Direction.Input) Match("in");
-                        int size = Size(Name());
-                        Require(size > 0 && args.Count < 4, "function parameter");
+                        string argumentType = Name();
+                        bool integer = procedure && direction == Direction.Input && argumentType == "int";
+                        int size = integer ? 1 : Size(argumentType);
+                        Require(size > 0 && args.Count < (procedure ? MaxProcedureArguments : 4), "function parameter");
                         if (direction != Direction.Input)
                             Require(procedure && !constant && size <= 4, "output parameter");
                         string parameter = Name();
@@ -474,11 +527,11 @@ internal sealed partial class WallpaperDialectReader
                         if (Match("["))
                         {
                             length = ConstantIndex();
-                            Require(direction == Direction.Input && size == 1 && length is 16 or 32 or 64,
+                            Require(!integer && direction == Direction.Input && size == 1 && length is 16 or 32 or 64,
                                 "spectrum parameter extent");
                             Eat("]");
                         }
-                        args.Add(new(parameter, size, length, direction, constant));
+                        args.Add(new(parameter, size, length, direction, constant, integer));
                     } while (Match(","));
                     Eat(")");
                 }
@@ -529,6 +582,7 @@ internal sealed partial class WallpaperDialectReader
                     {
                         Require(TextureSlot(name, "", out int slot), "unsupported texture slot");
                         _slots.Add(name, slot);
+                        if (!_vertex && slot == 1 && Label(meta, "mode") == "opacitymask") _opacityMask = true;
                         string? fallback = Label(meta, "default");
                         if (fallback != null)
                         {
@@ -605,7 +659,7 @@ internal sealed partial class WallpaperDialectReader
     // binding dynamic inputs and sending any data to the compiler worker.
     private void ValidateUncalledFunctions()
     {
-        Span<int> arguments = stackalloc int[4];
+        Span<int> arguments = stackalloc int[MaxProcedureArguments];
         foreach (var group in _functions.Values)
         foreach (var fn in group)
         {
@@ -642,7 +696,7 @@ internal sealed partial class WallpaperDialectReader
         }
         for (int i = 0; i < args.Length; i++)
         {
-            var (name, width, count, direction, constant) = fn.Parameters[i];
+            var (name, width, count, direction, constant, integer) = fn.Parameters[i];
             Require(!_spectra.ContainsKey(name) && !_spectrumArguments.ContainsKey(name) && !_vars.ContainsKey(name),
                 "ambiguous argument");
             if (count > 0)
@@ -651,7 +705,9 @@ internal sealed partial class WallpaperDialectReader
                 _spectrumArguments.Add(name, channels[i]);
             }
             else if (direction == Direction.Output) _vars.Add(name, new(width));
-            else Require(width == _width[args[i]] && _vars.TryAdd(name, Variable.Full(width, args[i], constant)), "argument type");
+            else Require(width == _width[args[i]] &&
+                _vars.TryAdd(name, Variable.Full(width, args[i], constant || integer) with { Integer = integer }),
+                "argument type");
         }
         int id = -1;
         if (fn.Result == 0)
@@ -711,9 +767,9 @@ internal sealed partial class WallpaperDialectReader
     {
         Take();
         Eat("(");
-        Span<int> args = stackalloc int[4];
-        Span<int> targets = stackalloc int[4];
-        Span<Spectrum> channels = stackalloc Spectrum[4];
+        Span<int> args = stackalloc int[MaxProcedureArguments];
+        Span<int> targets = stackalloc int[MaxProcedureArguments];
+        Span<Spectrum> channels = stackalloc Spectrum[MaxProcedureArguments];
         for (int i = 0; i < fn.Parameters.Count; i++)
         {
             if (i > 0) Eat(",");
@@ -721,12 +777,16 @@ internal sealed partial class WallpaperDialectReader
             if (parameter.Count != 0)
                 Require(SpectrumOf(Take(), out channels[i]), "expected spectrum argument");
             else if (parameter.Direction == Direction.Input)
-                args[i] = Expression();
+            {
+                args[i] = Expression(out bool integer);
+                Require(!parameter.Integer || integer && _code[args[i]].Op == Op.Literal,
+                    "expected constant integer argument");
+            }
             else
             {
                 targets[i] = _at;
                 string name = Name();
-                Require(_vars.TryGetValue(name, out var variable) && !variable.ReadOnly &&
+                Require(_vars.TryGetValue(name, out var variable) && (!variable.ReadOnly || LocalInput(name)) &&
                     !variable.Integer && variable.Width == parameter.Width, "output variable");
                 if (parameter.Direction == Direction.InOut)
                     Require(variable.Defined == (1 << variable.Width) - 1, "uninitialized input variable");
@@ -835,6 +895,11 @@ internal sealed partial class WallpaperDialectReader
             return;
         }
         if (_vertex && !_mesh && Match("gl_Position")) { Position(); return; }
+        if (_vertex && !_mesh && TerminalTextQuad && _positionAliases.Contains(Peek))
+        {
+            RotatePosition();
+            return;
+        }
         bool constant = Match("const");
         if (!constant && _vertex && _packedVarying != null && Peek == "float" &&
             _at + 2 < _tokens.Count && _tokens[_at + 2].Text == "[")
@@ -947,6 +1012,7 @@ internal sealed partial class WallpaperDialectReader
                         Take();
                         _positionAliases.Add(symbol);
                         _vars[symbol] = new(3, ReadOnly: true);
+                        if (TerminalTextQuad && !constant) _mutablePosition = symbol;
                         continue;
                     }
                     int rhs = Expression(out _, xyOnly: !_mesh && !_vertex && declared == 2);
@@ -968,15 +1034,16 @@ internal sealed partial class WallpaperDialectReader
         Eat(";");
     }
 
+    // Desktop fragment interpolants are invocation-local values. Direct
+    // assignments and copy-out from a procedure have the same write scope.
+    private bool LocalInput(string name) => !_mesh && !_vertex && _calling.Count == 0 &&
+        _fragmentInputs.Contains(name) && _links.ContainsKey(name);
+
     private int Assignment(int depth)
     {
         Require(depth < 8, "assignment depth");
         string name = FieldName(Element(Name()));
-        // The desktop fragment entry receives its interpolants by value.
-        // Writes affect only this invocation, never the vertex link.
-        bool localInput = !_mesh && !_vertex && _calling.Count == 0 && _fragmentInputs.Contains(name) &&
-            _links.ContainsKey(name);
-        Require(_vars.TryGetValue(name, out var variable) && (!variable.ReadOnly || localInput ||
+        Require(_vars.TryGetValue(name, out var variable) && (!variable.ReadOnly || LocalInput(name) ||
             variable.BitMask && Peek == "*="), "invalid assignment");
         int mask = Match(".") ? Mask(Name(), variable.Width, true) : 0;
         string action = Take();
@@ -1004,7 +1071,7 @@ internal sealed partial class WallpaperDialectReader
             Op op = action switch { "+=" => Op.Add, "-=" => Op.Subtract, "*=" => Op.Multiply, "/=" => Op.Divide, _ => Op.Literal };
             // Scalar arithmetic is component-wise. Leave unwritten Z/W
             // undefined when a vertex supplies only the UV prefix.
-            if (localInput && mask == 0 && variable.Width > 2 && variable.Defined == 3 && _width[value] == 1)
+            if (LocalInput(name) && mask == 0 && variable.Width > 2 && variable.Defined == 3 && _width[value] == 1)
                 mask = Mask("xy", variable.Width, true);
             int needed = mask == 0 ? (1 << variable.Width) - 1 : 0;
             for (int i = 0; i < (mask >> 8); i++) needed |= 1 << ((mask >> (2 * i)) & 3);

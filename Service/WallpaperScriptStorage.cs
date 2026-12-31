@@ -5,6 +5,8 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Text.Unicode;
 using System.Threading;
 
 namespace WinExSpectrumTest.Service;
@@ -54,6 +56,7 @@ internal sealed class WallpaperScriptStorage : IDisposable
     private readonly int _screenGeneration;
     private bool _disposed;
     internal bool Volatile => _slots[0].Entry.Failed || _slots[1].Entry.Failed;
+    internal bool MergeExceededLimit { get; private set; }
 
     private sealed class Entry(string path)
     {
@@ -110,7 +113,7 @@ internal sealed class WallpaperScriptStorage : IDisposable
     private sealed class Slot(Entry entry)
     {
         internal readonly Entry Entry = entry;
-        internal byte[]? Sent;
+        internal byte[]? WorkerData;
         internal int Generation;
     }
 
@@ -154,9 +157,36 @@ internal sealed class WallpaperScriptStorage : IDisposable
 
     private static void Validate(byte[] data)
     {
-        using var root = JsonDocument.Parse(data, Options);
-        if (root.RootElement.ValueKind != JsonValueKind.Object) throw new InvalidDataException();
+        if (!Utf8.IsValid(data)) throw new InvalidDataException();
+        if (data.AsSpan().IndexOf("\\u"u8) < 0)
+        {
+            using var root = JsonDocument.Parse(data, Options);
+            if (root.RootElement.ValueKind != JsonValueKind.Object) throw new InvalidDataException();
+            return;
+        }
+
+        // JsonDocument's duplicate check rejects unpaired UTF-16 escapes in
+        // names. JSON.stringify can emit those even for nested object keys.
+        var reader = new Utf8JsonReader(data);
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) throw new InvalidDataException();
+        var names = new HashSet<string>?[64];
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.PropertyName)
+            {
+                var keys = names[reader.CurrentDepth - 1] ??= new(StringComparer.Ordinal);
+                if (!keys.Add(ReadName(ref reader))) throw new InvalidDataException();
+            }
+            else if (reader.TokenType == JsonTokenType.EndObject)
+                names[reader.CurrentDepth]?.Clear();
+        }
     }
+
+    // The reader has already validated JSON escape syntax. All JSON escapes
+    // are accepted by Unescape, which preserves individual UTF-16 code units.
+    private static string ReadName(ref Utf8JsonReader reader) => reader.ValueIsEscaped
+        ? Regex.Unescape(Encoding.UTF8.GetString(reader.ValueSpan))
+        : reader.GetString()!;
 
     internal void Send(Span<uint> sizes, Span<byte> buffer)
     {
@@ -164,14 +194,14 @@ internal sealed class WallpaperScriptStorage : IDisposable
         {
             var slot = _slots[i];
             sizes[i] = 0;
-            if (slot.Sent == slot.Entry.Data) continue;
+            if (slot.WorkerData == slot.Entry.Data) continue;
             lock (Gate)
             {
                 slot.Generation = slot.Entry.Generation;
-                slot.Sent = slot.Entry.Data;
+                slot.WorkerData = slot.Entry.Data;
             }
-            slot.Sent.CopyTo(buffer.Slice(i * Limit, Limit));
-            sizes[i] = (uint)slot.Sent.Length;
+            slot.WorkerData.CopyTo(buffer.Slice(i * Limit, Limit));
+            sizes[i] = (uint)slot.WorkerData.Length;
         }
     }
 
@@ -204,13 +234,21 @@ internal sealed class WallpaperScriptStorage : IDisposable
                 if (_screenGeneration != _slots[0].Entry.Generation || slot.Generation != entry.Generation) continue;
                 // Concurrent windows can edit different keys between two
                 // ticks. Apply only this worker's changes to the latest object.
-                if (entry.Data != slot.Sent)
+                // destroy() can reply without another Send. Its edits must be
+                // compared with what the worker saw, even on quota rejection.
+                var baseline = slot.WorkerData ?? throw new InvalidDataException();
+                slot.WorkerData = data;
+                if (entry.Data != baseline)
                 {
-                    var merged = Merge(slot.Sent!, data, entry.Data);
-                    if (merged.Length > Limit) continue;
+                    var merged = Merge(baseline, data, entry.Data);
+                    if (merged == null)
+                    {
+                        // Send will restore the last committed snapshot next tick.
+                        MergeExceededLimit = true;
+                        continue;
+                    }
                     data = merged;
                 }
-                else slot.Sent = data;
                 entry.Data = data;
                 entry.Dirty = true;
                 if (Stopwatch.GetElapsedTime(entry.LastFlush).TotalSeconds >= 2) entry.Flush();
@@ -218,35 +256,61 @@ internal sealed class WallpaperScriptStorage : IDisposable
         }
     }
 
-    private static byte[] Merge(byte[] sent, byte[] incoming, byte[] current)
+    private readonly record struct Field(ReadOnlyMemory<byte> Pair, ReadOnlyMemory<byte> Value);
+
+    // All three snapshots have already passed Validate. Keep the worker's
+    // exact UTF-8 spelling for quota accounting and escaped lone surrogates.
+    private static Dictionary<string, Field> Fields(byte[] data)
     {
-        using var original = JsonDocument.Parse(sent, Options);
-        using var changed = JsonDocument.Parse(incoming, Options);
-        using var latest = JsonDocument.Parse(current, Options);
-        var fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-        foreach (var item in latest.RootElement.EnumerateObject()) fields.Add(item.Name, item.Value);
-        var previous = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-        foreach (var item in original.RootElement.EnumerateObject()) previous.Add(item.Name, item.Value);
-        foreach (var item in changed.RootElement.EnumerateObject())
+        var fields = new Dictionary<string, Field>(StringComparer.Ordinal);
+        var reader = new Utf8JsonReader(data);
+        reader.Read();
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
         {
-            var name = item.Name;
-            if (!previous.Remove(name, out var value) || !JsonElement.DeepEquals(item.Value, value))
-                fields[name] = item.Value;
+            int start = (int)reader.TokenStartIndex;
+            string key = ReadName(ref reader);
+            reader.Read();
+            int value = (int)reader.TokenStartIndex;
+            reader.Skip();
+            int end = (int)reader.BytesConsumed;
+            fields.Add(key, new(data.AsMemory(start, end - start), data.AsMemory(value, end - value)));
         }
+        return fields;
+    }
+
+    private static bool Equivalent(Field before, Field after)
+    {
+        if (before.Value.Span.SequenceEqual(after.Value.Span)) return true;
+        // A previous host may have escaped characters that QuickJS now
+        // writes literally. Don't overwrite another window's edit on reload.
+        using var original = JsonDocument.Parse(before.Value);
+        using var changed = JsonDocument.Parse(after.Value);
+        try { return JsonElement.DeepEquals(original.RootElement, changed.RootElement); }
+        catch (InvalidOperationException) { return false; } // Unpaired UTF-16 escape.
+    }
+
+    private static byte[]? Merge(byte[] sent, byte[] incoming, byte[] current)
+    {
+        var fields = Fields(current);
+        var previous = Fields(sent);
+        foreach (var (key, item) in Fields(incoming))
+            if (!previous.Remove(key, out var value) || !Equivalent(value, item))
+                fields[key] = item;
         foreach (var deleted in previous.Keys) fields.Remove(deleted);
-        using var bytes = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(bytes, new JsonWriterOptions
-            { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+        int length = 2 + Math.Max(0, fields.Count - 1);
+        foreach (var field in fields.Values) length += field.Pair.Length;
+        if (length > Limit) return null;
+        var bytes = new byte[length];
+        int offset = 0;
+        bytes[offset++] = (byte)'{';
+        foreach (var field in fields.Values)
         {
-            writer.WriteStartObject();
-            foreach (var field in fields)
-            {
-                writer.WritePropertyName(field.Key);
-                field.Value.WriteTo(writer);
-            }
-            writer.WriteEndObject();
+            if (offset > 1) bytes[offset++] = (byte)',';
+            field.Pair.Span.CopyTo(bytes.AsSpan(offset));
+            offset += field.Pair.Length;
         }
-        return bytes.ToArray();
+        bytes[offset] = (byte)'}';
+        return bytes;
     }
 
     public void Dispose()

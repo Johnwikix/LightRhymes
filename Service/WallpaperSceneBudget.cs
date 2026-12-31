@@ -67,7 +67,11 @@ internal sealed partial class WallpaperTargetPool(WallpaperTargetPlan? plan = nu
         // Charge at least one 64 KiB allocation unit per committed texture. The
         // device's actual tiling and driver-private overhead are implementation specific.
         long bytes = ((long)pixels * spec.BytesPerPixel + 65535) & ~65535L;
-        if (_count == Capacity || pixels > PixelLimit || bytes > ByteLimit) return -1;
+        // A stack with a single large intermediate may spend its existing
+        // lease on one slot. The packed group and physical heap totals still
+        // have to fit the same allocation, including native alignment.
+        if (_count == Capacity || pixels > (expanded ? WallpaperSceneCapacity.TargetPixels : PixelLimit) ||
+            bytes > (expanded ? WallpaperSceneCapacity.TargetBytes : ByteLimit)) return -1;
         if (_users == null && plan == null)
         {
             if (pixels > _remainingPixels || bytes > _remainingBytes)
@@ -405,6 +409,18 @@ internal sealed partial record WallpaperScene
                     if (effect.Graph is not { CanLower: true }) continue;
                     if (ReadPass(effect, ref operation, nativeOnly: !generic, planOnly: generic) is { } pass)
                     {
+                        if (generic && _imagePrograms != null && _captureRequests > 0 &&
+                            pass is WallpaperDialect { HasDynamicInputs: false } single &&
+                            Array.Exists(single.Textures, static p => p is { MipSource: { } source } &&
+                                source == (p.Width, p.Height)))
+                        {
+                            // A newly usable single-level map must not take
+                            // slots from a complete backdrop or its producer.
+                            Report(effect, WallpaperSceneLimitations.Budget,
+                                "Additional mip filter requires spare image capacity.", operation);
+                            (_mipRetries ??= []).Add((effect.LayerIndex, effect.Index));
+                            continue;
+                        }
                         if (generic && !last && pass is WallpaperSequence filters &&
                             Array.Exists(filters.Operators, static op => op is WallpaperDialect d &&
                                 Array.Exists(d.Instructions, static instruction => instruction.Op == WallpaperOpcode.LinearGather)))
@@ -450,7 +466,7 @@ internal sealed partial record WallpaperScene
                                 visibility == null && !hidden && !fallback && !Switchable(effect) &&
                                 pass is WallpaperSequence sequenceTrial &&
                                 Array.TrueForAll(sequenceTrial.Operators, static op => op is WallpaperDialect
-                                    { HasDynamicInputs: false, NativeFallback: null }))
+                                    { HasDynamicInputs: false, NativeFallback: null, Samples: <= WallpaperDialectHlsl.MaxSampleCost }))
                             {
                                 (_projectionRetries ??= []).Add(effect);
                                 continue;
@@ -655,9 +671,19 @@ internal sealed partial record WallpaperScene
             _remainingPasses = WallpaperTargetPool.Capacity;
             _commitCount = 0;
             int graphIndex = 0;
+            (int Composite, int Work, int Reads) before = default;
             for (int layerIndex = 0; layerIndex < layers.Count; layerIndex++)
             {
                 var layer = layers[layerIndex];
+                // The device builds both stacks but submits exactly one.
+                // Reserve both sets of descriptors and closed lifetimes,
+                // charging the larger execution cost in each category.
+                bool alternative = packing && _retryingExpanded && layerIndex > 0 &&
+                    layer.BasePasses is { Length: > 0 } original &&
+                    ReferenceEquals(original, layers[layerIndex - 1].Passes);
+                var remaining = (_compositePixels, _passPixels, _raySamples);
+                if (alternative) (_compositePixels, _passPixels, _raySamples) = before;
+                before = remaining;
                 if (packing && layer.Passes.Length != 0)
                     _targets.BeginLayer(graphIndex++, CanShareTargets(layer));
                 bool capture = layer.MaterializeSource;
@@ -688,8 +714,10 @@ internal sealed partial record WallpaperScene
                     // A compiled, alpha-preserving color pass no longer uses a
                     // local target. The GPU planner still charges its complete
                     // projected cost and can reject the layer as one unit.
+                    // Expanded stacks also reserve their terminal separately
+                    // at the measured viewport or deformed triangle coverage.
                     bool terminal = next == passes.Length &&
-                        (layer.RasterizeText || layer.FusedFill || layer.ProjectedCapture ||
+                        (layer.OptionalStack || layer.RasterizeText || layer.FusedFill || layer.ProjectedCapture ||
                          pass is WallpaperDialect { ReplacesNativeKernel: true, NativeFallback: WallpaperPulse } ||
                          pass is WallpaperSequence { ProjectedReads: not null } ||
                          _pendingLayers == null && !capture && index > 0 &&
@@ -701,6 +729,12 @@ internal sealed partial record WallpaperScene
                     if (!TryPlace(pass, index++, w, h, capture, forwarded, forward, lastRead, projected, terminal,
                         lease, patch)) return false;
                     forwarded = forward > 0;
+                }
+                if (alternative)
+                {
+                    _compositePixels = Math.Min(_compositePixels, remaining._compositePixels);
+                    _passPixels = Math.Min(_passPixels, remaining._passPixels);
+                    _raySamples = Math.Min(_raySamples, remaining._raySamples);
                 }
             }
             return true;
@@ -795,7 +829,19 @@ internal sealed partial record WallpaperScene
                         _programBudgetHit = true;
                         return false;
                     }
-                    if ((uint)reads > WallpaperDialectHlsl.MaxSampleCost) return false;
+                    // Independent rays may exceed the per-pixel limit only on
+                    // a reduced local intermediate. Account for the minimum
+                    // FBO extent, then charge every tap against the scene.
+                    if (reads < 0) return false;
+                    if (reads > WallpaperDialectHlsl.MaxIterations &&
+                        Array.Exists(program.Instructions, static op => op.Op == WallpaperOpcode.LinearGather))
+                    {
+                        if (i == graph.Steps.Length - 1 || resource.Scale < 2 || program.TextureMask != 1 ||
+                            pass.Patch != null || patch != null || reads != program.Samples ||
+                            (long)size * reads > (long)pixels * WallpaperDialectHlsl.MaxIterations ||
+                            reads != WallpaperDialectHlsl.SampleCost(program.Instructions, reducedGather: true)) return false;
+                    }
+                    else if (reads > WallpaperDialectHlsl.MaxSampleCost) return false;
                 }
                 if (pass.Patch is { } region) samples += region.Reads;
                 else if (i != graph.Steps.Length - 1 || operation is WallpaperAxisFilter ||

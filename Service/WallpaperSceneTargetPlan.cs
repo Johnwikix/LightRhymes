@@ -213,6 +213,7 @@ internal sealed partial record WallpaperScene
                         if (reads < 0) return false;
                         if (p == layer.Passes.Length - 1 && i == graph.Steps.Length - 1) continue;
                         if (!graph.Resources[step.Output].TryResolve(width, height, out var spec)) return false;
+                        if (WallpaperSceneCapacity.AlreadyLocal(layer, pass, i)) continue;
                         long cost = (long)spec.Width * spec.Height * reads;
                         total -= cost;
                         if (op is WallpaperDialect) variable -= cost;
@@ -365,6 +366,7 @@ internal sealed partial record WallpaperScene
                     if (!FitsWithCandidate(layers, null, packing: true) || _targets.Pack() is not { } packed) continue;
                     slots = packed;
                     added.Add(graph);
+                    if (_upgrades.ContainsKey(effect.Graph)) _upgrades[graph] = effect;
                     retained = true;
                 }
                 catch (Exception error) when (IsDeclarationError(error))
@@ -424,6 +426,7 @@ internal sealed partial record WallpaperScene
                 }
             }
             additions = [.. added];
+            if (added.Count != 0) UpgradeDialect(layers, UpgradePhase.Storage);
             return slots;
         }
     }

@@ -182,7 +182,8 @@ internal sealed partial record WallpaperScene
                 var combos = Field(instance, "combos");
                 if (textures.ValueKind != JsonValueKind.Array || textures.GetArrayLength() != 1 ||
                     textures[0].ValueKind != JsonValueKind.String || textures[0].GetString() != "util/white" ||
-                    !Empty(Field(instance, "usertextures")) || !Empty(Field(instance, "constantshadervalues")) ||
+                    !Empty(Field(instance, "usertextures")) && MediaInstance(node)?.Type != "user" ||
+                    !Empty(Field(instance, "constantshadervalues")) ||
                     combos.ValueKind != JsonValueKind.Object || Number(Field(combos, "version")) != 2) return false;
                 foreach (var combo in combos.EnumerateObject())
                     if (!combo.NameEquals("version")) return false;

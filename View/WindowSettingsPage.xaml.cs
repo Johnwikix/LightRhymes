@@ -112,6 +112,7 @@ public sealed partial class WindowSettingsPage : UserControl
 
     internal void Disconnect()
     {
+        _thumbnailRequests.Clear();
         Loaded -= OnLoaded;
         Unloaded -= OnUnloaded;
         StopMonitoring();

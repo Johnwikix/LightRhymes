@@ -130,6 +130,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         internal EffectGate? Terminal;
         internal WallpaperTextBlock InitialText;
         internal Vector2 LogicalTextSize;
+        internal WallpaperQuadRotation? TextRotation;
         internal bool PreciseTextBlur;
         internal ID3D12PipelineState? PairedGaussian;
     }
@@ -150,6 +151,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         internal long BorrowedSamples { get; init; }
         internal long ExtraSamples { get; init; }
         internal long ExtraVariableSamples { get; init; }
+        internal bool ChargeTextLocally { get; init; }
     }
     internal FilterBudget TerminalFilters { get; private set; }
     private FilterBudget _viewportFilters;
@@ -160,6 +162,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
 
     private long _projectionLimit;
     private int _textReads;
+    private bool _allTextHasLocalPlan;
     private bool _measureProjection;
     private long _lightReserve;
 
@@ -175,10 +178,13 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         if (_spareLocalReads < 0 || NativeSubstitutions != 0 || UnavailableLayers != 0 || NativePlanSelected)
             _spareLocalReads = 0;
         _textReads = 0;
+        _allTextHasLocalPlan = _textLocalLimit > 0;
         foreach (ref readonly var layer in _layers.AsSpan())
         {
             if (layer.Lighting != null) _spareLocalReads = 0;
-            if (layer.Text != null && layer.Filter != null) _textReads += layer.Filter.Samples;
+            if (layer.Text == null || layer.Filter == null) continue;
+            _textReads += layer.Filter.Samples;
+            _allTextHasLocalPlan &= layer.Filter.PreciseTextBlur;
         }
     }
 
@@ -358,7 +364,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         // previous headroom even if no text is visible on this frame.
         long text = (long)width * height * _textReads;
         _projectionLimit = Math.Max(used, TerminalSampleLimit - text);
-        if (Array.Exists(_layers, static l => l.Lighting != null)) _projectionLimit = used;
+        bool hasLighting = Array.Exists(_layers, static l => l.Lighting != null);
+        if (hasLighting) _projectionLimit = used;
         if ((skipped != 0 || omitted != 0) && borrowed == 0 && _spareLocalReads > 0)
         {
             // Preserve every previous exact/approximate reservation. Restore
@@ -418,12 +425,16 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         // Reprice only complete terminals without a separately reserved prefix.
         // The resolved draw list visits each static layer at most once.
         // Template work is reserved separately and cannot hold a filter.
-        if (late == 0 || _canvasOrder != null ||
+        if ((late == 0 && (!hasLighting || skipped != 0 || omitted != 0)) || _canvasOrder != null ||
             Array.Exists(_templates, static t => t.Filter != null || t.Lighting != null)) return;
         _lightReserve = 0;
         foreach (ref readonly var layer in _layers.AsSpan())
         {
-            if (layer.Filter?.ExpandedReads != null) continue;
+            if (layer.Filter?.ExpandedReads != null)
+            {
+                if (late == 0) return;
+                continue;
+            }
             if (layer.Link != 0 || layer.Canvas != null || layer.IsGroup || layer.Skin != null ||
                 layer.Filter != null && (layer.Emitter != null || layer.Video != null) ||
                 layer.Filter is { OverBudget: true } pending && (pending.Reserved != 0 ||
@@ -434,11 +445,24 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 if (pass.Dialect is { LightingOffset: >= 0 } && pass.Output is { } output)
                     _lightReserve += (long)output.Spec.Width * output.Spec.Height * light.Cost;
         }
-        _measureProjection = true;
+        // A scripted icon is initially priced like a full screen. Only take
+        // another pass for lighting if that estimate would suppress a light.
+        _measureProjection = late > 0 || _lightReserve <= TerminalSampleLimit && _lightReserve > TerminalSampleLimit - used;
     }
 
     private bool ReserveFrameCaptures(int draws, long used, long text)
     {
+        if (_viewportFilters is { OmittedLayers: 0, OmittedGraphs: 0 })
+        {
+            // No missing capture. Keep the existing order and every filter,
+            // including text drawn before a lit image after a script reorder.
+            // A precise blur has its own independently admitted local reads.
+            long available = TerminalSampleLimit - _lightReserve - used;
+            if (available < 0 || used < 0) return false;
+            if (text > available && (!_allTextHasLocalPlan || text > _textLocalLimit)) return false;
+            TerminalFilters = _viewportFilters with { ProjectedPixels = used, ChargeTextLocally = text > available };
+            return true;
+        }
         long limit = TerminalSampleLimit - _lightReserve - text;
         int added = 0, restored = 0;
         // Never spend an existing terminal's last chance to recover. If
@@ -559,6 +583,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     throw new InvalidDataException("Unpriced optional kernel.");
                 ref readonly var draw = ref draws[index];
                 if (draw.Output is not { } output) continue;
+                if (WallpaperSceneCapacity.AlreadyLocal(layer, pass, i)) continue;
                 long cost = (long)output.Spec.Width * output.Spec.Height * reads;
                 total += cost;
                 if (operation is WallpaperDialect) variable += cost;
@@ -987,7 +1012,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     if ((uint)binding.Slot >= (uint)bindings.Length || bindings[binding.Slot].Width != 0)
                         throw new InvalidDataException("Invalid or duplicate texture slot.");
                     if (binding is { Kind: WallpaperInputKind.Layer, Slot: 1, LayerId: int id } &&
-                        capture && operation is WallpaperDialect or WallpaperLayerMix)
+                        (capture || layer.Source == WallpaperLayerSource.Image && !layer.ImageDepth.Enabled &&
+                            layer.Skin == null && layer.Lighting == null && layer.Text == null) &&
+                        operation is WallpaperDialect or WallpaperLayerMix)
                     {
                         var linked = pool.ReadLayer(id, ref link);
                         if (linked.Slot == output?.Slot) throw new InvalidDataException("Layer output alias.");
@@ -1141,9 +1168,11 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                         true, Math.Max(1, samples))
                     {
                         LogicalTextSize = new(layer.SourceWidth, layer.SourceHeight),
+                        TextRotation = text.FoldedRotation ?? (operation as WallpaperDialect)?.Rotation,
                         PreciseTextBlur = WallpaperScene.PreciseTextBlur(layer),
                         InitialText = WallpaperTextBlock.Measure(text.Resolve(null), new(text.CellWidth, text.CellHeight))
                     };
+                    if (filter.TextRotation != null) _scripts?.RegisterTextTransform(text);
                 }
                 else if (output == null && layer.OptionalStack)
                 {

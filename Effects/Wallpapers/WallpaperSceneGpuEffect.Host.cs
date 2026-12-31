@@ -15,7 +15,7 @@ namespace WinExSpectrumTest.Effects.Wallpapers;
 // original decoded scene alive until every optional resource has been created.
 internal sealed partial class WallpaperSceneGpuHost(WallpaperScene scene, WallpaperPointer? pointer,
     string projectPath, CancellationToken cancellation, WallpaperScriptInputs? inputs = null)
-    : IGpuVisualizerEffect, IGpuSceneTargetEffect, IGpuFrameCompletionObserver
+    : IGpuVisualizerEffect, IGpuSceneTargetEffect, IGpuFrameCompletionObserver, IGpuFrameRateAware
 {
     private WallpaperScene? _prepared = scene;
     private WallpaperSceneGpuEffect? _effect;
@@ -137,18 +137,21 @@ internal sealed partial class WallpaperSceneGpuHost(WallpaperScene scene, Wallpa
     {
         var original = Interlocked.Exchange(ref _prepared, null) ?? throw new InvalidOperationException();
         cancellation.ThrowIfCancellationRequested();
-        if (original.Expanded) throw new InvalidDataException("An expanded graph needs a device lease.");
+        if (original.Expanded || original.ParticleSlots != WallpaperScene.BaseParticleSlots)
+            throw new InvalidDataException("An expanded scene needs a device lease.");
         var device = services.Device;
         bool projection = NeedsProjection(original);
         // A transferable text allowance belongs to the original, unaliased
         // slots and includes both work and reads. Never spend either twice.
         bool missing = original.CanRetryDevice && original.TextSamples is not { Available: > 0 };
-        if ((projection || missing) && Eligible(services.InitialSize))
+        if ((projection || missing || original.CanGrowParticles) && Eligible(services.InitialSize))
         {
             try
             {
                 _lease = Lease.Acquire(device);
                 if (_lease != null && missing && CanDecodeAgain()) TryExpand(services, original, _lease);
+                if (_effect == null && _lease != null && original.CanGrowParticles && _lease.HasHeadroom())
+                    TryPrepare(services, original, original, _lease);
             }
             catch (Exception error) when (Recoverable(error, device))
             {
@@ -177,13 +180,21 @@ internal sealed partial class WallpaperSceneGpuHost(WallpaperScene scene, Wallpa
         if (!candidate.Expanded || !candidate.VerifyTargetPlan() || !Preserves(original, candidate) ||
             !WallpaperBitmapDecoder.CompatiblePlan(original, candidate, cancellation) || !lease.HasHeadroom())
             return false;
+        return TryPrepare(services, original, candidate, lease);
+    }
+
+    private bool TryPrepare(in GpuEffectServices services, WallpaperScene original, WallpaperScene candidate, Lease lease)
+    {
+        bool decoded = !ReferenceEquals(original, candidate);
+        candidate = candidate.GrowParticlePools(lease.Capacity);
+        if (!decoded && ReferenceEquals(candidate, original)) return false;
         var trial = new WallpaperSceneGpuEffect(candidate, pointer, projectPath, cancellation, inputs);
         try
         {
             trial.PrepareExpanded(services, lease);
             trial.Resize(services.InitialSize);
             cancellation.ThrowIfCancellationRequested();
-            if (!lease.HasHeadroom() || !WallpaperBitmapDecoder.TryAdoptNativePlan(original, candidate, cancellation))
+            if (!lease.HasHeadroom() || decoded && !WallpaperBitmapDecoder.TryAdoptNativePlan(original, candidate, cancellation))
                 return false;
             _effect = trial;
         }
@@ -316,6 +327,7 @@ internal sealed partial class WallpaperSceneGpuHost(WallpaperScene scene, Wallpa
         Effect.Resize(size);
     }
 
+    public void SetFrameRate(double framesPerSecond) => Effect.SetFrameRate(framesPerSecond);
     public void PrepareFrame(double elapsedSeconds, int detail) => Effect.PrepareFrame(elapsedSeconds, detail);
     public bool CanRetainScene => Effect.CanRetainScene;
     public void BindSceneColor(ID3D12Resource? sceneColor) => Effect.BindSceneColor(sceneColor);

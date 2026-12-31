@@ -25,6 +25,9 @@ public sealed class WallpaperPropertyEditor : ObservableObject
     }
 
     public string Label => Definition.Label;
+    internal CancellationTokenSource? Import { get; set; }
+    public bool TextureUnavailable { get; internal set; }
+    public bool HasTexture => Text.Length != 0 || TextureUnavailable;
     public string[] Options => Definition.Labels;
     public string Range => $"{Definition.Minimum} – {Definition.Maximum}";
     // A new range on a recycled Slider would clamp the last row's Value
@@ -101,9 +104,15 @@ public sealed class WallpaperPropertyEditor : ObservableObject
 
     private void Update(string value, string property)
     {
-        if (value == _value || !Definition.TryValue(value, out _)) return;
+        if (value == _value && !TextureUnavailable || !Definition.TryValue(value, out _)) return;
         _value = value;
+        if (TextureUnavailable)
+        {
+            TextureUnavailable = false;
+            OnPropertyChanged(nameof(TextureUnavailable));
+        }
         OnPropertyChanged(property);
+        if (Definition.Type == "scenetexture") OnPropertyChanged(nameof(HasTexture));
         _commit(this);
     }
 }
@@ -115,6 +124,7 @@ public sealed partial class WallpaperPropertySelector : DataTemplateSelector
     public DataTemplate? Choice { get; set; }
     public DataTemplate? Color { get; set; }
     public DataTemplate? Text { get; set; }
+    public DataTemplate? Texture { get; set; }
 
     protected override DataTemplate? SelectTemplateCore(object item) => SelectTemplateCore(item, null!);
 
@@ -126,6 +136,7 @@ public sealed partial class WallpaperPropertySelector : DataTemplateSelector
             "color" => Color,
             "combo" => Choice,
             "textinput" => Text,
+            "scenetexture" => Texture,
             _ => null
         };
 }
@@ -166,10 +177,24 @@ public partial class SettingViewModel
         _propertyRead = read;
         try
         {
-            var rows = await Task.Run(() => WallpaperProperty.ReadProject(path, read.Token), read.Token);
+            var saved = _settings.CurrentVideoProperties;
+            var location = new WallpaperScriptStorage.Location(UserDataPaths.SettingsDirectory, path, _settings.WindowId);
+            var missing = new HashSet<string>(StringComparer.Ordinal);
+            var rows = await Task.Run(() =>
+            {
+                var result = WallpaperProperty.ReadProject(path, read.Token);
+                foreach (var row in result)
+                {
+                    read.Token.ThrowIfCancellationRequested();
+                    if (row.Type == "scenetexture" && saved != null && saved.TryGetValue(row.Name, out var value) &&
+                        value.Length != 0 && !new WallpaperSceneTexture(location, row.Name).Available(value))
+                        missing.Add(row.Name);
+                }
+                return result;
+            }, read.Token);
             if (_disposed || read.IsCancellationRequested || path != _settings.VideoPath) return;
             _editorPath = path;
-            ShowProperties(rows);
+            ShowProperties(rows, missing);
         }
         catch (OperationCanceledException) when (read.IsCancellationRequested) { }
         catch (Exception error) { AppLog.Caught(error, "Reading scene properties"); }
@@ -179,11 +204,15 @@ public partial class SettingViewModel
         }
     }
 
-    private void ShowProperties(WallpaperProperty[] rows)
+    private void ShowProperties(WallpaperProperty[] rows, HashSet<string>? missing = null)
     {
+        CancelTextureImports();
         _editors = new WallpaperPropertyEditor[rows.Length];
         for (int i = 0; i < rows.Length; i++)
-            _editors[i] = new(rows[i], rows[i].Read(_settings.CurrentVideoProperties), CommitProperty);
+            _editors[i] = new(rows[i], rows[i].Read(_settings.CurrentVideoProperties), CommitProperty)
+            {
+                TextureUnavailable = missing?.Contains(rows[i].Name) == true
+            };
         UpdateVisibleProperties();
     }
 
@@ -208,6 +237,41 @@ public partial class SettingViewModel
 
     private bool CanEditProperties => !_disposed && _editingWallpaper && !App.IsExiting &&
         _editorPath == _settings.VideoPath && _owner.WindowsManager.IsOpen(_owner);
+
+    private void CancelTextureImports()
+    {
+        foreach (var editor in _editors) editor.Import?.Cancel();
+    }
+
+    internal async Task SetSceneTextureAsync(WallpaperPropertyEditor editor, string? pickedPath)
+    {
+        if (!CanEditProperties || editor.Definition.Type != "scenetexture" ||
+            Array.IndexOf(_visibleProperties, editor) < 0) return;
+        editor.Import?.Cancel();
+        using var request = new CancellationTokenSource();
+        editor.Import = request;
+        string previous = editor.Text;
+        var file = new WallpaperSceneTexture(new(UserDataPaths.SettingsDirectory, _editorPath!, _settings.WindowId),
+            editor.Definition.Name);
+        string next = "";
+        try
+        {
+            if (pickedPath != null)
+                next = await Task.Run(() => file.ImportAsync(pickedPath, request.Token), request.Token);
+            if (request.IsCancellationRequested || !CanEditProperties || editor.Text != previous ||
+                Array.IndexOf(_visibleProperties, editor) < 0) return;
+            editor.Text = next;
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        finally
+        {
+            if (editor.Import == request) editor.Import = null;
+            // Recycled rows, resets and closing the editor can all win the
+            // race with a completed file move. Only keep a committed copy.
+            string obsolete = editor.Text == next ? previous : next;
+            if (obsolete.Length != 0) await Task.Run(() => file.Delete(obsolete));
+        }
+    }
 
     private void CommitProperty(WallpaperPropertyEditor item)
     {
@@ -241,8 +305,17 @@ public partial class SettingViewModel
             await Task.Run(store.Reset);
             if (!CanEditProperties || !ReferenceEquals(expected, _editors) || store.Project != _editorPath) return;
         }
+        var location = new WallpaperScriptStorage.Location(UserDataPaths.SettingsDirectory, _editorPath!, _settings.WindowId);
+        var previous = _settings.CurrentVideoProperties;
         _settings.SetVideoProperties(_editorPath!, []);
         if (clearStorage) _settings.SelectVideo(_editorPath!);
         ShowProperties(Array.ConvertAll(_editors, item => item.Definition));
+        if (previous != null)
+            await Task.Run(() =>
+            {
+                foreach (var pair in previous)
+                    if (WallpaperSceneTexture.IsSelection(pair.Value))
+                        new WallpaperSceneTexture(location, pair.Key).Delete(pair.Value);
+            });
     }
 }

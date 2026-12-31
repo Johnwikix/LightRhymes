@@ -1015,6 +1015,10 @@ CPU WORK {3:F2} ms | PRESENT {4:F2} ms | GPU WAIT {5:F2} ms
   <data name="VideoGpuStatus" xml:space="preserve"><value>Видео использует исходную частоту кадров без реконструкции сцены.</value></data>
   <data name="VideoProperties.Header" xml:space="preserve"><value>Свойства сцены</value></data>
   <data name="VideoProperties.Description" xml:space="preserve"><value>Изменения сохраняются для этого окна и проекта. Некоторые настройки перезагружают сцену.</value></data>
+  <data name="SceneTextureChoose.Content" xml:space="preserve"><value>Выбрать изображение</value></data>
+  <data name="SceneTextureClear.Content" xml:space="preserve"><value>Оригинал</value></data>
+  <data name="SceneTextureMissing.Text" xml:space="preserve"><value>Сохранённое изображение недоступно. Выберите другое или вернитесь к оригиналу.</value></data>
+  <data name="SceneTextureError" xml:space="preserve"><value>Выберите локальный файл PNG или JPEG размером до 16 МиБ и 16 777 216 пикселей.</value></data>
   <data name="VideoResetProperties.Content" xml:space="preserve"><value>Сбросить</value></data>
   <data name="VideoResetPropertiesTitle" xml:space="preserve"><value>Восстановить исходные свойства этой сцены в данном окне?</value></data>
   <data name="VideoResetStorageTitle" xml:space="preserve"><value>Восстановить настройки по умолчанию в этом окне и удалить данные скриптов сцены для этого окна и общие данные всех окон?</value></data>

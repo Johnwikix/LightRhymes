@@ -38,6 +38,24 @@ internal readonly record struct WallpaperImageDepth(bool Test, bool Write)
     internal bool Enabled => Test || Write;
 }
 
+internal sealed record WallpaperAdditiveImage(Vector2 Velocity, float Alpha)
+{
+    internal Vector2 Offset(double time, bool repeat) => repeat
+        ? new((float)(Velocity.X * time % 1), (float)(Velocity.Y * time % 1))
+        : Vector2.Clamp(Velocity * (float)time, -Vector2.One, Vector2.One);
+}
+
+internal static class WallpaperImageFacing
+{
+    // Clipping keeps positive W. The projected winding of any triangle on
+    // the plane is its signed local area times this homogeneous determinant.
+    // Screen Y is inverted. A normal UV strip therefore faces us for det < 0.
+    internal static double Determinant(Vector4 x, Vector4 y, Vector4 w) =>
+        x.X * ((double)y.Y * w.Z - (double)y.Z * w.Y) -
+        x.Y * ((double)y.X * w.Z - (double)y.Z * w.X) +
+        x.Z * ((double)y.X * w.Y - (double)y.Y * w.X);
+}
+
 internal sealed record WallpaperLayer(WallpaperPixels Pixels, double CenterX, double CenterY,
     double Width, double Height, double Rotation, double Opacity)
 {
@@ -78,6 +96,8 @@ internal sealed record WallpaperLayer(WallpaperPixels Pixels, double CenterX, do
     internal Vector2? ParallaxOrigin { get; init; }
     internal WallpaperImagePlane Plane { get; init; }
     internal WallpaperImageDepth ImageDepth { get; init; }
+    internal bool CullBack { get; init; }
+    internal WallpaperAdditiveImage? AdditiveImage { get; init; }
     internal double Shear { get; init; }
     internal WallpaperParticle? Particle { get; init; }
     internal WallpaperText? Text { get; init; }
@@ -148,6 +168,8 @@ internal sealed record WallpaperGodRays(WallpaperPixels? Mask, double Speed, dou
 internal sealed record WallpaperOpacity(WallpaperPixels? Mask, double Alpha, WallpaperAnimation? Track = null)
     : WallpaperPass(Mask, 0)
 {
+    // Never reinsert a displacement between two masks folded into one draw.
+    internal int LastOpacityIndex { get; init; } = -1;
     internal WallpaperScript? Script { get; init; }
     internal bool FusedFill { get; init; }
 }

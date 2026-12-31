@@ -21,6 +21,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         private bool _transformCanvas;
         private Vector3 _right, _up, _forward;
         private ParticleVortex? _vortex;
+        private float _vortexGain = 1;
         private Vector3 _gravity, _gravityProjection;
         private float _gravityMagnitude;
         private bool WorldSpace => (_config.Flags & 1) != 0;
@@ -84,9 +85,15 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             }
         }
 
+        private void BindForces(Vector3 cursor)
+        {
+            if (_vortex is { Audio.Enabled: true } vortex)
+                _vortex = vortex with { Speed = vortex.Speed * _vortexGain, SpeedDelta = vortex.SpeedDelta * _vortexGain };
+            if (_attractionCenters.Length != 0) BindAttractions(cursor);
+        }
+
         private void BindSpace(in Layer layer, double x, double y, double sin, double cos)
         {
-            var p = _config;
             float c = (float)cos, s = (float)sin;
             var turn = new Matrix4x4(c, -s, 0, 0, s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
             turn.M21 += (float)layer.Shear * c;
@@ -103,6 +110,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             }
             if (!_worldCamera || !_world.HasValue)
                 model.Translation = new Vector3((float)x - _cameraShift.X, (float)-y - _cameraShift.Y, _originZ) + _canvasOrigin;
+            BindModel(model);
+        }
+
+        private void BindModel(Matrix4x4 model)
+        {
+            var p = _config;
             _model = model;
             _vortex = p.Vortex;
             if (_vortex is { } vortex && WorldSpace)
@@ -175,8 +188,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         private static Vector3 UnitOr(Vector3 value, Vector3 fallback) =>
             value.LengthSquared() is > 1e-12f and < float.PositiveInfinity ? Vector3.Normalize(value) : fallback;
 
-        private void PlaceInWorld(ref Sprite sprite)
+        private void PlaceInWorld(ref Sprite sprite, bool secondary = false)
         {
+            if ((secondary ? _config.Secondary.Path : _config.Spawn.Path) != null) return;
             sprite.Position = Vector3.Transform(sprite.Position, _model);
             sprite.SpawnPosition = sprite.Position;
             sprite.Velocity = Vector3.TransformNormal(sprite.Velocity, _model);
@@ -203,7 +217,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         }
 
         private bool ProjectSprite(in Sprite sprite, Vector3 position, double size, double aspect, bool trail,
-            double clipX, double clipY, out ParticleInstance instance, ref double budget)
+            double clipX, double clipY, out ParticleInstance instance, ref double budget, double reserve)
         {
             instance = default;
             var p = _config;
@@ -288,7 +302,22 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 (ay * bw - aw * by) * x + (aw * bx - ax * bw) * y;
             if (!double.IsFinite(determinant) || determinant == 0 || (p.CullBack && determinant > 0)) return false;
             double area = Math.Min(1, Math.Abs(determinant) * .25 / (nearest * nearest * nearest));
-            if (!(area <= budget)) return false;
+            if (aw == 0 && bw == 0 && w > 0)
+            {
+                // With constant depth the clipped bounding box also bounds
+                // coverage. Wide fog and trails often span a viewport edge.
+                double rx = .5 * (Math.Abs(ax) + Math.Abs(bx));
+                double ry = .5 * (Math.Abs(ay) + Math.Abs(by));
+                double dx = Math.Min(w, x + rx) - Math.Max(-w, x - rx);
+                double dy = Math.Min(w, y + ry) - Math.Max(-w, y - ry);
+                if (!(dx > 0 && dy > 0)) return false;
+                area = Math.Min(area, dx * dy * .25 / (w * w));
+            }
+            if (!(area <= budget - reserve))
+            {
+                FillSkips++;
+                return false;
+            }
             budget -= area;
             instance.X = new((float)ax, (float)bx, (float)x, 0);
             instance.Y = new((float)ay, (float)by, (float)y, 0);

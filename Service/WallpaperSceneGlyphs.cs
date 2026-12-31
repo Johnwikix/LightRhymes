@@ -39,9 +39,14 @@ internal static unsafe partial class WallpaperGlyphs
         private static int _active;
         internal static int Active => Volatile.Read(ref _active);
         internal bool Failed => _failed;
+        internal bool Stopped => _stop || _failed;
+        internal bool CanRequest => !Stopped && _submitted - _consumed < Queue;
+        internal LiveRuns Runs { get; }
+        internal void Wake() => _wake.Set();
 
         internal Rasterizer()
         {
+            Runs = new(this);
             Interlocked.Increment(ref _active);
             try { new Thread(Run) { Name = "Wallpaper glyphs", IsBackground = true }.Start(); }
             catch
@@ -54,7 +59,7 @@ internal static unsafe partial class WallpaperGlyphs
 
         internal bool Request(Key key, int slot)
         {
-            if (_stop || _failed || _submitted - _consumed >= Queue) return false;
+            if (!CanRequest) return false;
             uint i = _submitted % Queue;
             _keys[i] = key;
             _slots[i] = slot;
@@ -96,6 +101,8 @@ internal static unsafe partial class WallpaperGlyphs
             nint dc = 0, dib = 0, original = 0, oldBitmap = 0;
             Span<nint> fonts = stackalloc nint[3];
             fonts.Clear();
+            Span<nint> shapingFonts = stackalloc nint[LiveRuns.FaceCount];
+            shapingFonts.Clear();
             try
             {
                 // ASCII scenes never create native font resources.
@@ -120,6 +127,7 @@ internal static unsafe partial class WallpaperGlyphs
                 var image = new Span<byte>(bits, Area * 4);
                 while (!_stop)
                 {
+                    if (Runs.Produce(dc, image, shapingFonts)) continue;
                     if (_completed == Volatile.Read(ref _submitted))
                     {
                         _wake.WaitOne();
@@ -151,6 +159,8 @@ internal static unsafe partial class WallpaperGlyphs
                 if (oldBitmap != 0) SelectObject(dc, oldBitmap);
                 if (dc != 0) DeleteDC(dc);
                 foreach (nint font in fonts)
+                    if (font != 0) DeleteObject(font);
+                foreach (nint font in shapingFonts)
                     if (font != 0) DeleteObject(font);
                 if (dib != 0) DeleteObject(dib);
                 ReleaseWake();

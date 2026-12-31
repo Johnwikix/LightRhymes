@@ -21,7 +21,8 @@ internal enum WallpaperOpcode
     MeshPosition, MeshNormal, MeshTangent, MeshColor, MeshUv, MeshUv1, MeshWrite, MeshRead,
     MeshWorld, MeshViewProjection, MeshMvp, MeshDirection, MeshEye, MeshTexel, MeshAmbient, MeshSky,
     Ddx, Ddy, MeshLightPosition, MeshLightEnergy, ProjectedXY, LinearGather, SoftLight, ConstantPrefix,
-    CapturedColor, ImageCase, KernelOffset, KernelSum, SineSum, TableOffset, TableSum
+    CapturedColor, ImageCase, KernelOffset, KernelSum, SineSum, TableOffset, TableSum,
+    Rotate2, AddConstant, SubtractConstant, MultiplyConstant, DivideConstant, DotConstant
 }
 
 internal enum WallpaperDialectStage { Image, MeshVertex, MeshPixel, LitImage, CanvasImage, CanvasMeshPixel }
@@ -48,7 +49,7 @@ internal static class WallpaperDialectHlsl
         foreach (var op in code)
             if (op.Op is Op.Repeat or Op.Carry or Op.LinearGather or Op.SoftLight or Op.KernelOffset or Op.KernelSum or Op.SineSum or
                 Op.Ddx or Op.Ddy or Op.ProjectedXY or Op.ProjectLayer or Op.CapturedColor or
-                Op.TableOffset or Op.TableSum or Op.ImageCase or >= Op.RgbToHsl and <= Op.HsvToRgb) return false;
+                Op.TableOffset or Op.TableSum or Op.ImageCase or >= Op.Rotate2 or >= Op.RgbToHsl and <= Op.HsvToRgb) return false;
         return true;
     }
 
@@ -88,7 +89,7 @@ internal static class WallpaperDialectHlsl
         foreach (var op in instructions)
         {
             if (op.Op is Op.Repeat or Op.LinearGather or Op.SoftLight or Op.ConstantPrefix or Op.KernelOffset or
-                Op.KernelSum or Op.SineSum or Op.TableOffset or Op.TableSum) return false;
+                Op.KernelSum or Op.SineSum or Op.TableOffset or Op.TableSum or >= Op.Rotate2) return false;
             if (op.Op == Op.Sample && op.Index == 0) reads++;
         }
         return reads == 1;
@@ -98,7 +99,7 @@ internal static class WallpaperDialectHlsl
         WallpaperDialectStage stage = WallpaperDialectStage.Image)
     {
         if ((uint)constantCount > MaxConstants || (uint)textureMask > (stage == WallpaperDialectStage.Image ? 15 : 63) ||
-            samples != SampleCost(instructions, stage)) throw new InvalidDataException();
+            samples != SampleCost(instructions, stage, reducedGather: textureMask == 1)) throw new InvalidDataException();
         Span<int> widths = stackalloc int[instructions.Length];
         for (int i = 0; i < instructions.Length; i++)
             widths[i] = Check(instructions[i], widths[..i], constantCount, textureMask, stage);
@@ -201,12 +202,25 @@ internal static class WallpaperDialectHlsl
                     .Append("+(float)f)+shift)*factor*").Append(Reg(op.B)).Append(")*amp,amp);}\n");
                 continue;
             }
+            if (op.Op == Op.Rotate2)
+            {
+                string v = Reg(op.A), angle = Reg(op.B);
+                text.Append("float2 ").Append(Reg(i)).Append(";{float2 cs=float2(cos(").Append(angle)
+                    .Append("),sin(").Append(angle).Append("));").Append(Reg(i)).Append("=float2(")
+                    .Append(v).Append(".x*cs.x-").Append(v).Append(".y*cs.y,")
+                    .Append(v).Append(".x*cs.y+").Append(v).Append(".y*cs.x);}\n");
+                continue;
+            }
             if (op.Op == Op.LinearGather)
             {
-                text.Append("float4 ").Append(Reg(i)).Append('=').Append(Reg(op.C)).Append(";{float2 at=")
+                bool tinted = op.D >= 0;
+                text.Append("float4 ").Append(Reg(i)).Append('=').Append(tinted ? "0.0f" : Reg(op.C)).Append(";{float2 at=")
                     .Append(Reg(op.A)).Append(";[loop]for(uint tap=0;tap<").Append(Digit(op.Index))
-                    .Append("u;++tap){").Append(Reg(i)).Append("+=Sample0(at)*((float)tap/")
-                    .Append(Digit(op.Index - 1)).Append(".0f);at-=").Append(Reg(op.B)).Append(";}}\n");
+                    .Append("u;++tap){float weight=(float)tap/").Append(Digit(op.Index - 1))
+                    .Append(".0f;float4 texel=Sample0(at);");
+                if (tinted)
+                    text.Append("texel.rgb*=lerp(").Append(Reg(op.C)).Append(',').Append(Reg(op.D)).Append(",weight);");
+                text.Append(Reg(i)).Append("+=texel*weight;at-=").Append(Reg(op.B)).Append(";}}\n");
                 continue;
             }
             if (op.Op == WallpaperOpcode.Repeat)
@@ -261,6 +275,16 @@ internal static class WallpaperDialectHlsl
                     case WallpaperOpcode.Constant: text.Append("Constants[").Append(Digit(op.Index)).Append(']'); break;
                     case Op.ConstantPrefix:
                         text.Append("Constants[").Append(Digit(op.Index >> 2)).Append("].").Append("xyzw", 0, width);
+                        break;
+                    case >= Op.AddConstant and <= Op.DotConstant:
+                        if (op.Op == Op.DotConstant) text.Append("dot(");
+                        text.Append(a).Append(op.Op switch
+                        {
+                            Op.AddConstant => '+', Op.SubtractConstant => '-', Op.MultiplyConstant => '*',
+                            Op.DivideConstant => '/', _ => ','
+                        }).Append("Constants[").Append(Digit(op.Index >> 4)).Append("].")
+                            .Append("xyzw", (op.Index >> 2) & 3, (op.Index & 3) + 1);
+                        if (op.Op == Op.DotConstant) text.Append(')');
                         break;
                     case WallpaperOpcode.Spectrum16 or WallpaperOpcode.Spectrum32 or WallpaperOpcode.Spectrum64:
                         // Vertex UVs can reach either endpoint. Match integer
@@ -623,14 +647,14 @@ internal static class WallpaperDialectHlsl
     // dependent read and a single state vector. No nested regions, expensive
     // functions, or references to temporaries outside their scope.
     internal static int SampleCost(ReadOnlySpan<WallpaperInstruction> code,
-        WallpaperDialectStage stage = WallpaperDialectStage.Image)
+        WallpaperDialectStage stage = WallpaperDialectStage.Image, bool reducedGather = false)
     {
         if (code.Length == 0 || code.Length > (stage == WallpaperDialectStage.MeshVertex ?
             MaxVertexInstructions : MaxInstructions)) throw new InvalidDataException();
         int first = -1, last = -1, samples = 0, reads = 0, taps = 0, blends = 0;
         int kernel = -1, sum = -1, bands = 0;
         int arithmetic = 0;
-        bool captured = false, table = false, power = false;
+        bool captured = false, table = false, power = false, packed = false;
         for (int i = 0; i < code.Length; i++)
         {
             var op = code[i];
@@ -675,7 +699,14 @@ internal static class WallpaperDialectHlsl
             // In addition to the wire limit, pay for the entire fixed blend:
             // 13 RGB operations and three scalar comparisons and selections.
             // Register routing has no arithmetic, but still consumes IR slots.
-            if (op.Op == Op.SoftLight)
+            if (op.Op >= Op.Rotate2)
+            {
+                packed = true;
+                // Two transcendentals, four products and two sums, as in the
+                // unpacked common-header rotation. Uniform reads add no ALU.
+                arithmetic += op.Op == Op.Rotate2 ? 8 : 1;
+            }
+            else if (op.Op == Op.SoftLight)
             {
                 if (stage != WallpaperDialectStage.Image || ++blends > 1) throw new InvalidDataException();
                 arithmetic += 13 * 3 + 6;
@@ -711,10 +742,14 @@ internal static class WallpaperDialectHlsl
             }
             if (op.Op == Op.LinearGather)
             {
-                if (stage != WallpaperDialectStage.Image || op.Index is < 4 or > MaxIterations ||
-                    (taps += op.Index) > MaxIterations) throw new InvalidDataException();
+                if (stage != WallpaperDialectStage.Image || op.Index is < 4 or > MaxIterations)
+                    throw new InvalidDataException();
+                taps += op.Index;
             }
         }
+        if (packed && (stage != WallpaperDialectStage.Image || arithmetic > MaxInstructions ||
+            kernel >= 0 || first >= 0 || taps != 0 || bands != 0 || captured || blends != 0))
+            throw new InvalidDataException();
         if (kernel >= 0)
         {
             int limit = table ? (code[kernel].Index & 255) + 3 : MaxSamples;
@@ -735,7 +770,8 @@ internal static class WallpaperDialectHlsl
             throw new InvalidDataException();
         if (taps > 0)
         {
-            if (first >= 0 || samples != 0) throw new InvalidDataException();
+            if (first >= 0 || samples != 0 ||
+                taps > MaxIterations && (!reducedGather || !IndependentGathers(code))) throw new InvalidDataException();
             return taps;
         }
         if (first < 0)
@@ -748,6 +784,30 @@ internal static class WallpaperDialectHlsl
 
         bool Hidden(int id) => id >= first && id < last;
         bool Local(int id) => id >= kernel && id < sum;
+    }
+
+    // Reduced intermediate targets can fit several independent short rays.
+    // Both compiler processes verify the shape and return the full cost.
+    // Only graph placement can verify the actual target's pixel count.
+    private static bool IndependentGathers(ReadOnlySpan<WallpaperInstruction> code)
+    {
+        Span<bool> dependent = stackalloc bool[code.Length];
+        int count = 0, length = 0;
+        for (int i = 0; i < code.Length; i++)
+        {
+            var op = code[i];
+            if (op.A >= i || op.B >= i || op.C >= i || op.D >= i) return false;
+            bool prior = op.A >= 0 && dependent[op.A] || op.B >= 0 && dependent[op.B] ||
+                op.C >= 0 && dependent[op.C] || op.D >= 0 && dependent[op.D];
+            if (op.Op == Op.LinearGather)
+            {
+                if (prior || op.D >= 0 || op.Index > MaxIterations / 2 || ++count > 4 ||
+                    length != 0 && length != op.Index) return false;
+                length = op.Index;
+            }
+            dependent[i] = prior || op.Op == Op.LinearGather;
+        }
+        return true;
     }
 
     // A slightly longer fixed linear kernel is safe only if every fetch is
@@ -808,7 +868,7 @@ internal static class WallpaperDialectHlsl
             op.Op != WallpaperOpcode.Literal && op.Value != 0 ||
             op.Op is not (WallpaperOpcode.Constant or Op.ConstantPrefix or WallpaperOpcode.Sample or WallpaperOpcode.Resolution or
                 WallpaperOpcode.Swizzle or WallpaperOpcode.Repeat or Op.LinearGather or Op.SineSum or Op.MeshRead or Op.MeshWrite or
-                Op.MeshLightPosition or Op.MeshLightEnergy or Op.TableOffset) &&
+                Op.MeshLightPosition or Op.MeshLightEnergy or Op.TableOffset or >= Op.AddConstant and <= Op.DotConstant) &&
             op.Index != 0 && SpectrumSize(op.Op) == 0)
             throw new InvalidDataException();
         int n = d != 0 ? 4 : c != 0 ? 3 : b != 0 ? 2 : a != 0 ? 1 : 0;
@@ -857,6 +917,16 @@ internal static class WallpaperDialectHlsl
             // Low two bits encode the number of consecutive lanes from X, minus one.
             case Op.ConstantPrefix when stage == WallpaperDialectStage.Image && n == 0 &&
                 (uint)(op.Index >> 2) < constants: return (op.Index & 3) + 1;
+            case Op.Rotate2 when stage == WallpaperDialectStage.Image && n == 2 && a == 2 && b == 1:
+                return 2;
+            case >= Op.AddConstant and <= Op.DotConstant when stage == WallpaperDialectStage.Image &&
+                n == 1 && numbers && (uint)(op.Index >> 4) < constants:
+                int lanes = (op.Index & 3) + 1;
+                if (((op.Index >> 2) & 3) + lanes > 4) throw new InvalidDataException();
+                if (op.Op == Op.DotConstant)
+                    return a == lanes && a >= 2 ? 1 : throw new InvalidDataException();
+                if (a != lanes && a != 1 && lanes != 1) throw new InvalidDataException();
+                return Math.Max(a, lanes);
             case WallpaperOpcode.Spectrum16 or WallpaperOpcode.Spectrum32 or WallpaperOpcode.Spectrum64
                 when n == 1 && a == 1 && op.Index >= 0 && op.Index <= constants - SpectrumSize(op.Op) / 4: return 1;
             case WallpaperOpcode.Time or WallpaperOpcode.FrameTime when n == 0: return 1;
@@ -867,8 +937,9 @@ internal static class WallpaperDialectHlsl
             case WallpaperOpcode.ProjectedXY when stage == WallpaperDialectStage.Image && n == 0: return 2;
             case WallpaperOpcode.ProjectLayer when n == 1 && a == 4: return 4;
             case Op.SoftLight when stage == WallpaperDialectStage.Image && n == 2 && a == 3 && b == 3: return 3;
-            case Op.LinearGather when stage == WallpaperDialectStage.Image && n == 3 && a == 2 && b == 2 &&
-                c == 4 && (textures & 1) != 0 && op.Index is >= 4 and <= MaxIterations: return 4;
+            case Op.LinearGather when stage == WallpaperDialectStage.Image && a == 2 && b == 2 &&
+                (n == 3 && c == 4 || n == 4 && c == 3 && d == 3) &&
+                (textures & 1) != 0 && op.Index is >= 4 and <= MaxIterations: return 4;
             case >= WallpaperOpcode.RgbToHsl and <= WallpaperOpcode.HsvToRgb when n == 1 && a == 3: return 3;
             case WallpaperOpcode.Resolution when n == 0:
             case WallpaperOpcode.Sample when n == 1 && a == 2:
