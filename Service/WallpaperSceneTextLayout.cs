@@ -6,7 +6,7 @@ namespace WinExSpectrumTest.Service;
 
 // Width is in unscaled scene units. Scaling a layer stretches the line as a
 // whole, but changing point size changes how many glyphs fit on that line.
-internal readonly record struct WallpaperTextLimits(float Width, int Rows, bool Ellipsis);
+internal readonly record struct WallpaperTextLimits(float Width, int Rows, bool Ellipsis, bool Justify = false);
 
 internal readonly record struct WallpaperTextFlow(WallpaperScript.Value Value, float AlignX, float AlignY,
     double Scale, double Advance, WallpaperTextLimits Limits, WallpaperFont? Font = null,
@@ -70,7 +70,7 @@ internal readonly record struct WallpaperTextFlow(WallpaperScript.Value Value, f
             bool limited = width > 0 && column > 0;
             // Keep a Latin word together across a wrap. Long unbroken runs
             // and scripts without spaces still split at grapheme boundaries.
-            bool gap = limited && Font != null && text[i] is (' ' or '\t');
+            bool gap = limited && (Font != null || Limits.Justify) && text[i] is (' ' or '\t');
             if (advance == 0 || limited && (column + advance) * Advance > width ||
                 gap && line + 1 < rows && WrapWord(text, plan, i + n, column + advance, width))
             {
@@ -88,8 +88,10 @@ internal readonly record struct WallpaperTextFlow(WallpaperScript.Value Value, f
                     }
                     break;
                 }
-                if (!plan.IsEmpty)
-                    Reorder(text, elements[(line == 0 ? 0 : lines[line - 1].End)..count], paragraph);
+                var row = elements[(line == 0 ? 0 : lines[line - 1].End)..count];
+                if (!plan.IsEmpty) Reorder(text, row, paragraph);
+                if (Limits.Justify && advance > 0)
+                    column = Justify(text, row, column, (float)(width / Advance));
                 lines[line++] = new(count, column);
                 widest = Math.Max(widest, column);
                 column = 0;
@@ -107,6 +109,24 @@ internal readonly record struct WallpaperTextFlow(WallpaperScript.Value Value, f
         lines[line++] = new(count, column);
         widest = Math.Max(widest, column);
         return line;
+    }
+
+    // Stretch only the spaces between words on soft-wrapped lines. Glyph
+    // centers stay relative to their original advances, including in RTL
+    // runs. Drawing, effect bounds and pointer projection share this row.
+    private static float Justify(ReadOnlySpan<char> text, Span<Element> row, float current, float target)
+    {
+        if (!(target > current && float.IsFinite(target))) return current;
+        while (!row.IsEmpty && char.IsWhiteSpace(text[row[0].Start])) row = row[1..];
+        while (!row.IsEmpty && char.IsWhiteSpace(text[row[^1].Start])) row = row[..^1];
+        int spaces = 0;
+        foreach (var item in row)
+            if (text[item.Start] == ' ') spaces++;
+        if (spaces == 0) return current;
+        float extra = (target - current) / spaces;
+        foreach (ref var item in row)
+            if (text[item.Start] == ' ') item = item with { Advance = item.Advance + extra };
+        return target;
     }
 
     private bool NeedsLiveGlyphs(ReadOnlySpan<char> text, ReadOnlySpan<WallpaperFont.Cluster> plan)

@@ -140,6 +140,7 @@ internal sealed partial record WallpaperScene
     // variable-cost sample accounting identical during admission and binding.
     internal static int LocalReads(WallpaperPass operation, WallpaperRenderStep step) => operation switch
     {
+        WallpaperDialect { UsesNativeAllowance: true, NativeFallback: { } native } => LocalReads(native, step),
         WallpaperDialect shader => shader.Samples + (shader.TerminalMask ? 1 : 0),
         WallpaperScroll => 1,
         WallpaperLayerMix => 3,

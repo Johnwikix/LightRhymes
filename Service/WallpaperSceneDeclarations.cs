@@ -23,12 +23,18 @@ internal sealed partial record WallpaperScene
             WallpaperSceneLimitations limitation, string reason, int operationIndex = -1,
             WallpaperDiagnosticStage stage = WallpaperDiagnosticStage.Declaration)
         {
-            if (stage != WallpaperDiagnosticStage.Declaration) _limitations |= limitation;
+            // An image replay can later admit the exact same effect and
+            // retract this diagnostic. Keep object and independent limits
+            // sticky, but derive the effect budget from the committed plan.
+            bool deferredBudget = stage == WallpaperDiagnosticStage.Lowering &&
+                effectIndex >= 0 && limitation == WallpaperSceneLimitations.Budget;
+            if (stage != WallpaperDiagnosticStage.Declaration && !deferredBudget) _limitations |= limitation;
             // Leave room for actual lowering failures when many hidden declarations
             // are unavailable. Never record parameter values, script bodies or JSON.
             const int limit = WallpaperSceneUnsupportedException.DiagnosticLimit;
             if (_diagnostics.Count >= (stage == WallpaperDiagnosticStage.Declaration ? limit / 2 : limit))
             {
+                if (deferredBudget) _limitations |= limitation;
                 _omittedDiagnostics++;
                 return;
             }

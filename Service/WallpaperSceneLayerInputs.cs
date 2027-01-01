@@ -204,7 +204,7 @@ internal sealed partial record WallpaperScene
                     Issue = WallpaperSceneLimitations.None
                 };
             WallpaperPixels? pixels;
-            bool imported = false;
+            bool exact = false;
             try
             {
                 // A selected overlay supersedes the symbolic layer edge. Do
@@ -216,10 +216,10 @@ internal sealed partial record WallpaperScene
                     UserTexture(blend with { Inputs = [input] }) is { Type: "user" } binding &&
                     SelectedTexture(binding.Name, out _) is { } selected)
                 {
-                    imported = true;
+                    exact = true;
                     pixels = selected;
                 }
-                else pixels = ReadLayerInput(effect.SourceId, graph);
+                else pixels = ReadLayerInput(effect.SourceId, graph, out exact);
             }
             catch (Exception error) when (IsDeclarationError(error))
             {
@@ -249,14 +249,49 @@ internal sealed partial record WallpaperScene
                 DeferredReason = null,
                 DeferredOperation = -1
             };
-            if (!imported)
+            if (!exact)
                 Report(effect, WallpaperSceneLimitations.Material,
                     "Using the linked layer's static local image without its own render target.", step.OperationIndex);
             return effect with { Graph = lowered, Issue = WallpaperSceneLimitations.None };
         }
 
-        private WallpaperPixels? ReadLayerInput(int? owner, WallpaperRenderGraph graph)
+        // VERSION replaces genericimage2's legacy brightness/alpha uniforms
+        // with g_Color4. The later stock shaders always use g_Color4.
+        private bool StockColorImage(WallpaperObjectIr source)
         {
+            if (source.Model is not { Material.Passes: [var pass], ImageProgram: null, Lighting: false,
+                AdditiveImage: null, CullBack: false, ImageDepth.Enabled: false } ||
+                !StaticImageState(pass.Data) || !Empty(Field(source.Instance, "instance")) ||
+                !InstalledImageDefaults(pass.Shader)) return false;
+            return pass.Shader is "genericimage3" or "genericimage4" ||
+                pass.Shader == "genericimage2" && Number(Field(Field(pass.Data, "combos"), "VERSION")) == 2;
+        }
+
+        private bool IdentityImageExport(WallpaperObjectIr source)
+        {
+            var item = source.Instance;
+            if (!IdentityComposition(item) || ControlsVisibility(item) || !StockColorImage(source)) return false;
+            foreach (var field in item.EnumerateObject())
+            {
+                switch (field.Name)
+                {
+                    case "id" or "image" or "name" or "alignment" or "disablepropagation" or "parallaxDepth" or
+                        "origin" or "visible" or "color" or "alpha":
+                    case "size" or "scale" or "angles" when field.Value.ValueKind == JsonValueKind.String:
+                    case "perspective" or "copybackground" when field.Value.ValueKind == JsonValueKind.False:
+                    case "brightness" or "colorBlendMode" when field.Value.ValueKind == JsonValueKind.Number:
+                    case "effects" when field.Value.ValueKind == JsonValueKind.Array && field.Value.GetArrayLength() == 0:
+                        continue;
+                    default:
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        private WallpaperPixels? ReadLayerInput(int? owner, WallpaperRenderGraph graph, out bool exact)
+        {
+            exact = false;
             if (graph.DeferredOperation != 0 || graph.History != null ||
                 graph.Steps is not [{ Shader: "effects/blend" or "effects/blendgradient", Inputs:
                 [{ Slot: 0, Kind: WallpaperInputKind.Resource, Resource: 0 },
@@ -280,9 +315,41 @@ internal sealed partial record WallpaperScene
             foreach (var field in item.EnumerateObject())
                 if (!Empty(Field(field.Value, "script")) || !Empty(Field(field.Value, "animation"))) return null;
             var size = Vector(item, "size");
-            var pixels = model.Material == null ? Texture(path, image: false) : MaterialTexture(path);
-            return pixels is { Atlas: null, Stream: null, Channels: 4, BlockCompressed: false } &&
-                size.X == pixels.Width && size.Y == pixels.Height && size.X >= 4 && size.Y >= 4 ? pixels : null;
+            // A hidden source has no ordinary layer draw to resolve its own
+            // user texture. The reader's independent media/overlay selection
+            // still takes precedence over this image.
+            WallpaperPixels? selected = null;
+            var issue = WallpaperSceneLimitations.None;
+            if (model.TextureBinding is { Type: "user" } binding)
+            {
+                var checkpoint = TextureCheckpoint();
+                selected = SelectedTexture(binding.Name, out issue, size.X, size.Y);
+                if (selected != null && (selected.Width != size.X || selected.Height != size.Y))
+                {
+                    // A scaled replacement needs a local resampling target.
+                    // Keep the declared fallback when that target is absent.
+                    ReleaseTextures(checkpoint);
+                    issue = WallpaperSceneLimitations.Material;
+                    selected = null;
+                }
+            }
+            var pixels = selected ?? (model.Material == null ? Texture(path, image: false) : MaterialTexture(path));
+            if (pixels is not { Atlas: null, Stream: null, Channels: 4, BlockCompressed: false } ||
+                size.X != pixels.Width || size.Y != pixels.Height || size.X < 4 || size.Y < 4) return null;
+
+            // A full, immutable, opaque identity draw at texel centres has
+            // no effect on the local pixels. Straight and premultiplied
+            // bilinear samples can differ at a transparent edge.
+            exact = issue == WallpaperSceneLimitations.None && model.TextureBinding is null or { Type: "user" } &&
+                pixels is { Media: WallpaperMediaSlot.None, Video: null, StraightAlpha: false, MipSource: null,
+                    X: 0, Y: 0 } && pixels.StoredWidth == pixels.Width && pixels.StoredHeight == pixels.Height &&
+                owner is int reader && _objects.GetValueOrDefault(reader) is { } node &&
+                Field(node.Instance, "dependencies") is { ValueKind: JsonValueKind.Array } dependencies &&
+                dependencies.GetArrayLength() == 1 && dependencies[0].ValueKind == JsonValueKind.Number &&
+                dependencies[0].TryGetInt32(out int dependency) && dependency == id &&
+                !_parentIds.Contains(id) && !_rigs.ContainsKey(id) && IdentityImageExport(source) &&
+                OpaqueSource(pixels);
+            return pixels;
         }
     }
 }

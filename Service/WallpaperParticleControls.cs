@@ -7,13 +7,19 @@ namespace WinExSpectrumTest.Service;
 
 internal sealed partial class WallpaperScript
 {
-    // The renderer samples a local timeline only while no authoritative worker
-    // snapshot is available. A running script can pause or seek that same track.
     internal WallpaperAnimation?[]? ParticleTracks { get; set; }
+
+    private bool HasLocalParticleResult(WallpaperScriptPlayer? player) =>
+        player is { Started: true } && Index >= 0 && HasLocalPlan && Cost > 0;
+
+    // A write-only slot has no local value. Applying its placeholder would
+    // replace a preset's random color range before the first worker snapshot.
+    internal bool HasParticleValue(WallpaperScriptPlayer? player) =>
+        ParticleTracks != null || HasLocalParticleResult(player) || player?.HasResult(this) == true;
 
     internal Value ParticleValue(WallpaperScriptPlayer? player, double seconds)
     {
-        if (player?.HasResult(this) == true) return player[this];
+        if (player != null && (player.HasResult(this) || HasLocalParticleResult(player))) return player[this];
         var channels = ParticleTracks;
         if (channels == null) return Initial;
         return new(channels[0]?.Sample(seconds) ?? Initial.X,
@@ -83,10 +89,35 @@ internal sealed partial record WallpaperScene
                 var animation = Field(property, "animation");
                 var tracks = Empty(animation) ? null : ReadScriptTracks(property, field, initial);
                 bool paused = Enabled(Field(animation, "options"), "startpaused");
-                if (Bind(property, field, startPaused: paused, supplied: initial, tracks: tracks) is not { } slot)
+                // The local compiler treats thisObject as thisLayer. Instance
+                // references, external writes and timeline control need the worker.
+                bool local = Empty(animation) && !InstanceTarget(item, key) &&
+                    !NeedsWriteSlot(item, property, field) && Field(property, "script").ValueKind == JsonValueKind.String;
+                if (Bind(property, field, startPaused: paused, supplied: initial, tracks: tracks,
+                    compileParticle: local) is not { } slot)
                     continue;
                 slot.ParticleTracks = tracks;
                 (bindings ??= []).Add(slot);
+            }
+
+            // Children inherit the same bindings. Check the actual declaration
+            // once on its owner, including unsupported keys and exhausted budgets.
+            if (values.ValueKind != JsonValueKind.Object) return;
+            foreach (var entry in values.EnumerateObject())
+            {
+                bool script = !Empty(Field(entry.Value, "script"));
+                // Particle alpha has a separate layer opacity timeline.
+                bool timeline = !entry.NameEquals("alpha") && !Empty(Field(entry.Value, "animation"));
+                if (!script && !timeline) continue;
+                if (bindings != null)
+                    foreach (var slot in bindings)
+                    {
+                        if (!_declarations[slot].Property.Equals(entry.Value)) continue;
+                        if (slot.HasSource) script = false;
+                        if (slot.ParticleTracks != null) timeline = false;
+                    }
+                if (script) _limitations |= WallpaperSceneLimitations.Script;
+                if (timeline) _limitations |= WallpaperSceneLimitations.Timeline;
             }
         }
     }

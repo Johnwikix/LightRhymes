@@ -12,6 +12,7 @@ internal readonly record struct WallpaperScriptHints(string Code, WallpaperScrip
     internal const int MaximumLiteralGlyphs = 64;
     internal string? LiteralGlyphs { get; init; }
     internal List<string>? LiteralText { get; init; }
+    internal List<string>? LatinText { get; init; }
 
     internal static WallpaperScriptHints Read(string source)
     {
@@ -21,7 +22,7 @@ internal readonly record struct WallpaperScriptHints(string Code, WallpaperScrip
         return new(lexer.Code.ToString(), lexer.Inputs, lexer.Clock)
         {
             CursorEvents = lexer.CursorEvents, LiteralGlyphs = lexer.LiteralGlyphs?.ToString(),
-            LiteralText = lexer.LiteralText
+            LiteralText = lexer.LiteralText, LatinText = lexer.LatinText
         };
     }
 
@@ -31,8 +32,8 @@ internal readonly record struct WallpaperScriptHints(string Code, WallpaperScrip
         internal WallpaperScriptCapabilities Inputs;
         internal bool Clock, CursorEvents;
         internal StringBuilder? LiteralGlyphs;
-        internal List<string>? LiteralText;
-        private int _literalLength;
+        internal List<string>? LiteralText, LatinText;
+        private int _literalLength, _latinLength;
         private HashSet<Rune>? _literalScalars;
         private int _at, _export, _animate;
         private Dictionary<string, string>? _memberNames;
@@ -139,10 +140,80 @@ internal readonly record struct WallpaperScriptHints(string Code, WallpaperScrip
 
         private void CollectGlyphs(ReadOnlySpan<char> value)
         {
-            // Only use unescaped literal segments, including the fixed parts
-            // of templates. Expressions still belong to the interpreter.
-            if (value.Length is 0 or > WallpaperScript.Value.WireLimit ||
-                value.Contains('\\') || !value.ContainsAnyInRange('\u0080', '\uffff')) return;
+            if (value.Length is 0 or > WallpaperScript.Value.WireLimit * 6) return;
+            if (!value.Contains('\\'))
+            {
+                CollectText(value);
+                return;
+            }
+            // Decode only bounded hints. Never pass a decoded identifier,
+            // file name or expression back to the script scanner.
+            Span<char> decoded = stackalloc char[WallpaperScript.Value.WireLimit];
+            int n = 0;
+            for (int i = 0; i < value.Length; i++)
+            {
+                if (n == decoded.Length) return;
+                char c = value[i];
+                if (c == '\\')
+                {
+                    if (++i == value.Length) return;
+                    c = value[i];
+                    if (c is 'u' or 'x')
+                    {
+                        int digits = c == 'u' ? 4 : 2;
+                        bool braces = c == 'u' && i + 1 < value.Length && value[i + 1] == '{';
+                        if (braces)
+                        {
+                            i++;
+                            digits = value[(i + 1)..].IndexOf('}');
+                            if (digits is < 1 or > 6) return;
+                        }
+                        if (value.Length - i - 1 < digits || !int.TryParse(value.Slice(i + 1, digits),
+                            System.Globalization.NumberStyles.AllowHexSpecifier, null, out int scalar)) return;
+                        i += digits;
+                        if (braces)
+                        {
+                            i++;
+                            if (!Rune.TryCreate(scalar, out var rune) ||
+                                !rune.TryEncodeToUtf16(decoded[n..], out int written)) return;
+                            n += written;
+                            continue;
+                        }
+                        c = (char)scalar;
+                    }
+                    else if (c == 'n') c = '\n';
+                    else if (c == 'r') c = '\r';
+                    else if (c == 't') c = '\t';
+                    else if (c is not ('\\' or '\'' or '"' or '/' or '\u0060' or '$')) return;
+                }
+                decoded[n++] = c;
+            }
+            for (int i = 0; i < n; i++)
+            {
+                if (!char.IsSurrogate(decoded[i])) continue;
+                if (i + 1 >= n || !char.IsSurrogatePair(decoded[i], decoded[i + 1])) return;
+                i++;
+            }
+            CollectText(decoded[..n]);
+        }
+
+        private void CollectText(scoped ReadOnlySpan<char> value)
+        {
+            if (value.Length is 0 or > WallpaperScript.Value.WireLimit) return;
+            // Latin pairs can need kerning or ligatures. Keep a separate
+            // low priority list so they cannot displace complex scripts.
+            if (!value.ContainsAnyInRange('\u0080', '\uffff'))
+            {
+                if (_latinLength + value.Length > 512 || LatinText?.Count >= 32) return;
+                for (int i = 1; i < value.Length; i++)
+                {
+                    if (!char.IsAsciiLetter(value[i - 1]) || !char.IsAsciiLetter(value[i])) continue;
+                    (LatinText ??= []).Add(value.ToString());
+                    _latinLength += value.Length;
+                    break;
+                }
+                return;
+            }
             // Preserve order and duplicates within a literal for contextual
             // shaping. Never evaluate expressions or concatenate fragments.
             if (_literalLength + value.Length <= 512 && LiteralText?.Count is not >= 16)

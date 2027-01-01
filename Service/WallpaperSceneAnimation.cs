@@ -409,6 +409,10 @@ internal sealed partial record WallpaperScene
             bool hasScript = !Empty(Field(property, "script"));
             bool external = WritesMaterial(FieldName(field)) || WantsTrack(property, FieldName(field));
             var track = ReadAnimation(property, "c0", baseline, 1, 0, opacity: true, allowPaused: true);
+            // A script may still bind when its timeline is malformed.
+            if (!Empty(animation) && track == null)
+                Report(effect, WallpaperSceneLimitations.Timeline,
+                    "Unsupported timeline. Retaining the declared value.", step.OperationIndex);
             var script = Bind(property, field, track, paused, effect: effect.Instance,
                 supplied: external && !hasScript ? new(baseline) : null);
             if (script != null)
@@ -419,9 +423,6 @@ internal sealed partial record WallpaperScene
             if (hasScript || external)
                 Report(effect, WallpaperSceneLimitations.Script,
                     "Unsupported scalar script. Retaining the declared value or track.", step.OperationIndex);
-            if (!Empty(animation) && track == null)
-                Report(effect, WallpaperSceneLimitations.Timeline,
-                    "Unsupported timeline. Retaining the declared value.", step.OperationIndex);
             return (track, null);
         }
 

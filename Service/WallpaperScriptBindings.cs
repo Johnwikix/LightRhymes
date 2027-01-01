@@ -72,7 +72,7 @@ internal sealed partial class WallpaperScript
 
     internal static WallpaperScript? Compile(string source, WallpaperField field, JsonElement property,
         JsonElement owner, JsonElement defaults, IReadOnlyDictionary<string, JsonElement> namedLayers,
-        WallpaperAnimation? track = null, bool startPaused = false)
+        WallpaperAnimation? track = null, bool startPaused = false, Value? particleInitial = null)
     {
         if (source.Length is 0 or > 8192 || property.ValueKind != JsonValueKind.Object ||
             (property.TryGetProperty("animation", out var animation) && animation.ValueKind != JsonValueKind.Null)
@@ -88,9 +88,9 @@ internal sealed partial class WallpaperScript
                 if (!text.Valid) return null;
                 return new Compiler(source, field, text, owner, options, defaults, namedLayers).Parse();
             }
-            var initial = Compiler.InitialValue(property);
+            var initial = particleInitial ?? Compiler.InitialValue(property);
             if (!initial.Valid || initial.Size != (field is WallpaperField.Origin or WallpaperField.Scale
-                or WallpaperField.Angles or WallpaperField.Color ? 3 : 1)) return null;
+                or WallpaperField.Angles or WallpaperField.Color or WallpaperField.ParticleColor ? 3 : 1)) return null;
             // The scene format stores radians. SceneScript exposes layer angles in degrees.
             if (field == WallpaperField.Angles) initial = initial.Degrees();
             return new Compiler(source, field, initial, owner, options, defaults, namedLayers)
@@ -190,7 +190,8 @@ internal sealed partial record WallpaperScene
 
         private WallpaperScript? Bind(JsonElement property, WallpaperField field,
             WallpaperAnimation? track = null, bool startPaused = false, string? name = null,
-            WallpaperScript.Value? supplied = null, JsonElement effect = default, WallpaperAnimation?[]? tracks = null)
+            WallpaperScript.Value? supplied = null, JsonElement effect = default, WallpaperAnimation?[]? tracks = null,
+            bool compileParticle = false)
         {
             var text = Field(property, "script");
             if (text.ValueKind != JsonValueKind.String && supplied == null &&
@@ -216,8 +217,10 @@ internal sealed partial record WallpaperScene
                 _chargedSources.Add(source);
                 _scriptBytes -= bytes;
             }
-            var script = supplied != null ? null : WallpaperScript.Compile(source, field, property, _scriptOwner, _defaults, _namedLayers,
-                track, startPaused);
+            var script = supplied == null || compileParticle && !source.Contains("thisObject", StringComparison.Ordinal)
+                ? WallpaperScript.Compile(source, field, property, _scriptOwner, _defaults, _namedLayers,
+                    track, startPaused, supplied)
+                : null;
             if (script == null || script.Cost > _instructions)
             {
                 var initial = supplied ?? WallpaperScript.InitialFor(property, field);
@@ -364,6 +367,7 @@ internal sealed partial record WallpaperScene
             List<WallpaperScript> programs = [];
             BindCameras(programs);
             _sceneBloom?.Collect(programs);
+            if (_fogPrograms != null) programs.AddRange(_fogPrograms);
             foreach (var layer in layers)
             {
                 if (_queriesParticles && layer.SourceId is int rootId &&

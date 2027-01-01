@@ -94,7 +94,10 @@ internal sealed partial record WallpaperScene
                 source.Contains(".isPlaying(", StringComparison.Ordinal) ||
                 source.Contains(".emitParticles(", StringComparison.Ordinal);
             InspectTopology(source);
-            if (source.Contains("getMaterial", StringComparison.Ordinal) ||
+            bool usesScene = source.Contains("thisScene", StringComparison.Ordinal);
+            _mayControlFog |= usesScene || Empty(owner) && source.Contains("thisObject", StringComparison.Ordinal);
+            if (usesScene && source.Contains("bloom", StringComparison.Ordinal) ||
+                source.Contains("getMaterial", StringComparison.Ordinal) ||
                 source.Contains("setMaterialProperty", StringComparison.Ordinal) ||
                 !thisObjectIsLayer && source.Contains("thisObject.", StringComparison.Ordinal))
                 InspectMaterialWrites(source);
@@ -406,11 +409,16 @@ internal sealed partial record WallpaperScene
             bool needsHost = programs.Count != local.Length || programs.Exists(static p => p.Cost == 0);
             int projected = programs.FindAll(static p => p.HasSource).Count;
             if (!needsHost && projected >= total) return local;
-            _limitations |= WallpaperSceneLimitations.Script;
             if (projected < total)
                 Record(-1, null, -1, "", WallpaperSceneLimitations.Script,
                     "One or more script declarations have no supported property target.", stage: WallpaperDiagnosticStage.Lowering);
-            if (programs.Count > WallpaperScriptSession.MaximumBindings) return local;
+            if (programs.Count > WallpaperScriptSession.MaximumBindings)
+            {
+                Record(-1, null, -1, "", WallpaperSceneLimitations.Script,
+                    "SceneScript binding capacity exceeded. Using available local programs and saved values.",
+                    stage: WallpaperDiagnosticStage.Lowering);
+                return local;
+            }
             if (!needsHost) return local;
 
             // Preserve local producer indices. Rejected cyclic or late references
@@ -435,9 +443,8 @@ internal sealed partial record WallpaperScene
                 var all = ordered.ToArray();
                 all[0].Package = BuildModules(all, layers);
                 if (_usesStorage) all[0].Storage = properties.Plan?.Source.Storage;
-                Record(-1, null, -1, "", WallpaperSceneLimitations.Script,
-                    "SceneScript requires the isolated interpreter. Failed modules retain local or saved values.",
-                    stage: WallpaperDiagnosticStage.Lowering);
+                // The package is an execution route. The renderer reports
+                // actual failures and API gaps from the active session.
                 return all;
             }
             catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or JsonException or ArgumentException)
@@ -548,7 +555,11 @@ internal sealed partial record WallpaperScene
             }
             json.WriteStartObject();
             json.WriteString("language", System.Globalization.CultureInfo.CurrentUICulture.Name.ToLowerInvariant());
+            json.WriteStartObject("general");
             ProjectBloom(json);
+            _distanceFog?.Project(json, "fogdistance");
+            _heightFog?.Project(json, "fogheight");
+            json.WriteEndObject();
             ProjectCameras(json);
             json.WriteStartObject("properties");
             var indices = programs[0].PropertyIndices = new(StringComparer.Ordinal);
@@ -873,7 +884,12 @@ internal sealed partial record WallpaperScene
                 int width = program.Field == WallpaperField.Visible || info.Boolean ? 0 : program.Initial.Size;
                 json.WriteNumber("width", width);
                 WriteValue("value", program.Initial);
-                if (Field(prop, "script") is { ValueKind: JsonValueKind.String } source)
+                if (_cloneFactories?.GetValueOrDefault(program.Index) is { } factory)
+                {
+                    json.WriteBoolean("cloneFactory", true);
+                    json.WriteString("source", factory);
+                }
+                else if (Field(prop, "script") is { ValueKind: JsonValueKind.String } source)
                     json.WriteString("source", source.GetString());
                 if (Field(prop, "scriptproperties") is { ValueKind: JsonValueKind.Object } options)
                 {

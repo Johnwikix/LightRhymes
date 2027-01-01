@@ -174,11 +174,14 @@ internal sealed partial record WallpaperScene
                 if (mediaProgram) native = false;
                 var textureBinding = mediaProgram ? null : UserTexture(step);
                 bool dynamicTexture = mediaProgram || textureBinding != null;
-                bool animated = dynamicTexture || Animated(step.Material) || Animated(step.Override);
                 if (textureBinding?.Type == "user" &&
                     SelectedTexture(textureBinding.Name, out var issue) == null && issue != WallpaperSceneLimitations.None)
                     Report(effect, issue, "Scene texture unavailable. Using the declared overlay.", operation);
                 var compatibility = native ? InspectShader(step) : ShaderCompatibility.Incompatible;
+                // Keep authored variants on the existing translation path. Only
+                // a verified native image operator can omit the extra binding.
+                var scoped = compatibility == ShaderCompatibility.Installed && !_bindingText ? effect : null;
+                bool animated = dynamicTexture || Animated(step.Material, scoped) || Animated(step.Override, scoped);
                 nativeFallback &= native && compatibility != ShaderCompatibility.Incompatible;
                 if (textureBinding?.Type == "user" && ImportedTexture(textureBinding.Name) == null &&
                     step.LayerTexture == null && new EffectInputs(step).Texture(1) == null &&
@@ -527,7 +530,7 @@ internal sealed partial record WallpaperScene
             {
                 if (++count > 128) throw new NotSupportedException();
                 var value = property.Value;
-                bool writable = WritesMaterial(property.Name);
+                bool writable = WritesMaterial(effect, property.Name);
                 if (!writable && value.ValueKind != JsonValueKind.Object) continue;
                 bool track = !Empty(Field(value, "animation"));
                 bool script = writable || !Empty(Field(value, "script"));
@@ -539,7 +542,6 @@ internal sealed partial record WallpaperScene
                         "Dynamic material attribute not read by this shader variant.", step.OperationIndex);
                     continue;
                 }
-                if (track) _limitations |= WallpaperSceneLimitations.Timeline;
                 var user = Field(value, "user");
                 if (!Empty(user) &&
                     (track || script || user.ValueKind != JsonValueKind.String ||
@@ -547,12 +549,15 @@ internal sealed partial record WallpaperScene
                     Report(effect, WallpaperSceneLimitations.Material,
                         "Unresolved or mixed user property. Retaining the authored baseline.", step.OperationIndex);
                 if (!track && !script) continue;
+                // These operators validate the selected property (including
+                // legacy aliases) when BindScalar or ReadRays builds its track.
                 if ((step.Shader, property.Name) is
                     ("effects/opacity", "alpha" or "ui_editor_properties_alpha") or
                     ("effects/waterwaves", "strength" or "ui_editor_properties_strength") or
                     ("effects/godrays_cast", "rayintensity" or "ui_editor_properties_rayintensity" or
                         "ray_intensity" or "ui_editor_properties_ray_intensity") or
                     ("effects/blend" or "effects/blendgradient", "multiply" or "ui_editor_properties_multiply")) continue;
+                if (script && track) _limitations |= WallpaperSceneLimitations.Timeline;
                 Report(effect, script ? WallpaperSceneLimitations.Script : WallpaperSceneLimitations.Timeline,
                     "No dynamic material binding. Using the declared value.", step.OperationIndex);
             }

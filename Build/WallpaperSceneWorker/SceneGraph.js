@@ -1,6 +1,7 @@
 // Runtime scene order is independent of the immutable source array. Every live
 // replacement refers to one pre-admitted template. No script can ask for an IO.
-(function (data, layers, output, field, current, unsupported, destroy, particlePlayback, particleInstance, worldMatrix, videoTexture, textAnchor) {
+(function (data, layers, output, field, current, unsupported, destroy, particlePlayback, particleInstance, worldMatrix,
+    videoTexture, textAnchor, bindClone, publishClone, normalizeSolid) {
     'use strict';
     const originals = layers.slice();
     const indices = new Map(originals.map((object, i) => [object, i]));
@@ -58,16 +59,19 @@
         }
         return assets.get(name);
     }
-    function config(arg) {
+    function config(arg, live = false) {
         const layer = resolve(arg);
         if (!layer) return null;
         const original = data.layers[indices.get(layer)];
         const source = original ? original.fields : dynamic.get(layer).fields;
         const options = {};
-        for (const [k, v] of Object.entries(source))
+        for (const [k, saved] of Object.entries(source)) {
+            const v = live && Object.hasOwn(layer, k) ? layer[k] : saved;
             options[k] = Array.isArray(v) ? v.slice() : v?.copy?.() ?? v;
+        }
         if (source.instanceoverride) options.instanceoverride = { ...source.instanceoverride };
-        if (original) options.name = original.name;
+        if (live) options.name = layer.name;
+        else if (original) options.name = original.name;
         const prototype = original ?? dynamic.get(layer).prototype;
         if (prototype?.parent != null) options.parent = prototype.parent;
         if (prototype?.attachment) options.attachment = prototype.attachment;
@@ -93,8 +97,9 @@
         }
         return -1;
     }
-    function create(options, index) {
-        if (dynamic.size >= limit || ++operations > 512) return reject();
+    let creationDepth = 0;
+    function create(options, index, source) {
+        if (dynamic.size >= limit || ++operations > 512 || creationDepth >= 8) return reject();
         const position = placement(index);
         if (position < 0) return reject();
         if (indices.has(options) || dynamic.has(options)) options = config(options);
@@ -148,15 +153,26 @@
         }
         for (const [k, [width, fallback]] of Object.entries(values)) {
             const param = parameters[k];
-            field(layer, k, width, param?.value ?? param ?? fallback, k === 'anchor' ? textAnchor.normalize : undefined);
+            field(layer, k, width, param?.value ?? param ?? fallback, k === 'anchor' ? textAnchor.normalize :
+                k === 'solid' ? normalizeSolid(layer) : undefined);
             fields[k] = layer[k];
         }
+        // Reading the supplied options may itself have created layers.
+        if (dynamic.size >= limit) return reject();
         if (def.kind === 3) {
             fields.instanceoverride = { ...(parameters.instanceoverride ?? parameters.instance ?? {}) };
             const color = particleInstance(layer, fields.instanceoverride);
             dynamic.set(layer, { template, fields, prototype, playback: particlePlayback(layer), color });
         } else dynamic.set(layer, { template, fields, prototype });
+        byId.set(layer.id, layer);
         layers.splice(position, 0, layer);
+        // Script init must observe the inserted index and the freshly copied
+        // standard properties. A nested duplicate may itself insert siblings.
+        if (def.kind === 0) {
+            creationDepth++;
+            try { dynamic.get(layer).slots = bindClone(layer, prototype, def, source); }
+            finally { creationDepth--; }
+        }
         return layer;
     }
     const api = {
@@ -165,21 +181,18 @@
             const n = Number(id);
             if (!Number.isInteger(n) || String(n) !== id) return null;
             const layer = byId.get(n);
-            if (layer) return layers.includes(layer) ? layer : null;
-            if (n < 0) for (const candidate of dynamic.keys())
-                if (candidate.id === n && !pending.has(candidate)) return candidate;
-            return null;
+            return layer && layers.includes(layer) ? layer : null;
         },
-        createLayer: create,
-        getInitialLayerConfig: config,
+        createLayer(options, index) { return create(options, index); },
+        getInitialLayerConfig(arg) { return config(arg); },
         duplicateLayer(arg) {
             const layer = resolve(arg);
             if (!layer) return null;
-            return create(config(layer), layers.indexOf(layer) + 1);
+            return create(config(layer, true), layers.indexOf(layer) + 1, layer);
         },
         sortLayer(arg, index) {
             const layer = resolve(arg);
-            if (!layer || !Number.isInteger(index)) return false;
+            if (!layer || pending.has(layer) || !Number.isInteger(index)) return false;
             if (!canMove(layer) || dynamic.get(layer)?.prototype?.parent != null || ++operations > 512) {
                 reject();
                 return false;
@@ -190,21 +203,23 @@
         },
         destroyLayer(arg) {
             const layer = resolve(arg);
-            if (!layer) return false;
+            if (!layer || pending.has(layer)) return false;
             if (!canMove(layer) || ++operations > 512) { reject(); return false; }
-            layers.splice(layers.indexOf(layer), 1);
             pending.add(layer);
             return true;
         }
     };
     function publish(writeText) {
         if (!data.movable) return;
-        const batch = Array.from(pending);
-        pending.clear();
-        for (const item of batch) {
+        // Keep the layer queryable through destroy. Destructors may enqueue
+        // other layers, bounded by the same per-frame operation limit.
+        for (const item of pending) {
             destroy(item);
+            layers.splice(layers.indexOf(item), 1);
+            if (dynamic.has(item)) byId.delete(item.id);
             dynamic.delete(item);
         }
+        pending.clear();
         const base = 8 + 7 * data.bindings.length;
         output.fill(-1, base, base + originals.length);
         let count = 0;
@@ -241,8 +256,10 @@
                 output[i+21] = 0;
             }
             output[i+22] = text.length;
-            output.fill(0, i+23, i+27);
-            if (item.playback) {
+            output.fill(0, i+23, i+30);
+            if (item.slots) {
+                publishClone(item.slots, i+23);
+            } else if (item.playback) {
                 // Protocol v5. Sprite dimensions and text are never consumed
                 // by this template kind; keep the same fixed 32-double stride.
                 const instance = layer.instance;
@@ -273,6 +290,6 @@
         output[4] = count;
         operations = 0;
     }
-    return { api, IScene, publish, registerAsset, children, pending,
+    return { api, IScene, publish, registerAsset, children, pending, instance: token => byId.get(-token),
         owns: o => indices.has(o) || dynamic.has(o) };
 })

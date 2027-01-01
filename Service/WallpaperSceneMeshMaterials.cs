@@ -107,6 +107,9 @@ internal sealed partial record WallpaperScene
                 if (key == "") continue;
                 if (i >= 4)
                 {
+                    // The engine supplies these slots from the current lights.
+                    if (shader is "generic4" or "chroma4" &&
+                        (i == 6 && key == "_rt_shadowAtlas" || i == 7 && key == "_alias_lightCookie")) continue;
                     if (!(pbr && i == 4 || chroma && i == 8))
                         Report(node, WallpaperSceneLimitations.Material, "Additional model map unavailable.");
                     continue;

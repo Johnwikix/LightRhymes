@@ -5,44 +5,62 @@ namespace WinExSpectrumTest.Service;
 
 // One bank per renderer. Only the scene clock advances it. Each consumer
 // reads the same snapshot, including when several passes share a material.
-internal sealed class WallpaperSceneSpectrum
+internal sealed class WallpaperSceneSpectrum : IDisposable
 {
     internal const int Resolution = 64;
     private const int AnalysisBins = 10 * Resolution;
     private const int GroupSize = 8;
     private const float Silence = .0001f;
 
-    private readonly record struct Tap(int Source, int Target, float Weight);
-    private readonly Tap[] _map = new Tap[AnalysisBins - 1];
+    private readonly SpectrumAnalyzer.StereoAnalysis _analysis;
+    private readonly float _gain;
+    private readonly WallpaperSceneAudioAnalysis.Tap[] _map = new WallpaperSceneAudioAnalysis.Tap[AnalysisBins - 1];
     private readonly float[] _peaks = new float[2 * Resolution];
     private readonly float[] _envelopes = new float[2 * Resolution / GroupSize];
     private readonly float[] _smoothed = new float[2 * Resolution];
+    private readonly float[] _previous = new float[2 * Resolution];
     private readonly float[] _stereo = new float[2 * Resolution];
     private readonly float[] _average = new float[Resolution];
     private int _sampleRate;
     private object? _capture, _epoch;
+    private bool _enabled;
+
+    internal WallpaperSceneSpectrum(SpectrumAnalyzer analyzer, float gain = 1)
+    {
+        _analysis = analyzer.GetStereoAnalysis(static () => new WallpaperSceneAudioAnalysis());
+        _gain = gain;
+        WallpaperSceneAudioAnalysis.CreateTaps(_map);
+    }
+
+    internal void SetEnabled(bool enabled)
+    {
+        if (enabled == _enabled) return;
+        if (enabled) _analysis.Enable();
+        else _analysis.Disable();
+        _enabled = enabled;
+    }
+
+    public void Dispose() => SetEnabled(false);
 
     internal ReadOnlySpan<float> Left => _stereo.AsSpan(0, Resolution);
     internal ReadOnlySpan<float> Right => _stereo.AsSpan(Resolution);
     internal ReadOnlySpan<float> Average => _average;
 
-    // Reproject the reference analysis grid onto the published linear
-    // peaks. The original phase, sub-bin positions and unclipped amplitude
-    // are unavailable. Keep the host's sensitivity and never open a device.
-    private void Map(int rate)
+    // A publication can predate the first grant. Keep the visualizer's
+    // existing bands available until a scene analysis packet arrives.
+    internal bool Estimated { get; private set; }
+    internal bool UnsupportedRate => Estimated && _sampleRate > WallpaperSceneAudioAnalysis.MaxRate;
+    private void Estimate(int rate, ReadOnlySpan<float> left, ReadOnlySpan<float> right)
     {
-        int window = (int)(Math.Max(1f, rate / 44100f) * Resolution * 30);
-        int target = 0;
+        int window = WallpaperSceneAudioAnalysis.Window(rate);
+        Array.Clear(_peaks);
         for (int i = 0; i < _map.Length; i++)
         {
-            float position = i / (float)_map.Length;
-            target = Math.Min(target + 1, (int)(Resolution * MathF.Sqrt(MathF.Sqrt(position))));
-            float weight = MathF.Sqrt(.501f - .499f * MathF.Cos(MathF.PI * position));
-            // Skip DC. A host band contains four consecutive FFT bins.
+            var (target, weight) = _map[i];
             int source = (i + 1) * (2 * SpectrumAnalyzer.BandCount) / window;
-            _map[i] = new(source, target, weight);
+            _peaks[target] = MathF.Max(_peaks[target], left[source] * weight);
+            _peaks[target + Resolution] = MathF.Max(_peaks[target + Resolution], right[source] * weight);
         }
-        _sampleRate = rate;
     }
 
     internal void Advance(in SpectrumAnalyzer.AudioFrame frame, object? epoch, double elapsedSeconds)
@@ -52,22 +70,22 @@ internal sealed class WallpaperSceneSpectrum
         {
             Array.Clear(_envelopes);
             Array.Clear(_smoothed);
+            Array.Clear(_previous);
             Array.Clear(_stereo);
             Array.Clear(_average);
             _capture = capture;
             _epoch = epoch;
-            if (rate == 0) _sampleRate = 0;
-            else if (_sampleRate != rate) Map(rate);
+            _sampleRate = rate;
+            Estimated = false;
         }
         if (rate == 0 || !(elapsedSeconds > 0)) return;
 
-        Array.Clear(_peaks);
-        foreach (var tap in _map)
-        {
-            int i = tap.Target;
-            _peaks[i] = MathF.Max(_peaks[i], left[tap.Source] * tap.Weight);
-            _peaks[i + Resolution] = MathF.Max(_peaks[i + Resolution], right[tap.Source] * tap.Weight);
-        }
+        var current = frame.AnalysisGeneration == _analysis.Generation ? frame.CurrentAnalysis : default;
+        Estimated = current.IsEmpty;
+        if (Estimated) Estimate(rate, left, right);
+        else current.CopyTo(_peaks);
+        if (_gain != 1)
+            for (int i = 0; i < _peaks.Length; i++) _peaks[i] *= _gain;
 
         // Track the peak of each eight-band group, with a common floor
         // across both channels so weak frequencies do not become full-scale.
@@ -80,7 +98,7 @@ internal sealed class WallpaperSceneSpectrum
         }
         bool active = peak >= Silence;
         if (active && _envelopes[0] <= Silence) Array.Fill(_envelopes, 1f);
-        float dt = Math.Clamp((float)elapsedSeconds, Silence, .25f);
+        float dt = Math.Clamp((float)elapsedSeconds, Silence, .1f);
         float follow = Math.Min(1, 20 * dt);
         float step = Math.Min(1, 40 * dt);
         for (int group = 0; group < levels.Length; group++)
@@ -96,7 +114,8 @@ internal sealed class WallpaperSceneSpectrum
             for (int i = start; i < start + GroupSize; i++)
             {
                 _smoothed[i] += (_peaks[i] * gain - _smoothed[i]) * follow;
-                _stereo[i] += Math.Clamp(_smoothed[i] - _stereo[i], -step, step);
+                _previous[i] += Math.Clamp(_smoothed[i] - _previous[i], -step, step);
+                _stereo[i] = _previous[i];
             }
         }
         if (!active)

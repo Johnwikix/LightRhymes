@@ -8,7 +8,10 @@ namespace WinExSpectrumTest.Service;
 
 internal enum WallpaperTemplateKind { Image, Solid, Text, Particle }
 
-internal sealed partial record WallpaperDynamicTemplate(string Key, int? SourceId, Vector2 Size, WallpaperTemplateKind Kind);
+internal sealed partial record WallpaperDynamicTemplate(string Key, int? SourceId, Vector2 Size, WallpaperTemplateKind Kind)
+{
+    internal int[]? LayerSlots { get; init; }
+}
 
 // Resources stay on the scene. The interpreter gets only opaque template indices,
 // their logical dimensions, and the subset of source IDs which may move or disappear.
@@ -32,7 +35,21 @@ internal readonly record struct WallpaperDynamicLayer(int Template, int Order, V
     Vector2 Size, Vector3 Color, double Alpha, Vector2 ParallaxDepth, Vector2 Anchor, bool Visible,
     WallpaperScript.Value Text, float PointSize, float AlignX, float AlignY, int Token = 0, bool Perspective = false,
     WallpaperParticlePlayback? Playback = null, WallpaperParticleControls? Instance = null,
-    WallpaperTextLimits TextLimits = default, WallpaperTextAnchor TextAnchor = default);
+    WallpaperTextLimits TextLimits = default, WallpaperTextAnchor TextAnchor = default,
+    WallpaperCloneValues Material = default)
+{
+    internal WallpaperScriptPose.Placement ResolvePose(WallpaperScriptPlayer? player, double seconds,
+        WallpaperScriptPose? parent, WallpaperJoint? attachment)
+    {
+        double angle = Angles.Z * (Math.PI / 180);
+        var tilt = new Vector2(Angles.X, Angles.Y) * (MathF.PI / 180);
+        return parent != null
+            ? parent.ChildBasis(player, seconds, attachment).Append(Origin.X, Origin.Y,
+                Scale.X, Scale.Y, angle, Visible, Origin.Z, Scale.Z, tilt)
+            : new(Origin.X, Origin.Y, Scale.X, Scale.Y, angle, Visible)
+                { Z = Origin.Z, ScaleZ = Scale.Z, Tilt = tilt };
+    }
+}
 
 internal sealed partial record WallpaperScene
 {
@@ -101,7 +118,10 @@ internal sealed partial record WallpaperScene
             first.Topology = new(ids, flags, plan.Limit, plan.Templates.Length,
                 Array.ConvertAll(plan.Templates, static t => t.Kind == WallpaperTemplateKind.Particle),
                 Array.Exists(plan.Templates, static t => t.Kind == WallpaperTemplateKind.Text),
-                Array.ConvertAll(plan.Templates, static t => t.Kind == WallpaperTemplateKind.Text));
+                Array.ConvertAll(plan.Templates, static t => t.Kind == WallpaperTemplateKind.Text),
+                Array.ConvertAll(plan.Templates, static t => t.CloneLayout),
+                Array.ConvertAll(plan.Templates, t => t.Kind == WallpaperTemplateKind.Image
+                    ? new WallpaperCloneRegion(t.Parent, t.Attachment, plan.FocalScale) : null));
             json.WriteNumber("limit", plan.Limit);
             json.WriteStartArray("movable");
             foreach (bool flag in flags) json.WriteBooleanValue(flag);
@@ -115,6 +135,18 @@ internal sealed partial record WallpaperScene
                 if (template.FontSourceId is int fontSource && ids.TryGetValue(fontSource, out int fontLayer))
                     json.WriteNumber("fontLayer", fontLayer);
                 json.WriteNumber("kind", (int)template.Kind);
+                if (template.LayerSlots is { } layerSlots)
+                {
+                    json.WriteStartArray("layerSlots");
+                    foreach (int index in layerSlots) json.WriteNumberValue(index);
+                    json.WriteEndArray();
+                }
+                if (template.CloneLayout is { Enabled: true } layout)
+                {
+                    json.WriteStartArray("materialSlots");
+                    foreach (var slot in layout.Slots!) json.WriteNumberValue(slot.Index);
+                    json.WriteEndArray();
+                }
                 if (template.Kind == WallpaperTemplateKind.Image && template.Pixels.Atlas != null)
                     json.WriteBoolean("animatedTexture", true);
                 if (template.Pixels.Video?.Controller is { } video) json.WriteNumber("video", video.Index);
@@ -133,7 +165,8 @@ internal sealed partial class WallpaperScript
 }
 
 internal sealed record WallpaperTopology(Dictionary<int, int> Indices, bool[] Movable, int Limit, int Templates,
-    bool[]? Particles = null, bool HasText = false, bool[]? TextTemplates = null)
+    bool[]? Particles = null, bool HasText = false, bool[]? TextTemplates = null,
+    WallpaperCloneLayout[]? Materials = null, WallpaperCloneRegion?[]? Regions = null)
 {
     internal int Extra => Movable.Length + Limit * 32;
     internal sealed class Snapshot(WallpaperTopology topology)
@@ -193,6 +226,8 @@ internal sealed record WallpaperTopology(Dictionary<int, int> Indices, bool[] Mo
                     limits = new(Indexable(v[11], 0, 32768), Index(v[12], 1, 256), Index(v[16], 0, 1) != 0);
                 }
                 WallpaperParticleControls? instance = null;
+                var layout = topology.Materials?[slot] ?? default;
+                WallpaperCloneValues material = default;
                 if (particle)
                 {
                     // v5 uses the particle template's otherwise unused size,
@@ -202,6 +237,11 @@ internal sealed record WallpaperTopology(Dictionary<int, int> Indices, bool[] Mo
                     instance = new(Indexable(v[22], 0, 100), Indexable(v[23], 0, 100),
                         Indexable(v[11], 0, 100), Indexable(v[12], 0, 100), color, Indexable(v[16], 0, 1));
                 }
+                else if (layout.Enabled)
+                {
+                    if (label || v[22] != 0) throw new InvalidDataException();
+                    material = Uniforms(v[23..], layout.Slots!);
+                }
                 else if (v[23] != 0 || v[24] != 0 || v[25] != 0 || v[26] != 0) throw new InvalidDataException();
                 bool canWriteText = label || topology.TextTemplates == null && topology.HasText;
                 int length = particle ? 0 : Index(v[22], 0, canWriteText ? WallpaperScript.Value.WireLimit : 0);
@@ -210,15 +250,28 @@ internal sealed record WallpaperTopology(Dictionary<int, int> Indices, bool[] Mo
                 int token = Index(v[30], 1, int.MaxValue);
                 for (int previous = 0; previous < i; previous++)
                     if (Layers[previous].Token == token) throw new InvalidDataException();
+                bool metrics = !particle && !layout.Enabled;
                 Layers[i] = new(slot, order, V3(v[2..]), V3(v[5..]), V3(v[8..]),
                     particle || label ? Vector2.One : new((float)v[11], (float)v[12]), V3(v[13..]), Indexable(v[20], 0, 1),
                     new((float)v[18], (float)v[19]), particle || label ? default : new((float)v[16], (float)v[17]),
-                    Index(v[21], 0, 1) != 0, text, particle ? 0 : Indexable(v[27], 0, 512),
-                    particle ? 0 : Indexable(v[28], 0, 1), particle ? 0 : Indexable(v[29], -.5, .5),
+                    Index(v[21], 0, 1) != 0, text, metrics ? Indexable(v[27], 0, 512) : 0,
+                    metrics ? Indexable(v[28], 0, 1) : 0, metrics ? Indexable(v[29], -.5, .5) : 0,
                     token, Index(v[31], 0, 1) != 0,
-                    particle ? WallpaperParticlePlayback.Read(v[27], v[28], v[29]) : null, instance, limits, anchor);
+                    particle ? WallpaperParticlePlayback.Read(v[27], v[28], v[29]) : null, instance, limits, anchor, material);
             }
             if (_occupied.AsSpan(0, total).Contains(false)) throw new InvalidDataException();
+        }
+
+        private static WallpaperCloneValues Uniforms(ReadOnlySpan<double> values, WallpaperCloneSlot[] slots)
+        {
+            int mask = Index(values[6], 0, (1 << slots.Length) - 1);
+            int lanes = 0;
+            for (int i = 0; i < slots.Length; i++)
+                if ((mask & (1 << i)) != 0)
+                    lanes |= ((1 << slots[i].Width) - 1) << slots[i].Offset;
+            for (int i = 0; i < 6; i++)
+                if (!(Math.Abs(values[i]) <= ((lanes & (1 << i)) != 0 ? 1e8 : 0))) throw new InvalidDataException();
+            return new(V3(values), V3(values[3..]), mask);
         }
 
         private static int Index(double n, int min, int max) =>

@@ -19,13 +19,13 @@ internal sealed class WallpaperScriptInputs(Action<WallpaperScriptInputs> enqueu
     }
 
     internal Binding Attach(WallpaperScriptPlayer? player, bool materialAudio, WallpaperSound[]? sounds = null,
-        bool mediaTexture = false)
+        bool mediaTexture = false, bool limited = false)
     {
         var binding = new Binding(this, player?.Session,
             (player?.LocalCapabilities ?? WallpaperScriptCapabilities.None) |
             (materialAudio ? WallpaperScriptCapabilities.Audio : WallpaperScriptCapabilities.None) |
             (mediaTexture ? WallpaperScriptCapabilities.Media | WallpaperScriptCapabilities.Thumbnail : 0),
-            sounds, mediaTexture);
+            sounds, mediaTexture, limited);
         player?.Session?.SetInputEpoch(null);
         var previous = Interlocked.Exchange(ref _current, binding);
         previous?.Dispose();
@@ -48,11 +48,21 @@ internal sealed class WallpaperScriptInputs(Action<WallpaperScriptInputs> enqueu
     }
 
     internal sealed class Binding(WallpaperScriptInputs owner, WallpaperScriptSession? session,
-        WallpaperScriptCapabilities local, WallpaperSound[]? sounds, bool mediaTexture) : IWallpaperScriptObserver, IDisposable
+        WallpaperScriptCapabilities local, WallpaperSound[]? sounds, bool mediaTexture, bool limited) : IWallpaperScriptObserver, IDisposable
     {
         private volatile Access? _access;
         private readonly Lock _gate = new();
         private bool _disposed;
+        private int _limited = limited ? 1 : 0;
+        internal bool Limited => Volatile.Read(ref _limited) != 0;
+
+        // Once a fallback was observed keep it visible for this binding.
+        // A device rebuild publishes a new binding and a fresh result.
+        internal void ReportFallback()
+        {
+            if (!Limited && Interlocked.Exchange(ref _limited, 1) == 0 && owner.Current == this)
+                owner.Notify();
+        }
         internal WallpaperScriptCapabilities Requested =>
             local | (session?.Capabilities ?? WallpaperScriptCapabilities.None);
         internal Access? Granted => _access;
@@ -78,6 +88,7 @@ internal sealed class WallpaperScriptInputs(Action<WallpaperScriptInputs> enqueu
         {
             if (sender != session || owner.Current != this) return;
             if (sender.Stopped) Sound?.StopInterpreter();
+            if (sender.Stopped || sender.HasLimitations) Volatile.Write(ref _limited, 1);
             owner.Notify();
         }
 

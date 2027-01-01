@@ -150,11 +150,58 @@ namespace WinExSpectrumTest.Audio
         private float _skippedSeconds;
         private readonly float[] _prevBands = new float[BandCount];
 
+        // The capture thread is the sole writer. Scene windows share one
+        // optional transform and pin its output with the ordinary publication.
+        // Subscribing to analysis never starts capture or holds a device lease.
+        internal abstract class StereoAnalysis
+        {
+            internal const int Values = 2 * 64;
+            private int _readers, _generation;
+            internal int Generation => Volatile.Read(ref _generation);
+            internal bool Requested => Volatile.Read(ref _readers) > 0;
+            internal void Enable()
+            {
+                if (Interlocked.Increment(ref _readers) == 1)
+                    Interlocked.Increment(ref _generation);
+            }
+            internal void Disable() => Interlocked.Decrement(ref _readers);
+            internal abstract bool Process(ReadOnlySpan<float> samples, int channels, int sampleRate,
+                bool reset, Span<float> result);
+        }
+
+        private StereoAnalysis? _analysis;
+        private int _analysisGeneration;
+
+        private void ProcessStereoAnalysis(ReadOnlySpan<float> samples, int channels, int rate, Publication? next)
+        {
+            var analysis = Volatile.Read(ref _analysis);
+            if (next != null) next.Analyzed = false;
+            if (analysis?.Requested != true) return;
+            // A complete disable/re-enable can occur between two packets.
+            // Do not finish a partially filled block from the old subscription.
+            int generation = analysis.Generation;
+            bool valid = analysis.Process(samples, channels, rate, generation != _analysisGeneration,
+                next == null ? default : next.Analysis);
+            _analysisGeneration = generation;
+            if (next == null) return;
+            next.AnalysisGeneration = generation;
+            next.Analyzed = valid;
+        }
+
+        internal StereoAnalysis GetStereoAnalysis(Func<StereoAnalysis> create)
+        {
+            lock (_captureGate)
+                return _analysis ??= create();
+        }
+
         internal sealed class Publication
         {
             internal readonly float[] Bands = new float[BandCount];
             internal readonly float[] Left = new float[BandCount];
             internal readonly float[] Right = new float[BandCount];
+            internal readonly float[] Analysis = new float[StereoAnalysis.Values];
+            internal int AnalysisGeneration;
+            internal bool Analyzed;
             internal readonly float[] Features = new float[FeatureIndex.Count];
             internal Task? CaptureStop;
             internal int SampleRate;
@@ -178,6 +225,8 @@ namespace WinExSpectrumTest.Audio
             private bool IsCurrentCapture => _slot is not null && _slot.CaptureStop?.IsCompleted != true;
             internal ReadOnlySpan<float> CurrentFeatures => IsCurrentCapture ? _slot.Features : SilentFeatures;
             internal ReadOnlySpan<float> CurrentBands => IsCurrentCapture ? _slot.Bands : SilentBands;
+            internal ReadOnlySpan<float> CurrentAnalysis => IsCurrentCapture && _slot.Analyzed ? _slot.Analysis : default;
+            internal int AnalysisGeneration => _slot?.AnalysisGeneration ?? 0;
             // Read channel views and their format from one lease. The device
             // property can already describe the next capture on reconnect.
             internal int GetCurrentStereo(out ReadOnlySpan<float> left, out ReadOnlySpan<float> right,
@@ -446,6 +495,7 @@ namespace WinExSpectrumTest.Audio
             Array.Clear(_pulseFluxHistory);
             Array.Clear(_meteorFluxHistory);
             _ringFilled = _ringPos = _pulseFluxIndex = _meteorFluxIndex = 0;
+            _analysisGeneration = 0;
             _skippedSeconds = _prevBrightness = 0;
             _pulseSmoothedFlux = _pulsePrevSmoothedFlux = _pulseBeatHold = 0;
             _meteorSmoothedFlux = _meteorPrevSmoothedFlux = _meteorBeatHold = 0;
@@ -533,6 +583,8 @@ namespace WinExSpectrumTest.Audio
             float seconds = _skippedSeconds + (float)frames / sampleRate;
             if (next == null)
             {
+                // Keep packet boundaries even when all publication slots are pinned.
+                ProcessStereoAnalysis(samples, channels, sampleRate, null);
                 _skippedSeconds = seconds;
                 return;
             }
@@ -556,6 +608,7 @@ namespace WinExSpectrumTest.Audio
 
             try
             {
+                ProcessStereoAnalysis(samples, channels, sampleRate, next);
                 Vector3 motionEnergy = TransformBands(_mono, next.Bands, sampleRate);
                 AnalyzeCruiseSpectrum(next.Features.AsSpan(FeatureIndex.CruiseSpectrumStart), sampleRate);
                 TransformBands(_left, next.Left);

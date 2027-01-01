@@ -21,17 +21,18 @@ public sealed partial class CanvasPanel
     private bool _buttonsActive;
     private uint? _pressedPointer;
 
-    private WallpaperScriptInputs? BindSceneInputs(WallpaperScene scene)
+    private WallpaperScriptInputs BindSceneInputs()
     {
-        if (scene.Scripts.Length == 0 && !scene.NeedsMaterialAudio && scene.Sounds.Length == 0 &&
-            !scene.NeedsMediaTexture) return null;
         var queue = DispatcherQueue;
-        return _sceneInputs = new(source => queue.TryEnqueue(() =>
+        WallpaperScriptInputs? source = null;
+        Microsoft.UI.Dispatching.DispatcherQueueHandler apply = () =>
         {
-            source.Acknowledge();
+            source!.Acknowledge();
             if (_disposed || _sceneInputs != source || _sceneLifetime?.IsCancellationRequested != false) return;
             RefreshSceneInputs();
-        }));
+        };
+        source = new(_ => queue.TryEnqueue(apply));
+        return _sceneInputs = source;
     }
 
     private void ReleaseSceneInputs()
@@ -50,6 +51,9 @@ public sealed partial class CanvasPanel
     {
         var recipient = _inputsActive && CanRender && _sceneLifetime?.IsCancellationRequested == false
             ? _sceneInputs?.Current : null;
+        if (recipient != null && _settings.VideoResult is { Error: null, EmbeddedVideo: false } result &&
+            result.Path == _settings.VideoPath && result.Limited != recipient.Limited)
+            _settings.VideoResult = result with { Limited = recipient.Limited };
         // Output is an explicit per-window choice. It never grants a script
         // access to WASAPI loopback or any of the private input channels.
         _sceneAudio.Set(_settings.SceneSoundEnabled && CanRender && _settings.VideoResult is { Error: null }

@@ -297,7 +297,7 @@ public sealed partial class CanvasPanel : UserControl
             }
             EnsureGpuHost();
             _activeGpuEffect = EffectRegistry.BindWallpaperScene(scene, path, lifetime.Token,
-                new WallpaperPointerSource(_hwnd, lifetime.Token).Sample, BindSceneInputs(scene));
+                new WallpaperPointerSource(_hwnd, lifetime.Token).Sample, BindSceneInputs());
             _settings.VideoResult = new VideoLoadResult(path, Limited: limited,
                 UsesSchemeColor: scene.PropertyPlan?.UsesSchemeColor == true, HasSceneSound: scene.Sounds.Length > 0,
                 HasScriptStorage: scene.Scripts is [{ Storage: not null }, ..]);

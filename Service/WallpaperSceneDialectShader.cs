@@ -31,7 +31,7 @@ internal static partial class ShaderCompiler
         }
         """;
     internal const string DialectProfile = "ps_6_0";
-    internal const int DialectVersion = 20;
+    internal const int DialectVersion = 21;
     internal const int MeshDialectVersion = 0x4D530001;
     internal const int LitImageVersion = 0x4C490004;
     internal const int CanvasDepthVersion = 0x4344000A;
@@ -328,6 +328,9 @@ internal static partial class ShaderCompiler
     private const string CapturedRead = """
         float4 ReadCapturedColor(float2 uv)
         {
+            // Bits 0..3 are the four texture formats. Bit 4 identifies the
+            // optional full-size, premultiplied local capture in slot zero.
+            [branch] if ((rawMask & 16u) != 0) return ReadSlot(tex0, 0, uv);
             float4 p = SampleCapture(tex0, resolution0.xy, uv);
             return float4(p.rgb / max(p.a, 1e-6), p.a);
         }

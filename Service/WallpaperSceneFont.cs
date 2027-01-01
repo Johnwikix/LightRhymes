@@ -415,6 +415,7 @@ internal sealed partial record WallpaperScene
             var sets = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
             var literals = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
             var samples = new Dictionary<string, WallpaperFont.Samples>(StringComparer.OrdinalIgnoreCase);
+            var latin = new List<(WallpaperFont.Samples Target, List<string> Words)>();
             foreach (var node in _fontSources)
             {
                 cancellation.ThrowIfCancellationRequested();
@@ -434,6 +435,7 @@ internal sealed partial record WallpaperScene
                     _hints.TryGetValue(script.GetString()!, out var hints))
                 {
                     samples[name].Hints(hints.LiteralText);
+                    if (hints.LatinText != null) latin.Add((samples[name], hints.LatinText));
                     if (hints.LiteralGlyphs is { } glyphs)
                     {
                         if (!literals.TryGetValue(name, out var extra)) literals[name] = extra = [];
@@ -461,7 +463,10 @@ internal sealed partial record WallpaperScene
                     if (hints.LiteralGlyphs is { } glyphs) AddHints(shared, glyphs);
                     if (hints.LiteralText != null)
                         foreach (var sample in samples.Values) sample.Hints(hints.LiteralText);
+                    if (hints.LatinText != null)
+                        foreach (var sample in samples.Values) latin.Add((sample, hints.LatinText));
                 }
+            foreach (var (target, words) in latin) target.Hints(words);
             foreach (var (name, scalars) in sets)
             {
                 if (shared.Count == 0) break;
@@ -474,6 +479,8 @@ internal sealed partial record WallpaperScene
             long start = Stopwatch.GetTimestamp();
             Span<int> buffer = stackalloc int[WallpaperFont.MaxGlyphs];
             var missing = new HashSet<int>();
+            var clusters = new WallpaperFont.ClusterRequests();
+            var optionalClusters = new HashSet<int>();
             foreach (var (name, scalars) in sets)
             {
                 cancellation.ThrowIfCancellationRequested();
@@ -496,9 +503,10 @@ internal sealed partial record WallpaperScene
                     _fonts[name] = font;
                     foreach (int scalar in scalars)
                     {
-                        if (!font.Missing(scalar) || scalar is 0xfe0e or 0xfe0f) continue;
+                        if (!font.Missing(scalar) || WallpaperFont.Attachment(scalar)) continue;
                         missing.Add(scalar);
                     }
+                    clusters.Collect(font, samples[name], scalars, missing, optionalClusters);
                 }
                 catch (Exception error) when (FontUnavailable(error))
                 {
@@ -515,10 +523,12 @@ internal sealed partial record WallpaperScene
                 if (!_fonts.TryGetValue(name, out var primary)) continue;
                 foreach (int scalar in extra)
                 {
-                    if (primary.Missing(scalar) && scalar is not (0xfe0e or 0xfe0f) && missing.Add(scalar))
+                    if (primary.Missing(scalar) && !WallpaperFont.Attachment(scalar) && missing.Add(scalar))
                         pending.Add(scalar);
                 }
             }
+            foreach (int scalar in optionalClusters)
+                if (missing.Add(scalar)) pending.Add(scalar);
             var unresolved = new List<int>(pending.Count);
             var faces = new List<WallpaperFont>();
             foreach (var choice in WallpaperFont.FallbackFaces)
@@ -553,7 +563,7 @@ internal sealed partial record WallpaperScene
                         }
                         for (int j = 0; j < count; j++)
                         {
-                            if (face != null && !face.Missing(buffer[j])) continue;
+                            if (face != null && clusters.Resolved(buffer[j], face)) continue;
                             unresolved.Add(buffer[j]);
                             if (j < needed) previews++;
                         }
@@ -575,7 +585,7 @@ internal sealed partial record WallpaperScene
             {
                 Substitute(font, sets[name]);
                 if (literals.TryGetValue(name, out var extra)) Substitute(font, extra);
-                font.CompletePlans(alternates);
+                font.CompletePlans(faces);
             }
             return page.Finish();
 

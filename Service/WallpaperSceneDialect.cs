@@ -26,6 +26,9 @@ internal sealed record WallpaperDialect(WallpaperInstruction[] Instructions, Vec
     internal bool CanDrawBaseImage { get; init; }
     internal WallpaperPass? NativeFallback { get; init; }
     internal bool ReplacesNativeKernel { get; init; }
+    // A late translation of an already placed, fixed-cost operation. The
+    // graph keeps its original work charge and pays for any extra taps.
+    internal bool UsesNativeAllowance { get; init; }
     internal bool HasNativeTerminalMask => ReplacesNativeKernel && TerminalMask && OpacityMask != null &&
         (TextureMask & 8) == 0 && NativeFallback is { TerminalMask: true } native &&
         ReferenceEquals(native.OpacityMask, OpacityMask);
@@ -74,6 +77,7 @@ internal sealed record WallpaperDialect(WallpaperInstruction[] Instructions, Vec
 
 internal sealed partial record WallpaperScene
 {
+    internal float AudioGain { get; private init; } = 1;
     internal bool NeedsMaterialAudio
     {
         get

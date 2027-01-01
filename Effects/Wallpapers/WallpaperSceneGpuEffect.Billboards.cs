@@ -60,7 +60,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     DepthEnable = true, DepthWriteMask = DepthWriteMask.Zero,
                     DepthFunc = ComparisonFunction.LessEqual, StencilEnable = false
                 }
-            }, "WallpaperScene/billboard-query-v3");
+            }, "WallpaperScene/billboard-query-v4");
         }
 
         private Billboard AddBillboard(float scale)

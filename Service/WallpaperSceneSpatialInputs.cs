@@ -11,7 +11,7 @@ internal enum WallpaperSpatialField
     Alpha, Brightness, Metallic, Roughness, Light, Reflectivity, AlphaCutoff, UvScrollSpeed,
     SpecularTint, TintFront, TintBack, TintPigmentation, TintExponent, EmissiveColor,
     EmissiveBrightness, RimAmount, RimExponent, CastShadow, LightSourceSize, Cascade0, Cascade1, Cascade2,
-    CastVolume, VolumeDensity, VolumeScattering, VolumeExponent, VolumeDistance
+    CastVolume, VolumeDensity, VolumeScattering, VolumeExponent, VolumeDistance, UseCookie
 }
 
 internal sealed record WallpaperSpatialInput(WallpaperSpatialField Field, WallpaperScript.Value Initial,
@@ -78,6 +78,8 @@ internal sealed partial record WallpaperScene
                 Add("lightsourcesize", WallpaperSpatialField.LightSourceSize, new(light.SourceSize));
             if (light.Kind != WallpaperLightKind.Tube && !light.LegacyPoint)
                 light.ShadowInput = ShadowInput(item, light.CastShadow, programs);
+            if (light.Cookie != null)
+                Add("usecookie", WallpaperSpatialField.UseCookie, new(light.UseCookie ? 1 : 0));
             if (light.Volume is { } volume)
             {
                 Add("castvolumetrics", WallpaperSpatialField.CastVolume, new(volume.Enabled ? 1 : 0));
@@ -225,7 +227,7 @@ internal sealed partial record WallpaperScene
                     _declarations[program] = _declarations[program] with
                     {
                         MeshPart = material, Boolean = field is WallpaperSpatialField.Perspective or
-                            WallpaperSpatialField.CastShadow or WallpaperSpatialField.CastVolume,
+                            WallpaperSpatialField.CastShadow or WallpaperSpatialField.CastVolume or WallpaperSpatialField.UseCookie,
                         Alias = material >= 0 ? MeshLabel(key) : null
                     };
                     programs.Add(program);

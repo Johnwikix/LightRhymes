@@ -32,8 +32,8 @@ internal sealed partial record WallpaperScene
                 // when the scene does not play any of the embedded clips.
                 bool bindOnly = count == 0 && rig.Mesh != null && (rig.Clips.Length == 0 || rig.Islands != null);
                 if (count == 0 && !dynamic && !bindOnly) continue;
-                // Skin vertices and script pose queries share an XY projection.
-                _limitations |= WallpaperSceneLimitations.Timeline;
+                // Planar tracks preserve the full affine transform. BindAttachments
+                // reports spatial clips separately, including inactive ones.
                 if (rig.Mesh is not { } mesh || count > 16 ||
                     layer.Pixels.Atlas != null || layer.Pixels.Stream != null ||
                     layer.Source != WallpaperLayerSource.Image || layer.Anchor != Vector2.Zero)
@@ -44,7 +44,8 @@ internal sealed partial record WallpaperScene
                 if (mesh.Vertices.Length > vertices || mesh.Indices.Length > indices ||
                     rig.Bones.Length * Math.Max(1, count) > channels)
                 {
-                    Report(node, WallpaperSceneLimitations.Budget, "Skinning budget exhausted. Using the bind pose.");
+                    Report(node, WallpaperSceneLimitations.Budget | WallpaperSceneLimitations.Timeline,
+                        "Skinning budget exhausted. Using the bind pose.");
                     continue;
                 }
                 bool geometryValid = false;
@@ -90,6 +91,9 @@ internal sealed partial record WallpaperScene
                         List<WallpaperScript> bindings = [.. layer.Scripts];
                         for (int i = 0; i < plan.Length; i++)
                             plan[i] = plan[i] with { Control = BindClip(tracks[i], i, bindings, hostOnly: false) };
+                        if (Array.Exists(plan, static track => track.Control == null))
+                            Report(node, WallpaperSceneLimitations.Timeline,
+                                "Missing animation control. Using authored playback for the affected track.");
                         if (dynamic)
                         {
                             // Reserve bounded transport slots, never additional
@@ -106,6 +110,9 @@ internal sealed partial record WallpaperScene
                             }
                             slots = new WallpaperScript[bindings.Count - first];
                             bindings.CopyTo(first, slots, 0, slots.Length);
+                            if (slots.Length < 4)
+                                Report(node, WallpaperSceneLimitations.Timeline,
+                                    "Insufficient capacity for all dynamic animation slots.");
                         }
                         layer.Scripts = [.. bindings];
                     }
@@ -418,6 +425,7 @@ internal sealed record WallpaperSkin(WallpaperRig Rig, WallpaperRigTrack[] Layer
         var scale = Vector2.One;
         var tilt = Vector2.Zero;
         float depth = 0, alpha = 1;
+        bool active = false;
         foreach (ref readonly var layer in Layers.AsSpan())
         {
             if (!layer.TryPlayback(player, seconds, out var time, out var transport, out var blend, out var additive))
@@ -433,7 +441,16 @@ internal sealed record WallpaperSkin(WallpaperRig Rig, WallpaperRigTrack[] Layer
                 var clip = Rig.Clips[(int)state.Y];
                 Apply(clip.Sample(bone, state.X, true, out var amount), amount, state.W == 2, (float)state.Z);
             }
+        // Reconstructing the angle would discard the original basis when
+        // the last playing layer becomes hidden or fades to zero.
+        if (!active) return new Matrix4x4(bind);
         opacity = Math.Clamp(alpha, 0, 1);
+        if (tilt == Vector2.Zero && depth == 0)
+        {
+            var (sin, cos) = MathF.SinCos(result.Z);
+            return new Matrix4x4(new Matrix3x2(
+                scale.X * cos, scale.X * sin, -scale.Y * sin, scale.Y * cos, result.X, result.Y));
+        }
         var local = Matrix4x4.CreateScale(scale.X, scale.Y, 1);
         if (tilt != Vector2.Zero)
             local *= Matrix4x4.CreateRotationX(tilt.X) * Matrix4x4.CreateRotationY(tilt.Y);
@@ -443,6 +460,7 @@ internal sealed record WallpaperSkin(WallpaperRig Rig, WallpaperRigTrack[] Layer
 
         void Apply(in WallpaperBoneKey sample, float amount, bool additive, float blend)
         {
+            active = true;
             result += (sample.Pose - (additive ? origin : result)) * blend;
             scale += (sample.Scale - (additive ? Vector2.One : scale)) * blend;
             tilt += (sample.Tilt - (additive ? Vector2.Zero : tilt)) * blend;

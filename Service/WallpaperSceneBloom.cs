@@ -68,7 +68,6 @@ internal sealed partial record WallpaperScene
         private void ProjectBloom(Utf8JsonWriter writer)
         {
             if (_sceneBloom is not { } bloom) return;
-            writer.WriteStartObject("general");
             writer.WriteBoolean("hdr", bloom.Hdr);
             writer.WriteBoolean("bloom", true);
             writer.WriteNumber("bloomstrength", bloom.Strength.Initial);
@@ -77,7 +76,6 @@ internal sealed partial record WallpaperScene
             writer.WriteNumber("bloomhdrthreshold", bloom.HdrThreshold.Initial);
             writer.WriteNumber("bloomhdrfeather", bloom.Feather.Initial);
             writer.WriteNumber("bloomhdrscatter", bloom.Scatter.Initial);
-            writer.WriteEndObject();
         }
 
         private WallpaperBloom? ReadBloom(JsonElement general)

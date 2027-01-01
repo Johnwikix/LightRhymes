@@ -98,6 +98,11 @@ internal sealed partial record WallpaperScene
             foreach (var part in mesh.Parts)
                 foreach (var pixels in part.Material.Textures) Admit(pixels);
         }
+        foreach (var light in Lights)
+        {
+            sourceId = null;
+            Admit(light.Cookie);
+        }
 
         void AdmitPass(WallpaperPass pass)
         {
@@ -131,7 +136,7 @@ internal sealed partial record WallpaperScene
 
     // A clone may bind a source, an opacity mask and three private shader textures.
     internal int ImageCapacity => WallpaperUploadLayout.ImageCapacity(Layers.Length) +
-        5 * (DynamicPlan?.Templates.Length ?? 0) + (Meshes.Length != 0 ||
+        5 * (DynamicPlan?.Templates.Length ?? 0) + (Meshes.Length != 0 || Array.Exists(Lights, static l => l.Cookie != null) ||
             Array.Exists(Layers, static layer => layer.Lighting is { Mask: not null } or { ReflectionNormal: not null })
             ? WallpaperMesh.MaxTextures : 0);
 

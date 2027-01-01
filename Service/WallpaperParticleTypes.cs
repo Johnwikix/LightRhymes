@@ -158,6 +158,7 @@ internal sealed partial record WallpaperParticle(WallpaperPixels Pixels, int Cou
     internal int ReservedCount { get; init; }
     internal double ReservedArea { get; init; }
     internal int BaseDrawCount { get; init; }
+    internal bool InsertedChild { get; init; }
     internal double ExtraArea { get; init; }
     internal int ReplaySteps { get; init; }
     internal int Flags { get; init; }

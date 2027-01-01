@@ -2,6 +2,33 @@
 
 功能变更记录，最新在前；格式约定见根目录 AGENTS.md。
 
+## 2027-01-01 改进 Scene 材质、子发射器、克隆事件和动态雾
+
+- `WallpaperSceneKernelVariants.cs`、`WallpaperSceneGpuEffect.Graph.cs` 和 `WallpaperSceneGpuEffect.Host.cs` 在完成图层分配后重试项目着色器，按实际中间纹理尺寸预留额外采样，保留高分辨率模糊的双轴回退。
+- `WallpaperParticleChildren.cs`、`WallpaperSceneParticlePools.cs` 和 `WallpaperSceneGpuEffect.Particles.cs` 利用设备剩余资源补入或扩充子发射器，保持父子关联和原有发射器的绘制顺序。
+- `WallpaperParticleControls.cs`、`WallpaperSceneMaterials.cs` 和 `WallpaperSceneSkin.cs` 按实际绑定检查粒子控制及材质轨道，让隐藏和零权重的平面骨骼保留绑定姿势。
+- `WallpaperSceneWorker`、`WallpaperScriptSession.cs` 和 `WallpaperSceneGpuEffect.Dynamic.cs` 将脚本协议升级至 v7，支持图像克隆独立响应指针、时间线和销毁回调。
+- `WallpaperSceneSpatialVolumes.cs`、`WallpaperSceneGpuEffect.MeshVolumes.cs` 和 `WallpaperSceneMeshShader.cs` 让体积光跟随用户属性、动画和脚本改变距离雾及高度雾。
+
+## 2027-01-01 改进 Scene 加载、音频响应、克隆脚本和体积光
+
+- `WallpaperScene.cs`、`WallpaperSceneDeclarations.cs` 和 `WallpaperSceneParticlePools.cs` 在完整图层分配完成后重试可选滤镜，按最终接纳情况报告预算，允许静态粒子使用设备剩余槽位。
+- `WallpaperSceneGpuEffect.Particles.cs` 和 `WallpaperSceneGpuEffect.ParticleSpace.cs` 允许固定顺序的最后一个发射器回收闲置覆盖额度，保留原有实例和整帧上限。
+- `WallpaperScriptModules.cs`、`WallpaperScriptInputs.cs` 和 `CanvasPanel.SceneInputs.cs` 区分隔离执行与兼容性缺口，向当前窗口反馈实际脚本错误和绘制回退。
+- `SpectrumAnalyzer.cs`、`WallpaperSceneAudioAnalysis.cs` 和 `WallpaperSceneSpectrum.cs` 按需从现有音频流分析双声道频谱，材质、粒子和脚本共享同帧数据。
+- `WallpaperScriptClone.cs`、`WallpaperSceneWorker` 和 `WallpaperSceneGpuEffect.Dialect.cs` 支持更多克隆脚本语法、独立定时器和最多六个数值分量，创建时同步已授权的媒体状态。
+- `WallpaperScriptHints.cs`、`WallpaperSceneFont*.cs` 和 `WallpaperSceneTextLayout.cs` 预载脚本转义字符和常用连字，支持自动折行的两端对齐。
+- `WallpaperSceneSpatialVolumes.cs`、`WallpaperSceneGpuEffect.MeshVolumes.cs`、`WallpaperSceneMeshShader.cs` 和 `ShaderCatalog.cs` 按质量档分配体积光目标、采样与模糊，接入静态距离雾和高度雾。
+- `WallpaperSceneImageProducers.cs` 和 `WallpaperSceneLayerInputs.cs` 保留滤镜输入的来源颜色，检查用户贴图覆盖及静态链接的透明度和尺寸。
+
+## 2026-12-31 补全 Scene 局部滤镜、三维投影和克隆材质
+
+- `WallpaperSceneGpuEffect.Captures.cs`、`WallpaperSceneGpuEffect.Heightfields.cs` 和 `WallpaperSceneDialectShader.cs` 在设备余量允许时使用原尺寸局部捕获、完整视差搜索和七点模糊，分开记录单通道高度图读取开销。
+- `WallpaperSceneSpatial*.cs`、`WallpaperSceneGpuEffect.Mesh*.cs`、`WallpaperSceneMeshShader.cs` 和 `ShaderCatalog.cs` 为三维体积光添加阴影和投影纹理，实体材质可接收聚光投影。
+- `WallpaperSceneFont.cs` 和 `WallpaperSceneFontShaping.cs` 按完整字形簇选择备用字体，补齐主字体已有基字符但缺少附标的组合。
+- `WallpaperScriptClone.cs`、`WallpaperSceneWorker` 和 `WallpaperSceneGpuEffect.Dialect.cs` 为符合条件的动态克隆隔离材质脚本、定时器和着色器参数。
+- `WallpaperScriptTargets.cs`、`WallpaperSceneMaterials.cs` 和 `WallpaperSceneDialectBinding.cs` 在可确定脚本写入对象时，保留其他图层同名参数的用户属性绑定。
+
 ## 2026-12-31 扩展 Scene 粒子、复杂文字和三维体积光
 
 - `WallpaperSceneParticlePools.cs`、`WallpaperSceneGpuEffect.Host.cs` 和粒子绘制按设备余量扩大独立发射器的模拟与可见容量，保留基础方案和覆盖面积保护。

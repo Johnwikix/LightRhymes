@@ -154,33 +154,112 @@ internal sealed partial class WallpaperFont
         }
     }
 
-    internal void CompletePlans(Dictionary<int, WallpaperFont> alternates)
+    // Marks and join controls normally have no standalone advance. Request
+    // them only for failed clusters, including those found only in a script
+    // literal. The scalar selects the worker batch, not the fallback glyph.
+    internal static bool Attachment(int scalar) => scalar > '~' && Rune.GetUnicodeCategory(new Rune(scalar)) is
+        UnicodeCategory.NonSpacingMark or UnicodeCategory.EnclosingMark or UnicodeCategory.Format;
+
+    internal sealed class ClusterRequests
+    {
+        private readonly Dictionary<int, List<(string Label, Cluster[] Plan, int Start)>> _pending = [];
+
+        internal void Collect(WallpaperFont font, Samples samples, HashSet<int> scalars,
+            HashSet<int> required, HashSet<int> optional)
+        {
+            if (font._plans == null) return;
+            foreach (var (label, plan) in font._plans)
+            {
+                for (int i = 0; i < label.Length; i += plan[i].Length)
+                {
+                    var cluster = plan[i];
+                    if (cluster.Tile != -1 || cluster.Length < 2) continue;
+                    foreach (var rune in label.AsSpan(i, cluster.Length).EnumerateRunes())
+                    {
+                        int scalar = rune.Value;
+                        if (!Attachment(scalar) || scalar is 0xfe0e or 0xfe0f) continue;
+                        if (samples.Optional(label))
+                        {
+                            if (optional.Count >= WallpaperScriptHints.MaximumLiteralGlyphs && !optional.Contains(scalar))
+                                continue;
+                            optional.Add(scalar);
+                        }
+                        else
+                        {
+                            if (!scalars.Contains(scalar)) continue;
+                            required.Add(scalar);
+                        }
+                        if (!_pending.TryGetValue(scalar, out var requests)) _pending[scalar] = requests = [];
+                        requests.Add((label, plan, i));
+                        break;
+                    }
+                }
+            }
+        }
+
+        internal bool Resolved(int scalar, WallpaperFont face)
+        {
+            if (!_pending.TryGetValue(scalar, out var requests)) return !face.Missing(scalar);
+            for (int i = requests.Count - 1; i >= 0; i--)
+            {
+                var (label, plan, start) = requests[i];
+                var backup = face.Plan(label);
+                if (backup.IsEmpty || !CanReplace(plan, start, backup[start]) ||
+                    !face._glyphs.ContainsKey(-backup[start].Tile)) continue;
+                requests[i] = requests[^1];
+                requests.RemoveAt(requests.Count - 1);
+            }
+            return requests.Count == 0;
+        }
+    }
+
+    private static bool CanReplace(Cluster[] plan, int start, Cluster backup)
+    {
+        if (backup.Tile <= 0) return false;
+        // A fallback ligature may merge failed graphemes, but must not
+        // consume a neighbour already covered by the authored face.
+        int end = start;
+        while (end < start + backup.Length && plan[end].Tile == -1) end += plan[end].Length;
+        return end == start + backup.Length;
+    }
+
+    internal void CompletePlans(List<WallpaperFont> alternates)
     {
         if (_plans == null) return;
         int next = MaxGlyphs;
         var substitutes = new Dictionary<(WallpaperFont, int), int>();
+        var candidates = new List<(WallpaperFont Face, Cluster[] Plan)>();
         foreach (var (label, plan) in _plans)
         {
+            candidates.Clear();
+            foreach (var face in alternates)
+                if (face._plans != null && face._plans.TryGetValue(label, out var shaped))
+                    candidates.Add((face, shaped));
             for (int i = 0; i < label.Length; i += plan[i].Length)
             {
                 ref var cluster = ref plan[i];
                 if (cluster.Tile > 0 && _glyphs.ContainsKey(-cluster.Tile)) continue;
                 if (cluster.Tile > 0)
                     cluster = cluster with { Tile = -1, Length = (ushort)StringInfo.GetNextTextElementLength(label.AsSpan(i)) };
-                if (cluster.Tile != -1 ||
-                    Rune.DecodeFromUtf16(label.AsSpan(i), out var rune, out _) != System.Buffers.OperationStatus.Done ||
-                    !alternates.TryGetValue(rune.Value, out var alternate)) continue;
-                var backup = alternate.Plan(label);
-                if (backup.IsEmpty || backup[i].Tile <= 0 ||
-                    !alternate._glyphs.TryGetValue(-backup[i].Tile, out var glyph)) continue;
-                if (!substitutes.TryGetValue((alternate, backup[i].Tile), out int key))
+                if (cluster.Tile != -1) continue;
+                var nominal = Lookup(label.AsSpan(i, cluster.Length));
+                if (nominal.Advance > 0 && !nominal.Substitute) continue;
+                // A font covering the first scalar can still lack an accent
+                // or a conjunct. Find the first face shaping the entire span.
+                foreach (var (alternate, backup) in candidates)
                 {
-                    if (_glyphs.Count == MaxGlyphs) continue;
-                    key = ++next;
-                    substitutes.Add((alternate, backup[i].Tile), key);
-                    _glyphs.Add(-key, Align(glyph, alternate));
+                    if (!CanReplace(plan, i, backup[i]) ||
+                        !alternate._glyphs.TryGetValue(-backup[i].Tile, out var glyph)) continue;
+                    if (!substitutes.TryGetValue((alternate, backup[i].Tile), out int key))
+                    {
+                        if (_glyphs.Count == MaxGlyphs) continue;
+                        key = ++next;
+                        substitutes.Add((alternate, backup[i].Tile), key);
+                        _glyphs.Add(-key, Align(glyph, alternate));
+                    }
+                    cluster = cluster with { Length = backup[i].Length, Tile = key };
+                    break;
                 }
-                cluster = backup[i] with { Tile = key };
             }
             // Never cache a substring inside a joining sequence. Initial,
             // medial and final forms can all differ for the same scalar.

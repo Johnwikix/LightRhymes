@@ -445,29 +445,18 @@ internal static partial class WallpaperMeshShaderSource
         }
         """;
 
-    private const string Receiver = ShadowLayout + "\n" + """
+    private const string ShadowSampling = ShadowLayout + "\n" + """
         Texture2D<float> shadowAtlas : register(t6);
         Buffer<uint4> shadowLayers : register(t7);
 
-        // Return visibility and a normalized blocker separation. For a
-        // perspective map, (zR-zB)*wR/(-P43) = (wR-wB)/wB.
-        float2 ShadowTap(uint2 pixel, float depth, float distanceToLight, float scale, bool useLayers)
+        float Transmission(uint2 pixel, float distanceToLight, out float nearest)
         {
-            float z = shadowAtlas.Load(int3(pixel, 0));
-            float visibility = z < depth ? 0 : 1;
-            float gap = (depth - z) * (scale > 0 ? distanceToLight * scale : -scale);
-            [branch] if (useLayers)
-            {
-                uint4 layers = shadowLayers[pixel.y * atlasWidth + pixel.x];
-                float4 distances = asfloat(min(layers, 0x7f7fffffu) & 0xffffff00u);
-                float4 transmission = (layers & 255u) * (1.0 / 255);
-                float4 t = distances < distanceToLight ? transmission : 1;
-                visibility *= (t.x * t.y) * (t.z * t.w);
-                float delta = distanceToLight - distances.x;
-                float separation = scale > 0 ? delta / max(1e-7, distances.x) : -scale * delta;
-                gap = max(gap, separation);
-            }
-            return float2(visibility, saturate(gap));
+            uint4 layers = shadowLayers[pixel.y * atlasWidth + pixel.x];
+            float4 distances = asfloat(min(layers, 0x7f7fffffu) & 0xffffff00u);
+            float4 transmission = (layers & 255u) * (1.0 / 255);
+            float4 t = distances < distanceToLight ? transmission : 1;
+            nearest = distances.x;
+            return (t.x * t.y) * (t.z * t.w);
         }
 
         int CubeFace(float3 delta)
@@ -477,6 +466,27 @@ internal static partial class WallpaperMeshShaderSource
             if (d.y >= d.z) return delta.y >= 0 ? 2 : 3;
             return delta.z >= 0 ? 4 : 5;
         }
+        """;
+
+    private const string Receiver = ShadowSampling + "\n" + """
+        // Return visibility and a normalized blocker separation. For a
+        // perspective map, (zR-zB)*wR/(-P43) = (wR-wB)/wB.
+        float2 ShadowTap(uint2 pixel, float depth, float distanceToLight, float scale, bool useLayers)
+        {
+            float z = shadowAtlas.Load(int3(pixel, 0));
+            float visibility = z < depth ? 0 : 1;
+            float gap = (depth - z) * (scale > 0 ? distanceToLight * scale : -scale);
+            [branch] if (useLayers)
+            {
+                float nearest;
+                visibility *= Transmission(pixel, distanceToLight, nearest);
+                float delta = distanceToLight - nearest;
+                float separation = scale > 0 ? delta / max(1e-7, nearest) : -scale * delta;
+                gap = max(gap, separation);
+            }
+            return float2(visibility, saturate(gap));
+        }
+
         float Visibility(int slot, float3 position, float4 lamp)
         {
             int first = shadowViews[slot >> 2][slot & 3] - 1;
@@ -522,7 +532,42 @@ internal static partial class WallpaperMeshShaderSource
         }
         """;
 
-    internal const string Code = Interface + "\n" + Lighting + "\n" + """
+    private const string CookieSampling = """
+        cbuffer LightCookies : register(b5)
+        {
+            float4 cookieAxis[16]; // spot right vector or point scale in x, w: 0 disabled, 1 clamp, -1 wrap
+            uint surfaceCookieMask;
+        };
+        Texture2D<float4> cookies[16] : register(t9);
+
+        float3 ReadCookie(int slot, float2 uv)
+        {
+            [branch] if (cookieAxis[slot].w > 0)
+                return cookies[slot].SampleLevel(linearClamp, uv, 0).rgb;
+            return cookies[slot].SampleLevel(linearWrap, uv, 0).rgb;
+        }
+
+        float3 ProjectorRight(float3 right, float outer)
+        {
+            return right * (outer * rsqrt(max(1e-12, 1 - outer * outer)));
+        }
+        """;
+
+    internal const string Code = Interface + "\n" + Lighting + "\n#ifdef MESH_COOKIES\n" + CookieSampling + "\n" + """
+        // A surface modulates the angular cone with an ordinary perspective
+        // projection. Volumetric samples use a wider UV scale instead.
+        float3 SurfaceCookie(int slot, MeshLight lamp, float3 position)
+        {
+            float3 delta = position - lamp.positionType.xyz;
+            float3 forward = lamp.directionExponent.xyz;
+            float z = dot(delta, forward);
+            if (z <= 0) return 0;
+            float3 right = ProjectorRight(cookieAxis[slot].xyz, lamp.cones.y);
+            float2 plane = float2(dot(right, delta), dot(cross(right, forward), delta));
+            if (any(abs(plane) > z)) return 0;
+            return ReadCookie(slot, .5 + float2(.5, -.5) * plane / z);
+        }
+        #endif
         // Matches MeshFeatures in the renderer.
         static const uint Albedo = 2, Lit = 4, NormalMap = 8, NormalRG = 16, NormalBC = 32;
         static const uint Lightmap = 64, AlphaDetail = 128, Pbr = 256, MaskTint = 512;
@@ -648,6 +693,10 @@ internal static partial class WallpaperMeshShaderSource
                     float attenuation;
                     float3 energy = Incident(source, p.worldPosition, (features & LegacyPbr) != 0, l, attenuation);
                     if (attenuation <= 0) continue;
+        #ifdef MESH_COOKIES
+                    [branch] if ((surfaceCookieMask & (1u << index)) != 0)
+                        energy *= SurfaceCookie(index, source, p.worldPosition);
+        #endif
                     if (index == 0 && (features & Lightmap))
                     {
                         energy *= (features & NormalMap) ? SampleMap(tex2, p.uv.zw, 4).rgb :
@@ -720,7 +769,19 @@ internal static partial class WallpaperMeshShaderSource
     internal const string ShadowCode = "#define MESH_SHADOWS 1\n" + Receiver + "\n" + Code;
     internal const string ShadowCanvasCode = "#define MESH_SHADOWS 1\n" + Receiver + "\n" + CanvasCode;
 
-    internal const string Volume = LightLayout + "\nstruct VolumeCamera\n" + CameraLayout + "\n" + """
+    internal static string Surface(bool canvas, bool shadows, bool cookies) => (canvas, shadows, cookies) switch
+    {
+        (false, false, false) => Code,
+        (false, true, false) => ShadowCode,
+        (true, false, false) => CanvasCode,
+        (true, true, false) => ShadowCanvasCode,
+        (false, false, true) => "#define MESH_COOKIES 1\n" + Code,
+        (false, true, true) => "#define MESH_COOKIES 1\n" + ShadowCode,
+        (true, false, true) => "#define MESH_COOKIES 1\n" + CanvasCode,
+        (true, true, true) => "#define MESH_COOKIES 1\n" + ShadowCanvasCode
+    };
+
+    internal const string Volume = ShadowSampling + "\n" + LightLayout + "\nstruct VolumeCamera\n" + CameraLayout + "\n" + """
         cbuffer Camera : register(b1)
         {
             VolumeCamera view;
@@ -729,10 +790,17 @@ internal static partial class WallpaperMeshShaderSource
         cbuffer Frustum : register(b0)
         {
             float4 rightNear, upFar, forward, reduced;
+            float4 quality; // tier, local, directional, shadow/cookie samples
+            float4 fogDistance, fogHeight; // start, extent, initial density, density change
+            uint blurVertical, fogMask;
         };
         Texture2D<float> depth : register(t0);
         Texture2D<float4> radiance : register(t1);
+        SamplerState linearClamp : register(s0);
+        SamplerState linearWrap : register(s1);
+        SamplerComparisonState compareDepth : register(s2);
 
+        """ + "\n" + CookieSampling + "\n" + """
         float4 VolumeVS(uint id : SV_VertexID) : SV_Position
         {
             return float4(float2(id & 1, id >> 1) * 2 - 1, 0, 1);
@@ -756,24 +824,152 @@ internal static partial class WallpaperMeshShaderSource
             return first < last;
         }
 
-        float LocalLight(MeshLight lamp, float4 params, float3 ray, float start, float end)
+        float ShadowJitter(float2 uv)
+        {
+            float3 seed = frac(43758.5453 * uv.xyx);
+            float phase = dot(seed, seed.yzx + 19.19);
+            return frac((seed.x + seed.y + 2 * phase) * (seed.z + phase));
+        }
+
+        float2 TileOrigin(int face)
+        {
+            return float2(face & 1, face >> 1) * tileSize;
+        }
+
+        float CompareVolume(int slot, int face, float2 uv, float z, float distanceToLight)
+        {
+            // Bilinear depth comparisons must not bleed across atlas tiles.
+            float2 texel = TileOrigin(face) + clamp(uv * tileSize, .5, tileSize - .5);
+            float2 coord = texel / float2(atlasWidth, forward.w);
+            float lit = shadowAtlas.SampleCmpLevelZero(compareDepth, coord, z);
+            [branch] if ((layerMask & (1u << slot)) != 0)
+            {
+                float nearest;
+                lit *= Transmission((uint2)texel, distanceToLight, nearest);
+            }
+            return lit;
+        }
+
+        float SunSample(int slot, int first, float3 world)
+        {
+            float visibility = 1, blend = 1;
+            [loop] for (int level = 0; level < 3; ++level)
+            {
+                int face = first + level;
+                float3 p = mul(float4(world, 1), shadowVP[face]).xyz;
+                float edge = max(abs(p.x), abs(p.y));
+                if (edge >= .99 || p.z >= .99 || p.z < 0)
+                {
+                    if (blend < 1) break;
+                    continue;
+                }
+                float sample = CompareVolume(slot, face, .5 + float2(.5, -.5) * p.xy, p.z, p.z);
+                visibility = lerp(visibility, sample, blend);
+                if (blend < 1 || edge <= .8) break;
+                blend = smoothstep(.8, .99, edge);
+            }
+            return visibility;
+        }
+
+        bool HasVolumeFog()
+        {
+            return fogMask != 0;
+        }
+
+        float FogDensity(float4 fog, float coordinate)
+        {
+            // A zero extent is still enabled. Avoid 0/0 at the boundary
+            // and choose the start density there (saturate(NaN) == 0).
+            float t = fog.y == 0 ? (coordinate > fog.x ? 1 : 0) : saturate((coordinate - fog.x) / fog.y);
+            return fog.z + fog.w * t * t;
+        }
+
+        float MediumVisibility(float distance, float height)
+        {
+            float d = (fogMask & 1u) ? FogDensity(fogDistance, distance) : 0;
+            float h = (fogMask & 2u) ? FogDensity(fogHeight, height) : 0;
+            float density = saturate(max(d, h));
+            return 1 - density * density;
+        }
+
+        float DirectionalLight(int slot, int first, float4 params, float3 ray, float start, float end, float jitter)
+        {
+            float path = min(max(0, end - start), params.w);
+            float scattering = 1 - exp(-params.x * path * .03);
+            if (path <= 0 || (first < 0 && !HasVolumeFog())) return scattering;
+            int count = int(first < 0 ? quality.z : quality.w);
+            float total = 0, unshadowed = 0;
+            [loop] for (int i = 1; i <= count; ++i)
+            {
+                float t = start + (i + jitter) * (path / (count + 1));
+                float3 world = view.eyeTime.xyz + t * ray;
+                float visible = MediumVisibility(t, world.y);
+                float light = 1;
+                [branch] if (first >= 0) light = SunSample(slot, first, world);
+                total += visible * light;
+                unshadowed += visible;
+            }
+            float contrast = pow(saturate(total / max(unshadowed, .0001)), 1.5);
+            return scattering * contrast * (unshadowed / count);
+        }
+
+        // Clip a ray against both sides of a projected texture axis.
+        bool ClipCookie(float3 delta, float3 ray, float3 edge, float3 axis, inout float first, inout float last)
+        {
+            float3 a = axis - edge, b = axis + edge;
+            if (!ClipEdge(dot(a, ray), -dot(a, delta), first, last)) return false;
+            return ClipEdge(dot(b, ray), -dot(b, delta), first, last);
+        }
+
+        // A point lamp owns all six tiles. Preserve the same full-atlas UVs
+        // when no caster is visible and the depth pass has nothing to submit.
+        float2 PointCookieUV(float3 v, float scale)
+        {
+            int side = CubeFace(v);
+            float sign = (side & 1) ? -1 : 1;
+            float2 xy = side < 2 ? float2(sign * v.z, v.y) :
+                        side < 4 ? float2(v.x, sign * v.z) : float2(-sign * v.x, v.y);
+            float d = max(abs(v.x), max(abs(v.y), abs(v.z)));
+            float2 uv = .5 + xy * (scale / max(1e-8, d)) * float2(.5, -.5);
+            return (uv + float2(side & 1, side >> 1)) / float2(2, 3);
+        }
+
+        float3 LocalLight(int slot, int face, MeshLight lamp, float4 params, float3 ray, float start, float end, float jitter)
         {
             float radius = lamp.radianceRadius.w * .99;
             float3 delta = view.eyeTime.xyz - lamp.positionType.xyz;
             float center = -dot(delta, ray);
             float3 offset = delta + center * ray;
             float d2 = dot(offset, offset);
-            float span2 = radius * radius - d2;
-            if (span2 <= 0) return 0;
-            float span = sqrt(span2);
-            float first = max(-span, start - center);
-            float last = min(span, end - center);
-            if (last <= first) return 0;
-
+            float first = start - center, last = end - center;
             bool spot = lamp.positionType.w == 1;
             float3 axis = lamp.directionExponent.xyz;
             float outer = lamp.cones.y;
-            if (spot)
+            float4 map = cookieAxis[slot];
+            bool cookie = map.w != 0;
+            float3 horizontal = 0, vertical = 0;
+            if (cookie && spot)
+            {
+                // The projector is a square perspective frustum, not the
+                // ordinary circular cone. Radius falloff still uses 3D length.
+                horizontal = ProjectorRight(map.xyz, outer);
+                vertical = cross(horizontal, axis);
+                if (!ClipCookie(offset, ray, horizontal, axis, first, last)) return 0;
+                if (!ClipCookie(offset, ray, vertical, axis, first, last)) return 0;
+                float q = dot(axis, ray), p = dot(axis, offset);
+                if (!ClipEdge(q, .05 - p, first, last)) return 0;
+                if (!ClipEdge(-q, p - max(.06, lamp.radianceRadius.w), first, last)) return 0;
+            }
+            else
+            {
+                float span2 = radius * radius - d2;
+                if (span2 <= 0) return 0;
+                float span = sqrt(span2);
+                first = max(first, -span);
+                last = min(last, span);
+            }
+            if (last <= first) return 0;
+            if (spot && !cookie)
             {
                 float d = sqrt(d2);
                 float p = dot(axis, offset) / max(d, 1e-12);
@@ -785,21 +981,48 @@ internal static partial class WallpaperMeshShaderSource
                 if (!ClipEdge(q*sine - p*outer, -d*(q*outer + p*sine), first, last)) return 0;
             }
 
-            float total = 0;
-            [unroll] for (int i = 1; i <= 5; ++i)
+            float3 total = 0;
+            int count = int(face >= 0 || cookie ? quality.w : quality.y);
+            float stride = (last - first) / (count + 1);
+            if (face < 0) jitter = 0;
+            [loop] for (int i = 1; i <= count; ++i)
             {
-                float t = lerp(first, last, i / 6.0);
+                float t = first + (i + jitter) * stride;
+                float3 local = offset + t * ray;
                 float distance = sqrt(d2 + t*t);
                 float falloff = params.z > 0 ? pow(saturate(1 - distance / radius), params.z) : 1;
-                if (spot)
+                if (spot && !cookie)
                 {
-                    float angle = dot(axis, offset + t*ray) / max(distance, 1e-12);
+                    float angle = dot(axis, local) / max(distance, 1e-12);
                     falloff *= smoothstep(outer, max(outer + 1e-6, lamp.cones.x), angle);
                 }
-                total += falloff;
+                float2 uv = 0;
+                [branch] if (face >= 0)
+                {
+                    int tile = face + (spot ? 0 : CubeFace(local));
+                    float4 h = mul(float4(local + lamp.positionType.xyz, 1), shadowVP[tile]);
+                    float3 p = h.xyz / max(1e-8, h.w);
+                    uv = .5 + p.xy * (spot ? float2(.525, -.525) : float2(.5, -.5));
+                    if (h.w > 0 && p.z > 0 && p.z <= 1)
+                        falloff *= CompareVolume(slot, tile, uv, p.z, h.w);
+                    if (!spot) uv = (TileOrigin(tile) + uv * tileSize) / float2(atlasWidth, forward.w);
+                }
+                else if (cookie && spot)
+                {
+                    float2 plane = float2(dot(horizontal, local), dot(vertical, local));
+                    uv = .5 + float2(.525, -.525) * plane / max(1e-8, dot(axis, local));
+                }
+                else if (cookie) uv = PointCookieUV(local, map.x);
+                // Stock local lights multiply by ApplyFogAlpha(falloff), so
+                // the attenuation is squared before tinting, even in clear air.
+                if (HasVolumeFog())
+                    falloff *= falloff * MediumVisibility(center + t, local.y + lamp.positionType.y);
+                float3 tint = 1;
+                [branch] if (cookie) tint = ReadCookie(slot, uv);
+                total += falloff * tint;
             }
             float path = (last - first) / radius * (spot ? 1 : .5);
-            return (total / 5) * (1 - exp(-params.x * path));
+            return (total / count) * (1 - exp(-params.x * path));
         }
 
         float4 VolumePS(float4 position : SV_Position) : SV_Target
@@ -812,44 +1035,85 @@ internal static partial class WallpaperMeshShaderSource
             float start = rightNear.w * scale, end = z * scale;
             float3 ray = direction / scale;
             float3 sum = 0;
+            float jitter = ShadowJitter(uv);
             [loop] for (int i = 0; i < int(view.skyCount.w); ++i)
             {
                 float4 params = medium[i];
                 if (params.x <= 0) continue;
                 MeshLight lamp = view.lights[i];
-                float factor;
+                int face = forward.w > 0 ? shadowViews[i >> 2][i & 3] - 1 : -1;
+                float3 factor;
                 if (lamp.positionType.w == 2)
-                {
-                    // In an unshadowed homogeneous medium every tap is one.
-                    float path = min(max(0, end - start), params.w) * .03;
-                    factor = 1 - exp(-params.x * path);
-                }
-                else factor = LocalLight(lamp, params, ray, start, end);
+                    factor = DirectionalLight(i, face, params, ray, start, end, jitter);
+                else factor = LocalLight(i, face, lamp, params, ray, start, end, jitter);
                 sum += lamp.radianceRadius.rgb * (.25 * params.y * factor);
             }
             // Store linear depth logarithmically so a distant far plane fits FP16.
             return float4(min(sum, 65504), log2(z));
         }
 
-        float4 VolumeCombinePS(float4 position : SV_Position) : SV_Target
+        float DepthWeight(float target, float sampleLogDepth)
         {
-            float target = ViewDepth(int2(position.xy));
-            float2 uv = position.xy * view.viewport.zw * reduced.xy - .5;
+            float dz = (exp2(sampleLogDepth) - target) / max(.01, .02 * target);
+            return rcp(1 + dz * dz);
+        }
+
+        float4 VolumeTap(int2 pixel)
+        {
+            return radiance.Load(int3(clamp(pixel, 0, int2(reduced.xy) - 1), 0));
+        }
+
+        float4 VolumeBlurPS(float4 position : SV_Position) : SV_Target
+        {
+            int2 pixel = int2(position.xy);
+            float4 center = VolumeTap(pixel);
+            // Preserve center depth for the combine pass. Tiers 1 and 2
+            // split the binomial kernel across two passes, tier 4 cannot.
+            [branch] if (quality.x < 3)
+            {
+                int2 axis = blurVertical ? int2(0, 1) : int2(1, 0);
+                float3 sides = VolumeTap(pixel + axis).rgb + VolumeTap(pixel - axis).rgb;
+                return float4(.5 * center.rgb + .25 * sides, center.a);
+            }
+            float target = exp2(center.a);
+            float3 sum = 4 * center.rgb;
+            float weight = 4;
+            [unroll] for (int y = -1; y <= 1; ++y)
+            [unroll] for (int x = -1; x <= 1; ++x)
+            {
+                if (x == 0 && y == 0) continue;
+                float4 tap = VolumeTap(pixel + int2(x, y));
+                float w = DepthWeight(target, tap.a) * (x == 0 || y == 0 ? 2 : 1);
+                sum += w * tap.rgb;
+                weight += w;
+            }
+            return float4(sum / weight, center.a);
+        }
+
+        float3 UpscaleVolume(float2 position)
+        {
+            float2 uv = position * view.viewport.zw;
+            [branch] if (quality.x == 1) return radiance.SampleLevel(linearClamp, uv, 0).rgb;
+            float target = ViewDepth(int2(position));
+            uv = uv * reduced.xy - .5;
             float2 phase = frac(uv);
             float3 sum = 0;
             float weight = 0;
             [unroll] for (int i = 0; i < 4; ++i)
             {
                 int2 corner = int2(i & 1, i >> 1);
-                int2 pixel = clamp(int2(floor(uv)) + corner, 0, int2(reduced.xy) - 1);
-                float4 tap = radiance.Load(int3(pixel, 0));
+                float4 tap = VolumeTap(int2(floor(uv)) + corner);
                 float2 bilinear = lerp(1 - phase, phase, corner);
-                float dz = (exp2(tap.a) - target) / max(.01, .02 * target);
-                float w = bilinear.x * bilinear.y / (1 + dz * dz);
+                float w = bilinear.x * bilinear.y * DepthWeight(target, tap.a);
                 weight += w;
                 sum += w * tap.rgb;
             }
-            sum /= max(1e-5, weight);
+            return sum / max(1e-5, weight);
+        }
+
+        float4 VolumeCombinePS(float4 position : SV_Position) : SV_Target
+        {
+            float3 sum = UpscaleVolume(position.xy);
             float energy = max(sum.x, max(sum.y, sum.z));
             float opacity = 1 - exp(-energy);
             float3 color = sum / max(energy, 1e-4);

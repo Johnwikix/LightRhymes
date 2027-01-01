@@ -359,8 +359,111 @@ internal sealed partial record WallpaperScene
         // getLayerByID('7') must not bind a different layer named "7".
         private const int IdOnly = -2;
 
+        // Most script writes must reserve every material with a matching key.
+        // A single, non-escaping module variable can instead identify the one
+        // named layer whose effects may receive the write.
+        private Dictionary<string, JsonElement>? _materialOwners;
+
+        private bool WritesMaterial(WallpaperEffectIr effect, string key)
+        {
+            if (!WritesMaterial(key)) return false;
+            if (_materialOwners == null || effect.LayerIndex < 0) return true;
+            string name = key.StartsWith(EditorLabel, StringComparison.Ordinal) ? key[EditorLabel.Length..] : key;
+            return !_materialOwners.TryGetValue(name, out var owner) ||
+                _namedLayers.At(effect.LayerIndex).Equals(owner);
+        }
+
+        private void ResolveMaterialOwners()
+        {
+            if (_dynamicRequested || _hasMaterialScripts || _materialWrites.Count is 0 or > 16 ||
+                _hints.Count > 128 || (_limitations & WallpaperSceneLimitations.Budget) != 0) return;
+            // A computed member, tween or setter can address a second material
+            // without a second literal assignment. Never narrow those scenes.
+            foreach (var (raw, hint) in _hints)
+            {
+                string code = hint.Code;
+                if (code.Length == 0 || raw.Length > 32768 || raw.AsSpan().ContainsAny('\\', '`') ||
+                    code.Contains("setMaterialProperty") || code.Contains("engine.animate") ||
+                    code.Contains(".name") || code.Contains("eval") || code.Contains("Reflect") ||
+                    code.Contains("Object.assign") || code.Contains("Object.define") ||
+                    code.Contains("import") || code.Contains("Function(") ||
+                    raw.Contains('[') && (code.Contains("getMaterial") || code.Contains("thisObject") ||
+                        code.Contains("thisScene") || code.Contains("getEffect") || code.Contains("]="))) return;
+            }
+            foreach (string key in _materialWrites)
+            {
+                if (key.StartsWith(EditorLabel, StringComparison.Ordinal) || _materialWrites.Contains(EditorLabel + key))
+                    continue;
+                string? writer = null;
+                foreach (var hint in _hints.Values)
+                {
+                    if (!hint.Code.Contains(key, StringComparison.Ordinal)) continue;
+                    if (writer != null) { writer = null; break; }
+                    writer = hint.Code;
+                }
+                if (writer == null || MaterialLayerName(writer, key) is not string name ||
+                    !_namedLayers.TryGetValue(name, out var owner) || Empty(owner) ||
+                    WallpaperScriptLayers.Id(owner) is not int id || !_namedLayers.ById(id).Equals(owner)) continue;
+                (_materialOwners ??= new(StringComparer.Ordinal)).Add(key, owner);
+            }
+        }
+
+        // Accept only "m.key = ...", "m = layer.getEffect('...').getMaterial()"
+        // and "layer = thisScene.getLayer('...')". Both aliases must be declared
+        // once at module scope. No reassignment, shadow, or escaping reference.
+        private static string? MaterialLayerName(ReadOnlySpan<char> code, string key)
+        {
+            int at = code.IndexOf(key, StringComparison.Ordinal);
+            if (at < 2 || code[at - 1] != '.' || code.LastIndexOf(key, StringComparison.Ordinal) != at ||
+                !code[(at + key.Length)..].StartsWith("=")) return null;
+            int start = at - 1;
+            while (start > 0 && IsIdentifier(code[start - 1])) start--;
+            if (start == 0 || code[start - 1] is not (';' or '{')) return null;
+            var material = code[start..(at - 1)];
+            var lookup = AssignmentOf(code, material, "." + key + "=");
+            int dot = lookup.IndexOf(".getEffect('");
+            if (dot <= 0 || !lookup.EndsWith("').getMaterial()") ||
+                lookup.Length <= dot + ".getEffect('').getMaterial()".Length ||
+                lookup[(dot + ".getEffect('".Length)..^"').getMaterial()".Length].Contains('\'')) return null;
+            var layer = lookup[..dot];
+            var source = AssignmentOf(code, layer, ".getEffect('");
+            const string prefix = "thisScene.getLayer('";
+            if (!source.StartsWith(prefix) || !source.EndsWith("')") || source.Length <= prefix.Length + 2)
+                return null;
+            var name = source[prefix.Length..^2];
+            if (name.Contains('\'')) return null;
+            foreach (var part in code.Split("thisScene"))
+                if (part.Start.Value != 0 && !code[part].StartsWith(".getLayer('")) return null;
+            return name.ToString();
+
+            static ReadOnlySpan<char> AssignmentOf(ReadOnlySpan<char> text, ReadOnlySpan<char> alias, string use)
+            {
+                if (alias.Length is 0 or > 64) return default;
+                foreach (char c in alias)
+                    if (!IsIdentifier(c)) return default;
+                bool declared = false;
+                ReadOnlySpan<char> result = default;
+                int offset = 0;
+                while (text[offset..].IndexOf(alias, StringComparison.Ordinal) is int next && next >= 0)
+                {
+                    int pos = offset + next;
+                    offset = pos + alias.Length;
+                    var before = text[..pos];
+                    var after = text[offset..];
+                    if (!declared && before.EndsWith("var ") && !before.Contains('{') && after.StartsWith(";"))
+                        declared = true;
+                    else if (!declared || before[^1] is not (';' or '{' or '=')) return default;
+                    else if (after.StartsWith("=") && result.IsEmpty && before[^1] != '=' &&
+                        after.IndexOf(';') is int end && end > 1) result = after[1..end];
+                    else if (!after.StartsWith(use)) return default;
+                }
+                return result;
+            }
+        }
+
         private void ResolveTargets()
         {
+            ResolveMaterialOwners();
             if (_references.Count == 0 && _effectReferences.Count == 0 && _instanceReferences.Count == 0 && _clickNames.Count == 0) return;
             Dictionary<string, JsonElement> names = new(StringComparer.Ordinal);
             for (int i = 0; _namedLayers.At(i) is { ValueKind: not JsonValueKind.Undefined } item; i++)

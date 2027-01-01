@@ -71,9 +71,6 @@ internal sealed partial record WallpaperScene
                 }
                 (bindings ??= []).Add(new(slot, width, name, tracks, script));
             }
-            if (shader.Audio.Length != 0)
-                Report(effect, WallpaperSceneLimitations.Material,
-                    "Audio response estimates FFT magnitudes from the host's clipped stereo peaks.", step.OperationIndex);
             return bindings == null ? shader : shader with { Bindings = [.. bindings] };
         }
     }

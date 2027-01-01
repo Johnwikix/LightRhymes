@@ -76,7 +76,7 @@ internal sealed class WallpaperScriptSession
 
     private sealed class Frame(int size, WallpaperTopology? topology, int bones, int characters)
     {
-        internal readonly double[] Input = new double[2048 + 3 * size + 12 * bones];
+        internal readonly double[] Input = new double[2048 + 3 * size + 12 * bones + 3 * (topology?.Limit ?? 0)];
         internal object? InputEpoch;
         internal readonly WallpaperScript.Value[] Values = new WallpaperScript.Value[size];
         internal char[] Characters = characters == 0 ? [] : new char[characters];
@@ -128,6 +128,7 @@ internal sealed class WallpaperScriptSession
     internal int NativeError { get; private set; }
     internal int InvalidSlot { get; private set; } = -1;
     internal WallpaperScriptGaps Gaps { get; private set; }
+    internal bool HasLimitations { get; private set; }
     internal long Skipped { get; private set; }
     internal bool Stopped => _stopped;
     internal static int Active { get { lock (Gate) return Running.Count; } }
@@ -342,6 +343,21 @@ internal sealed class WallpaperScriptSession
             input[offset + 2] = uv.Y;
         }
         if (_boneCount != 0) CapturePose(player, frame.PoseSeconds, input.AsSpan(2048 + 3 * _programs.Length));
+        // v7 appends (signed instance token, u, v) after the pose data.
+        // Replies may be several simulation steps ahead of the displayed
+        // snapshot. A recycled order index must never inherit a press.
+        if (pointer && _programs[0].Topology is { Regions: { } regions, Limit: > 0 } topology)
+        {
+            int offset = input.Length - 3 * topology.Limit;
+            foreach (ref readonly var layer in player.DynamicLayers)
+            {
+                if (regions[layer.Template] is not { } region) continue;
+                bool hit = region.TryProject(player, frame, layer, out var uv);
+                input[offset++] = hit ? layer.Token : -layer.Token;
+                input[offset++] = uv.X;
+                input[offset++] = uv.Y;
+            }
+        }
         Volatile.Write(ref _submitted, next + 1);
         Signal();
     }
@@ -425,6 +441,7 @@ internal sealed class WallpaperScriptSession
             input[8..11].Clear();
             input[992..994].Clear();
             input.Slice(2048, 3 * _programs.Length).Clear();
+            input[(2048 + 3 * _programs.Length + 12 * _boneCount)..].Clear();
         }
         if ((allowed & WallpaperScriptCapabilities.Media) == 0) input[12..18].Clear();
         if ((allowed & WallpaperScriptCapabilities.Metadata) == 0) input[20..788].Clear();
@@ -570,7 +587,7 @@ internal sealed class WallpaperScriptSession
             if (data.Length is 0 or > PayloadLimit || _programs.Length > MaximumBindings) throw new InvalidDataException();
             var header = new Span<uint>(ptr, 16);
             header[0] = 0x57455343;
-            header[1] = 6;
+            header[1] = 7;
             header[2] = _id;
             header[3] = (uint)data.Length;
             header[4] = (uint)_programs.Length;
@@ -624,6 +641,11 @@ internal sealed class WallpaperScriptSession
                     bool quotaExceeded = ReceiveStorage(storage, storageSizes, storageBytes);
                     var capabilities = (WallpaperScriptCapabilities)(int)requestMask;
                     bool changed = _state != WallpaperScriptStatus.Running || capabilities != _capabilities || quotaExceeded;
+                    if (!HasLimitations && (Errors != 0 || Gaps != WallpaperScriptGaps.None))
+                    {
+                        HasLimitations = true;
+                        changed = true;
+                    }
                     _capabilities = capabilities;
                     _state = WallpaperScriptStatus.Running;
                     Volatile.Write(ref _completed, seq);

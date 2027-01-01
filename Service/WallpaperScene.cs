@@ -516,9 +516,10 @@ internal sealed partial record WallpaperScene
             }
             BindSkins(layers);
             _sceneBloom = ReadBloom(general);
+            ReadSceneFog(general);
             // Keep already admitted image and particle resources when a model
             // fails or would consume the remaining staging budget.
-            var (meshes, lights) = ReadSpatialObjects(ir.Objects);
+            var (meshes, lights) = ReadSpatialObjects(ir.Objects, root);
             if (meshCaptures != null)
             {
                 spatialResolved = true;
@@ -745,8 +746,13 @@ internal sealed partial record WallpaperScene
                 }
                 // Missing compositions always have priority over enhancements
                 // to an existing image, both here and during frame recording.
-                if (retryImages && (!recovered || _mipRetries != null))
-                    recovered |= RetryImageEffects(layers, ir.Objects, ref targetSlots, mipOnly: recovered);
+                // Once placement has succeeded, the packed plan includes
+                // text and capture reservations. Spend only the surplus.
+                bool extendPacked = recovered && !_compilerUnavailable && _imageRetries != null &&
+                    _mipRetries == null && !_hasMeshes && !_dynamicRequested &&
+                    _cameraTrack == null && _videoSize == null;
+                if (extendPacked || retryImages && (!recovered || _mipRetries != null))
+                    recovered |= RetryImageEffects(layers, ir.Objects, ref targetSlots, mipOnly: recovered && !extendPacked);
                 if (recovered) UpgradeRecovered(layers);
                 _retryingExpanded = false;
                 _retryingPrograms = false;
@@ -776,18 +782,23 @@ internal sealed partial record WallpaperScene
             if (!replay) FinishPlacement();
             if (!replay) ReplaceNativeKernels(layers);
             RetryNativeKernels(layers, recovered);
+            CompleteKernelVariants(layers, recovered);
             WallpaperLayer[] admitted = [.. layers];
             bool shared = CompleteImagePrograms(recovered);
             PrepareCanvasDepth(admitted, meshes);
             var groups = PlanGroups(admitted, meshes, ir.Objects);
             ReportRemainingVariants(admitted, meshes);
             FinalizeRefractionDiagnostics(admitted);
-            if (assets.BudgetExceeded) _limitations |= WallpaperSceneLimitations.Budget;
+            if (assets.BudgetExceeded || _diagnostics.Exists(static d =>
+                d.Stage == WallpaperDiagnosticStage.Lowering && d.EffectIndex >= 0 &&
+                d.Limitation == WallpaperSceneLimitations.Budget))
+                _limitations |= WallpaperSceneLimitations.Budget;
             var scene = new WallpaperScene((int)width, (int)height, admitted)
             {
                 Ir = ir,
                 Expanded = recovered,
-                CanRetryDevice = retryDevice && !_compilerUnavailable &&
+                KernelReads = _kernelReads,
+                CanRetryDevice = (retryDevice || _retryKernels) && !_compilerUnavailable &&
                     (_dynamicPlan == null || !RequiresTemplateTargets(_dynamicPlan)),
                 SharedImagePrograms = shared,
                 Groups = groups,
@@ -795,6 +806,7 @@ internal sealed partial record WallpaperScene
                 TextSamples = targetSlots == null ? PlanTextSamples(admitted) : null,
                 Meshes = meshes,
                 Lights = lights,
+                VolumeSettings = _volumeSettings.GetValueOrDefault(),
                 Hdr = Enabled(general, "hdr"),
                 AmbientColor = EnvironmentColor(general, "ambientcolor", .3f),
                 SkyLightColor = EnvironmentColor(general, "skylightcolor", .3f),
@@ -816,7 +828,10 @@ internal sealed partial record WallpaperScene
                 PerspectiveScale = _particleFocalScale,
                 Parallax = _parallax
             };
-            return _poolDemands == null ? scene : scene.PlanParticlePools(_poolDemands);
+            if (scene.NeedsScriptAudio || scripts is [{ Package: not null }, ..])
+                scene = scene with { AudioGain = assets.ReadAudioGain() };
+            return _poolDemands == null && _childDemands == null
+                ? scene : scene.PlanParticlePools(_poolDemands ?? [], _childDemands);
 
             void FinishPlacement()
             {
@@ -1356,7 +1371,8 @@ internal sealed partial record WallpaperScene
         }
 
         private WallpaperParticle? ReserveParticle(WallpaperParticle particle, double width, double height,
-            double scaleX, double scaleY, bool dynamicRate, bool independent = false, WallpaperObjectIr? node = null)
+            double scaleX, double scaleY, bool dynamicRate, bool independent = false, WallpaperObjectIr? node = null,
+            ChildLink? child = null)
         {
             if (_remainingEmitters == 0 || _remainingSources == 0 && !_sharedSprites.Contains(particle.Pixels))
             {
@@ -1397,6 +1413,12 @@ internal sealed partial record WallpaperScene
                 live = (int)Math.Min(live, Math.Floor(available / area));
             }
             if (particle.Rope is { } rope) live = ReserveRope(rope, live);
+            // Keep the original draw list intact. A missing leaf is recorded
+            // at its exact paint position, without consuming a base slot.
+            bool retryChild = live < requested && child != null && !dynamicRate &&
+                CanGrowChild(particle, child);
+            if (retryChild && live == 0)
+                return RememberChild(particle, particle with { Count = 0 }, (int)requested, area);
             if (live <= 0 || (particle.Refract && _remainingRefractions == 0))
             {
                 _limitations |= WallpaperSceneLimitations.Budget;
@@ -1409,7 +1431,7 @@ internal sealed partial record WallpaperScene
                 particle = particle with { StationaryCount = (int)requested };
             else if (live < requested)
             {
-                if (!reconsider)
+                if (!reconsider && !retryChild)
                 {
                     _limitations |= WallpaperSceneLimitations.Budget;
                     if (node != null)
@@ -1422,6 +1444,7 @@ internal sealed partial record WallpaperScene
             if (reconsider)
                 (_particleRequests ??= new(ReferenceEqualityComparer.Instance)).Add(particle,
                     new(node!, original, (int)requested, area, dynamicRate));
+            else if (retryChild) RememberChild(original, particle, (int)requested, area);
             else CheckParticleBirthBudget(particle, original.Count, dynamicRate);
             _remainingEmitters--;
             if (_sharedSprites.Add(particle.Pixels)) _remainingSources--;

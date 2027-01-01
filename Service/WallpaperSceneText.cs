@@ -262,7 +262,8 @@ internal sealed partial record WallpaperScene
             bool limitWidth = Enabled(item, "limitwidth");
             float widthLimit = limitWidth ? (float)Math.Clamp(Number(widthField), 0, 32768) : 0;
             int rowLimit = Enabled(item, "limitrows") ? (int)Math.Clamp(Number(Field(item, "maxrows"), 16), 1, 256) : 256;
-            var limits = new WallpaperTextLimits(widthLimit, rowLimit, Enabled(item, "limituseellipsis"));
+            var limits = new WallpaperTextLimits(widthLimit, rowLimit, Enabled(item, "limituseellipsis"),
+                Enabled(item, "blockalign"));
             double advance = size.X > 0 && !sample.IsEmpty ? size.X / units.X : fallback.X;
             if (font != null && (widthLimit > 0 && units.X * fallback.X > widthLimit || units.Y > rowLimit))
             {
@@ -300,10 +301,13 @@ internal sealed partial record WallpaperScene
                 Report(node, WallpaperSceneLimitations.Font, "Font unavailable. Using system glyphs.");
             else if (!font.Covers(sample))
                 Report(node, WallpaperSceneLimitations.Font, "Preview contains glyphs outside the loaded font.");
-            // A font match alone cannot guarantee a precomputed layout for
-            // future strings, oversized batches, or styled blocks.
-            if (script != null || Enabled(item, "blockalign") || Enabled(item, "opaquebackground") ||
-                font != null && sample.ContainsAnyInRange('\u0080', '\uffff') && font.Plan(sample).IsEmpty)
+            // Validate known script fragments here. Actual runtime strings
+            // (including media metadata) report missing or substituted glyphs
+            // from DrawText after the corresponding frame completes.
+            else if (sample.ContainsAnyInRange('\u0080', '\uffff') && font.Plan(sample).IsEmpty ||
+                script != null && IncompleteTextHints(property, font))
+                Report(node, WallpaperSceneLimitations.Font, "Incomplete font coverage or shaping plan.");
+            if (Enabled(item, "opaquebackground"))
                 _limitations |= WallpaperSceneLimitations.Font;
             var opacity = ReadTextOpacity(node);
             var alpha = Field(item, "alpha");
@@ -325,6 +329,19 @@ internal sealed partial record WallpaperScene
                 SourceIndex = node.Index,
                 ParallaxDepth = _parallax != null ? ReadDepth(item) : Vector2.Zero
             };
+        }
+
+        private bool IncompleteTextHints(JsonElement property, WallpaperFont font)
+        {
+            if (Field(property, "script") is not { ValueKind: JsonValueKind.String } source) return false;
+            if (!_hints.TryGetValue(source.GetString()!, out var hints)) return true;
+            if (hints.LiteralText != null)
+                foreach (var label in hints.LiteralText)
+                    if (font.Plan(label).IsEmpty || !font.Covers(label)) return true;
+            if (hints.LatinText != null)
+                foreach (var label in hints.LatinText)
+                    if (font.Plan(label).IsEmpty || !font.Covers(label)) return true;
+            return false;
         }
 
         private WallpaperOpacity? ReadTextOpacity(WallpaperObjectIr node)

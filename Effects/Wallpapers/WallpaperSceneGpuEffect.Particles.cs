@@ -19,6 +19,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     private sealed partial class ParticleEmitter
     {
         internal int FillSkips { get; private set; }
+        internal bool FinalInOrder { get; set; }
 
         private struct Sprite
         {
@@ -795,6 +796,10 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             int boundGroup = -1;
             double reserveForLater = Math.Max(0, budget - p.ReservedArea);
             double supplemental = p.ExtraArea;
+            // Keep the original decisions in their own accounts. An extra
+            // visible sprite must never displace a later instance or trail.
+            bool final = FinalInOrder && !p.SpriteAndTrail && _active <= p.DrawCount;
+            double reclaimed = 0;
             Sprite point = default;
             point.Life = p.Lifetime.Y;
             for (int i = 0; i < _active && visible < p.DrawCount; i++)
@@ -828,10 +833,13 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 // script enlarged it. Additional draws cannot spend later layers'
                 // fill allowance. Offscreen points never consume that prefix.
                 double reserve = p.ReservedCount > 0 && visible >= p.ReservedCount ? reserveForLater : 0;
-                bool extra = p.BaseDrawCount > 0 && visible >= p.BaseDrawCount;
+                bool extra = p.InsertedChild || p.BaseDrawCount > 0 && visible >= p.BaseDrawCount;
                 ref double available = ref (extra ? ref supplemental : ref budget);
+                double spare = 0;
+                if (final && extra) spare = budget;
+                else if (final && p.BaseDrawCount == 0) spare = Math.Min(reserve, budget);
                 if (!ProjectSprite(sprite, position, size, aspect, trail, clipX, -clipY,
-                    out var instance, ref available, extra ? 0 : reserve)) continue;
+                    out var instance, ref available, extra ? 0 : reserve, spare, ref reclaimed)) continue;
                 Vector3 color = SpriteColor(sprite, fraction);
                 if (p.Palette is { } palette)
                 {
@@ -854,6 +862,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 instance.Next = next;
                 buffer[visible++] = instance;
             }
+            budget -= reclaimed;
             return visible;
         }
     }

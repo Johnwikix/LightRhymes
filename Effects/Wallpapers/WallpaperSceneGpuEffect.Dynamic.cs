@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
 using Vortice.Direct3D12;
+using WinExSpectrumTest.Rendering;
 using WinExSpectrumTest.Service;
 
 namespace WinExSpectrumTest.Effects.Wallpapers;
@@ -17,9 +18,48 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     internal int DynamicBudgetSkips { get; private set; }
     internal int UnavailableTemplates { get; private set; }
     internal int MaskedTemplateFallbacks { get; private set; }
+    private ulong _cloneBase;
+    private int _cloneCapacity;
+
+    private readonly record struct CloneBinding(int Register, int Mask, int Offset, int Width);
+    private sealed record CloneUniforms(Vector4[] Data, CloneBinding[] Bindings);
+
+    private static CloneBinding[] CloneBindings(WallpaperCloneSlot[] slots, WallpaperMaterialBinding[] bindings)
+    {
+        var result = new List<CloneBinding>();
+        foreach (var binding in bindings)
+        {
+            if (binding.Script is not { } script) continue;
+            int index = Array.FindIndex(slots, slot => slot.Index == script.Index);
+            if (index < 0 || slots[index].Width != binding.Width) throw new InvalidDataException();
+            result.Add(new(binding.Slot, 1 << index, slots[index].Offset, binding.Width));
+        }
+        return result.ToArray();
+    }
+
+    // Called after BeginCommands has retired the previous frame. Snapshot
+    // indices are unique for the whole submission, even after a reorder.
+    private ulong WriteCloneUniforms(CloneUniforms clone, int index, in WallpaperCloneValues material)
+    {
+        if ((uint)index >= (uint)_cloneCapacity) throw new InvalidDataException();
+        var destination = new Span<Vector4>(_mappedUniforms + (WallpaperTargetPool.Capacity + index) * UniformStride,
+            UniformStride);
+        // Stage from normal memory, never read back the upload heap. This
+        // also restores the packet selector, crop, sizes and failed defaults.
+        clone.Data.AsSpan().CopyTo(destination);
+        foreach (ref readonly var binding in clone.Bindings.AsSpan())
+        {
+            if ((material.Mask & binding.Mask) == 0) continue;
+            var register = clone.Data[binding.Register];
+            for (int i = 0; i < binding.Width; i++) register[i] = material.Lane(binding.Offset + i);
+            destination[binding.Register] = register;
+        }
+        return _cloneBase + (ulong)index * ShaderCompiler.DialectUniformSize;
+    }
 
     private readonly record struct TemplateMetrics(Vector2 Cell, Vector2 AdvancePerPoint, int Samples = 1, int Scratch = 0,
-        WallpaperScriptPose? Parent = null, WallpaperJoint? Attachment = null, WallpaperFont? Font = null);
+        WallpaperScriptPose? Parent = null, WallpaperJoint? Attachment = null, WallpaperFont? Font = null,
+        bool Justify = false);
 
     // The worker publishes a validated permutation of *declarations*. Some
     // declarations have no draws, others have a whole ordered particle family.
@@ -119,7 +159,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 var pool = _dynamicEmitters[i] = new ParticleEmitter[template.Emitters];
                 for (int j = 0; j < pool.Length; j++)
                 {
-                    pool[j] = new(particle, capacity, capacity, true, _pathInstances);
+                    // Preserve the template's original seed while moving its upload range.
+                    pool[j] = new(particle, capacity - source.ExtraChildSlots, capacity, true, _pathInstances);
                     capacity += particle.InstanceSlots;
                 }
             }
@@ -131,6 +172,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             _metrics[i] = _metrics[i] with
             {
                 Cell = template.Cell, AdvancePerPoint = template.AdvancePerPoint, Font = template.Font,
+                Justify = template.Justify,
                 Parent = template.Parent, Attachment = template.Attachment
             };
         }
@@ -169,7 +211,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             bindings[0] = new(target.Slot, target.Spec);
         }
         var draw = BuildPass(device, loaded, bindings[0].Slot, shader, null, (float)w / h);
-        var terminal = BuildDialect(device, loaded, draw, shader, bindings, false) with { TargetPipeline = pipeline };
+        var terminal = BuildDialect(device, loaded, draw, shader, bindings, false, template.CloneLayout)
+            with { TargetPipeline = pipeline };
         metrics = new(default, default, Math.Max(1, shader.Samples), scratch);
         return scratch == 0 ? [terminal] : [source, terminal];
     }
@@ -242,13 +285,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         quad = null;
         bool text = metrics.Cell.X > 0;
         var size = text ? metrics.AdvancePerPoint * item.PointSize : item.Size;
-        double angle = item.Angles.Z * (Math.PI / 180);
-        var tilt = new Vector2(item.Angles.X, item.Angles.Y) * (MathF.PI / 180);
-        pose = metrics.Parent is { } parent
-            ? parent.ChildBasis(_scripts, _seconds, metrics.Attachment).Append(item.Origin.X, item.Origin.Y,
-                item.Scale.X, item.Scale.Y, angle, item.Visible, item.Origin.Z, item.Scale.Z, tilt)
-            : new(item.Origin.X, item.Origin.Y, item.Scale.X, item.Scale.Y, angle, item.Visible)
-                { Z = item.Origin.Z, ScaleZ = item.Scale.Z, Tilt = tilt };
+        pose = item.ResolvePose(_scripts, _seconds, metrics.Parent, metrics.Attachment);
         w = pose.ScaleX * size.X;
         h = pose.ScaleY * size.Y;
         x = pose.X;

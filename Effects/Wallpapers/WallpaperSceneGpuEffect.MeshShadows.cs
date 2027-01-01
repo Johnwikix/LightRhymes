@@ -17,9 +17,11 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         private const uint ShadowBuffer = 4 + MapCount, ShadowTexture = ShadowBuffer + 1, ShadowFace = ShadowBuffer + 2;
         private const uint ShadowLayers = ShadowBuffer + 3, ShadowOutput = ShadowBuffer + 4;
         private const int TileSize = 256, MaxFaces = 6;
+        private const float PointProjectionFov = 94 * (MathF.PI / 180);
+        private static readonly float PointProjectionScale = 1 / MathF.Tan(PointProjectionFov * .5f);
         private const int TransmissionOffset = (int)CullMode.Back + 1;
         private ShadowAtlas? _shadows;
-        private HashSet<(PipelineKey, PipelineKey?)>? _unsupportedShadowReceivers;
+        private HashSet<(PipelineKey, PipelineKey?)>? _unsupportedReceivers;
         private int _shadowLimitSkips;
         internal int ShadowDraws { get; private set; }
         internal int ShadowBudgetSkips { get; private set; }
@@ -48,22 +50,25 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         private ProgramStates PrepareReceiver(WallpaperSceneGpuEffect owner, ID3D12Device device,
             ref PipelineKey key, PipelineKey? mirror, WallpaperMeshMaterial material)
         {
-            // A mirrored or negative-scale draw must have the same receiving
-            // contract as the main draw. Retry only with the ordinary pair.
-            if (_unsupportedShadowReceivers?.Contains((key, mirror)) != true)
+            // Keep mirrored draws consistent. Try the pre-existing shadow
+            // variant first if a GPU rejects the indexed texture table.
+            while (key.Cookies || key.Shadows)
             {
-                try
+                if (_unsupportedReceivers?.Contains((key, mirror)) != true)
                 {
-                    return PrepareStates(owner, device, key, mirror, material);
+                    try
+                    {
+                        return PrepareStates(owner, device, key, mirror, material);
+                    }
+                    catch (SharpGenException error) when (OptionalShadowFailure(device, error))
+                    {
+                        (_unsupportedReceivers ??= []).Add((key, mirror));
+                        AppLog.Caught(error, "Projected model lighting pipeline unavailable. Trying a simpler material.");
+                    }
                 }
-                catch (SharpGenException error) when (OptionalShadowFailure(device, error))
-                {
-                    (_unsupportedShadowReceivers ??= []).Add((key, mirror));
-                    AppLog.Caught(error, "Shadow receiver pipeline unavailable. Using the ordinary model material.");
-                }
+                key = key.Cookies ? key with { Cookies = false } : key with { Shadows = false };
+                if (mirror is { } other) mirror = key with { Cull = other.Cull };
             }
-            key = key with { Shadows = false };
-            if (mirror is { } other) mirror = other with { Shadows = false };
             return PrepareStates(owner, device, key, mirror, material);
         }
 
@@ -74,7 +79,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         {
             if (!Array.Exists(scene.Lights, static lamp => lamp.ShadowFaces != 0)) return;
             int casters = 0, vertices = 0;
-            bool receiver = false, translucent = false;
+            bool receiver = Array.Exists(scene.Lights, static l => l.ShadowFaces != 0 && l.Volume != null);
+            bool translucent = false;
             foreach (var mesh in scene.Meshes)
                 foreach (var part in mesh.Parts)
                 {
@@ -123,8 +129,17 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             }
         }
 
+        private static Vector3 LightUp(in Matrix4x4 world, Vector3 direction)
+        {
+            var up = new Vector3(world.M21, world.M22, world.M23);
+            if (Vector3.Cross(up, direction).LengthSquared() <= 1e-8f * Math.Max(1, up.LengthSquared()))
+                return Math.Abs(direction.Y) > .99f ? Vector3.UnitZ : Vector3.UnitY;
+            return up;
+        }
+
         private sealed class ShadowLamp(WallpaperLight light, int coverageStart)
         {
+            private readonly WallpaperLightKind _kind = light.Kind;
             internal readonly int CoverageStart = coverageStart;
             internal readonly int Faces = light.ShadowFaces;
             internal Vector3 Position, Direction, Up;
@@ -134,7 +149,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
 
             internal bool Project(Span<Matrix4x4> matrices, Span<float> scales, in WallpaperSceneCamera camera, bool canvas)
             {
-                if (light.Kind == WallpaperLightKind.Directional)
+                if (_kind == WallpaperLightKind.Directional)
                 {
                     var spans = Cascades;
                     if (!(spans.X > 0 && spans.Y >= spans.X && spans.Z >= spans.Y)) return false;
@@ -160,10 +175,10 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 }
 
                 float near = canvas ? 1 : .05f;
-                bool point = light.Kind == WallpaperLightKind.Point;
+                bool point = _kind == WallpaperLightKind.Point;
                 if (!canvas && point) near = Math.Max(near, SourceSize);
                 if (!(Radius > near)) return false;
-                float fov = point ? 94 * (MathF.PI / 180) : 2 * MathF.Acos(Outer);
+                float fov = point ? PointProjectionFov : 2 * MathF.Acos(Outer);
                 if (!(fov > 1e-4f && fov < MathF.PI)) return false;
                 var projection = Matrix4x4.CreatePerspectiveFieldOfView(fov, 1, near, Math.Max(Radius, near + .01f));
                 scales.Fill(-1 / projection.M43);
@@ -252,7 +267,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                         CullMode = (CullMode)cull, FillMode = FillMode.Solid, FrontCounterClockwise = true,
                         DepthClipEnable = true, DepthBias = 4, SlopeScaledDepthBias = 2
                     };
-                    States[cull] = GpuPipelineCache.Create(device, pipeline, $"WallpaperScene/mesh-shadow-v2/{cull}");
+                    States[cull] = GpuPipelineCache.Create(device, pipeline, $"WallpaperScene/mesh-shadow-v3/{cull}");
                 }
                 int pixels = width * height;
                 if (translucent)
@@ -302,7 +317,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                         DepthClipEnable = true
                     };
                     States[cull + TransmissionOffset] = GpuPipelineCache.Create(device, pipeline,
-                        $"WallpaperScene/mesh-transmission-v1/{cull}");
+                        $"WallpaperScene/mesh-transmission-v2/{cull}");
                 }
                 // One packed uint per layer. Even a full six-face atlas adds
                 // at most 6 MiB. No counter or per-fragment append storage.
@@ -356,10 +371,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 if (!visible) return;
                 lamp.Position = position;
                 lamp.Direction = direction;
-                var up = new Vector3(world.M21, world.M22, world.M23);
-                if (Vector3.Cross(up, direction).LengthSquared() <= 1e-8f * Math.Max(1, up.LengthSquared()))
-                    up = Math.Abs(direction.Y) > .99f ? Vector3.UnitZ : Vector3.UnitY;
-                lamp.Up = up;
+                lamp.Up = LightUp(world, direction);
                 lamp.Outer = outer;
                 lamp.Radius = radius;
                 lamp.SourceSize = size;
@@ -394,8 +406,9 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
 
         // Preflight the same cached projections as Record, reserving room for
         // every ordinary draw, including unrelated objects and reflections.
-        private double ReserveMainPixels(WallpaperSceneGpuEffect owner, ref double remaining)
+        private double ReserveMainPixels(WallpaperSceneGpuEffect owner, ref double remaining, out double cookies)
         {
+            cookies = 0;
             double receivers = 0;
             foreach (var draw in _draws)
             {
@@ -418,23 +431,27 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                         ref draw.MirrorCoverage, ref remaining) == Admission.OverBudget) return double.PositiveInfinity;
                 }
                 if (draw.ReceiveShadows) receivers += start - remaining;
+                if (draw.ReceiveCookies) cookies += start - remaining;
             }
             return receivers;
         }
 
-        private bool PrepareShadows(ShadowAtlas atlas, WallpaperSceneGpuEffect owner)
+        private bool PrepareShadows(ShadowAtlas? atlas, WallpaperSceneGpuEffect owner)
         {
             ShadowDraws = 0;
             ShadowBudgetSkips = _shadowLimitSkips;
-            Array.Clear(atlas.Active);
-            atlas.LayerMask = 0;
             bool anyCaster = false, anyLight = false;
-            foreach (var lamp in atlas.Lamps)
-                if (lamp is { Visible: true })
-                {
-                    anyLight = true;
-                    break;
-                }
+            if (atlas != null)
+            {
+                Array.Clear(atlas.Active);
+                atlas.LayerMask = 0;
+                foreach (var lamp in atlas.Lamps)
+                    if (lamp is { Visible: true })
+                    {
+                        anyLight = true;
+                        break;
+                    }
+            }
             if (anyLight)
             {
                 foreach (var draw in _draws)
@@ -451,12 +468,19 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             // entire layer clear once and all four atomic updates even on
             // pixels which leave the insertion network early.
             double remaining = _remaining;
-            double receivers = anyCaster ? ReserveMainPixels(owner, ref remaining) : 0;
+            double cookies = 0;
+            double receivers = anyCaster || _cookieReceivers && _activeCookies != 0
+                ? ReserveMainPixels(owner, ref remaining, out cookies) : 0;
             double samples = MaxMeshSamples - _programSamples;
             double work = MaxMeshWork - _programWork;
-            for (int i = 0; i < atlas.Lamps.Length && receivers > 0; i++)
+            if (_cookieReceivers)
+                ReserveCookies(double.IsFinite(receivers) ? cookies : double.PositiveInfinity, ref samples, ref work);
+            if (atlas == null) return false;
+            for (int i = 0; anyCaster && i < atlas.Lamps.Length; i++)
             {
                 if (atlas.Lamps[i] is not { Visible: true } lamp) continue;
+                bool volume = (VolumeMask & (1u << i)) != 0;
+                if (!volume && receivers == 0) continue;
                 if (lamp.Faces > atlas.FaceCapacity - usedFaces)
                 {
                     ShadowBudgetSkips++;
@@ -477,6 +501,14 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 double clear = layers > 0 && atlas.LayerMask == 0 ? atlas.LayerTexels : 0;
                 double cost = (layers > 0 ? 1024 : 512) * receivers + 32 * casters + 96 * layers + 4 * clear;
                 double reads = (layers > 0 ? 18 : 9) * receivers + casters + 4 * layers + clear;
+                if (volume)
+                {
+                    // A cascade edge may sample two tiles. Each tap reads the
+                    // opaque atlas and optionally a packed transmission texel.
+                    double taps = owner._volume!.ShadowSamples * (lamp.Faces == 3 ? 2 : 1);
+                    reads += taps * (layers > 0 ? 2 : 1);
+                    cost += taps * (layers > 0 ? 128 : 96);
+                }
                 if (cost > work || reads > samples)
                 {
                     ShadowBudgetSkips++;
@@ -497,8 +529,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         private void RecordShadows(WallpaperSceneGpuEffect owner, ID3D12GraphicsCommandList commands,
             CpuDescriptorHandle target, Vortice.RawRect canvas)
         {
+            if (!PrepareShadows(_shadows, owner)) return;
             var atlas = _shadows!;
-            if (!PrepareShadows(atlas, owner)) return;
 
             commands.ResourceBarrierTransition(atlas.Depth!, ResourceStates.PixelShaderResource, ResourceStates.DepthWrite);
             commands.ClearDepthStencilView(atlas.Dsv, ClearFlags.Depth, 1, 0);

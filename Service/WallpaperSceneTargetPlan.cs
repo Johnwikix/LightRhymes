@@ -190,10 +190,10 @@ internal sealed partial record WallpaperScene
 
         // The local part is independent of the viewport. Refuse a prefix
         // that can never run, even when its final quad covers just one pixel.
-        private bool FitsExpandedReads(List<WallpaperLayer> layers)
+        private bool FitsExpandedReads(List<WallpaperLayer> layers, int reserved = 0)
         {
-            long total = capacity!.ExtraReads;
-            long variable = capacity.VariableReads;
+            long total = capacity!.ExtraReads - reserved;
+            long variable = capacity.VariableReads - reserved;
             foreach (var layer in layers)
             {
                 if (!layer.OptionalStack) continue;
@@ -216,7 +216,7 @@ internal sealed partial record WallpaperScene
                         if (WallpaperSceneCapacity.AlreadyLocal(layer, pass, i)) continue;
                         long cost = (long)spec.Width * spec.Height * reads;
                         total -= cost;
-                        if (op is WallpaperDialect) variable -= cost;
+                        if (WallpaperSceneCapacity.VariableCost(op, step)) variable -= cost;
                     }
                 }
                 if (total < 0 || variable < 0) return false;

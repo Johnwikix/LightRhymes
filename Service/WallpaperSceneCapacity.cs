@@ -39,6 +39,14 @@ internal sealed class WallpaperSceneCapacity
         return false;
     }
 
+    // A retained, statically priced kernel stays in its original read class.
+    // Charging it as variable after translation can evict an entire optional
+    // stack even though the new draw executes exactly the same number of taps.
+    internal static bool VariableCost(WallpaperPass operation, WallpaperRenderStep step) =>
+        operation is WallpaperDialect shader &&
+        (!shader.UsesNativeAllowance || shader.NativeFallback is not { } native ||
+            shader.Samples > Reads(native, step));
+
     // The planner and the device must agree on every optional draw before
     // an existing scene is replaced. A missing price rejects the whole chain.
     internal static int Reads(WallpaperPass operation, WallpaperRenderStep step)

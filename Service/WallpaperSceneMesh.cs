@@ -91,8 +91,9 @@ internal sealed record WallpaperMeshMaterial(string Shader, WallpaperPixels?[] T
     internal bool ShadowCaster => ProgramPath == null && Program == null &&
         Shader is "generic4" or "chroma4" && ReflectionSlot != 0 &&
         Blend != WallpaperMeshBlend.Additive;
-    internal bool ShadowReceiver => ReceiveShadows && Lighting && ProgramPath == null && Program == null &&
+    internal bool ProjectedLighting => Lighting && ProgramPath == null && Program == null &&
         Shader is "generic4" or "chroma4";
+    internal bool ShadowReceiver => ReceiveShadows && ProjectedLighting;
     internal bool Lightmap { get; init; }
     internal bool NormalMap { get; init; }
     internal bool VertexColor { get; init; }
@@ -120,8 +121,11 @@ internal sealed record WallpaperLight(WallpaperLightKind Kind, Vector3 Position,
 {
     internal const int DefaultInnerCone = 20, DefaultOuterCone = 30;
     internal int Order { get; init; } = -1;
+    internal Vector3 LocalDirection { get; init; } = -Vector3.UnitZ;
     internal bool LegacyPoint { get; init; }
     internal WallpaperVolume? Volume { get; init; }
+    internal WallpaperPixels? Cookie { get; set; }
+    internal bool UseCookie { get; init; }
     internal bool CastShadow { get; init; }
     internal float SourceSize { get; init; }
     internal Vector3 Cascades { get; init; } = new(3, 10, 100);

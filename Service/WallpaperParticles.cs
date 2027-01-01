@@ -181,9 +181,7 @@ internal sealed partial record WallpaperScene
                 // Visibility is evaluated every frame against the live camera.
                 int retained = Math.Min(p.StationaryCount, capacity * 2);
                 if (capacity < p.StationaryCount)
-                    Record(layer.SourceIndex, layer.SourceId, -1, "", WallpaperSceneLimitations.Budget,
-                        $"Stationary particles: {retained}/{p.StationaryCount} retained, {capacity} visible slots.",
-                        stage: WallpaperDiagnosticStage.Lowering);
+                    (_poolDemands ??= []).Add(new(index, p.StationaryCount, 0, 0, area));
                 layers[index] = layer with { Particle = p with { Count = capacity, StationaryCount = retained } };
             }
         }
@@ -232,10 +230,6 @@ internal sealed partial record WallpaperScene
                         !(field.Name is [.., >= '0' and <= '7'] && field.Name.Length == 13 &&
                             field.Name.StartsWith("controlpoint", StringComparison.Ordinal)))
                         _limitations |= WallpaperSceneLimitations.UnsupportedObject;
-                    if (field.Name is not ("alpha" or "rate") && !Empty(Field(field.Value, "script")))
-                        _limitations |= WallpaperSceneLimitations.Script;
-                    if (!field.NameEquals("alpha") && !Empty(Field(field.Value, "animation")))
-                        _limitations |= WallpaperSceneLimitations.Timeline;
                 }
             }
 

@@ -23,6 +23,7 @@ internal sealed partial record WallpaperScene
         private Dictionary<WallpaperPass, WallpaperDialect>? _nativeReplacements;
         private HashSet<WallpaperPass>? _zeroSampleRetries;
         private HashSet<WallpaperPass>? _programLimitedVariants;
+        private Dictionary<WallpaperRenderStep, (WallpaperPass Native, WallpaperDialect? Program)>? _kernelRetries;
 
         // Admission can replay a graph several times. Keep a single provisional
         // warning per operation until we know which compiled programs survived
@@ -212,6 +213,16 @@ internal sealed partial record WallpaperScene
                                 // textures or bindings that rollback would release.
                                 if (sequence == null && pass.Visibility == null && LocalShaderInputs(shader))
                                     RegisterNativeReplacement(pass, shader, TextureCheckpoint() == checkpoint);
+                                if (shader.NativeFallback is { } fallback && !shader.HasDynamicInputs &&
+                                    !shader.LitInput && !pass.TerminalMask && pass.Visibility == null &&
+                                    (LocalShaderInputs(shader) || fallback is WallpaperGodRays &&
+                                        step.Shader == "effects/godrays_cast" && shader.TextureMask == 1))
+                                {
+                                    // Never hold a reference to a decoded map that rollback will release.
+                                    var committed = TextureCheckpoint() == checkpoint ? shader : null;
+                                    (_kernelRetries ??= new(ReferenceEqualityComparer.Instance))[step] =
+                                        (sequence == null ? pass : native, committed);
+                                }
                                 if (phase is not (UpgradePhase.Overlay or UpgradePhase.Shared) && _programBudgetHit &&
                                     _imagePrograms != null && pass is not WallpaperSequence)
                                     (_programLimitedVariants ??= new(ReferenceEqualityComparer.Instance)).Add(pass);
@@ -369,14 +380,8 @@ internal sealed partial record WallpaperScene
             }
         }
 
-        private void ReplaceNativeKernels(List<WallpaperLayer> layers, bool retry = false)
+        private int RemainingDialectSlots(List<WallpaperLayer> layers)
         {
-            if (!retry && _nativeReplacements == null) return;
-            // Only an existing filtered skin may need extra terminal reads for
-            // folded faces. A fixed native kernel already covers its draw.
-            // New skin replacements are priced after deformation each frame.
-            bool dynamicCosts = layers.Exists(static l => l.RasterizeText || l.Lighting != null ||
-                l.Skin != null && l.Passes is [.., WallpaperDialect or WallpaperBlur or WallpaperSequence]);
             // BuildDialect reserves one slot per draw, including templates
             // installed after all ordinary layers and reused by every clone.
             int slots = WallpaperTargetPool.Capacity;
@@ -388,6 +393,8 @@ internal sealed partial record WallpaperScene
                 CountSlots(layer.Passes);
                 if (layer.BasePasses != null) CountSlots(layer.BasePasses);
             }
+            return slots;
+
             void CountSlots(WallpaperPass[] passes)
             {
                 foreach (var pass in passes)
@@ -398,6 +405,17 @@ internal sealed partial record WallpaperScene
                             if (op is WallpaperDialect) slots--;
                 }
             }
+        }
+
+        private void ReplaceNativeKernels(List<WallpaperLayer> layers, bool retry = false)
+        {
+            if (!retry && _nativeReplacements == null) return;
+            // Only an existing filtered skin may need extra terminal reads for
+            // folded faces. A fixed native kernel already covers its draw.
+            // New skin replacements are priced after deformation each frame.
+            bool dynamicCosts = layers.Exists(static l => l.RasterizeText || l.Lighting != null ||
+                l.Skin != null && l.Passes is [.., WallpaperDialect or WallpaperBlur or WallpaperSequence]);
+            int slots = RemainingDialectSlots(layers);
             foreach (var layer in layers)
             {
                 if (layer is not { Source: WallpaperLayerSource.Image, Text: null,
@@ -465,12 +483,13 @@ internal sealed partial record WallpaperScene
             finally { ReleaseTextures(checkpoint); }
         }
 
-        private bool Animated(JsonElement source)
+        private bool Animated(JsonElement source, WallpaperEffectIr? effect = null)
         {
             var values = Field(source, "constantshadervalues");
             if (values.ValueKind != JsonValueKind.Object) return false;
             foreach (var item in values.EnumerateObject())
-                if (WritesMaterial(item.Name) || !Empty(Field(item.Value, "animation")) ||
+                if ((effect == null ? WritesMaterial(item.Name) : WritesMaterial(effect, item.Name)) ||
+                    !Empty(Field(item.Value, "animation")) ||
                     !Empty(Field(item.Value, "script"))) return true;
             return false;
         }

@@ -29,7 +29,8 @@ internal static class WallpaperBuiltinTextures
             "util/flatnormal" => "assets/materials/util/flatnormal.tex",
             "util/clouds_256" => "assets/materials/util/clouds_256.tex",
             "util/perlin_256" => "assets/materials/util/perlin_256.tex",
-            _ when IsSpriteMap(key) => "assets/materials/" + key + ".tex",
+            _ when IsSpriteMap(key) || key.StartsWith("cookie/", StringComparison.Ordinal) && ValidMapName(key)
+                => "assets/materials/" + key + ".tex",
             _ => null
         };
         return relative == null ? null : ReadInstalled(relative, cancellation);
@@ -59,10 +60,13 @@ internal static class WallpaperBuiltinTextures
         return null;
     }
 
-    internal static bool IsSpriteMap(string key)
+    internal static bool IsSpriteMap(string key) =>
+        (key.StartsWith("particle/", StringComparison.Ordinal) || key.StartsWith("sprites/", StringComparison.Ordinal)) &&
+        ValidMapName(key);
+
+    private static bool ValidMapName(string key)
     {
-        if (key.Length > 128 || !(key.StartsWith("particle/", StringComparison.Ordinal) ||
-            key.StartsWith("sprites/", StringComparison.Ordinal))) return false;
+        if (key.Length > 128) return false;
         foreach (var range in key.AsSpan().Split('/'))
         {
             var segment = key.AsSpan(range);

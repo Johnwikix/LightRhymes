@@ -137,7 +137,7 @@ internal sealed partial class WallpaperSceneGpuHost(WallpaperScene scene, Wallpa
     {
         var original = Interlocked.Exchange(ref _prepared, null) ?? throw new InvalidOperationException();
         cancellation.ThrowIfCancellationRequested();
-        if (original.Expanded || original.ParticleSlots != WallpaperScene.BaseParticleSlots)
+        if (original.Expanded || original.KernelReads != 0 || original.ParticleSlots != WallpaperScene.BaseParticleSlots)
             throw new InvalidDataException("An expanded scene needs a device lease.");
         var device = services.Device;
         bool projection = NeedsProjection(original);
@@ -169,7 +169,7 @@ internal sealed partial class WallpaperSceneGpuHost(WallpaperScene scene, Wallpa
             }
         }
         cancellation.ThrowIfCancellationRequested();
-        _effect = new(original, pointer, projectPath, cancellation, inputs);
+        _effect = new(original, pointer, projectPath, cancellation, inputs) { AllowCaptureTargets = _lease != null };
         _effect.Initialize(services);
     }
 
@@ -177,7 +177,8 @@ internal sealed partial class WallpaperSceneGpuHost(WallpaperScene scene, Wallpa
     {
         var candidate = WallpaperBitmapDecoder.LoadCandidateAsync(projectPath, cancellation, true,
             original.PropertyPlan?.Source, capacity: lease.Capacity).GetAwaiter().GetResult();
-        if (!candidate.Expanded || !candidate.VerifyTargetPlan() || !Preserves(original, candidate) ||
+        if ((candidate.Expanded ? !candidate.VerifyTargetPlan() : candidate.KernelReads <= 0) ||
+            !Preserves(original, candidate) ||
             !WallpaperBitmapDecoder.CompatiblePlan(original, candidate, cancellation) || !lease.HasHeadroom())
             return false;
         return TryPrepare(services, original, candidate, lease);
@@ -240,7 +241,7 @@ internal sealed partial class WallpaperSceneGpuHost(WallpaperScene scene, Wallpa
                 !a.Clips.AsSpan().SequenceEqual(b.Clips)) return false;
         }
         int retained = 0;
-        bool improved = false;
+        bool improved = candidate.KernelReads > 0;
         foreach (var layer in candidate.Layers)
         {
             if (layer.ExpandedLayer)
@@ -263,7 +264,10 @@ internal sealed partial class WallpaperSceneGpuHost(WallpaperScene scene, Wallpa
             {
                 var a = prior.Passes[i];
                 var b = preserved[i];
-                if (a.GetType() != b.GetType() || a.Graph is not { } before || b.Graph is not { } after ||
+                if (a.GetType() != b.GetType() &&
+                    (b is not WallpaperDialect { UsesNativeAllowance: true, HasDynamicInputs: false,
+                        NativeFallback: { } native } || native.GetType() != a.GetType())) return false;
+                if (a.Graph is not { } before || b.Graph is not { } after ||
                     before.Steps.Length != after.Steps.Length) return false;
                 for (int j = 0; j < before.Steps.Length; j++)
                     if (before.Steps[j].Shader != after.Steps[j].Shader ||
@@ -309,7 +313,7 @@ internal sealed partial class WallpaperSceneGpuHost(WallpaperScene scene, Wallpa
             s.HasLocalPlan, s.Audio, s.Cursor, s.ReceivesMedia, s.ReceivesThumbnail, s.ReceivesButton);
     }
 
-    private static bool Recoverable(Exception error, ID3D12Device device) =>
+    internal static bool Recoverable(Exception error, ID3D12Device device) =>
         !device.DeviceRemovedReason.Failure && error is (IOException or NotSupportedException or ArgumentException or
             UnauthorizedAccessException or InvalidDataException or SharpGen.Runtime.SharpGenException or
             System.Runtime.InteropServices.COMException);

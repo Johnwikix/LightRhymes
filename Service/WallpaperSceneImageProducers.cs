@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using System.Text.Json;
 
 namespace WinExSpectrumTest.Service;
@@ -47,6 +48,44 @@ internal sealed partial record WallpaperScene
             return source;
         }
 
+        // The stock image shader multiplies the source sample by g_Color4
+        // before the first filter. Insert that value into the straight-line
+        // program so even nonlinear operations see the tinted source.
+        private static WallpaperDialect? BindProducerImage(WallpaperDialect filter, WallpaperPixels pixels,
+            Vector4 tint)
+        {
+            int extra = tint == Vector4.One ? 0 : 2;
+            if (filter.Instructions.Length + extra > WallpaperDialectHlsl.MaxInstructions ||
+                extra != 0 && filter.Constants.Length >= WallpaperDialectHlsl.MaxConstants) return null;
+            int sample = Array.FindIndex(filter.Instructions, static op => op.Op == WallpaperOpcode.Sample);
+            if (sample < 0) return null;
+            var code = new WallpaperInstruction[filter.Instructions.Length + extra];
+            // Slot 0 remains live for the reader. All references to the old
+            // sample now name the product. Earlier registers are unchanged.
+            int Register(int index) => index < sample ? index : index + extra;
+            for (int i = 0; i < filter.Instructions.Length; i++)
+            {
+                var op = filter.Instructions[i];
+                if (op.Op is WallpaperOpcode.Sample or WallpaperOpcode.Resolution)
+                    op = op with { Index = 1 };
+                if (i > sample && extra != 0)
+                    op = op with { A = Register(op.A), B = Register(op.B), C = Register(op.C), D = Register(op.D) };
+                code[i > sample ? i + extra : i] = op;
+            }
+            if (extra != 0)
+            {
+                code[sample + 1] = new(WallpaperOpcode.Constant, Index: filter.Constants.Length);
+                code[sample + 2] = new(WallpaperOpcode.Multiply, sample, sample + 1);
+            }
+            return filter with
+            {
+                Instructions = code,
+                Constants = extra == 0 ? filter.Constants : [.. filter.Constants, tint],
+                TextureMask = 3,
+                Textures = [null, pixels, null, null]
+            };
+        }
+
         private WallpaperSequence? PlanLinkedImage(WallpaperEffectIr effect)
         {
             if (LocalProducer(effect) is not { } source) return null;
@@ -56,6 +95,9 @@ internal sealed partial record WallpaperScene
                 Atlas: null, Stream: null, Video: null, Channels: 4, StraightAlpha: false,
                 BlockCompressed: false } || size.X != pixels.Width || size.Y != pixels.Height) return null;
 
+            var color = Vector(source.Instance, "color", 1);
+            var tint = new Vector4((float)color.X, (float)color.Y, (float)color.Z, 1);
+            bool unsupportedTint = tint != Vector4.One && !StockColorImage(source);
             var reader = _scriptOwner;
             var steps = new List<WallpaperRenderStep>();
             var operators = new List<WallpaperPass>();
@@ -77,13 +119,9 @@ internal sealed partial record WallpaperScene
                     int input = steps.Count;
                     if (input == 0)
                     {
-                        // Slot 0 stays live for the reader. Only the producer's
-                        // first draw samples the independent asset, in slot 1.
-                        var code = (WallpaperInstruction[])filter.Instructions.Clone();
-                        foreach (ref var op in code.AsSpan())
-                            if (op.Op is WallpaperOpcode.Sample or WallpaperOpcode.Resolution)
-                                op = op with { Index = 1 };
-                        filter = filter with { Instructions = code, TextureMask = 3, Textures = [null, pixels, null, null] };
+                        if (BindProducerImage(filter, pixels, unsupportedTint ? Vector4.One : tint) is not { } bound)
+                            return null;
+                        filter = bound;
                     }
                     operators.Add(filter);
                     steps.Add(step with { Inputs = [new(0, input)], Output = input + 1 });
@@ -105,7 +143,7 @@ internal sealed partial record WallpaperScene
             if (TryDialect(effect with { Graph = graph }, terminal) is not { HasDynamicInputs: false } blend)
                 return null;
             operators.Add(blend);
-            if (Vector(source.Instance, "color", 1) != (1, 1, 1))
+            if (unsupportedTint)
                 Report(effect, WallpaperSceneLimitations.Material,
                     "Linked image evaluated in local texture space without its canvas tint.");
             return new([.. operators]) { Graph = graph, Consumer = declared };

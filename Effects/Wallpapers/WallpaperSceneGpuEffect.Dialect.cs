@@ -13,7 +13,7 @@ namespace WinExSpectrumTest.Effects.Wallpapers;
 internal sealed unsafe partial class WallpaperSceneGpuEffect
 {
     private sealed record DialectBinding(ulong UniformAddress, uint Original, uint Repeat, uint Raw, uint Destination,
-        int LightingOffset, bool Cropped = false);
+        int LightingOffset, bool Cropped = false, CloneUniforms? CloneData = null);
 
     // Dynamic PSOs are local to the device and scene. The global driver cache
     // retains built-ins only, so rotating third-party scenes cannot grow it.
@@ -164,7 +164,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
     }
 
     private Pass BuildDialect(ID3D12Device device, Dictionary<WallpaperPixels, int> loaded, Pass draw,
-        WallpaperDialect op, ReadOnlySpan<Input> bindings, bool rawOutput)
+        WallpaperDialect op, ReadOnlySpan<Input> bindings, bool rawOutput, WallpaperCloneLayout cloneLayout = default)
     {
         if (op.Program is not { } program || op.Textures.Length != 4 || bindings.Length != 4 ||
             bindings[0].Width == 0 || op.CropCapture != (bindings[0].CaptureExtent != default) ||
@@ -233,13 +233,22 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
 
         if (_uniforms == null)
         {
+            int entries = WallpaperTargetPool.Capacity;
+            if (_source?.DynamicPlan is { } plan &&
+                Array.Exists(plan.Templates, static t => t.CloneLayout.Enabled))
+            {
+                _cloneCapacity = plan.Limit;
+                entries += _cloneCapacity;
+            }
             _uniforms = device.CreateCommittedResource(new HeapProperties(HeapType.Upload), HeapFlags.None,
-                ResourceDescription.Buffer(ShaderCompiler.DialectUniformSize * WallpaperTargetPool.Capacity),
+                ResourceDescription.Buffer(checked((ulong)entries * ShaderCompiler.DialectUniformSize)),
                 ResourceStates.GenericRead);
             _mappedUniforms = _uniforms.Map<Vector4>(0);
+            _cloneBase = _uniforms.GPUVirtualAddress + WallpaperTargetPool.Capacity * ShaderCompiler.DialectUniformSize;
         }
         int index = _uniformCount++;
         data.CopyTo(new Span<Vector4>(_mappedUniforms + index * UniformStride, UniformStride));
+        CloneUniforms? clone = null;
         if (op.HasDynamicInputs)
         {
             // Retain only live bindings and immutable defaults. Pixel buffers,
@@ -249,7 +258,13 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 Textures = [], Instructions = [], NativeFallback = null, Graph = null, Program = null, Reservation = null,
                 OpacityMask = null, TerminalMask = false, CanvasProgram = null
             };
-            (_materialUpdates ??= []).Add(new(index * UniformStride, inputs, new Vector4[op.Constants.Length]));
+            if (cloneLayout.Enabled)
+            {
+                clone = new(data.ToArray(), CloneBindings(cloneLayout.Slots!, op.Bindings));
+                inputs = inputs with { Bindings = Array.FindAll(op.Bindings, static b => b.Script == null) };
+            }
+            if (inputs.HasDynamicInputs)
+                (_materialUpdates ??= []).Add(new(index * UniformStride, inputs, clone?.Data ?? new Vector4[op.Constants.Length]));
         }
         ulong address = _uniforms.GPUVirtualAddress + (ulong)index * ShaderCompiler.DialectUniformSize;
         Format format = draw.Output is { } target ? StorageFormat(target.Spec.Format) : Format.R16G16B16A16_Float;
@@ -262,7 +277,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             Source = slots[0], Mask = slots[1], PhaseMap = slots[2],
             OpacityMap = op.TerminalMask ? draw.OpacityMap : slots[3],
             Dialect = new(address, original, repeat, raw, destination,
-                op.LitInput ? index * UniformStride + CropStart + 4 : -1, data[CropStart].Z > 0)
+                op.LitInput ? index * UniformStride + CropStart + 4 : -1, data[CropStart].Z > 0, clone)
         };
     }
 
@@ -334,7 +349,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
 
     private void RecordDialect(ID3D12GraphicsCommandList commands, GpuDescriptorHandle descriptors,
         in Pass pass, DialectBinding binding, Vector4 frame, Vector4* constants, SkinDraw? skin, int depthProbes,
-        int quadOffset, int background)
+        int quadOffset, int background, ulong uniformAddress)
     {
         constants[3] = new((float)(_seconds % (5 * 86400)), BitConverter.UInt32BitsToSingle(binding.Original),
             BitConverter.UInt32BitsToSingle(binding.Repeat), BitConverter.UInt32BitsToSingle(binding.Destination));
@@ -352,7 +367,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         commands.SetGraphicsRootDescriptorTable(3, descriptors + pass.PhaseMap * _stride);
         commands.SetGraphicsRootDescriptorTable(4, descriptors + pass.OpacityMap * _stride);
         commands.SetGraphicsRootDescriptorTable(8, descriptors + background * _stride);
-        commands.SetGraphicsRootConstantBufferView(5, binding.UniformAddress);
+        commands.SetGraphicsRootConstantBufferView(5, uniformAddress);
         if (binding.LightingOffset >= 0)
             commands.SetGraphicsRootConstantBufferView(7, _meshes!.CameraAddress(false));
         if (pass.Output == null && skin != null) DrawSkin(commands, skin, 6);

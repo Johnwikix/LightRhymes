@@ -227,11 +227,11 @@ static int run(JSRuntime *rt, JSContext *ctx, Budget *budget, Header *wire, HAND
     uint32_t layers = wire->reserved[0], limit = wire->reserved[1];
     uint32_t bones = wire->reserved[2], text_slots = wire->reserved[3];
     const uint32_t persistent = wire->reserved[6];
-    if (wire->magic != 0x57455343 || wire->version != 6 || !generation || layers > 4096 || limit > 128 || bones > 2048 ||
+    if (wire->magic != 0x57455343 || wire->version != 7 || !generation || layers > 4096 || limit > 128 || bones > 2048 ||
         persistent > 1 || wire->reserved[7] ||
         !count || count > MaxBindings || (text_slots && text_slots < limit) || text_slots > count + limit ||
         !length || length >= FrameOffset - sizeof(Header)) return 2;
-    const size_t input = (2048 + 3 * count + 12 * bones) * sizeof(double);
+    const size_t input = (2048 + 3 * count + 12 * bones + 3 * limit) * sizeof(double);
     const size_t output = (8 + 7 * count + layers + limit * 32) * sizeof(double) + text_slots * 256 * sizeof(uint16_t);
     if (input + output > StorageOffset - FrameOffset) return 2;
     uint8_t *frame = (uint8_t *)wire + FrameOffset;

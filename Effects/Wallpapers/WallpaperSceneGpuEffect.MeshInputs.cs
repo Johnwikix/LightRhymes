@@ -140,7 +140,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             {
                 var placement = pose.Evaluate(scripts, seconds);
                 var matrix = placement.World;
-                var axis = -new Vector3(matrix.M31, matrix.M32, matrix.M33);
+                var axis = Vector3.TransformNormal(source.LocalDirection, matrix);
                 visible = placement.Visible && Bounded(matrix) && (!oriented || axis.LengthSquared() > 1e-12f);
                 if (visible)
                 {
@@ -156,6 +156,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
             float radius = source.Radius, intensity = source.Intensity, exponent = source.Exponent;
             float inner = source.InnerCone, outer = source.OuterCone;
             var volume = source.Volume.GetValueOrDefault();
+            bool cookie = source.UseCookie;
             foreach (var input in source.Inputs)
             {
                 var value = input.Read(scripts, seconds);
@@ -168,6 +169,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                     case SpatialField.InnerCone: inner = Cosine(value.X); break;
                     case SpatialField.OuterCone: outer = Cosine(value.X); break;
                     case SpatialField.CastVolume: volume = volume with { Enabled = value.X != 0 }; break;
+                    case SpatialField.UseCookie: cookie = value.X != 0; break;
                     case SpatialField.VolumeDensity: volume = volume with { Density = Math.Clamp(value.X, 0, 10000) }; break;
                     case SpatialField.VolumeScattering: volume = volume with { Scattering = Math.Clamp(value.X, 0, 10000) }; break;
                     case SpatialField.VolumeExponent: volume = volume with { Exponent = Math.Clamp(value.X, 0, 128) }; break;
@@ -182,10 +184,12 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 }
             }
             if (source.Kind == WallpaperLightKind.Tube) direction = Vector3.Transform(tubeEnd, world);
+            bool shadow = source.ShadowInput == null ? source.CastShadow : source.ShadowInput.Read(scripts, seconds).X != 0;
+            bool lit = visible && intensity > 0 && color != Vector3.Zero;
+            UpdateCookie(index, source, lit && cookie, shadow, direction, world, outer, radius, size);
             if (source.Volume != null)
             {
-                bool active = visible && volume.Enabled && volume.Density > 0 && volume.Scattering > 0 &&
-                    intensity > 0 && color != Vector3.Zero &&
+                bool active = lit && volume.Enabled && volume.Density > 0 && volume.Scattering > 0 &&
                     (source.Kind != WallpaperLightKind.Spot || outer is > 0 and < 1) &&
                     (source.Kind != WallpaperLightKind.Directional || volume.Distance > 0);
                 uint mask = 1u << index;
@@ -193,9 +197,7 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 ((Vector4*)_mapped)[73 + index] = active
                     ? new(volume.Density, volume.Scattering, volume.Exponent, volume.Distance) : default;
             }
-            _shadows?.UpdateLight(index, position, direction, world, outer, radius, size, cascades,
-                visible && intensity > 0 && color != Vector3.Zero &&
-                (source.ShadowInput == null || source.ShadowInput.Read(scripts, seconds).X != 0));
+            _shadows?.UpdateLight(index, position, direction, world, outer, radius, size, cascades, lit && shadow);
             for (int view = 0; view < CameraCount; view++)
             {
                 var light = (Vector4*)(_mapped + view * CameraBytes) + 8 + 4 * index;

@@ -217,7 +217,8 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
         }
 
         private bool ProjectSprite(in Sprite sprite, Vector3 position, double size, double aspect, bool trail,
-            double clipX, double clipY, out ParticleInstance instance, ref double budget, double reserve)
+            double clipX, double clipY, out ParticleInstance instance, ref double budget, double reserve,
+            double spare, ref double reclaimed)
         {
             instance = default;
             var p = _config;
@@ -313,12 +314,13 @@ internal sealed unsafe partial class WallpaperSceneGpuEffect
                 if (!(dx > 0 && dy > 0)) return false;
                 area = Math.Min(area, dx * dy * .25 / (w * w));
             }
-            if (!(area <= budget - reserve))
+            if (area <= budget - reserve) budget -= area;
+            else if (area <= spare - reclaimed) reclaimed += area;
+            else
             {
                 FillSkips++;
                 return false;
             }
-            budget -= area;
             instance.X = new((float)ax, (float)bx, (float)x, 0);
             instance.Y = new((float)ay, (float)by, (float)y, 0);
             instance.Projection = new(a.Z, b.Z, center.Z, _worldCamera ? -1 : (float)_focalLength);

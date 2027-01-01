@@ -12,6 +12,7 @@ internal sealed partial record WallpaperDynamicTemplate
     internal required WallpaperPixels Pixels { get; init; }
     internal WallpaperOpacity? Opacity { get; init; }
     internal WallpaperDialect? Shader { get; init; }
+    internal WallpaperCloneLayout CloneLayout { get; init; }
     internal WallpaperImageDepth ImageDepth { get; init; }
     internal bool CullBack { get; init; }
     internal WallpaperScriptPose? Parent { get; init; }
@@ -23,6 +24,7 @@ internal sealed partial record WallpaperDynamicTemplate
     internal Vector2 Cell { get; init; }
     internal Vector2 AdvancePerPoint { get; init; }
     internal WallpaperFont? Font { get; init; }
+    internal bool Justify { get; init; }
     internal int? FontSourceId { get; init; }
     internal WallpaperParticle? Particle { get; init; }
     internal int Emitters { get; init; }
@@ -151,14 +153,18 @@ internal sealed partial record WallpaperScene
             }
             if (_cloneRequested)
             {
-                // Include hidden source declarations: a style layer may never have
-                // produced a draw. Never instantiate a second controller or shared FBO.
-                // Reserve existing independent templates first under tight budgets.
-                AddClones(parented: false);
-                if (templates.Count < WallpaperDynamicPlan.MaximumLayers) AddClones(parented: true);
+                // A hidden style layer may never have produced a draw. Reserve
+                // the original templates before adding scripted transforms.
+                AddClones(parented: false, scripted: false);
+                if (templates.Count < WallpaperDynamicPlan.MaximumLayers) AddClones(parented: true, scripted: false);
             }
             if (variableCount) ReserveTemplateBirths(templates);
             if (text && _glyphs != null && _fonts.Count > 0) AddTextStyles();
+            if (_cloneRequested && templates.Count < WallpaperDynamicPlan.MaximumLayers)
+            {
+                AddClones(parented: false, scripted: true);
+                if (templates.Count < WallpaperDynamicPlan.MaximumLayers) AddClones(parented: true, scripted: true);
+            }
             plan = new([.. templates], [.. movable], templates.Count == 0 ? 0 : WallpaperDynamicPlan.MaximumLayers)
             {
                 FocalScale = _particleFocalScale
@@ -190,14 +196,14 @@ internal sealed partial record WallpaperScene
                 }
             }
 
-            void AddClones(bool parented)
+            void AddClones(bool parented, bool scripted)
             {
                 foreach (var node in _objects.Values)
                 {
                     cancellation.ThrowIfCancellationRequested();
                     if (node is not { Id: int id, Mesh: null } || node.ParentId.HasValue != parented ||
                         referenced.Contains(id) || _rigs.ContainsKey(id) ||
-                        !_namedLayers.ById(id).Equals(node.Instance)) continue;
+                        !_namedLayers.ById(id).Equals(node.Instance) || HasLayerBindings(node.Instance) != scripted) continue;
                     WallpaperScriptPose? parent = null;
                     if (node.ParentId is int key)
                     {
@@ -405,18 +411,25 @@ internal sealed partial record WallpaperScene
             }
             return new("", id, size, WallpaperTemplateKind.Text)
             {
-                Pixels = _glyphs!, Cell = cell, AdvancePerPoint = advance, Font = font
+                Pixels = _glyphs!, Cell = cell, AdvancePerPoint = advance, Font = font,
+                Justify = Enabled(item, "blockalign")
             };
+        }
+
+        private static bool HasLayerBindings(JsonElement item)
+        {
+            foreach (var field in item.EnumerateObject())
+                if (!Empty(Field(field.Value, "script")) || !Empty(Field(field.Value, "animation"))) return true;
+            return false;
         }
 
         private WallpaperDynamicTemplate? CloneTemplate(WallpaperObjectIr node, int id)
         {
             var item = node.Instance;
-            foreach (var field in item.EnumerateObject())
-                if (!Empty(Field(field.Value, "script")) || !Empty(Field(field.Value, "animation"))) return null;
             if (_glyphs != null && Value(Field(item, "text")).ValueKind == JsonValueKind.String &&
                 node.Effects.Length == 0)
             {
+                if (HasLayerBindings(item)) return null;
                 var size = Vector(item, "size");
                 return TextTemplate(id, Vector2.Clamp(new((float)size.X, (float)size.Y), Vector2.Zero, new(32768)), item);
             }
@@ -467,10 +480,19 @@ internal sealed partial record WallpaperScene
             else if (shader != null && opacity != null) return null;
             var localSize = ImageSize(item, pixels);
             if (localSize.X > 32768 || localSize.Y > 32768) return null;
+            if (!PrepareCloneLayer(item, out var layerSlots)) return null;
+            WallpaperCloneLayout layout = default;
+            if (terminal != null && shader != null && Array.Exists(shader.Bindings, static b => b.Script != null))
+            {
+                layout = PrepareCloneMaterial(shader, item, terminal.Instance);
+                if (!layout.Enabled)
+                    Report(terminal, WallpaperSceneLimitations.Script,
+                        "Clone material is outside the independent script limits. Using the prototype values.");
+            }
             return new("", id, localSize, WallpaperTemplateKind.Image)
             {
-                Pixels = pixels, Opacity = opacity, Shader = shader, CanKeepStaticMask = canKeepMask,
-                ImageDepth = model.ImageDepth, CullBack = model.CullBack
+                Pixels = pixels, Opacity = opacity, Shader = shader, CanKeepStaticMask = canKeepMask, CloneLayout = layout,
+                ImageDepth = model.ImageDepth, CullBack = model.CullBack, LayerSlots = layerSlots
             };
         }
 
@@ -543,7 +565,7 @@ internal sealed partial record WallpaperScene
                 }
                 finally { _retryingPrograms = previous; }
                 if (compiled == null) return null;
-                if (Array.Exists(compiled.Bindings, static binding => binding.Script != null))
+                if (baseTexture != null && Array.Exists(compiled.Bindings, static binding => binding.Script != null))
                     Report(effect, WallpaperSceneLimitations.Script,
                         "Clones share the prototype material script. Independent clone script contexts are unavailable.");
                 foreach (var binding in compiled.Bindings)

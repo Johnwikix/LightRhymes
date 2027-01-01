@@ -75,6 +75,28 @@ internal sealed partial record WallpaperScene
         private readonly Dictionary<WallpaperParticle, List<(ChildLink Link, WallpaperLayer Child)>> _families =
             new(ReferenceEqualityComparer.Instance);
         private int _reservedChildren;
+        private Dictionary<WallpaperParticle, ParticleDemand>? _childRequests;
+        private List<ChildDemand>? _childDemands;
+
+        // Device placement may add a direct sprite, never a new capture,
+        // depth convention, audio subscription, path, or family of its own.
+        private bool CanGrowChild(WallpaperParticle p, ChildLink link) =>
+            !_children.ContainsKey(link.Path) && !p.SpriteAndTrail && p.Rope == null &&
+            p.Path == null && p.Spawn.Path == null && p.Secondary.Path == null &&
+            !p.Refract && !p.DepthTest && !p.DepthWrite && !p.Pixels.Encoded &&
+            !p.NeedsAudio && p.Motion.Length <= 4 && p.Turbulence.Length <= 1 && p.Attractions.Length <= 1;
+
+        private WallpaperParticle RememberChild(WallpaperParticle original, WallpaperParticle reserved,
+            int requested, double area)
+        {
+            // An event's rate is per group. Only a static emitter had its
+            // rate reduced in proportion to the initial simulation limit.
+            double nominal = original.Trigger == ParticleTrigger.Static ? Math.Min(original.Count,
+                Math.Ceiling(original.Lifetime.Y * original.Rate * original.Controls.Count)) : 0;
+            (_childRequests ??= new(ReferenceEqualityComparer.Instance)).Add(reserved,
+                new(-1, requested, original.Rate, nominal, area));
+            return reserved;
+        }
 
         private void ReserveChildren(List<WallpaperLayer> layers, double width, double height)
         {
@@ -129,6 +151,9 @@ internal sealed partial record WallpaperScene
         private void ExpandChildren(List<WallpaperLayer> layers)
         {
             if (_reservedChildren == 0) return;
+            int availableEmitters = _remainingEmitters;
+            if (_dynamicPlan != null)
+                foreach (var item in _dynamicPlan.Templates) availableEmitters -= item.Emitters;
             var roots = layers.ToArray();
             layers.Clear();
             foreach (var root in roots) Insert(root);
@@ -136,7 +161,26 @@ internal sealed partial record WallpaperScene
             void Insert(WallpaperLayer layer, WallpaperParticle? particle = null)
             {
                 int index = layers.Count;
-                layers.Add(particle == null ? layer : layer with { Particle = particle });
+                var placed = particle == null ? layer : layer with { Particle = particle };
+                if (layer.Particle != null && _childRequests?.TryGetValue(layer.Particle, out var request) == true)
+                {
+                    if (layer.Particle.Count == 0)
+                    {
+                        // Only now are all ordinary split passes, templates and
+                        // foreground sources known. Account for new uploads once.
+                        if (availableEmitters <= 0 || _remainingSources <= 0 && !_sharedSprites.Contains(layer.Pixels))
+                        {
+                            Record(layer.SourceIndex, layer.SourceId, -1, "", WallpaperSceneLimitations.Budget,
+                                "Child emitter or sprite source limit reached.", stage: WallpaperDiagnosticStage.Lowering);
+                            return;
+                        }
+                        availableEmitters--;
+                        if (_sharedSprites.Add(layer.Pixels)) _remainingSources--;
+                    }
+                    (_childDemands ??= []).Add(new(request with { Layer = index }, placed));
+                    if (layer.Particle.Count == 0) return;
+                }
+                layers.Add(placed);
                 if (layer.Particle == null || !_families.TryGetValue(layer.Particle, out var children)) return;
                 foreach (var (link, child) in children)
                 {
@@ -203,7 +247,7 @@ internal sealed partial record WallpaperScene
                     StartTime = parent.StartTime
                 };
             }
-            particle = ReserveParticle(particle, width, height, scaleX, scaleY, dynamicRate);
+            particle = ReserveParticle(particle, width, height, scaleX, scaleY, dynamicRate, child: link);
             if (particle == null) return null;
             return layer with
             {

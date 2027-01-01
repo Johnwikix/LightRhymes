@@ -119,6 +119,18 @@ internal sealed partial class WallpaperScenePackage
                  !path.StartsWith("materials/", StringComparison.OrdinalIgnoreCase) &&
                  !path.StartsWith("models/", StringComparison.OrdinalIgnoreCase) &&
                  !path.StartsWith("shaders/", StringComparison.OrdinalIgnoreCase)) return null;
+        foreach (string root in Installations())
+        {
+            _cancellation.ThrowIfCancellationRequested();
+            if (WallpaperLibrary.ResolveAsset(root, "assets/" + path) is not { } file) continue;
+            using var stream = File.OpenRead(file);
+            return ReadBytes(stream, stream.Length, font ? WallpaperFont.FileLimit : MaxDeclarationBytes, ref remaining);
+        }
+        return null;
+    }
+
+    private List<string> Installations()
+    {
         if (_installations == null)
         {
             _installations = [];
@@ -136,13 +148,6 @@ internal sealed partial class WallpaperScenePackage
                 }
             }
         }
-        foreach (string root in _installations)
-        {
-            _cancellation.ThrowIfCancellationRequested();
-            if (WallpaperLibrary.ResolveAsset(root, "assets/" + path) is not { } file) continue;
-            using var stream = File.OpenRead(file);
-            return ReadBytes(stream, stream.Length, font ? WallpaperFont.FileLimit : MaxDeclarationBytes, ref remaining);
-        }
-        return null;
+        return _installations;
     }
 }
